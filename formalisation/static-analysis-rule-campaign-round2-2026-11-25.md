@@ -57,6 +57,55 @@ incremental coverage, proof tractability, and checker cost.
 
 ## Round results
 
-No new candidate has been integrated or measured yet. The first proof round is
-testing S1–S3 in isolated worktrees. The evaluator and acceptance bar above
-remain fixed for each candidate and for any combined implementation.
+### Round 1: S1–S3
+
+S1's exact decoded-path checker remains open, but a conservative checker that
+requires every memory nibble to be at most 10 is Lean verified. It implies the
+existing `NoStorageOrLoopProgram` predicate, hence all runs halt and score at
+most 30 for lengths up to 14. The CPU and Metal implementations applied this
+bound only after an incumbent above 30 was known. S2's executable graph walk
+and counterexamples compile, but its path-classification and concrete-score
+soundness theorems remain unproved; it was not implemented. S3's full-memory
+alphabet invariant proves empty output for all fuel.
+
+The accepted winners and completion accounting matched the R7 baseline in all
+six benchmark runs. Candidate counts below are the extra candidates omitted
+after the existing leading-zero and R7 checks.
+
+| Candidate | CPU length 7 median | CPU extra skips | Metal length 9 median | Metal extra skips | Outcome |
+|---|---:|---:|---:|---:|---|
+| R7 baseline | 3.967312 s | — | 58.706265 s | — | Reference |
+| S1 conservative full-memory bound | 3.985134 s (+0.45%) | 8,648,636 | 60.116902 s (+2.40%) | 1,233,146,925 | Reject: no speedup; GPU regressed |
+| S3 zero-R0 alphabet | 3.952295 s (-0.38%) | 2,416,520 | 60.058571 s (+2.30%) | 226,933,256 | Reject: CPU gain below 2%; GPU regressed |
+
+All runs were exhaustive with zero errors. CPU length 7 retained score 172,
+26 winners, first `[1,8,10,14,4,1,15]`. Metal length 9 retained score 678,
+one winner, first `[8,8,13,1,14,5,2,6,15]`; the JSONL capture had 311
+provisional records in each candidate run. S1 added a bit-plane test and GPU
+incumbent parameter; those implementation changes are not retained because
+they did not meet the timing bar. S3's Lean proof is retained, but its tested
+recognizer is not.
+
+### Updated CPU-versus-Metal estimates
+
+No new pruning rule qualified for retention, so these estimates describe the
+existing R7 implementation. The CPU projection is recalibrated by the ratio
+of the fresh length-7 median (3.967312 s) to the previous length-7 median
+(3.959181 s). Metal length 9 is directly measured at 58.706265 s; later Metal
+lengths scale the prior table by the ratio 58.706265 / 59.178539. CPU length 9
+and all later lengths remain projections using the earlier CPU scaling model.
+
+| Length | CPU with R7 | Metal with R7 | Projected CPU/Metal ratio |
+|---:|---:|---:|---:|
+| 9 | 1.71 h projected | 58.71 s measured | 105× |
+| 10 | 1.36 days | 16.18 min | 121× |
+| 11 | 25.8 days | 4.42 h | 140× |
+| 12 | 1.33 years | 3.02 days | 161× |
+| 13 | 24.9 years | 49.0 days | 186× |
+| 14 | 466 years | 2.17 years | 214× |
+| 15 | 8,690 years | 35.2 years | 247× |
+| 16 | 161,000 years | 568 years | 284× |
+
+These are model-based projections, not complete length-10-and-up runs. They
+assume the previous per-length scaling continues to hold. No candidate from
+this round changed the implementation used for the table.
