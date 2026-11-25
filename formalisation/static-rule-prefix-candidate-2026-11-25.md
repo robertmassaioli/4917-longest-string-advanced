@@ -1,4 +1,4 @@
-# Short reset-prefix candidate: R2–R4
+# Short reset-prefix candidate: R2–R4 and R6
 
 This note records candidate B's exact static coverage and the proof scope in
 [`Formalisation/ResetPrefixRules.lean`](Formalisation/ResetPrefixRules.lean).
@@ -55,3 +55,46 @@ step output (`OUTPUT` emits the operand; the other cases are silent).
 state without output. `r4_store_then_halt` proves the STORE writes zero to
 cell 2, leaves the PC at 2, and the next instruction halts silently. No C++
 or Metal implementation is included in this proof candidate.
+
+## R6: jump to a zero cell
+
+`r6_jump_to_zero_halts_silently` is stated over an arbitrary 16-cell memory.
+It requires PC zero, opcode 13 or 14 in cell 0, the operand value in cell 1
+to designate a cell containing zero, and R0 zero when the opcode is 14. The
+first step sets PC to that target without output; the second step executes
+HALT without output. `r6_targets_zero_and_one_impossible` proves that targets
+0 and 1 cannot satisfy the target-zero predicate: cell 0 contains opcode 13
+or 14, while selecting 1 as a target would require cell 1 to equal zero and
+one simultaneously. `r6_broadening_to_targets_zero_and_one_fails` gives
+concrete counterexamples to dropping the target-zero requirement: target 0
+loops at opcode 13, and target 1 executes opcode 1 rather than HALT. The Lean
+module also includes length-seven and length-nine `initialState` examples
+whose targets (15 and 12) lie in the implicit zero padding.
+
+Coverage over length-`N` candidate vectors differs from coverage over fully
+arbitrary 16-cell memories because cells at addresses `N` through 15 are
+zero-padded. The target nibble can be any address 0 through 15; only targets
+2 through 15 can qualify. Targets 2 through `N−1` are inside the candidate
+and require a zero at the selected cell. Targets `N` through 15 are padding
+and qualify automatically. Thus for `3 ≤ N ≤ 16`:
+
+`R6(N) = 2 × ((N−2) × 16^(N−3) + (16−N) × 16^(N−2))`.
+
+The first term counts targets inside the candidate; the second counts targets
+in the zero padding. Exact counts are:
+
+| N | Total candidates | In-program target cases | Padded target cases | R6 total | Fraction |
+|---:|---:|---:|---:|---:|---:|
+| 7 | 268,435,456 | 655,360 | 18,874,368 | 19,529,728 | `149/2048 = 7.275390625%` |
+| 9 | 68,719,476,736 | 234,881,024 | 3,758,096,384 | 3,992,977,408 | `119/2048 = 5.810546875%` |
+| 16 | 18,446,744,073,709,551,616 | 126,100,789,566,373,888 | 0 | 126,100,789,566,373,888 | `7/1024 = 0.68359375%` |
+
+For length 16, this agrees with the `0.684%` estimate in the campaign table.
+For shorter candidates, padding makes larger targets automatically zero, so
+the coverage is much higher. The padded cases are identifiable from the
+two-nibble prefix (`m0 ∈ {13,14}` and `m1 ≥ N`) and form contiguous suffix
+subtrees per opcode. In-program target cases require reading `m[m1]`; their
+target address may be anywhere in the candidate, so they are not generally
+one prefix subtree and may need a dynamic indexed check. The exact rule
+therefore remains valid for arbitrary memories while its cheap subtree
+coverage is concentrated in the padding cases.

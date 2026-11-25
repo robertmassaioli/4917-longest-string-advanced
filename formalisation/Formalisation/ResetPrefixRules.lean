@@ -1,7 +1,7 @@
 import Formalisation.MonotoneOutput
 
 /-!
-# Exact reset-prefix rules R2–R4
+# Exact reset-prefix rules R2–R4 and R6
 
 These lemmas describe the execution behavior of the candidate static rules
 from `static-analysis-rule-campaign-2026-11-25.md`. States may have arbitrary
@@ -114,6 +114,78 @@ theorem r4_store_then_halt (s : MachineState)
     simp [step, hPC, h12, pcAdd, hRegisters.2] at hStoreCell2
     simp [hOperand] at hStoreCell2
     simp [step, pcAdd, hPC, h12, hOperand, hRegisters.2, hStoreCell2]
+
+/-- R6: jumping to a cell that contains HALT executes that HALT on the
+second instruction. Opcode 14 needs the reset-zero R0 guard; opcode 13 does
+not inspect R0. -/
+theorem r6_jump_to_zero_halts_silently (s : MachineState)
+    (hPC : s.pc = 0)
+    (hOpcode : (s.memory 0).val = 13 ∨ (s.memory 0).val = 14)
+    (hZeroForJZ : (s.memory 0).val = 14 → s.r0 = 0)
+    (hTargetZero : s.memory (s.memory 1) = 0) :
+    (step s).state.pc = s.memory 1 ∧
+      (step s).halted = false ∧ (step s).output = none ∧
+      (step ((step s).state)).halted = true ∧
+      (step ((step s).state)).output = none := by
+  rcases hOpcode with h13 | h14
+  · simp [step, pcAdd, hPC, h13, hTargetZero]
+  · simp [step, pcAdd, hPC, h14, hZeroForJZ h14, hTargetZero]
+
+/-- Targets 0 and 1 cannot satisfy R6: cell 0 is the nonzero jump opcode,
+and using target 1 would require cell 1 to equal both 1 and 0. -/
+theorem r6_targets_zero_and_one_impossible (s : MachineState)
+    (hOpcode : (s.memory 0).val = 13 ∨ (s.memory 0).val = 14)
+    (hTargetZero : s.memory (s.memory 1) = 0) :
+    s.memory 1 ≠ 0 ∧ s.memory 1 ≠ 1 := by
+  constructor
+  · intro hTarget
+    rw [hTarget] at hTargetZero
+    rcases hOpcode with h13 | h14 <;> simp_all
+  · intro hTarget
+    rw [hTarget] at hTargetZero
+    simp_all
+
+/-- Counterexamples to broadening R6 to every jump target: target 0 loops
+back to opcode 13, while target 1 executes opcode 1 rather than HALT. -/
+theorem r6_broadening_to_targets_zero_and_one_fails :
+    let targetZero := initialState [13, 0]
+    let targetOne := initialState [13, 1]
+    (step ((step targetZero).state)).halted = false ∧
+      (step targetZero).state.pc = 0 ∧
+      (step ((step targetOne).state)).halted = false := by
+  decide
+
+/-- An explicit length-seven candidate: target 15 lies in the zero-padded
+memory, so R6 halts silently at the second instruction. -/
+theorem r6_length_seven_padding_example :
+    let s := initialState [13, 15, 1, 2, 3, 4, 5]
+    (step s).state.pc = 15 ∧
+      (step ((step s).state)).halted = true ∧
+      (step ((step s).state)).output = none := by
+  dsimp
+  have hOpcode : ((initialState [13, 15, 1, 2, 3, 4, 5]).memory 0).val = 13 := by decide
+  have hTarget : (initialState [13, 15, 1, 2, 3, 4, 5]).memory
+      ((initialState [13, 15, 1, 2, 3, 4, 5]).memory 1) = 0 := by decide
+  have h := r6_jump_to_zero_halts_silently
+    (initialState [13, 15, 1, 2, 3, 4, 5]) (by decide) (Or.inl hOpcode)
+    (by intro h; omega) hTarget
+  exact ⟨h.1, h.2.2.2.1, h.2.2.2.2⟩
+
+/-- An explicit length-nine JZ candidate: target 12 is zero-padded and the
+reset R0 value makes the conditional jump take that target. -/
+theorem r6_length_nine_padding_example :
+    let s := initialState [14, 12, 3, 4, 5, 6, 7, 8, 9]
+    (step s).state.pc = 12 ∧
+      (step ((step s).state)).halted = true ∧
+      (step ((step s).state)).output = none := by
+  dsimp
+  have hOpcode : ((initialState [14, 12, 3, 4, 5, 6, 7, 8, 9]).memory 0).val = 14 := by decide
+  have hTarget : (initialState [14, 12, 3, 4, 5, 6, 7, 8, 9]).memory
+      ((initialState [14, 12, 3, 4, 5, 6, 7, 8, 9]).memory 1) = 0 := by decide
+  have h := r6_jump_to_zero_halts_silently
+    (initialState [14, 12, 3, 4, 5, 6, 7, 8, 9]) (by decide) (Or.inr hOpcode)
+    (by intro _; rfl) hTarget
+  exact ⟨h.1, h.2.2.2.1, h.2.2.2.2⟩
 
 
 end Formalisation.ResetPrefixRules
