@@ -1,4 +1,5 @@
 import Formalisation.Machine
+import Formalisation.MonotoneOutput
 
 /-!
 # Static absence of output
@@ -50,5 +51,14 @@ theorem runFuel_noOutputOrStore (fuel : Nat) (state : MachineState)
         obtain ⟨finalState, hRun⟩ := ih (step state).state hNextSafe
         refine ⟨finalState, ?_⟩
         simpa [runFuel, hNoOutput, hNotHalted] using hRun
+
+/-- The zero-padded one-nibble program `[8]` emits the value zero and then
+halts, giving every length's search domain a positive-score witness. -/
+theorem positiveScoreWitness :
+    ∃ finalState,
+      runFuel 2 (initialState [(8 : Nibble)]) [] = .halted finalState [0] ∧
+      outputCharacterScore [0] = 1 := by
+  refine ⟨{initialState [(8 : Nibble)] with pc := 3}, ?_, rfl⟩
+  rfl
 
 end Formalisation

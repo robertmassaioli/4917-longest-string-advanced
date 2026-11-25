@@ -31,12 +31,32 @@ These are candidate counts before overlap with any other pruning predicate.
 
 ## Check cost and iterator implications
 
-A direct predicate check reads at most `N` program nibbles, with a small
-membership test for each. A 16-bit opcode-presence mask can be computed while
-loading or generating a candidate and tested with three bit checks; however,
-maintaining that mask across an ID iterator that changes several digits may
-require recounting changed values or tracking per-opcode counts. A separate
-scan per candidate costs O(N) and does not provide subtree skipping by itself.
-Because only about 3.6% of length-16 vectors pass, the savings may not repay
-the scan unless opcode presence is already available or the iterator can
-skip blocks that contain only excluded-opcode-free candidates.
+The implementation uses a broadword bit-plane check over the packed 64-bit
+candidate, so it tests all sixteen nibbles with a fixed sequence of bitwise
+operations. The CPU search and Metal kernel classify this rule before invoking
+the simulator. Candidate IDs still pass through the outer iterator; the next
+optimization would be to generate only the complement class or skip whole
+prefix subtrees.
+
+The search starts with the known lower bound 1. Lean theorem
+`positiveScoreWitness` proves that `[8]`, using zero padding, emits one
+character and halts. Thus a program proved to have score zero cannot tie the
+search winner.
+
+## Measured implementation
+
+The same rule was added to the C++ CPU search and Metal kernel. Both retain the
+baseline winner results and classify statically-pruned candidates separately.
+
+| Search | Baseline median | Filtered median | Time improvement | Simulations avoided |
+|---|---:|---:|---:|---:|
+| CPU length 7 | 5.340056 s | 3.959181 s | 25.86% | 57,921,708 of 251,658,240 (23.02%) |
+| Metal length 9 | 72.135533 s | 59.178539 s | 17.96% | 9,788,768,652 of 64,424,509,440 (15.19%) |
+
+The CPU retained score 172, 26 tied winners, and first winner
+`[1,8,10,14,4,1,15]`. Metal retained score 678 and the unique winner
+`[8,8,13,1,14,5,2,6,15]`; the provisional JSONL contained 311 records.
+`ctest --test-dir build/make-release --output-on-failure` passed all six C++
+tests, including the Metal differential test, and both the module and full Lake
+builds passed. The static class materially improved both measured backends,
+though it does not yet skip the candidate IDs themselves.
