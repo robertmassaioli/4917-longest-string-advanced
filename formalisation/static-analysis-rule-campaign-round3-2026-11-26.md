@@ -70,6 +70,46 @@ Candidates 1–3 were selected for the first implementation round.
 
 ## Candidate results
 
-Pending implementation and serial evaluation. Every candidate must preserve
-the complete result and accounting contract, including ties and provisional
-winner capture. Failed worktrees are retained.
+Every candidate must preserve the complete result and accounting contract,
+including ties and provisional winner capture. Failed worktrees are retained.
+
+### Candidate 1: fixed SWAR nibble decoding — accepted
+
+The CPU aggregate path and Metal kernel now build initial memory using a fixed
+staged nibble reversal and padding shift. Lean proves the lane permutation;
+checks cover exhaustive IDs for lengths 1–4, positional basis nibbles at
+lengths 1 and 16, and 20,000 randomized IDs across lengths 1–16.
+
+The campaign worktree passed `cd formalisation && lake build`, the Release
+CMake build, and all six CTests, including the Metal differential test. The
+three full-search runs were serial and exhaustive with unchanged accounting
+and winners:
+
+| Evaluator | Baseline median | Candidate runs (seconds) | Candidate median | Change |
+|---|---:|---|---:|---:|
+| CPU length 7 | 4.005465 s | 3.603368, 3.580417, 3.445796 | 3.580417 s | **10.61% faster** |
+| Metal length 9 | 59.937135 s | 59.091853, 59.221420, 59.063077 | 59.091853 s | **1.41% faster** |
+
+CPU length 7 retained 193,736,532 candidates, 57,921,708 static prunes,
+score 172, and all 26 winners. Metal length 9 retained 54,635,740,788
+candidates, 9,788,768,652 static prunes, score 678, the unique winner
+`[8,8,13,1,14,5,2,6,15]`, and 311 provisional JSONL entries in every run.
+Both backends exceed or meet the no-regression guardrail, and CPU exceeds the
+2% improvement threshold; retain this candidate.
+
+### Candidate 2: immutable single-OUTPUT score cap — pending verification
+
+The Luna branch adds a Lean corollary bounding score by 512 when the immutable
+memory has exactly one `OUTPUT` nibble, and a strict incumbent-gated shader
+prune. Its standalone Release build passed. The candidate author could not run
+Lake or Metal shader compilation in that worktree, so the campaign will retry
+full verification and runtime evaluation before deciding.
+
+### Candidate 3: register-negation orbit quotient — incomplete
+
+No search quotient was integrated. A Lean-checked counterexample shows why
+global opcode rewriting is unsafe: `[3,8,3,0]` outputs literal `3`, while
+naively negating R0 rewrites it to `[5,8,5,0]` and outputs `5`. A role-sensitive
+recognizer, whole-run conjugacy theorem, stabilizer handling, and winner-ID
+orbit expansion remain open. Keep the candidate worktree as the failed
+implementation attempt; do not use it for pruning.
