@@ -72,11 +72,44 @@ The N=16 count additionally rejects an executed one-byte instruction at cell
 15 and any executed two-byte instruction at cells 14 or 15, because those
 successors wrap. It is an exact count for the *conservative non-wrapping
 syntactic set*, not a theorem that all such runs halt on the N=16 machine.
-R7 overlap has not been subtracted; these are raw S1 set counts, not
-incremental coverage or predicted speedups. The round-2 campaign's empirical
-coverage estimates (11.54% at N=7, 10.90% at N=9) are incremental estimates
-after overlap with R7 and differ in that they account for the actual pruning
-predicate and sampled candidate distribution.
+
+## Cross-check against R7 and first-cell-zero
+
+R7 excludes values `{8,11,12}` from every declared cell, leaving 13 choices
+per cell. First-cell-zero fixes cell 0 to zero and leaves 16 choices in each
+remaining cell. Their exact intersection therefore has `13^(N-1)` vectors.
+The independent decoded-set recurrence for S1 ∩ R7, for N≤14, is
+`Q(0)=1`, `Q(1)=10`, and
+`Q(n)=13^(n-1)+7*Q(n-1)+26*Q(n-2)`: HALT leaves an R7-safe suffix, one-byte
+opcodes have 7 choices, and two-byte opcodes 9/10 have 2×13 operand choices.
+First-cell-zero is a subset of S1 (it halts immediately); its intersection
+with S1 ∩ R7 is the same `13^(N-1)`.
+
+| N | R7 count `13^N` | first-cell-zero count `16^(N-1)` | R7 ∩ first-cell-zero | S1 ∩ R7 (N≤14) |
+|---:|---:|---:|---:|---:|
+| 7 | 62,748,517 | 16,777,216 | 4,826,809 | 21,348,460 |
+| 9 | 10,604,499,373 | 4,294,967,296 | 815,730,721 | 3,182,119,438 |
+| 16 | 665,416,609,183,179,841 | 1,152,921,504,606,846,976 | 51,185,893,014,090,757 | — |
+
+The arithmetic cross-checks `13^(N-1)` against the intersection formula
+`(13/16)^N × 16^N × 1/13`, and the S1 ∩ R7 values against the recurrence above.
+No R7 overlap is subtracted from S1 raw coverage here: the empirical 11.54%
+and 10.90% campaign estimates are incremental estimates from the campaign's
+candidate distribution and its actual pruning predicate, not these uniform
+vector counts.
+
+## Executable decoder status
+
+The semantic predicate `NoStorageOrLoopProgram` is not yet paired with an
+executable bounded decoder whose soundness theorem proves acceptance implies
+that predicate. The existing generic `verifyStaticPCBudget` checker accepts a
+caller-supplied PC set and score potential, but it does not generate the set.
+The focused extension added the Lean theorem `decoded_safe_score_bound_30`,
+which applies `shortLinear_static_score_bound` to the existing semantic
+predicate. An exact reachable-boundary decoder and its completeness/soundness
+proof remain a blocker; no broader syntactic checker was substituted because
+that would reject safe opcodes that occur only in skipped operands or
+unreachable cells.
 
 ## Lean-checked unsafe extensions
 

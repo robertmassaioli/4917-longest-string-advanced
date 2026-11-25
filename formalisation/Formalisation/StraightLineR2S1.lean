@@ -61,6 +61,17 @@ theorem decoded_program_halts (program : List Nibble)
     EventuallyHalts (initialState program) :=
   shortProgram_eventuallyHalts program hLength hSafe
 
+/-- The same decoded-safe hypothesis bounds every finite run by the
+whole-machine monotone score ceiling. This reuses the existing
+`shortLinear_static_score_bound` certificate. -/
+theorem decoded_safe_score_bound_30 (program : List Nibble)
+    (hLength : program.length ≤ 14)
+    (hSafe : NoStorageOrLoopProgram program)
+    {states score}
+    (run : FiniteRun (initialState program) states score) :
+    score ≤ 30 :=
+  shortLinear_static_score_bound program hLength hSafe run
+
 /-- Combined S1 claim: every decoded-safe program halts, and if its finite
 execution has an accepted output-budget certificate, its score is bounded by
 the declared-length ceiling. -/
