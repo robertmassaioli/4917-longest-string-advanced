@@ -97,13 +97,42 @@ candidates, 9,788,768,652 static prunes, score 678, the unique winner
 Both backends exceed or meet the no-regression guardrail, and CPU exceeds the
 2% improvement threshold; retain this candidate.
 
-### Candidate 2: immutable single-OUTPUT score cap — pending verification
+### Candidate 2: immutable single-OUTPUT score cap — accepted
 
-The Luna branch adds a Lean corollary bounding score by 512 when the immutable
-memory has exactly one `OUTPUT` nibble, and a strict incumbent-gated shader
-prune. Its standalone Release build passed. The candidate author could not run
-Lake or Metal shader compilation in that worktree, so the campaign will retry
-full verification and runtime evaluation before deciding.
+The recognizer requires exactly one memory nibble equal to `8` and no `11` or
+`12` anywhere in memory. Lean proves the scan predicate from all 16 cells,
+proves that no STORE keeps memory fixed, constructs the 256 possible
+`(R0,R1)` keys at the unique OUTPUT PC, and derives a strict score bound from
+the reset state. The Metal shader applies the skip only when the incumbent is
+strictly greater than 512, so tied candidates remain eligible. The full Lake
+build and all six CTests passed after integration.
+
+The candidate was measured with SWAR already enabled. Its three Metal length-9
+runs took 55.152182, 55.057292, and 54.830989 seconds (median 55.057292 s),
+6.83% faster than SWAR alone and 8.14% faster than the round baseline. The
+CPU path is unchanged by this Metal-only rule; its 3.580417 s length-7 median
+remains the applicable result. Metal statically pruned 13,809,129,256
+candidates, including 4,020,360,604 beyond R7. Search accounting remained
+exhaustive: 50,615,380,184 simulated plus 18,104,096,552 skipped equals the
+68,719,476,736 search space; there were zero errors. Score 678, the unique
+winner `[8,8,13,1,14,5,2,6,15]`, and its presence in the winner log were
+preserved. The log still had 311 provisional entries; their set/order can
+differ because the sound bound suppresses below-incumbent provisional records.
+
+### Round 2: next candidates
+
+The next attempts use the accepted SWAR and single-OUTPUT-cap branch as their
+baseline. The evaluator reference is CPU length 7 at 3.580417 s and Metal
+length 9 at 55.057292 s. Candidates selected from Astra's board are:
+
+| Idea | Candidate | Lean / safety obligation |
+|---:|---|---|
+| 4 | Collapse initial cells overwritten before any read. | Prove memory convergence for a certified prefix and a whole-program read-set/noninterference condition. |
+| 5 | Merge initial LOADs to equivalent zero-padded addresses. | Prove the operand cell is never subsequently observed or modified in a distinguishable way. |
+| 9 | Specialize the reset-state first transition. | Prove exact successor-state equivalence and preserve step/cycle accounting. |
+
+These are separate Luna worktrees. Their experiments will be measured serially;
+the round-2 baseline includes both accepted round-1 changes.
 
 ### Candidate 3: register-negation orbit quotient — incomplete
 
