@@ -28,5 +28,6 @@ import Formalisation.RegisterNegationCounterexample
 import Formalisation.LoadPadding
 import Formalisation.UntakenJnzOperand
 import Formalisation.ModularLoop
+import Formalisation.LaneSchedule
 
 /-! Public imports for the Lean 4917 formalisation. -/

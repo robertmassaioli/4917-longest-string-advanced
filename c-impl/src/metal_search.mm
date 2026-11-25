@@ -43,10 +43,11 @@ struct GpuParameters {
     uint32_t count;
     uint32_t compact_results;
     uint32_t prune_single_output_cap;
+    uint32_t lane_schedule;
 };
 
 static_assert(sizeof(GpuResult) == 24, "MSL result layout must match host layout");
-static_assert(sizeof(GpuParameters) == 32, "MSL parameter layout must match host layout");
+static_assert(sizeof(GpuParameters) == 40, "MSL parameter layout must match host layout");
 
 NSString *shader_source() {
     return @R"METAL(
@@ -54,7 +55,7 @@ NSString *shader_source() {
 using namespace metal;
 
 struct Result { ulong steps; ulong output_characters; uint status; uint reserved; };
-struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; };
+struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; uint lane_schedule; };
 struct MachineState { ulong memory; uchar r0; uchar r1; uchar pc; };
 
 inline uchar read_cell(thread const MachineState &s, uchar address) {
@@ -169,31 +170,37 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
                          constant Parameters &params [[buffer(1)]],
                          uint tid [[thread_position_in_grid]]) {
     if (tid >= params.count) return;
-    ulong encoded = params.base_id + ulong(tid);
+    // Transpose a 16 x (count/16) tile: each consecutive group of lanes has
+    // the same final program nibble. Results are scattered back to the
+    // original contiguous slot so host accounting retains candidate order.
+    const uint slot = params.lane_schedule != 0u
+        ? (tid % 16u) * (params.count / 16u) + tid / 16u
+        : tid;
+    ulong encoded = params.base_id + ulong(slot);
     ulong memory = reverse_nibbles(encoded) >> (4u * (16u - params.length));
     if (no_output_or_store(memory)) {
         if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);
-            packed[tid] = 3u;
+            packed[slot] = 3u;
         } else {
             device Result *results = reinterpret_cast<device Result *>(result_bytes);
-            results[tid].steps = 0ul;
-            results[tid].output_characters = 0ul;
-            results[tid].status = 3u;
-            results[tid].reserved = 0u;
+            results[slot].steps = 0ul;
+            results[slot].output_characters = 0ul;
+            results[slot].status = 3u;
+            results[slot].reserved = 0u;
         }
         return;
     }
     if (params.prune_single_output_cap != 0u && single_output_no_store(memory)) {
         if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);
-            packed[tid] = 3u;
+            packed[slot] = 3u;
         } else {
             device Result *results = reinterpret_cast<device Result *>(result_bytes);
-            results[tid].steps = 0ul;
-            results[tid].output_characters = 0ul;
-            results[tid].status = 3u;
-            results[tid].reserved = 0u;
+            results[slot].steps = 0ul;
+            results[slot].output_characters = 0ul;
+            results[slot].status = 3u;
+            results[slot].reserved = 0u;
         }
         return;
     }
@@ -223,7 +230,7 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
         }
         const uint status = halted ? 1u : (cycled ? 2u : 0u);
         device uint *packed = reinterpret_cast<device uint *>(result_bytes);
-        packed[tid] = (status & 3u) | (uint(output) << 2);
+        packed[slot] = (status & 3u) | (uint(output) << 2);
     } else {
         MachineState checkpoint = state;
         ulong power = 1ul;
@@ -248,10 +255,10 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
         }
         const uint status = halted ? 1u : (cycled ? 2u : 0u);
         device Result *results = reinterpret_cast<device Result *>(result_bytes);
-        results[tid].steps = steps;
-        results[tid].output_characters = output;
-        results[tid].status = status;
-        results[tid].reserved = 0;
+        results[slot].steps = steps;
+        results[slot].output_characters = output;
+        results[slot].status = status;
+        results[slot].reserved = 0;
     }
 }
 )METAL";
@@ -456,7 +463,7 @@ bool run_batch(id<MTLDevice> device, id<MTLCommandQueue> queue,
         options:MTLResourceStorageModeShared];
     if (result_buffer == nil) { std::fputs("Metal buffer allocation failed\n", stderr); return false; }
     GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                         compact_results ? 1U : 0U, 0U};
+                         compact_results ? 1U : 0U, 0U, 0U};
     id<MTLBuffer> parameter_buffer = [device newBufferWithBytes:&params length:sizeof(params)
         options:MTLResourceStorageModeShared];
     if (parameter_buffer == nil) {
@@ -516,8 +523,10 @@ bool submit_slot(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline
                  uint64_t base, uint32_t count, uint64_t length,
                  uint64_t step_limit, bool compact_results, bool prune_single_output_cap) {
     @autoreleasepool {
+        const bool lane_schedule = count >= 256U && count % 256U == 0U;
         GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                             compact_results ? 1U : 0U, prune_single_output_cap ? 1U : 0U};
+                             compact_results ? 1U : 0U, prune_single_output_cap ? 1U : 0U,
+                             lane_schedule ? 1U : 0U};
         std::memcpy(slot.parameter_buffer.contents, &params, sizeof(params));
         id<MTLCommandBuffer> command = [[queue commandBuffer] retain];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
