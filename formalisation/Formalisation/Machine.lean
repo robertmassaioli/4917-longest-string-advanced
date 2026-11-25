@@ -34,13 +34,24 @@ structure StepResult where
   halted : Bool
   output : Option Nibble
 
-private def writeMemory (memory : Memory) (address value : Nibble) : Memory :=
+def writeMemory (memory : Memory) (address value : Nibble) : Memory :=
   fun cell => if cell = address then value else memory cell
 
 /-- Writing one memory cell leaves every distinct cell unchanged. -/
 theorem writeMemory_preserves_unequal (memory : Memory) (address value cell : Nibble)
     (hCell : cell ≠ address) : writeMemory memory address value cell = memory cell := by
   simp [writeMemory, hCell]
+
+/-- If two memories agree away from a written address and receive the same
+value there, the resulting memories agree at every cell. -/
+theorem writeMemory_cell_eq_of_agree (left right : Memory) (address valueLeft valueRight cell : Nibble)
+    (hAgree : ∀ cell, cell ≠ address → left cell = right cell)
+    (hValue : valueLeft = valueRight) :
+    writeMemory left address valueLeft cell = writeMemory right address valueRight cell := by
+  by_cases hCell : cell = address
+  · subst cell
+    simp [writeMemory, hValue]
+  · simp [writeMemory, hCell, hAgree cell hCell]
 
 /-- Execute exactly one instruction according to the 4917 processor contract. -/
 def step (s : MachineState) : StepResult :=

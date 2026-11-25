@@ -142,3 +142,25 @@ naively negating R0 rewrites it to `[5,8,5,0]` and outputs `5`. A role-sensitive
 recognizer, whole-run conjugacy theorem, stabilizer handling, and winner-ID
 orbit expansion remain open. Keep the candidate worktree as the failed
 implementation attempt; do not use it for pruning.
+
+### Candidate 4: initial-cell overwrite — proved narrow instance, no integration
+
+`Formalisation.OverwriteKill` proves that if two initial states agree except
+at cell `c`, have the same registers and PC 0, and both execute `STORE R0`
+with operand `c`, then the first `step` is identical when `c` is neither cell
+0 nor cell 1. The `runFuel_storeR0_overwrite_equiv` theorem proves identical
+`RunResult`s for every positive fuel. The proof includes the actual instruction
+fetch and operand semantics. Equality of the complete post-step state then
+covers every later branch, instruction fetch, indirect `LOAD`, and
+self-modifying write without a separate read-set approximation.
+
+This is a proof-only candidate. Collapsing the 15 noncanonical values of `c`
+would require the searcher to reproduce tied winner counts and the earliest
+winner ID from the representative. The current CPU and Metal enumerators
+account for every candidate ID independently and do not retain an equivalence
+class result cache. Skipping those IDs would therefore break the exact result
+contract, so no search pruning was integrated. For a length-`N` vector with
+`N ≥ 3`, the narrow class has `(N−2)/256` of all candidates before accounting
+for the 15/16 collapsible values; at lengths 7 and 9 this is 1.95% and 2.73%
+class coverage. A future implementation would need checked winner-alias
+accounting and should benchmark the cache/expansion cost before adoption.
