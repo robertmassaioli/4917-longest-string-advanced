@@ -190,3 +190,22 @@ contract, so no search pruning was integrated. For a length-`N` vector with
 for the 15/16 collapsible values; at lengths 7 and 9 this is 1.95% and 2.73%
 class coverage. A future implementation would need checked winner-alias
 accounting and should benchmark the cache/expansion cost before adoption.
+
+### Candidate 6: initially untaken JNZ operand — narrow theorem, no integration
+
+`Formalisation.UntakenJnzOperand` proves that for the three-cell form
+`[15, operand, 0]`, changing the operand leaves the halted/out-of-fuel status
+and output trace equal for every fuel. Reset R0 makes the first JNZ fall
+through to PC 2, where the zero opcode halts before the operand can be fetched
+again. The theorem intentionally compares observable run results rather than
+the final states, whose memories still retain their different cell-1 values.
+
+The broad rule is unsafe if execution returns to PC 0 after R0 becomes
+nonzero. The Lean counterexample compares `[15,2,3,13,0]` with
+`[15,4,3,13,0]`: both initially fall through, increment R0, and jump back to
+PC 0; then the formerly ignored operand sends the JNZ to different PCs.
+Therefore any broader recognizer needs to establish that PC 0 is never
+re-entered and that cell 1 is not otherwise observed. No search pruning was
+integrated: the proved class is only the narrow immediate-halt case, and a
+skip there would not demonstrate a worthwhile search speedup while requiring
+accounting changes.
