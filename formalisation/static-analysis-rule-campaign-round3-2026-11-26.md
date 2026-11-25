@@ -134,6 +134,32 @@ length 9 at 55.057292 s. Candidates selected from Astra's board are:
 These are separate Luna worktrees. Their experiments will be measured serially;
 the round-2 baseline includes both accepted round-1 changes.
 
+### Round 2 outcomes
+
+| Candidate | Lean / implementation result | CPU length 7 median | Metal length 9 median | Decision |
+|---|---|---:|---:|---|
+| 4: overwrite-before-read | Proved a narrow first-STORE equivalence for a target cell `c ≠ 0,1`; no search integration because equivalent IDs need representative expansion and exact winner accounting. | — | — | Keep proof; no pruning |
+| 5: LOAD padding | Proved one short equivalent pair and a STORE/re-entry counterexample to a broad padding-address rule. | — | — | Keep proof/counterexample; no pruning |
+| 9: reset-step specialization | Lean theorem `initialStep_eq_step`; explicit CPU first-transition implementation and all-opcode differential tests. Full Lean build and all six CTests passed. | 3.511366 s (1.93% faster) | 54.908980 s (0.27% faster) | Reject: below the 2% threshold |
+
+The reset-specialization commit was reverted additively from the campaign
+branch after measurement; its original experiment branch remains intact. Its
+exact result fields and winners matched. The round-2 campaign branch retains
+only the accepted round-1 search optimizations.
+
+### Round 3: final candidate set
+
+Round 2 had no qualifying improvement. The final bounded round will try:
+
+| Idea | Candidate | Lean / safety obligation |
+|---:|---|---|
+| 6 | Remove the operand of an initially untaken JNZ. | Prove and recognize that the operand cell is never observed later. |
+| 7 | Solve recognized single-counter loops using modular arithmetic. | Prove the loop summary, first-hit solution modulo 16, and exact output bound. |
+| 10 | Reorder GPU lanes within each batch by static execution class. | Prove a bijective permutation/scatter and preserve exact IDs, accounting, and winner capture. |
+
+This is the last round under the three-round campaign budget. GPU performance
+measurements will remain serial.
+
 ### Candidate 3: register-negation orbit quotient — incomplete
 
 No search quotient was integrated. A Lean-checked counterexample shows why
