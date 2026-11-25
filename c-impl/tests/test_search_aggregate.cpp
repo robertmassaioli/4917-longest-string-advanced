@@ -37,7 +37,34 @@ static void compare_candidate(uint64_t id, uint64_t length,
         assert(actual.output_characters == expected.output_characters);
 }
 
+static void compare_brent(const std::array<uint8_t, I4917_MEMORY_SIZE> &memory) {
+    i4917_state initial{};
+    for (size_t i = 0; i < memory.size(); ++i)
+        initial.memory[i] = memory[i];
+    const i4917_run_result expected = i4917_run_until_halt_or_cycle(&initial);
+    const i4917_run_result actual = i4917_detail::run_search_program(memory);
+    assert(actual.termination == expected.termination);
+    assert(actual.steps == expected.steps);
+    assert(actual.output_characters == expected.output_characters);
+    assert(actual.final_state.r0 == expected.final_state.r0);
+    assert(actual.final_state.r1 == expected.final_state.r1);
+    assert(actual.final_state.pc == expected.final_state.pc);
+    for (size_t i = 0; i < memory.size(); ++i)
+        assert(actual.final_state.memory[i] == expected.final_state.memory[i]);
+}
+
 int main() {
+    // Exercise the specialized reset transition for every opcode and operand.
+    for (uint8_t opcode = 0; opcode < 16; ++opcode) {
+        for (uint8_t operand = 0; operand < 16; ++operand) {
+            std::array<uint8_t, I4917_MEMORY_SIZE> memory{};
+            memory[operand] = static_cast<uint8_t>((opcode + operand) & 15U);
+            memory[0] = opcode;
+            memory[1] = operand;
+            compare_brent(memory);
+        }
+    }
+
     // Exhaustive short domains cover each opcode, wrapped operands, and stores.
     for (uint32_t length = 1; length <= 4; ++length) {
         const uint32_t total = uint32_t{1} << (4U * length);
