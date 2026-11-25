@@ -455,6 +455,16 @@ i4917_run_result i4917_detail::run_search_aggregate_program(
     return run_search_initialized_packed_aggregate(memory);
 }
 
+static uint64_t reverse_nibbles(uint64_t value) {
+    value = ((value & 0x0f0f0f0f0f0f0f0fULL) << 4U) |
+            ((value & 0xf0f0f0f0f0f0f0f0ULL) >> 4U);
+    value = ((value & 0x00ff00ff00ff00ffULL) << 8U) |
+            ((value & 0xff00ff00ff00ff00ULL) >> 8U);
+    value = ((value & 0x0000ffff0000ffffULL) << 16U) |
+            ((value & 0xffff0000ffff0000ULL) >> 16U);
+    return (value << 32U) | (value >> 32U);
+}
+
 i4917_run_result i4917_detail::run_search_aggregate_candidate(
     uint64_t candidate_id, uint64_t length) {
     if (length < 1 || length > I4917_MEMORY_SIZE ||
@@ -463,11 +473,7 @@ i4917_run_result i4917_detail::run_search_aggregate_candidate(
         i4917_state empty{};
         return result(empty, 0, 0, I4917_RUN_ERROR);
     }
-    uint64_t memory = 0;
-    for (uint64_t cell = 0; cell < length; ++cell) {
-        const uint32_t shift = static_cast<uint32_t>(4U * cell);
-        const uint32_t source_shift = static_cast<uint32_t>(4U * (length - cell - 1U));
-        memory |= ((candidate_id >> source_shift) & 15U) << shift;
-    }
+    const uint32_t padding_bits = 4U * (I4917_MEMORY_SIZE - static_cast<uint32_t>(length));
+    const uint64_t memory = reverse_nibbles(candidate_id) >> padding_bits;
     return run_search_initialized_packed_aggregate(memory);
 }

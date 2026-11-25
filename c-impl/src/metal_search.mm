@@ -82,6 +82,16 @@ inline bool no_output_or_store(ulong memory) {
     return (is8 | is11 | is12) == 0ul;
 }
 
+inline ulong reverse_nibbles(ulong value) {
+    value = ((value & 0x0f0f0f0f0f0f0f0ful) << 4) |
+            ((value & 0xf0f0f0f0f0f0f0f0ul) >> 4);
+    value = ((value & 0x00ff00ff00ff00fful) << 8) |
+            ((value & 0xff00ff00ff00ff00ul) >> 8);
+    value = ((value & 0x0000ffff0000fffful) << 16) |
+            ((value & 0xffff0000ffff0000ul) >> 16);
+    return (value << 32) | (value >> 32);
+}
+
 inline bool execute(thread MachineState &s, thread ulong &output,
                     thread bool &overflow) {
     uchar op = read_cell(s, s.pc);
@@ -150,11 +160,7 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
                          uint tid [[thread_position_in_grid]]) {
     if (tid >= params.count) return;
     ulong encoded = params.base_id + ulong(tid);
-    ulong memory = 0ul;
-    for (uint i = 0; i < params.length; ++i) {
-        memory = (memory << 4) | (encoded & 15ul);
-        encoded >>= 4;
-    }
+    ulong memory = reverse_nibbles(encoded) >> (4u * (16u - params.length));
     if (no_output_or_store(memory)) {
         if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);

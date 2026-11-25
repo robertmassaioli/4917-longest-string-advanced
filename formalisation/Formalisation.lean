@@ -22,5 +22,6 @@ import Formalisation.ResetPrefixRules
 import Formalisation.StaticNoOutput
 import Formalisation.StaticNoHaltFullMemory
 import Formalisation.BackwardJumpR5
+import Formalisation.CandidateNibblePermutation
 
 /-! Public imports for the Lean 4917 formalisation. -/
