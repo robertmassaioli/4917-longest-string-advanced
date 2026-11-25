@@ -160,6 +160,36 @@ Round 2 had no qualifying improvement. The final bounded round will try:
 This is the last round under the three-round campaign budget. GPU performance
 measurements will remain serial.
 
+### Round 3 outcomes
+
+| Candidate | Lean / implementation result | CPU length 7 median | Metal length 9 median | Decision |
+|---|---|---:|---:|---|
+| 6: initially untaken JNZ operand | Proved equivalence for the narrow `[15, operand, 0]` form; counterexample shows a return to PC 0 with nonzero R0 exposes the operand. No general recognizer. | — | — | Keep theorem/counterexample; no pruning |
+| 7: modular single-counter loop | Proved exact first return after 16 summarized `+1` or `−1` modulo-16 updates and exact fixed-width output accounting. No bytecode path recognizer. | — | — | Keep theorem; no integration |
+| 10: GPU lane transpose | Lean proves the 16×16 transpose and inverse. Per-ID and winner-capture differential checks pass; Release build and all six CTests pass. | 3.580417 s (CPU unchanged) | 50.917414, 50.883309, 50.850063 s; median 50.883309 s | **Accept: 7.58% faster than round 2** |
+
+The lane schedule changes GPU lane assignment only for complete full-size
+batches and scatters each result back to its original slot. Length-9
+accounting remained exact: 50,615,380,184 simulated candidates plus
+18,104,096,552 skipped equals the 68,719,476,736 search space; zero errors.
+The score remained 678 with unique winner
+`[8,8,13,1,14,5,2,6,15]`; all 311 provisional capture entries were present.
+The final median is 15.10% faster than the fresh round-1 R7 baseline of
+59.937135 s. CPU length 7 remains 10.61% faster than its round-1 baseline.
+
+## Final retained campaign state
+
+The campaign branch retains three performance changes:
+
+1. Fixed SWAR candidate-memory decoding (CPU and Metal).
+2. Lean-certified immutable single-OUTPUT score cap (Metal).
+3. Lean-checked Metal lane transpose with original-slot result scatter.
+
+Round-2 reset-step specialization was reverted after falling below the
+threshold. The other explored rules remain as Lean proofs, narrow examples,
+or counterexamples without search integration. All campaign changes remain on
+`codex/static-pre-run-rules-round3`; nothing was merged to `main` or pushed.
+
 ### Candidate 3: register-negation orbit quotient — incomplete
 
 No search quotient was integrated. A Lean-checked counterexample shows why
