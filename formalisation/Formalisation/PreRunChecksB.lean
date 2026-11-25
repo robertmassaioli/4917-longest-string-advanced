@@ -348,6 +348,23 @@ theorem immutableKeyCertificate_bound {I memory keys s xs score}
   have hmem := List.mem_filter.mp ht
   exact cert.outputCovered t (hi t hmem.1) hmem.2
 
+/-- A fixed-memory output certificate with at most 256 output-producing
+register/PC keys bounds every halting score by 512 characters. In particular,
+this applies when a STORE-free initial memory has one OUTPUT PC and the
+certificate covers that PC for all 256 register pairs. -/
+theorem immutable_256_output_key_bound {I memory keys s xs score}
+    (cert : ImmutableKeyCertificate I memory keys) (hI : I s)
+    (hkeys : keys.length ≤ 256) (run : FiniteRun s xs score) : score ≤ 512 := by
+  have h := immutableKeyCertificate_bound cert hI run
+  omega
+
+/-- A certified 512 ceiling cannot tie or beat a strictly larger incumbent. -/
+theorem immutable_256_output_strict_prune {I memory keys s xs score incumbent}
+    (cert : ImmutableKeyCertificate I memory keys) (hI : I s)
+    (hkeys : keys.length ≤ 256) (run : FiniteRun s xs score)
+    (hinc : 512 < incumbent) : score < incumbent := by
+  exact Nat.lt_of_le_of_lt (immutable_256_output_key_bound cert hI hkeys run) hinc
+
 /-- A self-modifying halting program revisits the same OUTPUT PC and register
 pair. Its memory changes, so omitting memory from cycle identity is unsound. -/
 def selfModifyingOutput : List Nibble := [8, 10, 11, 2, 13, 0]

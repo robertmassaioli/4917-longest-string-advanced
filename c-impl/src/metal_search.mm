@@ -42,6 +42,7 @@ struct GpuParameters {
     uint32_t length;
     uint32_t count;
     uint32_t compact_results;
+    uint32_t prune_single_output_cap;
 };
 
 static_assert(sizeof(GpuResult) == 24, "MSL result layout must match host layout");
@@ -53,7 +54,7 @@ NSString *shader_source() {
 using namespace metal;
 
 struct Result { ulong steps; ulong output_characters; uint status; uint reserved; };
-struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; };
+struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; };
 struct MachineState { ulong memory; uchar r0; uchar r1; uchar pc; };
 
 inline uchar read_cell(thread const MachineState &s, uchar address) {
@@ -92,6 +93,15 @@ inline ulong reverse_nibbles(ulong value) {
     return (value << 32) | (value >> 32);
 }
 
+inline bool single_output_no_store(ulong memory) {
+    uint outputs = 0u;
+    for (uint i = 0; i < 16u; ++i) {
+        const uchar value = uchar((memory >> (4ul * ulong(i))) & 15ul);
+        if (value == 8u) ++outputs;
+        if (value == 11u || value == 12u) return false;
+    }
+    return outputs == 1u;
+}
 inline bool execute(thread MachineState &s, thread ulong &output,
                     thread bool &overflow) {
     uchar op = read_cell(s, s.pc);
@@ -162,6 +172,19 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
     ulong encoded = params.base_id + ulong(tid);
     ulong memory = reverse_nibbles(encoded) >> (4u * (16u - params.length));
     if (no_output_or_store(memory)) {
+        if (params.compact_results != 0) {
+            device uint *packed = reinterpret_cast<device uint *>(result_bytes);
+            packed[tid] = 3u;
+        } else {
+            device Result *results = reinterpret_cast<device Result *>(result_bytes);
+            results[tid].steps = 0ul;
+            results[tid].output_characters = 0ul;
+            results[tid].status = 3u;
+            results[tid].reserved = 0u;
+        }
+        return;
+    }
+    if (params.prune_single_output_cap != 0u && single_output_no_store(memory)) {
         if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);
             packed[tid] = 3u;
@@ -433,7 +456,7 @@ bool run_batch(id<MTLDevice> device, id<MTLCommandQueue> queue,
         options:MTLResourceStorageModeShared];
     if (result_buffer == nil) { std::fputs("Metal buffer allocation failed\n", stderr); return false; }
     GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                         compact_results ? 1U : 0U};
+                         compact_results ? 1U : 0U, 0U};
     id<MTLBuffer> parameter_buffer = [device newBufferWithBytes:&params length:sizeof(params)
         options:MTLResourceStorageModeShared];
     if (parameter_buffer == nil) {
@@ -491,10 +514,10 @@ bool initialize_slot(id<MTLDevice> device, BatchSlot &slot,
 bool submit_slot(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline,
                  BatchSlot &slot,
                  uint64_t base, uint32_t count, uint64_t length,
-                 uint64_t step_limit, bool compact_results) {
+                 uint64_t step_limit, bool compact_results, bool prune_single_output_cap) {
     @autoreleasepool {
         GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                             compact_results ? 1U : 0U};
+                             compact_results ? 1U : 0U, prune_single_output_cap ? 1U : 0U};
         std::memcpy(slot.parameter_buffer.contents, &params, sizeof(params));
         id<MTLCommandBuffer> command = [[queue commandBuffer] retain];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -796,7 +819,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                 count = static_cast<uint32_t>(UINT64_MAX - base + 1U);
             }
             if (!submit_slot(queue, pipeline, slots[active_slot], base, count,
-                             length, step_limit, use_compact_results)) return 1;
+                             length, step_limit, use_compact_results, best > 512)) return 1;
             if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
             pending = true;
             active_slot ^= 1U;
@@ -848,7 +871,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             std::puts("}");
         } else {
             std::printf("GPU: %s (%s)\nsearched candidates: %s\nsearch space: %s\n"
-                        "skipped candidates: %" PRIu64 "\nstatically pruned (score zero): %s\nhalted: %s\ncycled: %s\nerrors: %s\n"
+                        "skipped candidates: %" PRIu64 "\nstatically pruned: %s\nhalted: %s\ncycled: %s\nerrors: %s\n"
                         "exhaustive: %s\nbest output characters: %" PRIu64 "\nwinner count: %s\n"
                         "GPU halted: %s\nGPU cycled: %s\nCPU exact fallback: %s\nelapsed seconds: %.3f\n",
                         device.name.UTF8String, "Metal", candidate_count.c_str(), search_space_count.c_str(),
