@@ -27,6 +27,7 @@ namespace {
 constexpr uint32_t kChunkSize = 1048576;
 constexpr uint32_t kHalted = 1;
 constexpr uint32_t kCycled = 2;
+constexpr uint32_t kStaticallyPruned = 3;
 
 struct GpuResult {
     uint64_t steps;
@@ -67,6 +68,18 @@ inline void write_cell(thread MachineState &s, uchar address, uchar value) {
 
 inline bool same_state(thread const MachineState &a, thread const MachineState &b) {
     return a.memory == b.memory && a.r0 == b.r0 && a.r1 == b.r1 && a.pc == b.pc;
+}
+
+inline bool no_output_or_store(ulong memory) {
+    ulong lane = 0x1111111111111111ul;
+    ulong b0 = memory & lane;
+    ulong b1 = (memory >> 1) & lane;
+    ulong b2 = (memory >> 2) & lane;
+    ulong b3 = (memory >> 3) & lane;
+    ulong is8 = b3 & ~b2 & ~b1 & ~b0;
+    ulong is11 = b3 & ~b2 & b1 & b0;
+    ulong is12 = b3 & b2 & ~b1 & ~b0;
+    return (is8 | is11 | is12) == 0ul;
 }
 
 inline bool execute(thread MachineState &s, thread ulong &output,
@@ -141,6 +154,19 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
     for (uint i = 0; i < params.length; ++i) {
         memory = (memory << 4) | (encoded & 15ul);
         encoded >>= 4;
+    }
+    if (no_output_or_store(memory)) {
+        if (params.compact_results != 0) {
+            device uint *packed = reinterpret_cast<device uint *>(result_bytes);
+            packed[tid] = 3u;
+        } else {
+            device Result *results = reinterpret_cast<device Result *>(result_bytes);
+            results[tid].steps = 0ul;
+            results[tid].output_characters = 0ul;
+            results[tid].status = 3u;
+            results[tid].reserved = 0u;
+        }
+        return;
     }
     MachineState state = {memory, 0, 0, 0};
 
@@ -225,6 +251,7 @@ struct BatchSummary {
     uint64_t gpu_halted = 0;
     uint64_t gpu_cycled = 0;
     uint64_t cpu_fallback = 0;
+    uint64_t statically_pruned = 0;
     uint64_t best = 0;
     uint64_t winners = 0;
     uint64_t first_index = UINT64_MAX;
@@ -577,8 +604,9 @@ int search(uint64_t length, uint64_t step_limit, bool json,
         // nibble is zero occupies this contiguous prefix and halts at once.
         const uint64_t skipped = uint64_t{1} << (4 * (length - 1));
         const uint64_t searched = full_space ? (uint64_t{15} << 60) : total - skipped;
-        Counts halted, cycled, errors, winners, gpu_halted, gpu_cycled, cpu_fallback;
-        uint64_t best = 0;
+        Counts halted, cycled, errors, winners, gpu_halted, gpu_cycled, cpu_fallback, statically_pruned;
+        // [8,0,...] emits one character and halts for every declared length.
+        uint64_t best = 1;
         uint64_t first_winner_index = UINT64_MAX;
         std::array<uint8_t, 16> first{};
         const bool use_compact_results = step_limit < (uint64_t{1} << 29);
@@ -615,7 +643,10 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                     const uint64_t gpu_output = use_compact_results
                         ? static_cast<uint64_t>(compact[i] >> 2)
                         : results[i].output_characters;
-                    if (gpu_status == kHalted) {
+                    if (gpu_status == kStaticallyPruned) {
+                        ++summary.statically_pruned;
+                        continue;
+                    } else if (gpu_status == kHalted) {
                         ++summary.gpu_halted;
                         output_characters = gpu_output;
                         did_halt = true;
@@ -684,6 +715,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                 gpu_halted.add(summary.gpu_halted);
                 gpu_cycled.add(summary.gpu_cycled);
                 cpu_fallback.add(summary.cpu_fallback);
+                statically_pruned.add(summary.statically_pruned);
                 if (summary.winners == 0) continue;
                 if (batch_winner_count == 0 || summary.best > batch_best) {
                     batch_best = summary.best;
@@ -722,7 +754,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                 }
             }
 
-            const bool new_global_best = winners.zero() || batch_best > best;
+            const bool new_global_best = batch_best > best;
             const bool ties_global_best = batch_best == best;
             if (new_global_best) {
                 best = batch_best;
@@ -730,7 +762,13 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                 first_winner_index = batch_first_index;
                 first = batch_first_program;
             } else if (ties_global_best) {
-                winners.add(batch_winner_count);
+                if (winners.zero()) {
+                    winners = Counts{batch_winner_count, false};
+                    first_winner_index = batch_first_index;
+                    first = batch_first_program;
+                } else {
+                    winners.add(batch_winner_count);
+                }
                 if (batch_first_index < first_winner_index) {
                     first_winner_index = batch_first_index;
                     first = batch_first_program;
@@ -764,12 +802,6 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             else base = last + 1U;
         }
         if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
-        // Immediate halts tie for best only when no output was produced by
-        // any searched candidate; ID zero is then the first winner.
-        if (best == 0) {
-            winners.add(skipped);
-            first_winner_index = 0;
-        }
         if (save_candidate_log) {
             winner_output.flush();
             if (!winner_output || output_failed) {
@@ -783,16 +815,17 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             [slot.parameter_buffer release];
         }
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        const std::string candidate_count = std::to_string(searched);
+        const std::string candidate_count = std::to_string(searched - statically_pruned.low);
         const std::string search_space_count = full_space ? "18446744073709551616" : std::to_string(total);
         if (json) {
             std::printf("{\"schema\":\"4917-metal-search-v1\",\"length\":%" PRIu64
                         ",\"candidate_count\":\"%s\",\"search_space_count\":\"%s\","
-                        "\"skipped_candidate_count\":\"%s\",\"halted\":\"%s\",\"cycled\":\"%s\","
+                        "\"skipped_candidate_count\":\"%s\",\"statically_pruned\":\"%s\",\"halted\":\"%s\",\"cycled\":\"%s\","
                         "\"errors\":\"%s\",\"exhaustive\":%s,\"best_output_characters\":\"%" PRIu64
                         "\",\"winner_count\":\"%s\",\"first_winner\":[",
                         length, candidate_count.c_str(), search_space_count.c_str(),
-                        std::to_string(skipped).c_str(), halted.string().c_str(), cycled.string().c_str(),
+                        std::to_string(skipped + statically_pruned.low).c_str(),
+                        statically_pruned.string().c_str(), halted.string().c_str(), cycled.string().c_str(),
                         errors.string().c_str(), errors.zero() ? "true" : "false", best, winners.string().c_str());
             for (uint64_t i = 0; i < length; ++i)
                 std::printf("%s%u", i ? "," : "", static_cast<unsigned>(first[static_cast<size_t>(i)]));
@@ -809,10 +842,11 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             std::puts("}");
         } else {
             std::printf("GPU: %s (%s)\nsearched candidates: %s\nsearch space: %s\n"
-                        "skipped immediate-zero candidates: %" PRIu64 "\nhalted: %s\ncycled: %s\nerrors: %s\n"
+                        "skipped candidates: %" PRIu64 "\nstatically pruned (score zero): %s\nhalted: %s\ncycled: %s\nerrors: %s\n"
                         "exhaustive: %s\nbest output characters: %" PRIu64 "\nwinner count: %s\n"
                         "GPU halted: %s\nGPU cycled: %s\nCPU exact fallback: %s\nelapsed seconds: %.3f\n",
-                        device.name.UTF8String, "Metal", candidate_count.c_str(), search_space_count.c_str(), skipped,
+                        device.name.UTF8String, "Metal", candidate_count.c_str(), search_space_count.c_str(),
+                        skipped + statically_pruned.low, statically_pruned.string().c_str(),
                         halted.string().c_str(), cycled.string().c_str(), errors.string().c_str(),
                         errors.zero() ? "yes" : "no", best, winners.string().c_str(),
                         gpu_halted.string().c_str(), gpu_cycled.string().c_str(),

@@ -42,6 +42,20 @@ struct SearchCount {
     }
 };
 
+// Test all sixteen nibbles in parallel. A qualifying program contains no
+// OUTPUT (8) or STORE (11, 12) opcode anywhere in its initial memory.
+bool has_no_output_or_store(uint64_t candidate_id) {
+    constexpr uint64_t lane = UINT64_C(0x1111111111111111);
+    const uint64_t b0 = candidate_id & lane;
+    const uint64_t b1 = (candidate_id >> 1) & lane;
+    const uint64_t b2 = (candidate_id >> 2) & lane;
+    const uint64_t b3 = (candidate_id >> 3) & lane;
+    const uint64_t is_8 = b3 & ~b2 & ~b1 & ~b0;
+    const uint64_t is_11 = b3 & ~b2 & b1 & b0;
+    const uint64_t is_12 = b3 & b2 & ~b1 & ~b0;
+    return (is_8 | is_11 | is_12) == 0;
+}
+
 bool number(std::string_view text, uint64_t &value) {
     if (text.empty())
         return false;
@@ -194,14 +208,23 @@ int search_cmd(uint64_t length, bool json) {
     // one contiguous prefix of the lexicographic candidate space.
     const uint64_t skipped = uint64_t{1} << (4 * (length - 1));
     const uint64_t searched = full_space ? (uint64_t{15} << 60) : total - skipped;
-    SearchCount halted, cycled, errors, winners;
-    uint64_t best = 0;
+    SearchCount halted, cycled, errors, winners, statically_pruned;
+    // [8,0,...] emits one character and then halts for every declared length.
+    // This positive lower bound makes score-zero classes noncompetitive.
+    uint64_t best = 1;
     std::array<uint8_t, I4917_MEMORY_SIZE> first{};
     for (uint64_t id = skipped; full_space || id < total;) {
+        if (has_no_output_or_store(id)) {
+            statically_pruned.increment();
+            if (full_space && id == UINT64_MAX)
+                break;
+            ++id;
+            continue;
+        }
         const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, length);
         if (result.termination == I4917_HALTED) {
             halted.increment();
-            if (winners.is_zero() || result.output_characters > best) {
+            if (result.output_characters > best) {
                 best = result.output_characters;
                 winners = SearchCount{1, false};
                 uint64_t encoded = id;
@@ -212,7 +235,16 @@ int search_cmd(uint64_t length, bool json) {
                 }
                 first = program;
             } else if (result.output_characters == best) {
-                winners.increment();
+                if (winners.is_zero()) {
+                    winners = SearchCount{1, false};
+                    uint64_t encoded = id;
+                    for (uint64_t i = length; i > 0; --i) {
+                        first[static_cast<size_t>(i - 1)] = static_cast<uint8_t>(encoded & 15U);
+                        encoded >>= 4;
+                    }
+                } else {
+                    winners.increment();
+                }
             }
         } else if (result.termination == I4917_CYCLE) {
             cycled.increment();
@@ -223,10 +255,8 @@ int search_cmd(uint64_t length, bool json) {
             break;
         ++id;
     }
-    // If zero is still the best score, the skipped immediate halts tie for
-    // best and ID zero remains the first winner.
-    if (best == 0) winners.add(skipped);
-    const std::string candidate_count = std::to_string(searched);
+    const uint64_t static_count = statically_pruned.low;
+    const std::string candidate_count = std::to_string(searched - static_count);
     const std::string search_space_count = full_space ? "18446744073709551616" : std::to_string(total);
     const std::string halted_text = halted.text();
     const std::string cycled_text = cycled.text();
@@ -235,22 +265,24 @@ int search_cmd(uint64_t length, bool json) {
     if (json) {
         std::printf("{\"schema\":\"4917-search-v2\",\"length\":%" PRIu64
                     ",\"candidate_count\":\"%s\",\"search_space_count\":\"%s\","
-                    "\"skipped_candidate_count\":\"%s\",\"halted\":\"%s"
+                    "\"skipped_candidate_count\":\"%s\",\"statically_pruned\":\"%s\",\"halted\":\"%s"
                     "\",\"cycled\":\"%s\",\"errors\":\"%s\",\"exhaustive\":%s,"
                     "\"best_output_characters\":\"%" PRIu64 "\",\"winner_count\":\"%s"
                     "\",\"first_winner\":[",
                     length, candidate_count.c_str(), search_space_count.c_str(),
-                    std::to_string(skipped).c_str(), halted_text.c_str(), cycled_text.c_str(),
+                    std::to_string(skipped + static_count).c_str(),
+                    std::to_string(static_count).c_str(), halted_text.c_str(), cycled_text.c_str(),
                     errors_text.c_str(), errors.is_zero() ? "true" : "false", best, winners_text.c_str());
         for (uint64_t i = 0; i < length; ++i)
             std::printf("%s%u", i ? "," : "", static_cast<unsigned>(first[static_cast<size_t>(i)]));
         std::puts("]}");
     } else {
-        std::printf("searched candidates: %s\nsearch space: %s\nskipped immediate-zero candidates: %" PRIu64
+        std::printf("searched candidates: %s\nsearch space: %s\nskipped candidates: %" PRIu64
+                    "\nstatically pruned (score zero): %" PRIu64
                     "\nhalted: %s\ncycled: %s"
                     "\nerrors: %s\nexhaustive: %s\nbest output characters: %" PRIu64
                     "\nwinner count: %s\n",
-                    candidate_count.c_str(), search_space_count.c_str(), skipped,
+                    candidate_count.c_str(), search_space_count.c_str(), skipped + static_count, static_count,
                     halted_text.c_str(), cycled_text.c_str(), errors_text.c_str(),
                     errors.is_zero() ? "yes" : "no", best, winners_text.c_str());
     }
