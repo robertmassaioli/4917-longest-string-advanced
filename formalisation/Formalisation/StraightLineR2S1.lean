@@ -72,6 +72,62 @@ theorem decoded_safe_score_bound_30 (program : List Nibble)
     score ≤ 30 :=
   shortLinear_static_score_bound program hLength hSafe run
 
+/-- Conservative full-memory condition: every opcode value in all 16 memory
+cells is at most 10. Unlike `NoStorageOrLoopProgram`, this also restricts
+operands and unreachable cells. -/
+def FullMemoryOpcodesAtMost10 (memory : Memory) : Prop :=
+  ∀ pc, (memory pc).val ≤ 10
+
+/-- Executable per-nibble checker for the conservative full-memory rule. -/
+def checkFullMemoryOpcodesAtMost10 (program : List Nibble) : Bool :=
+  (List.finRange 16).all fun pc =>
+    decide (((initialState program).memory pc).val ≤ 10)
+
+/-- Acceptance of the per-cell checker proves the full-memory predicate. -/
+theorem fullMemoryChecker_sound (program : List Nibble)
+    (hCheck : checkFullMemoryOpcodesAtMost10 program = true) :
+    FullMemoryOpcodesAtMost10 (initialState program).memory := by
+  intro pc
+  simp only [checkFullMemoryOpcodesAtMost10] at hCheck
+  have hCell := (List.all_eq_true.mp hCheck) pc (List.mem_finRange pc)
+  exact of_decide_eq_true hCell
+
+/-- The full-memory condition implies the existing reachable-boundary
+predicate, since it bounds the opcode at every address. -/
+theorem fullMemory_implies_noStorageOrLoop (program : List Nibble)
+    (hFull : FullMemoryOpcodesAtMost10 (initialState program).memory) :
+    NoStorageOrLoopProgram program := by
+  intro address _hReach
+  exact hFull address
+
+/-- An accepted executable full-memory check implies the S1 termination and
+whole-machine score-bound hypotheses. -/
+theorem fullMemoryChecker_halts_and_score_bound_30 (program : List Nibble)
+    (hLength : program.length ≤ 14)
+    (hCheck : checkFullMemoryOpcodesAtMost10 program = true)
+    {states score}
+    (run : FiniteRun (initialState program) states score) :
+    EventuallyHalts (initialState program) ∧ score ≤ 30 := by
+  have hSafe := fullMemory_implies_noStorageOrLoop program
+    (fullMemoryChecker_sound program hCheck)
+  exact ⟨shortProgram_eventuallyHalts program hLength hSafe,
+    shortLinear_static_score_bound program hLength hSafe run⟩
+
+/-- Exact uniform-vector coverage and overlap counts for the conservative
+full-memory rule and the R7/first-cell-zero classes. -/
+theorem fullMemory_coverage_and_overlap_counts :
+    11 ^ 7 = 19487171 ∧ 11 ^ 9 = 2357947691 ∧
+    11 ^ 16 = 45949729863572161 ∧
+    10 ^ 7 = 10000000 ∧ 10 ^ 9 = 1000000000 ∧
+    10 ^ 16 = 10000000000000000 ∧
+    10 ^ 6 = 1000000 ∧ 10 ^ 8 = 100000000 ∧
+    10 ^ 15 = 1000000000000000 ∧
+    13 ^ 7 = 62748517 ∧ 13 ^ 9 = 10604499373 ∧
+    13 ^ 16 = 665416609183179841 ∧
+    13 ^ 6 = 4826809 ∧ 13 ^ 8 = 815730721 ∧
+    13 ^ 15 = 51185893014090757 := by
+  decide
+
 /-- Combined S1 claim: every decoded-safe program halts, and if its finite
 execution has an accepted output-budget certificate, its score is bounded by
 the declared-length ceiling. -/

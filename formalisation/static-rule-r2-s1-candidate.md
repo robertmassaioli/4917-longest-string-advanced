@@ -98,18 +98,35 @@ and 10.90% campaign estimates are incremental estimates from the campaign's
 candidate distribution and its actual pruning predicate, not these uniform
 vector counts.
 
-## Executable decoder status
+## Conservative executable checker
 
-The semantic predicate `NoStorageOrLoopProgram` is not yet paired with an
-executable bounded decoder whose soundness theorem proves acceptance implies
-that predicate. The existing generic `verifyStaticPCBudget` checker accepts a
-caller-supplied PC set and score potential, but it does not generate the set.
-The focused extension added the Lean theorem `decoded_safe_score_bound_30`,
-which applies `shortLinear_static_score_bound` to the existing semantic
-predicate. An exact reachable-boundary decoder and its completeness/soundness
-proof remain a blocker; no broader syntactic checker was substituted because
-that would reject safe opcodes that occur only in skipped operands or
-unreachable cells.
+`checkFullMemoryOpcodesAtMost10` checks every one of the 16 memory cells and
+accepts only when every nibble is at most 10. Its Lean soundness theorem proves
+this full-memory predicate implies `NoStorageOrLoopProgram`, then reuses
+`shortProgram_eventuallyHalts` and `shortLinear_static_score_bound`. Thus an
+accepted program of declared length at most 14 is proved to halt and to score
+at most 30 characters.
+
+This checker is conservative: it rejects opcode values 11–15 even when they
+occur only as skipped operands or in unreachable cells. It is an executable
+sufficient condition for the semantic safe class, not an exact implementation
+of the reachable-boundary decoder. The earlier `checkStraightLineBudget` remains
+a generic certificate interface with a supplied allowed-PC set; generation
+and proof of an exact decoder set are still open.
+
+The full-memory check admits exactly 11 choices per declared cell (padding is
+zero), hence `11^N` vectors. Its overlap with R7 is `10^N`: from the 11 safe
+values, R7 additionally removes opcode 8; 11 and 12 were already excluded.
+Its overlap with first-cell-zero is `10^(N-1)`. The exact R7/first-cell-zero
+intersection remains `13^(N-1)` as above. These counts are independently
+checked by the Lean theorem `fullMemory_coverage_and_overlap_counts` for the
+listed sizes.
+
+| N | checker accepted `11^N` | share | checker ∩ R7 `10^N` | checker ∩ first-cell-zero `10^(N-1)` |
+|---:|---:|---:|---:|---:|
+| 7 | 19,487,171 | 7.2595% | 10,000,000 | 1,000,000 |
+| 9 | 2,357,947,691 | 3.4313% | 1,000,000,000 | 100,000,000 |
+| 16 | 45,949,729,863,572,161 | 0.2491% | 10,000,000,000,000,000 | 1,000,000,000,000,000 |
 
 ## Lean-checked unsafe extensions
 
