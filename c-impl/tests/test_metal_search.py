@@ -19,6 +19,7 @@ def main():
         "candidate_count",
         "search_space_count",
         "skipped_candidate_count",
+        "statically_pruned",
         "halted",
         "cycled",
         "errors",

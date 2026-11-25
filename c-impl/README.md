@@ -69,7 +69,11 @@ Exit codes are 0 for a completed or limited run, 1 for an execution error, and
 memory cells. Programs whose first nibble is zero halt immediately with output
 zero, so the search skips that contiguous ID prefix. The result reports
 `candidate_count` as the number actually searched, `search_space_count` as
-the full space size, and `skipped_candidate_count` as the excluded prefix.
+the full space size, and `skipped_candidate_count` as all candidates omitted
+from simulation. Besides the first-cell-zero prefix, the search uses a Lean-
+proved static check: programs with no OUTPUT (8) or STORE (11, 12) opcode
+cannot emit any characters, so they cannot beat the known one-character
+`[8]` witness. `statically_pruned` reports this score-zero subset separately.
 Each searched candidate runs until it halts or a repeated execution state is
 found. HALT candidates can win; cycles are counted separately. The result is
 exhaustive if no searched candidate errors. Its JSON schema is
@@ -142,7 +146,7 @@ path, entry count, and `candidate_log_saved: true`. The `--program` trace mode
 does not create a search log.
 
 The Metal summary uses the same `candidate_count`, `search_space_count`, and
-`skipped_candidate_count` meanings as the CPU summary.
+`skipped_candidate_count`, and `statically_pruned` meanings as the CPU summary.
 
 Each GPU thread simulates one candidate up to the GPU step budget (default
 256). Candidates that halt or repeat a complete machine state in that budget
