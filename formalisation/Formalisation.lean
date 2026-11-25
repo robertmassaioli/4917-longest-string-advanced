@@ -20,6 +20,7 @@ import Formalisation.ZeroOpcodePruning
 import Formalisation.StaticPrefixR1
 import Formalisation.ResetPrefixRules
 import Formalisation.StaticNoOutput
-import Formalisation.StaticNoOutput
+import Formalisation.StaticNoHaltFullMemory
+import Formalisation.BackwardJumpR5
 
 /-! Public imports for the Lean 4917 formalisation. -/

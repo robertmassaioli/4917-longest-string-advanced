@@ -43,18 +43,21 @@ against a strictly larger incumbent unless ties are counted analytically.
 | R2 | `m0 ∈ {8,9,10,11,12,15}` and `m2 = 0` | Halts within two instructions; score 0 except OUTPUT, whose score is ≤2 | 2.344% for N≥3; two indexed reads; prefix subtrees | Test with exact tie accounting |
 | R3 | `m0 ∈ {13,14}` and `m1 = 0` | Silent fixed-state loop | 0.781% for N≥2; two reads; two prefix subtrees | Top candidate |
 | R4 | `m0 ∈ {11,12}` and `m1 = 2` | STORE writes reset zero into cell 2, then HALT; score 0 | 0.781% for N≥2; two reads; prefix subtrees | Top candidate |
-| R5 | A no-store forward prefix reaches opcode 13 whose target is a prior instruction boundary | Never halts; possibly emits output while looping | 2.710% at N=16; up to 15 prefix cells; partial subtree skipping | Higher-cost candidate |
-| R6 | `m0 ∈ {13,14}` and `m[m1] = 0` | Jump reaches HALT in two instructions | 0.684% at N=16; two fixed reads and one indexed read | Candidate |
+| R5 | Cells before an opcode 13 are only 1–7; jump operand targets an earlier address | Silent infinite loop | 0.540% at N=16; up to 16 nibble reads; contiguous suffix subtrees | Proved narrow variant; low priority |
+| R6 | `m0 ∈ {13,14}`; target `m1 ≥ 2` selects a zero cell; opcode 14 requires `r0=0` | Jump reaches HALT in two instructions | 7.275% at N=7, 5.811% at N=9, 0.684% at N=16; prefix + indexed read | Candidate |
 | R7 | No initial opcode 8, 11, or 12 anywhere | Cannot produce output (memory is immutable); halt/cycle need not be classified | `(13/16)^N`, 15.3% at N=9 and 3.61% at N=16; scan/bit mask; sparse class | Candidate; score-only pruning |
-| R8 | At N=16, no opcode 0, 11, or 12 | Cannot halt; finite-state machine eventually repeats | 3.61% at N=16; 16-cell scan; requires concrete finite-state proof | Likely high proof cost |
+| R8 | At N=16, no opcode 0, 11, or 12 | Cannot halt; finite-state machine eventually repeats | 3.61% at N=16; 16-cell scan; avoids all execution/cycle detection | Proved; benchmark potential |
 | R9 | A restricted zero-register PC trace using opcodes 1, 2, 7, 13, 14, 15 reaches zero or repeats | HALT with score 0 or a silent cycle | At least 2.34% for N≥3; up to 16 reads/visited bits | Higher-cost abstract interpreter |
 | R10 | Immutable-memory reachable CFG contains no reachable STORE and has an
   acyclic control-flow graph; compute a weighted output path bound | All branches halt and output is below a path bound | At least 3.91% for N≥3; up to 16 nodes and 32 edges | Highest implementation cost; score-dependent |
 
-The first experiment round proved R1, the exact short-prefix family R2–R4,
-and R7. R7 was integrated into the CPU and Metal searchers and measured on
-full searches. The other two proof candidates remain proof-only and are scored
-below. The campaign retains the remaining ideas as future candidates.
+The proof rounds established R1–R8, with R5 narrowed to a silent-loop prefix
+that has a straightforward invariant. R7 was integrated into the CPU and
+Metal searchers and measured on full searches. The broader R5 statement is
+not proved: Lean counterexamples show why conditional jumps, stores, output,
+and operand-cell targets need separate analysis. R9 and R10 have sound
+certificate theorems in the existing `PreRunChecksB` module, but no automatic
+static analyzer that recognizes useful candidate classes yet.
 
 ## Results
 
@@ -67,6 +70,11 @@ below. The campaign retains the remaining ideas as future candidates.
 | R3 | Proved: opcodes 13/14 with operand 0 are a silent fixed loop | 0.781% / 0.781% / 0.781% | Two reads; can classify without cycle detection | Keep as a proved lemma |
 | R4 | Proved: opcode 11/12 with operand 2 stores zero into cell 2, then halts | 0.781% / 0.781% / 0.781% | Two reads; saves a two-instruction simulation | Keep as a proved lemma |
 | R7 | Proved: if the initial memory contains no 8, 11, or 12, output is always empty | 23.376% / 15.432% / 3.607% | Constant-time bit-plane check; score-zero class | **Accept and implement** |
+| R5 | Proved narrow variant: a 1–7 prefix reaches opcode 13, which jumps to an earlier address; run is a silent loop | 0.551% / 0.540% / 0.540% | Up to 16 reads; matches are prefix subtrees | Proof-only; low coverage |
+| R6 | Proved: initial opcode 13/14 jumps to a zero target ≥2; opcode 14 additionally requires reset R0=0 | 7.275% / 5.811% / 0.684% | Padding makes this common at short lengths; halts silently after two steps | Proof-only pending benchmark |
+| R8 | Proved: at N=16, no 0/11/12 keeps memory fixed and prevents halt; state repeats within 4096 steps | 0% / 0% / 3.607% | Full-memory scan may replace long cycle detection | Proof-only pending length-16 benchmark |
+| R9 | Standalone trace recognizer not proved; `PreRunChecksB.immutableKeyCertificate_bound` proves supplied closed invariant and finite output-key set bound score by `2*K` | Unknown until recognizer implemented | Sound proof certificate, but no measured static coverage | Keep certificate route; do not prune without a checked certificate |
+| R10 | Automatic CFG extractor not proved; `graphCertificate_bound`, `componentCertificate_bound`, and `staticPCBudget_bound` prove supplied score budgets | Unknown until certifier implemented | Sound certificate frameworks, but no measured search reduction | Defer automatic extraction |
 
 The R2–R4 union is `79/2048` (3.8574%) for lengths at least 3, after
 subtracting the one overlap between R2 and R4. R1, R2–R4, and R7 overlap, so
@@ -99,11 +107,11 @@ winner set.
 
 | Rule | Status | Next evaluation |
 |---|---|---|
-| R5 | Not proved or benchmarked: no-store prefix reaches a backward unconditional jump | Prove the reachable-prefix invariant and quantify cycles; likely more analysis work than the direct rules |
-| R6 | Not proved or benchmarked: initial jump target contains HALT | Prove a two-step halt; compute exact padded-memory coverage before considering implementation |
-| R8 | Not proved or benchmarked: length 16 has no HALT or STORE anywhere | Prove memory remains zero-free and execution cannot halt; likely cheap and potentially useful because it also avoids long cycle detection |
-| R9 | Not proved or benchmarked: restricted abstract PC trace reaches HALT or repeats | Keep only if a proof can bound the abstract-state check and the measured skip rate justifies it |
-| R10 | Not proved or benchmarked: immutable reachable CFG is acyclic and has an output path bound | Defer due to analyzer and proof-certificate cost; compare only after the simple rules |
+| R5 | Proved narrow variant: a prefix of opcodes 1–7 reaches opcode 13, which jumps to an earlier address | Exact coverage is 0.551% at N=7, 0.540% at N=9, 0.540% at N=16. The check can be folded into prefix-subtree enumeration; it classifies silent loops but covers a small fraction. Broader cases with conditionals, stores, OUTPUT, or arbitrary earlier byte addresses have checked counterexamples. |
+| R6 | Proved, not benchmarked: initial opcode 13/14 targets a zero cell ≥2; opcode 14 needs reset R0=0 | Exact coverage is 7.275% at N=7, 5.811% at N=9, 0.684% at N=16. Compare its indexed check with the two-step simulation it replaces. |
+| R8 | Proved, not benchmarked: at N=16 no HALT or STORE exists in full memory | Exact coverage is 3.607%. Benchmark whether a 16-cell scan pays off by replacing simulation and cycle detection. |
+| R9 | No standalone recognizer proved; closest score-certificate theorem exists in `PreRunChecksB` | Use only if an abstract trace emits a closed invariant and finite key certificate, then measure its acceptance rate and scan cost |
+| R10 | No automatic CFG extractor proved; graph and component budget certificates are proved in `PreRunChecksB` | Defer until a small certifier can produce the certificates cheaply and soundly |
 
 ### Bang-for-buck score
 
@@ -117,14 +125,19 @@ proof status as a hard gate:
 2. **R1 — good iterator target.** Its 4.8% class is score zero and each match
    describes a contiguous suffix subtree. A prefix-tree iterator could jump
    directly over those blocks without paying a per-candidate scan.
-3. **R8 — high potential at length 16, still a hypothesis.** It may avoid
-   cycle detection for nonhalting candidates, but needs its own proof and a
-   length-16-targeted cost model.
+3. **R8 — plausible length-16 value.** The no-halt theorem and 4096-state
+   repetition bound are proved. Its 3.61% coverage could skip long runs, but
+   a full-memory scan may outweigh short-cycle savings; measure length 16.
 4. **R2–R4 — cheap recognition, smaller likely return.** R2 has a useful
    score bound only after the incumbent exceeds 2. R3 and R4 terminate or
    cycle in at most two steps, so the machine work saved is small.
-5. **R5, R6, R9, R10 — defer.** Their static analyses need more program
-   decoding or invariants; establish exact coverage and proof cost first.
+5. **R6 — cheap check with modest expected return.** The proof covers 5.8–7.3%
+   of N=7/9 candidates because of padding, but replaces only two steps; measure
+   it before keeping it. **R5** is proved in a deliberately narrow form but
+   covers only about 0.54%, so its best use would be as a free prefix-trie
+   skip. **R9 and R10** have sound Lean certificate frameworks, but no
+   automatic recognizer; do not count a candidate as pruned until a checker
+   can produce and validate the certificate.
 
 The theoretical ceiling from eliminating only R7 simulations is 1.30× at
 N=7, 1.18× at N=9, and 1.04× at N=16 if static checking and accounting were
