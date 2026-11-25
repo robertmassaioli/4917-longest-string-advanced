@@ -25,5 +25,6 @@ import Formalisation.StaticNoHaltFullMemory
 import Formalisation.BackwardJumpR5
 import Formalisation.CandidateNibblePermutation
 import Formalisation.RegisterNegationCounterexample
+import Formalisation.LoadPadding
 
 /-! Public imports for the Lean 4917 formalisation. -/
