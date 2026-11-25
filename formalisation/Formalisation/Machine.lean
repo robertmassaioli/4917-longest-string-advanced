@@ -89,48 +89,6 @@ def initialState (program : List Nibble) : MachineState :=
     r1 := 0
     pc := 0 }
 
-/-- The first transition from reset, specialized on the first two program
-cells.  Search runners can use this instead of general `step` because reset
-fixes both registers and the PC to zero. -/
-def initialStep (program : List Nibble) : StepResult :=
-  let memory : Memory := fun cell => program.getD cell.val 0
-  let operand := program.getD 1 0
-  match (program.getD 0 0).val with
-  | 0 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 1 }, true, none⟩
-  | 1 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 1 }, false, none⟩
-  | 2 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 1 }, false, none⟩
-  | 3 => ⟨{ memory := memory, r0 := 1, r1 := 0, pc := 1 }, false, none⟩
-  | 4 => ⟨{ memory := memory, r0 := 0, r1 := 1, pc := 1 }, false, none⟩
-  | 5 => ⟨{ memory := memory, r0 := 15, r1 := 0, pc := 1 }, false, none⟩
-  | 6 => ⟨{ memory := memory, r0 := 0, r1 := 15, pc := 1 }, false, none⟩
-  | 7 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 1 }, false, none⟩
-  | 8 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 2 }, false, some operand⟩
-  | 9 => ⟨{ memory := memory, r0 := memory operand, r1 := 0, pc := 2 }, false, none⟩
-  | 10 => ⟨{ memory := memory, r0 := 0, r1 := memory operand, pc := 2 }, false, none⟩
-  | 11 => ⟨{ memory := writeMemory memory operand 0, r0 := 0, r1 := 0, pc := 2 }, false, none⟩
-  | 12 => ⟨{ memory := writeMemory memory operand 0, r0 := 0, r1 := 0, pc := 2 }, false, none⟩
-  | 13 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := operand }, false, none⟩
-  | 14 => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := operand }, false, none⟩
-  | _ => ⟨{ memory := memory, r0 := 0, r1 := 0, pc := 2 }, false, none⟩
-
-/-- Every reset-state opcode has the same one-step result in the specialized
-transition as in the ordinary machine semantics. -/
-theorem initialStep_eq_step (program : List Nibble) :
-    initialStep program = step (initialState program) := by
-  have hcases :
-      (program.getD 0 0).val = 0 ∨ (program.getD 0 0).val = 1 ∨
-      (program.getD 0 0).val = 2 ∨ (program.getD 0 0).val = 3 ∨
-      (program.getD 0 0).val = 4 ∨ (program.getD 0 0).val = 5 ∨
-      (program.getD 0 0).val = 6 ∨ (program.getD 0 0).val = 7 ∨
-      (program.getD 0 0).val = 8 ∨ (program.getD 0 0).val = 9 ∨
-      (program.getD 0 0).val = 10 ∨ (program.getD 0 0).val = 11 ∨
-      (program.getD 0 0).val = 12 ∨ (program.getD 0 0).val = 13 ∨
-      (program.getD 0 0).val = 14 ∨ (program.getD 0 0).val = 15 := by
-    have hlt := (program.getD 0 0).isLt
-    omega
-  rcases hcases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
-    simp [initialStep, step, initialState, h, pcAdd, writeMemory]
-
 /-- Result of running for a fixed number of instruction steps. `outputRev`
 stores emitted values in reverse order to make each output step inexpensive. -/
 inductive RunResult where

@@ -260,47 +260,12 @@ static i4917_run_result run_initialized(i4917_state start) {
 /* Search-only variant: Brent finds the cycle length with fewer state
    transitions than Floyd. The final replay keeps the public first-repeat
    output semantics exactly. */
-static i4917_error advance_reset_execution(i4917_state *s, i4917_event *event) {
-    // run_search_initialized_brent is only called with reset registers and PC.
-    // Spell out this one transition so the probe does not pay i4917_step's
-    // full state-validation scan before entering its hot loop.
-    *event = {};
-    const uint8_t op = s->memory[0];
-    const uint8_t operand = s->memory[1];
-    switch (op) {
-    case 0: s->pc = 1; event->halted = true; break;
-    case 1: case 2: case 7: s->pc = 1; break;
-    case 3: s->r0 = 1; s->pc = 1; break;
-    case 4: s->r1 = 1; s->pc = 1; break;
-    case 5: s->r0 = 15; s->pc = 1; break;
-    case 6: s->r1 = 15; s->pc = 1; break;
-    case 8:
-        if (s->output_characters > UINT64_MAX - (operand < 10 ? 1U : 2U))
-            return I4917_OVERFLOW;
-        s->output_characters += operand < 10 ? 1U : 2U;
-        s->pc = 2;
-        event->emitted = true;
-        event->value = operand;
-        break;
-    case 9: s->r0 = s->memory[operand]; s->pc = 2; break;
-    case 10: s->r1 = s->memory[operand]; s->pc = 2; break;
-    case 11: case 12: s->memory[operand] = 0; s->pc = 2; break;
-    case 13: case 14: s->pc = operand; break;
-    case 15: s->pc = 2; break;
-    default: return I4917_INVALID_STATE;
-    }
-    return I4917_OK;
-}
-
 static i4917_run_result run_search_initialized_brent(i4917_state start) {
     i4917_state probe = start;
     for (uint64_t n = 0;; ++n) {
         const uint8_t old_pc = probe.pc;
         i4917_event event;
-        const i4917_error error = n == 0
-            ? advance_reset_execution(&probe, &event)
-            : i4917_step(&probe, &event);
-        if (error != I4917_OK)
+        if (i4917_step(&probe, &event) != I4917_OK)
             return result(probe, n, 0, I4917_RUN_ERROR);
         if (event.halted)
             return result(probe, n + 1, 0, I4917_HALTED);
