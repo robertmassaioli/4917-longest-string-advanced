@@ -125,6 +125,34 @@ still supports skipping matching ranges when an enumerator can jump directly
 between prefix subtrees without checking each intervening ID. That iterator
 design remains a separate, untested candidate.
 
+### Updated CPU-versus-Metal runtime estimates
+
+The table below applies the accepted R7 rule. The CPU length-9 reference is
+7,558.18 seconds from the recorded exhaustive run; its R7-adjusted length-9
+time is projected because the CPU rule was benchmarked at length 7, not 9.
+The CPU projection uses 18.44× growth per nibble. Metal length 9 is measured
+at 59.178539 seconds after R7, and later lengths use 16× growth per nibble.
+For both backends, the estimated R7 saving at each length follows the fraction
+of candidates it excludes after the existing first-cell-zero skip,
+`(12/15) × (13/16)^(N−1)`. The measured CPU length-7 and Metal length-9
+speedups calibrate the per-candidate overhead in that model. Only the Metal
+length-9 time is directly measured with R7 in this table.
+
+| Length | Candidate vectors | CPU with R7 | Metal with R7 | Projected CPU/Metal ratio |
+|---:|---:|---:|---:|---:|
+| 9 | 68.7 billion | 1.71 h projected | 59.18 s measured | 104× |
+| 10 | 1.10 trillion | 1.36 days | 16.31 min | 120× |
+| 11 | 17.6 trillion | 25.8 days | 4.46 h | 139× |
+| 12 | 281 trillion | 1.33 years | 3.04 days | 160× |
+| 13 | 4.50 quadrillion | 24.9 years | 49.4 days | 184× |
+| 14 | 72.1 quadrillion | 465 years | 2.19 years | 212× |
+| 15 | 1.15 quintillion | 8,670 years | 35.5 years | 244× |
+| 16 | 18.45 quintillion | 161,000 years | 573 years | 282× |
+
+These are single-machine estimates, not length-9-and-up full-run measurements.
+They assume the historical CPU and Metal scaling factors continue to hold;
+longer workloads may differ as cycle lengths and output behavior change.
+
 ### Remaining candidates and priority
 
 | Rule | Status | Next evaluation |
