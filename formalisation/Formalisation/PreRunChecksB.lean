@@ -1,5 +1,6 @@
 import Formalisation.MonotoneOutput
 import Formalisation.Termination
+import Formalisation.PreRunChecksA
 import Init.Data.List.Perm
 
 /-! Sound certificates and checked counterexamples for proposed pre-run rules 6–10.
@@ -364,6 +365,128 @@ theorem immutable_256_output_strict_prune {I memory keys s xs score incumbent}
     (hkeys : keys.length ≤ 256) (run : FiniteRun s xs score)
     (hinc : 512 < incumbent) : score < incumbent := by
   exact Nat.lt_of_le_of_lt (immutable_256_output_key_bound cert hI hkeys run) hinc
+
+/-- The 256 reset-register keys for a fixed output PC, enumerated by the
+base-16 encoding `r0 + 16*r1`. -/
+def singleOutputKeys (outputPC : PC) : List Nat :=
+  (List.range 256).map (fun k => outputPC.val + 16 * (k % 16) + 256 * (k / 16))
+
+theorem singleOutputKeys_length (outputPC : PC) :
+    (singleOutputKeys outputPC).length = 256 := by
+  simp [singleOutputKeys]
+
+def SingleOutputNoStore (memory : Memory) : Prop :=
+  (∀ address, (memory address).val ≠ 11 ∧ (memory address).val ≠ 12) ∧
+  ∃ outputPC : PC, (memory outputPC).val = 8 ∧
+    ∀ address, (memory address).val = 8 → address = outputPC
+
+/-- The static recognizer's scan, written as a proposition over every one of
+the sixteen PC-indexed memory cells. Its existential plus uniqueness clause is
+exactly a popcount of one for nibble 8. -/
+def singleOutputRecognizerScan (memory : Memory) : Prop :=
+  (∀ i : Fin 16, (memory i).val ≠ 11 ∧ (memory i).val ≠ 12) ∧
+  ∃ i : Fin 16, (memory i).val = 8 ∧
+    ∀ j : Fin 16, (memory j).val = 8 → j = i
+
+/-- The recognizer's loop indices 0 through 15 visit each Lean PC exactly
+once; the `Fin.ofNat` conversion has the same low-nibble-first address order
+used by `step` and the Metal `read_cell` helper. -/
+theorem recognizer_index_covers_pc (pc : PC) :
+    ∃ i ∈ List.range 16, Fin.ofNat 16 i = pc := by
+  refine ⟨pc.val, ?_, ?_⟩
+  · simp
+  · apply Fin.ext
+    simp [Fin.ofNat]
+
+theorem recognizer_index_unique (i j : Nat)
+    (hi : i < 16) (hj : j < 16)
+    (h : Fin.ofNat 16 i = Fin.ofNat 16 j) : i = j := by
+  have hval := congrArg Fin.val h
+  simp [Fin.ofNat] at hval
+  omega
+
+theorem singleOutputRecognizerScan_iff (memory : Memory) :
+    singleOutputRecognizerScan memory ↔ SingleOutputNoStore memory := by
+  constructor
+  · rintro ⟨hStores, ⟨outputPC, hOutput, hUnique⟩⟩
+    refine ⟨hStores, outputPC, hOutput, ?_⟩
+    intro address hAddress
+    exact hUnique address hAddress
+  · rintro ⟨hStores, outputPC, hOutput, hUnique⟩
+    refine ⟨hStores, outputPC, hOutput, ?_⟩
+    intro address hAddress
+    exact hUnique address hAddress
+
+def fixedMemoryInvariant (memory : Memory) (s : MachineState) : Prop :=
+  s.memory = memory
+
+private theorem preRun_nibble_val_cases (x : Nibble) :
+    x.val = 0 ∨ x.val = 1 ∨ x.val = 2 ∨ x.val = 3 ∨
+    x.val = 4 ∨ x.val = 5 ∨ x.val = 6 ∨ x.val = 7 ∨
+    x.val = 8 ∨ x.val = 9 ∨ x.val = 10 ∨ x.val = 11 ∨
+    x.val = 12 ∨ x.val = 13 ∨ x.val = 14 ∨ x.val = 15 := by
+  have h := x.isLt
+  omega
+
+theorem fixedMemoryInvariant_closed (memory : Memory)
+    (hNoStore : ∀ address, (memory address).val ≠ 11 ∧ (memory address).val ≠ 12) :
+    ClosedInvariant (fixedMemoryInvariant memory) := by
+  constructor
+  intro s hs hNotHalt
+  have hMemory := Formalisation.PreRunChecksA.noStore_step_preserves_memory s
+    (by intro address; rw [hs]; exact hNoStore address)
+  change (step s).state.memory = memory
+  rw [hMemory, hs]
+
+theorem step_output_some_implies_opcode_eight (s : MachineState)
+    (hout : (step s).output.isSome = true) : (s.memory s.pc).val = 8 := by
+  have hCases := preRun_nibble_val_cases (s.memory s.pc)
+  rcases hCases with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;>
+    simp_all [step, h]
+
+/-- The raw static premises used by the recognizer produce an immutable-key
+certificate covering exactly the 256 register pairs at the sole OUTPUT PC. -/
+theorem singleOutputNoStore_certificate {memory : Memory}
+    (premise : singleOutputRecognizerScan memory) :
+    ∃ outputPC, ImmutableKeyCertificate (fixedMemoryInvariant memory) memory
+      (singleOutputKeys outputPC) := by
+  rcases (singleOutputRecognizerScan_iff memory).mp premise with
+    ⟨hNoStore, outputPC, hOutput, hUnique⟩
+  refine ⟨outputPC, ?_⟩
+  refine ⟨fixedMemoryInvariant_closed memory hNoStore, ?_, ?_⟩
+  · intro s hs
+    exact hs
+  · intro s hs hout
+    have hOpcode := step_output_some_implies_opcode_eight s hout
+    have hPC : s.pc = outputPC := by
+      apply Fin.ext
+      have hMemoryOutput : (memory s.pc).val = 8 := by
+        rw [← hs]
+        exact hOpcode
+      exact congrArg Fin.val (hUnique s.pc hMemoryOutput)
+    simp only [stateKey]
+    apply List.mem_map.mpr
+    refine ⟨s.r0.val + 16 * s.r1.val, ?_, ?_⟩
+    · simp only [List.mem_range]
+      have h0 := s.r0.isLt
+      have h1 := s.r1.isLt
+      omega
+    · rw [hPC]
+      have h0 := s.r0.isLt
+      have h1 := s.r1.isLt
+      congr 1 <;> omega
+
+/-- Concrete raw-memory premises plus the reset state justify strict pruning
+whenever the incumbent exceeds 512. -/
+theorem singleOutputNoStore_strict_prune {program : List Nibble} {xs score incumbent}
+    (premise : singleOutputRecognizerScan (initialState program).memory)
+    (run : FiniteRun (initialState program) xs score)
+    (hinc : 512 < incumbent) : score < incumbent := by
+  obtain ⟨outputPC, cert⟩ := singleOutputNoStore_certificate premise
+  have bound := immutable_256_output_key_bound cert
+    (by rfl)
+    (by simp [singleOutputKeys_length]) run
+  omega
 
 /-- A self-modifying halting program revisits the same OUTPUT PC and register
 pair. Its memory changes, so omitting memory from cycle identity is unsound. -/
