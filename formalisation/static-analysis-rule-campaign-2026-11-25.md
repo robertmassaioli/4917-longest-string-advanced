@@ -91,10 +91,14 @@ currently uses R7 alone.
 The length-7 search retained score 172, 26 tied winners, and first winner
 `[1,8,10,14,4,1,15]`. Length 9 retained the unique score-678 winner
 `[8,8,13,1,14,5,2,6,15]`; winner capture produced the expected provisional
-records. The CPU and GPU implementations report statically pruned candidates
-separately from simulations. The rule is accepted against the campaign target
-on both backends. The outer ID loop still visits each candidate; eliminating
-these IDs from iteration entirely is a follow-up optimization.
+records, saved in
+[`c-impl/metal-search-length-9-provisional-winners.jsonl`](../c-impl/metal-search-length-9-provisional-winners.jsonl).
+The final line is the score-678 winner; the preceding rows are provisional
+records that were later surpassed. The CPU and GPU implementations report
+statically pruned candidates separately from simulations. The rule is accepted
+against the campaign target on both backends. The outer ID loop still visits
+each candidate; eliminating these IDs from iteration entirely is a follow-up
+optimization.
 
 Verification on the R7 candidate branch: full `lake build`, full C++/Metal
 release build, and all six CTest tests passed. A one-cell CPU/Metal search also
