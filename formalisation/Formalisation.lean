@@ -17,6 +17,9 @@ import Formalisation.R1Erasure
 import Formalisation.NopRemoval
 import Formalisation.Relocation
 import Formalisation.ZeroOpcodePruning
+import Formalisation.StaticPrefixR1
+import Formalisation.ResetPrefixRules
+import Formalisation.StaticNoOutput
 import Formalisation.StaticNoOutput
 
 /-! Public imports for the Lean 4917 formalisation. -/

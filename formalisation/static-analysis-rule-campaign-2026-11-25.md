@@ -51,11 +51,83 @@ against a strictly larger incumbent unless ties are counted analytically.
 | R10 | Immutable-memory reachable CFG contains no reachable STORE and has an
   acyclic control-flow graph; compute a weighted output path bound | All branches halt and output is below a path bound | At least 3.91% for N≥3; up to 16 nodes and 32 edges | Highest implementation cost; score-dependent |
 
-The first experiment round will compare R1, the exact short-prefix family
-R2–R4, and R7. R5 is the next candidate if those results leave room in the
-campaign budget. Every actual measurement will be recorded below, including
-failed proofs or regressions.
+The first experiment round proved R1, the exact short-prefix family R2–R4,
+and R7. R7 was integrated into the CPU and Metal searchers and measured on
+full searches. The other two proof candidates remain proof-only and are scored
+below. The campaign retains the remaining ideas as future candidates.
 
 ## Results
 
-No candidate has been accepted yet.
+### First-round proof results
+
+| Rule | Lean conclusion | Exact coverage at N=7 / 9 / 16 | Static cost / search value | Decision |
+|---|---|---:|---|---|
+| R1 | Proved: sequential opcodes 1–7 followed by 0 halt silently | 4.827% / 4.855% / 4.861% | Up to 16 reads; matching suffixes form contiguous prefix-tree subtrees | Keep as a proved lemma; not implemented |
+| R2 | Proved: second instruction halts; score ≤2 | 2.344% / 2.344% / 2.344% | At most three nibble reads; only prune once incumbent score exceeds 2 | Keep as a conditional score bound |
+| R3 | Proved: opcodes 13/14 with operand 0 are a silent fixed loop | 0.781% / 0.781% / 0.781% | Two reads; can classify without cycle detection | Keep as a proved lemma |
+| R4 | Proved: opcode 11/12 with operand 2 stores zero into cell 2, then halts | 0.781% / 0.781% / 0.781% | Two reads; saves a two-instruction simulation | Keep as a proved lemma |
+| R7 | Proved: if the initial memory contains no 8, 11, or 12, output is always empty | 23.376% / 15.432% / 3.607% | Constant-time bit-plane check; score-zero class | **Accept and implement** |
+
+The R2–R4 union is `79/2048` (3.8574%) for lengths at least 3, after
+subtracting the one overlap between R2 and R4. R1, R2–R4, and R7 overlap, so
+their coverages must not be added directly. The accepted implementation
+currently uses R7 alone.
+
+### End-to-end measurements for R7
+
+| Search | Existing baseline median | R7 median | Runtime improvement | Simulator calls removed |
+|---|---:|---:|---:|---:|
+| CPU length 7 | 5.340056 s | 3.959181 s | 25.86% (1.349×) | 57,921,708 of 251,658,240 (23.02%) |
+| Metal length 9 | 72.135533 s | 59.178539 s | 17.96% (1.219×) | 9,788,768,652 of 64,424,509,440 (15.19%) |
+
+The length-7 search retained score 172, 26 tied winners, and first winner
+`[1,8,10,14,4,1,15]`. Length 9 retained the unique score-678 winner
+`[8,8,13,1,14,5,2,6,15]`; winner capture produced the expected provisional
+records. The CPU and GPU implementations report statically pruned candidates
+separately from simulations. The rule is accepted against the campaign target
+on both backends. The outer ID loop still visits each candidate; eliminating
+these IDs from iteration entirely is a follow-up optimization.
+
+Verification on the R7 candidate branch: full `lake build`, full C++/Metal
+release build, and all six CTest tests passed. A one-cell CPU/Metal search also
+agreed on the score-1 winner `[8]`, with 12 statically pruned IDs. The Lean
+module includes both the no-output theorem and a proof that `[8]` is a
+positive-score witness, justifying omission of score-zero programs from the
+winner set.
+
+### Remaining candidates and priority
+
+| Rule | Status | Next evaluation |
+|---|---|---|
+| R5 | Not proved or benchmarked: no-store prefix reaches a backward unconditional jump | Prove the reachable-prefix invariant and quantify cycles; likely more analysis work than the direct rules |
+| R6 | Not proved or benchmarked: initial jump target contains HALT | Prove a two-step halt; compute exact padded-memory coverage before considering implementation |
+| R8 | Not proved or benchmarked: length 16 has no HALT or STORE anywhere | Prove memory remains zero-free and execution cannot halt; likely cheap and potentially useful because it also avoids long cycle detection |
+| R9 | Not proved or benchmarked: restricted abstract PC trace reaches HALT or repeats | Keep only if a proof can bound the abstract-state check and the measured skip rate justifies it |
+| R10 | Not proved or benchmarked: immutable reachable CFG is acyclic and has an output path bound | Defer due to analyzer and proof-certificate cost; compare only after the simple rules |
+
+### Bang-for-buck score
+
+The working score is **measured time saved per candidate-search cost**, with
+proof status as a hard gate:
+
+1. **R7 — highest confirmed value.** Its Lean theorem is general over all
+   machine states and all finite fuel, the implementation check is a fixed
+   bit-plane operation, and the measured full-search wins exceed the 2%
+   threshold on CPU and Metal.
+2. **R1 — good iterator target.** Its 4.8% class is score zero and each match
+   describes a contiguous suffix subtree. A prefix-tree iterator could jump
+   directly over those blocks without paying a per-candidate scan.
+3. **R8 — high potential at length 16, still a hypothesis.** It may avoid
+   cycle detection for nonhalting candidates, but needs its own proof and a
+   length-16-targeted cost model.
+4. **R2–R4 — cheap recognition, smaller likely return.** R2 has a useful
+   score bound only after the incumbent exceeds 2. R3 and R4 terminate or
+   cycle in at most two steps, so the machine work saved is small.
+5. **R5, R6, R9, R10 — defer.** Their static analyses need more program
+   decoding or invariants; establish exact coverage and proof cost first.
+
+The theoretical ceiling from eliminating only R7 simulations is 1.30× at
+N=7, 1.18× at N=9, and 1.04× at N=16 if static checking and accounting were
+free. Actual observed speedups were 1.35× and 1.22×, because the pruned class
+also avoids cycle-detection work and changes the searcher's per-candidate
+overhead.
