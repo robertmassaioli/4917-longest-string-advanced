@@ -15,6 +15,17 @@ def S3AllowedNibble (value : Nat) : Prop :=
   value = 0 ∨ value = 4 ∨ value = 6 ∨ value = 7 ∨ value = 10 ∨
   value = 11 ∨ value = 13 ∨ value = 14 ∨ value = 15
 
+/-- Executable membership test for S3's nibble alphabet. -/
+def S3AllowedNibbleBool (value : Nat) : Bool :=
+  value == 0 || value == 4 || value == 6 || value == 7 || value == 10 ||
+  value == 11 || value == 13 || value == 14 || value == 15
+
+/-- The executable membership test exactly decides the logical predicate for
+all sixteen possible nibbles. -/
+theorem s3AllowedNibbleBool_iff (nibble : Nibble) :
+    S3AllowedNibble nibble.val ↔ S3AllowedNibbleBool nibble.val = true := by
+  simp [S3AllowedNibble, S3AllowedNibbleBool, or_assoc]
+
 /-- Every cell of the full padded 16-cell memory belongs to S3's alphabet. -/
 def S3Memory (memory : Memory) : Prop :=
   ∀ cell : PC, S3AllowedNibble (memory cell).val

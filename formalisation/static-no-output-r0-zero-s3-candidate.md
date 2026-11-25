@@ -17,7 +17,10 @@ R0 stays zero, all memory stays within the alphabet, and no step emits output.
 `runFuel_s3_noOutput`. The latter covers every natural fuel value, including
 zero fuel, a halt, and a loop that exhausts fuel. It assumes only `R0 = 0` and
 that every memory cell is S3-allowed; it does not claim termination. The
-`initialState_r0_zero` theorem connects the register condition to reset.
+`initialState_r0_zero` theorem connects the register condition to reset. The
+executable predicate `S3AllowedNibbleBool` is proved equivalent to the Prop
+predicate for every `Nibble` by `s3AllowedNibbleBool_iff`. A packed 64-bit
+bit-plane checker is not included in this proof-only extension.
 
 The module also checks these counterexamples in Lean:
 
