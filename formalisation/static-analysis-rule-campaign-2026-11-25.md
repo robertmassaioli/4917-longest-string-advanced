@@ -65,7 +65,7 @@ static analyzer that recognizes useful candidate classes yet.
 
 | Rule | Lean conclusion | Exact coverage at N=7 / 9 / 16 | Static cost / search value | Decision |
 |---|---|---:|---|---|
-| R1 | Proved: sequential opcodes 1–7 followed by 0 halt silently | 4.827% / 4.855% / 4.861% | Up to 16 reads; matching suffixes form contiguous prefix-tree subtrees | Keep as a proved lemma; not implemented |
+| R1 | Proved: sequential opcodes 1–7 followed by 0 halt silently | 4.827% / 4.855% / 4.861% | Up to 16 reads; matching suffixes form contiguous prefix-tree subtrees | Per-candidate check rejected by benchmark; keep theorem for a future range enumerator |
 | R2 | Proved: second instruction halts; score ≤2 | 2.344% / 2.344% / 2.344% | At most three nibble reads; only prune once incumbent score exceeds 2 | Keep as a conditional score bound |
 | R3 | Proved: opcodes 13/14 with operand 0 are a silent fixed loop | 0.781% / 0.781% / 0.781% | Two reads; can classify without cycle detection | Keep as a proved lemma |
 | R4 | Proved: opcode 11/12 with operand 2 stores zero into cell 2, then halts | 0.781% / 0.781% / 0.781% | Two reads; saves a two-instruction simulation | Keep as a proved lemma |
@@ -103,6 +103,24 @@ module includes both the no-output theorem and a proof that `[8]` is a
 positive-score witness, justifying omission of score-zero programs from the
 winner set.
 
+### R1 prefix-subtree trial
+
+A first implementation checked R1 at each current ID and jumped across the
+matching suffix block. CPU and Metal search results remained identical, and
+the extra class removed 7,463,421 additional simulated candidates at N=7 and
+2,391,086,145 at N=9. It did not meet the performance bar:
+
+| Search | R7-only median | R7 + R1 trial median | Change | Decision |
+|---|---:|---:|---:|---|
+| CPU length 7 | 3.959181 s | 3.996770 s | 0.95% slower | Reject per-candidate implementation |
+| Metal length 9 | 59.178539 s | 59.305778 s | 0.22% slower | Reject per-candidate implementation |
+
+R1 candidates often execute only a short silent prefix and HALT, so the
+recognizer's per-ID branching costs more than the run it avoids. The theorem
+still supports skipping matching ranges when an enumerator can jump directly
+between prefix subtrees without checking each intervening ID. That iterator
+design remains a separate, untested candidate.
+
 ### Remaining candidates and priority
 
 | Rule | Status | Next evaluation |
@@ -122,9 +140,10 @@ proof status as a hard gate:
    machine states and all finite fuel, the implementation check is a fixed
    bit-plane operation, and the measured full-search wins exceed the 2%
    threshold on CPU and Metal.
-2. **R1 — good iterator target.** Its 4.8% class is score zero and each match
-   describes a contiguous suffix subtree. A prefix-tree iterator could jump
-   directly over those blocks without paying a per-candidate scan.
+2. **R1 — promising only with a better iterator.** Its 4.8% class is score
+   zero and each match describes a contiguous suffix subtree. A per-candidate
+   recognizer regressed both measured backends slightly, so only a true
+   prefix-tree enumerator is worth another attempt.
 3. **R8 — plausible length-16 value.** The no-halt theorem and 4096-state
    repetition bound are proved. Its 3.61% coverage could skip long runs, but
    a full-memory scan may outweigh short-cycle savings; measure length 16.
