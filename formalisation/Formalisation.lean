@@ -27,5 +27,6 @@ import Formalisation.CandidateNibblePermutation
 import Formalisation.RegisterNegationCounterexample
 import Formalisation.LoadPadding
 import Formalisation.UntakenJnzOperand
+import Formalisation.ModularLoop
 
 /-! Public imports for the Lean 4917 formalisation. -/
