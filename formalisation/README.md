@@ -141,6 +141,25 @@ allowed-PC set or budgets from arbitrary input programs. See
 
 ## Instruction reordering
 
+`Formalisation/EffectCommutation.lean` states a reusable sufficient condition
+for decoded effects to commute. Each effect declares its read and write
+footprints, proves that its writes and output depend only on its reads, and
+proves that it leaves all other locations unchanged. If each effect's writes
+avoid the other effect's reads, their writes are disjoint, and their output
+traces commute, `independent_effects_commute` proves equality of the complete
+final store and exact output sequence in either order. The silent-effects
+corollary handles the common case where neither instruction emits output; a
+separate lemma proves that a fixed literal output commutes with any silent
+effect satisfying its read/write contract.
+
+This is a semantic framework rather than an automatic opcode classifier: a
+future machine bridge still needs to give each decoded 4917 instruction a
+correct footprint and prove its implementation satisfies the footprint laws.
+The result applies after operands and instruction identities are fixed; it
+does not itself justify moving encoded bytes around branches, jump targets,
+operand aliases, or self-modifying stores. `SafeSwaps.lean` retains those
+separate program-layout caveats.
+
 `Formalisation/InstructionCommutation.lean` gives an exact result for the
 one-byte, silent register instructions (opcodes 1–7). Of their 49 ordered
 pairs, precisely eight fail to commute for all register values (four

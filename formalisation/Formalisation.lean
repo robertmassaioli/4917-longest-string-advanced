@@ -8,6 +8,7 @@ import Formalisation.PreRunChecksA
 import Formalisation.PreRunChecksB
 import Formalisation.PreRunChecksC
 import Formalisation.InstructionCommutation
+import Formalisation.EffectCommutation
 import Formalisation.SafeSwaps
 import Formalisation.Length123Optimality
 import Formalisation.OutputScoreClasses
