@@ -53,6 +53,11 @@ theorem writeMemory_cell_eq_of_agree (left right : Memory) (address valueLeft va
     simp [writeMemory, hValue]
   · simp [writeMemory, hCell, hAgree cell hCell]
 
+/-- A memory write stores the requested value at its destination. -/
+theorem writeMemory_at (memory : Memory) (address value : Nibble) :
+    writeMemory memory address value address = value := by
+  simp [writeMemory]
+
 /-- Execute exactly one instruction according to the 4917 processor contract. -/
 def step (s : MachineState) : StepResult :=
   let next := pcAdd s.pc 1

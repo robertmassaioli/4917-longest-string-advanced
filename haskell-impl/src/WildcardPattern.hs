@@ -129,15 +129,17 @@ r1ConsumingOnly = [12]
 -- Derived categories for common use cases
 deadCodeEquivalentInstructions :: [Byte]
 deadCodeEquivalentInstructions = registerManipulating
--- When registers are never consumed, all register-manipulating instructions are equivalent
+-- Candidate register-writing instructions. The pattern classifier must still
+-- filter these by which registers are dead and by instruction width before
+-- treating any of them as equivalent.
 
 r0DeadCodeEquivalent :: [Byte]
-r0DeadCodeEquivalent = r0ManipulatingOnly ++ bothRegisterOperations  -- [3, 5, 9, 1, 2]
--- When R0 is never consumed, these operations are equivalent
+r0DeadCodeEquivalent = r0ManipulatingOnly ++ bothRegisterOperations
+-- Raw operations that write R0; safe substitutions still depend on liveness and width.
 
 r1DeadCodeEquivalent :: [Byte] 
-r1DeadCodeEquivalent = r1ManipulatingOnly ++ bothRegisterOperations  -- [4, 6, 10, 1, 2]
--- When R1 is never consumed, these operations are equivalent
+r1DeadCodeEquivalent = r1ManipulatingOnly ++ bothRegisterOperations
+-- Raw operations that write R1; safe substitutions still depend on liveness and width.
 
 -- | Complete pattern analysis using already-executed TrackedDevice
 analyzeProgram :: [Byte] -> TrackedDevice -> ProgramAnalysis
@@ -188,16 +190,18 @@ analyzeRegisterOperations program device =
         
         -- Classify dead operations based on consumption flags
         deadR0Ops = if not r0Used then findR0ManipulatingPositions program else []
-        deadR1Ops = if not r1Used && not r0HasCombination then findR1ManipulatingPositions program 
-                   else if not r1Used && r0HasCombination then findR1OpsAfterCombination program
-                   else []
+        -- R1 contributes to R0 at a combination, but that contribution is
+        -- still dead when R0 is never consumed. Only treat it as live through
+        -- the combination when the resulting R0 value is itself consumed.
+        r1IsLive = r1Used || (r0HasCombination && r0Used)
+        deadR1Ops = if not r1IsLive then findR1ManipulatingPositions program else []
         
         analysis = DeadOperationAnalysis
             { deadR0Operations = deadR0Ops
             , deadR1Operations = deadR1Ops  
             , r0ConsumptionStatus = if r0Used then "Consumed" else "Never Used"
-            , r1ConsumptionStatus = if r1Used then "Consumed" 
-                                   else if r0HasCombination then "Used in Combination" 
+            , r1ConsumptionStatus = if r1Used then "Consumed"
+                                   else if r0HasCombination && r0Used then "Used in Combination"
                                    else "Never Used"
             }
             
@@ -219,13 +223,6 @@ findR1ManipulatingPositions :: [Byte] -> [Int]
 findR1ManipulatingPositions program =
     let r1Manipulating = [1, 2, 4, 6, 10]  -- ADD, SUB, INC R1, DEC R1, LOAD R1
     in [pos | (pos, instr) <- zip [0..] program, instr `elem` r1Manipulating]
-
--- | Handle complex case: R1 operations after combination
-findR1OpsAfterCombination :: [Byte] -> [Int]
-findR1OpsAfterCombination program = 
-    -- For now, return empty since this requires sophisticated execution flow analysis
-    -- This would need to track when combinations occur and what R1 operations happen after
-    []
 
 -- | Analyze memory usage patterns using enhanced tracking
 analyzeMemoryUsage :: TrackedDevice -> EnhancedMemoryAnalysis
@@ -306,10 +303,14 @@ classifyEnhancedMemoryPosition analysis pos
             operandOptimizations = operandOutputOptimizations (memoryAnalysis analysis)
         in case usageType of
             Unused -> Wildcard
-            MixedUsage -> Required (program !! pos)  -- Must be exact due to dual usage
+            MixedUsage ->
+                if pos `elem` deadRegisterPositions analysis &&
+                   mixedCellOnlyFeedsDeadLoads analysis pos
+                then classifyDeadRegisterPosition analysis pos (program !! pos)
+                else Required (program !! pos)
             InstructionOnly -> 
                 if pos `elem` deadRegisterPositions analysis 
-                then classifyDeadRegisterPosition (program !! pos)
+                then classifyDeadRegisterPosition analysis pos (program !! pos)
                 else Required (program !! pos)
             OperandOnly -> 
                 case lookup pos operandOptimizations of
@@ -321,14 +322,79 @@ classifyEnhancedMemoryPosition analysis pos
 classifyPosition :: ProgramAnalysis -> (Int, Byte) -> OptimizedInstruction
 classifyPosition analysis (pos, originalByte) 
     | pos `elem` unusedMemoryPositions analysis = Wildcard
-    | pos `elem` deadRegisterPositions analysis = classifyDeadRegisterPosition originalByte
+    | pos `elem` deadRegisterPositions analysis =
+        classifyDeadRegisterPosition analysis pos originalByte
     | otherwise = Required originalByte
 
--- | Handle dead register positions with instruction grouping  
-classifyDeadRegisterPosition :: Byte -> OptimizedInstruction
-classifyDeadRegisterPosition originalByte 
-    | originalByte `elem` registerManipulating = AnyOf deadCodeEquivalentInstructions
-    | otherwise = Required originalByte  -- Non-register instructions must stay as-is
+-- | Generalize a dead register operation only across operations that modify
+-- dead registers and preserve the original instruction width. Preserving
+-- width keeps every later instruction boundary and operand position fixed.
+classifyDeadRegisterPosition :: ProgramAnalysis -> Int -> Byte -> OptimizedInstruction
+classifyDeadRegisterPosition analysis pos originalByte
+    | originalByte `notElem` registerManipulating = Required originalByte
+    | not (modifiedRegisters originalByte `isSubsetOf` deadRegisters) =
+        Required originalByte
+    | length safeAlternatives <= 1 = Required originalByte
+    | otherwise = AnyOf safeAlternatives
+  where
+    deadRegisters = deadRegistersFor analysis
+    safeAlternatives =
+        [ opcode
+        | opcode <- deadRegisterOpcodes
+        , instructionWidth opcode == instructionWidth originalByte
+        , modifiedRegisters opcode `isSubsetOf` deadRegisters
+        ]
+
+    isSubsetOf xs ys = all (`elem` ys) xs
+
+-- | Registers that the observed execution proves are not consumed. An R1
+-- contribution to R0 is also dead when R0 itself is never consumed.
+deadRegistersFor :: ProgramAnalysis -> [Int]
+deadRegistersFor analysis =
+    [0 | r0ConsumptionStatus registerOps == "Never Used"] ++
+    [1 | r1ConsumptionStatus registerOps == "Never Used"]
+  where
+    registerOps = registerAnalysis analysis
+
+-- | The only mixed code/data case generalized so far is the Lean-proved
+-- LOAD/PRINT/HALT shape at entry. The opcode cell is also read as LOAD data,
+-- but that value is placed in a register which is never consumed before
+-- HALT. Other mixed-use cases stay fixed until they have their own proof.
+mixedCellOnlyFeedsDeadLoads :: ProgramAnalysis -> Int -> Bool
+mixedCellOnlyFeedsDeadLoads analysis position =
+    position == 0 &&
+    Set.toAscList (getInstructionLocations (trackedDevice analysis)) == [0, 2, 4] &&
+    program !! 0 `elem` [9, 10] &&
+    program !! 1 == 0 &&
+    program !! 2 == 8 &&
+    program !! 3 >= 10 && program !! 3 <= 15 &&
+    program !! 4 == 0 &&
+    0 `elem` deadRegisters && 1 `elem` deadRegisters
+  where
+    program = programOriginal analysis
+    deadRegisters = deadRegistersFor analysis
+
+-- | Silent operations eligible for dead-register substitution. NOP (7) is
+-- safe alongside register operations because it preserves the same one-cell
+-- instruction boundary without changing memory or producing output.
+deadRegisterOpcodes :: [Byte]
+deadRegisterOpcodes = [1, 2, 3, 4, 5, 6, 7, 9, 10]
+
+-- | The instruction encoding width in nibbles for register operations.
+-- LOAD R0/R1 (9/10) consume an address nibble; the other register operations
+-- are one nibble wide.
+instructionWidth :: Byte -> Int
+instructionWidth opcode
+    | opcode == 9 || opcode == 10 = 2
+    | otherwise = 1
+
+-- | Registers written by each supported register-manipulating instruction.
+modifiedRegisters :: Byte -> [Int]
+modifiedRegisters opcode
+    | opcode `elem` [1, 2] = [0, 1]
+    | opcode `elem` [3, 5, 9] = [0]
+    | opcode `elem` [4, 6, 10] = [1]
+    | otherwise = []
 
 -- | Calculate search space reduction factor
 calculateReductionFactor :: [OptimizedInstruction] -> Double

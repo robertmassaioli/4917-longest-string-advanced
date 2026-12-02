@@ -30,5 +30,7 @@ import Formalisation.LoadPadding
 import Formalisation.UntakenJnzOperand
 import Formalisation.ModularLoop
 import Formalisation.LaneSchedule
+import Formalisation.UnusedSuffix
+import Formalisation.SuffixIndependence
 
 /-! Public imports for the Lean 4917 formalisation. -/

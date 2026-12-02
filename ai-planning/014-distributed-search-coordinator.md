@@ -1,4 +1,4 @@
-# 013: Coordinate distributed exhaustive search across client machines
+# 014: Coordinate distributed exhaustive search across client machines
 
 **Status:** Proposed  
 **Created:** 2026-11-24
