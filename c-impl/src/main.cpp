@@ -312,6 +312,27 @@ static uint64_t pow13(unsigned exponent) {
     return value;
 }
 
+static bool is_output_or_store_nibble(uint64_t nibble) {
+    return nibble == 8U || nibble == 11U || nibble == 12U;
+}
+
+static uint64_t static_suffix_values_less_than(uint64_t suffix, unsigned digits) {
+    uint64_t less = 0;
+    for (unsigned position = 0; position < digits; ++position) {
+        const unsigned remaining = digits - position - 1U;
+        const unsigned shift = 4U * remaining;
+        const unsigned digit = static_cast<unsigned>((suffix >> shift) & 15U);
+        unsigned allowed_less = 0;
+        for (unsigned value = 0; value < digit; ++value)
+            if (!is_output_or_store_nibble(value))
+                ++allowed_less;
+        less += static_cast<uint64_t>(allowed_less) * pow13(remaining);
+        if (is_output_or_store_nibble(digit))
+            return less;
+    }
+    return less;
+}
+
 int generalized_search_cmd(uint64_t length, bool json) {
     if (length < 1 || length > I4917_MEMORY_SIZE) {
         std::fprintf(stderr, "search length must be from 1 through %u\n",
@@ -425,6 +446,132 @@ int generalized_search_cmd(uint64_t length, bool json) {
                     std::to_string(statically_pruned.low).c_str(), halted_text.c_str(),
                     cycled_text.c_str(), errors_text.c_str(),
                     errors.is_zero() ? "true" : "false", best, winners_text.c_str());
+        for (uint64_t cell = 0; cell < length; ++cell) {
+            const unsigned nibble = have_first
+                ? static_cast<unsigned>((first_id >> (4U * (length - cell - 1U))) & 15U)
+                : 0U;
+            std::printf("%s%u", cell ? "," : "", nibble);
+        }
+        std::printf("],\"simulated_representatives\":\"%" PRIu64
+                    "\",\"generalized_candidates\":\"%" PRIu64 "\"}\n",
+                    simulated_representatives, generalized_candidates);
+    } else {
+        std::printf("searched candidates: %s\nsearch space: %s\nskipped candidates: %" PRIu64
+                    "\nstatically pruned (score zero): %" PRIu64
+                    "\nhalted: %s\ncycled: %s\nerrors: %s\nexhaustive: %s\n"
+                    "best output characters: %" PRIu64 "\nwinner count: %s\n"
+                    "simulated representatives: %" PRIu64 "\ngeneralized candidates: %" PRIu64 "\n",
+                    candidate_count.c_str(), search_space_count.c_str(),
+                    skipped + statically_pruned.low, statically_pruned.low,
+                    halted_text.c_str(), cycled_text.c_str(), errors_text.c_str(),
+                    errors.is_zero() ? "yes" : "no", best, winners_text.c_str(),
+                    simulated_representatives, generalized_candidates);
+    }
+    return 0;
+}
+
+int generalized_cursor_search_cmd(uint64_t length, bool json) {
+    if (length < 1 || length > I4917_MEMORY_SIZE) {
+        std::fprintf(stderr, "search length must be from 1 through %u\n",
+                     static_cast<unsigned>(I4917_MEMORY_SIZE));
+        return 2;
+    }
+
+    SearchCount halted, cycled, errors, winners, statically_pruned;
+    uint64_t best = 1;
+    uint64_t first_id = 0;
+    bool have_first = false;
+    uint64_t simulated_representatives = 0;
+    uint64_t generalized_candidates = 0;
+    const bool full_space = length == I4917_MEMORY_SIZE;
+    const uint64_t total = full_space ? 0 : pow16(static_cast<unsigned>(length));
+    const uint64_t skipped = pow16(static_cast<unsigned>(length - 1U));
+    uint64_t id = skipped;
+
+    // Process numeric ID ranges in ascending, non-overlapping order. A trace
+    // can certify a suffix wildcard only when every cell in that suffix is
+    // untouched. We account for the remaining suffix interval, then carry into
+    // the first fixed cell to its left and zero the suffix for the next range.
+    while (full_space || id < total) {
+        uint16_t accesses = 0;
+        const i4917_run_result result =
+            i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+        ++simulated_representatives;
+
+        unsigned wildcard_suffix = 0;
+        for (uint64_t cell = length; cell > 0; --cell) {
+            const uint16_t bit = static_cast<uint16_t>(uint16_t{1} << (cell - 1U));
+            if ((accesses & bit) != 0)
+                break;
+            ++wildcard_suffix;
+        }
+        const uint64_t block_size = pow16(wildcard_suffix);
+        const uint64_t suffix = id & (block_size - 1U);
+        const uint64_t class_size = block_size - suffix;
+        const uint64_t prefix = id >> (4U * wildcard_suffix);
+        const unsigned prefix_digits = static_cast<unsigned>(length - wildcard_suffix);
+        const bool prefix_has_output_or_store = !has_no_output_or_store(prefix);
+        const uint64_t static_in_class = prefix_has_output_or_store
+            ? 0
+            : pow13(wildcard_suffix) -
+                static_suffix_values_less_than(suffix, wildcard_suffix);
+        const uint64_t evaluated_in_class = class_size - static_in_class;
+
+        statically_pruned.add(static_in_class);
+        generalized_candidates += class_size;
+
+        if (result.termination == I4917_HALTED) {
+            halted.add(evaluated_in_class);
+            if (evaluated_in_class != 0 && result.output_characters > best) {
+                best = result.output_characters;
+                winners = SearchCount{};
+                winners.add(evaluated_in_class);
+                first_id = id;
+                have_first = true;
+            } else if (evaluated_in_class != 0 && result.output_characters == best) {
+                if (winners.is_zero()) {
+                    first_id = id;
+                    have_first = true;
+                }
+                winners.add(evaluated_in_class);
+            }
+        } else if (result.termination == I4917_CYCLE) {
+            cycled.add(evaluated_in_class);
+        } else {
+            errors.add(evaluated_in_class);
+        }
+
+        const uint64_t prefix_limit = prefix_digits == I4917_MEMORY_SIZE
+            ? 0 : pow16(prefix_digits);
+        const bool last_prefix = prefix_digits == I4917_MEMORY_SIZE
+            ? prefix == UINT64_MAX
+            : prefix + 1U == prefix_limit;
+        if (last_prefix)
+            break;
+        id = (prefix + 1U) << (4U * wildcard_suffix);
+    }
+
+    const uint64_t searched = full_space
+        ? (uint64_t{15} << 60U) : total - skipped;
+    const std::string candidate_count = std::to_string(searched - statically_pruned.low);
+    const std::string search_space_count = full_space
+        ? "18446744073709551616" : std::to_string(total);
+    const std::string halted_text = halted.text();
+    const std::string cycled_text = cycled.text();
+    const std::string errors_text = errors.text();
+    const std::string winners_text = winners.text();
+    if (json) {
+        std::printf("{\"schema\":\"4917-search-v2\",\"length\":%" PRIu64
+                    ",\"candidate_count\":\"%s\",\"search_space_count\":\"%s\","
+                    "\"skipped_candidate_count\":\"%s\",\"statically_pruned\":\"%s\","
+                    "\"halted\":\"%s\",\"cycled\":\"%s\",\"errors\":\"%s\","
+                    "\"exhaustive\":%s,\"best_output_characters\":\"%" PRIu64
+                    "\",\"winner_count\":\"%s\",\"first_winner\":[",
+                    length, candidate_count.c_str(), search_space_count.c_str(),
+                    std::to_string(skipped + statically_pruned.low).c_str(),
+                    std::to_string(statically_pruned.low).c_str(), halted_text.c_str(),
+                    cycled_text.c_str(), errors_text.c_str(), errors.is_zero() ? "true" : "false",
+                    best, winners_text.c_str());
         for (uint64_t cell = 0; cell < length; ++cell) {
             const unsigned nibble = have_first
                 ? static_cast<unsigned>((first_id >> (4U * (length - cell - 1U))) & 15U)
@@ -574,6 +721,7 @@ int main(int argc, char **argv) {
     std::string memory;
     std::string length_text;
     bool generalize = false;
+    bool generalize_cursor = false;
     std::string max_steps_text = "10000";
     std::string dataset_length_text, dataset_count_text = "1000", dataset_max_steps_text = "1000000";
     std::string strategy = "random", dataset_program;
@@ -596,6 +744,9 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--generalize", generalize,
                      "Skip execution-equivalent program families using traced memory accesses")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    search->add_flag("--generalize-cursor", generalize_cursor,
+                     "Skip contiguous wildcard suffixes with a monotone search cursor")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
     CLI::App *dataset = app.add_subcommand("dataset", "Generate directly evaluated candidate labels as JSONL");
@@ -670,6 +821,12 @@ int main(int argc, char **argv) {
                          static_cast<unsigned>(I4917_MEMORY_SIZE), length_text.c_str());
             return 2;
         }
+        if (generalize && generalize_cursor) {
+            std::fputs("search options --generalize and --generalize-cursor are mutually exclusive\n", stderr);
+            return 2;
+        }
+        if (generalize_cursor)
+            return generalized_cursor_search_cmd(length, json);
         return generalize ? generalized_search_cmd(length, json) : search_cmd(length, json);
     }
 

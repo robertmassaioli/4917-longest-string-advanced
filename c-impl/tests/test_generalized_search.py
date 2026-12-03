@@ -4,10 +4,12 @@ import json
 import subprocess
 
 
-def run(binary, length, generalized):
+def run(binary, length, mode):
     command = [binary, "search", "--length", str(length), "--json"]
-    if generalized:
+    if mode == "regions":
         command.append("--generalize")
+    elif mode == "cursor":
+        command.append("--generalize-cursor")
     return json.loads(subprocess.check_output(command, text=True))
 
 
@@ -31,16 +33,17 @@ def main():
         "first_winner",
     )
     for length in range(1, 5):
-        baseline = run(args.binary, length, False)
-        generalized = run(args.binary, length, True)
-        for key in result_keys:
-            assert baseline[key] == generalized[key], (
-                f"length {length}: {key} differs: "
-                f"{baseline[key]!r} != {generalized[key]!r}"
-            )
+        baseline = run(args.binary, length, "baseline")
         enumerated_space = 16**length - 16 ** (length - 1)
-        assert int(generalized["generalized_candidates"]) == enumerated_space
-        assert int(generalized["simulated_representatives"]) <= enumerated_space
+        for mode in ("regions", "cursor"):
+            generalized = run(args.binary, length, mode)
+            for key in result_keys:
+                assert baseline[key] == generalized[key], (
+                    f"length {length} ({mode}): {key} differs: "
+                    f"{baseline[key]!r} != {generalized[key]!r}"
+                )
+            assert int(generalized["generalized_candidates"]) == enumerated_space
+            assert int(generalized["simulated_representatives"]) <= enumerated_space
 
 
 if __name__ == "__main__":
