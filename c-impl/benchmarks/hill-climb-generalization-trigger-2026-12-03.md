@@ -43,3 +43,26 @@
 All candidates touch `c-impl/src/main.cpp` and the generalized-search parity
 test. Keep them isolated, and land none unless it wins with guardrails intact.
 
+
+## Round 1 results
+
+All candidate measurements used `benchmark_queue.py` and the paired evaluator
+`python3 c-impl/benchmarks/hill_pair.py`; five alternating pairs per candidate
+at length 7. The evaluator compares canonical result fields against
+`--no-generalize` before timing and on every pair. The tested baseline was
+`--cursor-trigger-repeat`, median 4.070–4.054 s depending on the adjacent
+paired capture.
+
+| Candidate | Commit | Baseline median | Candidate median | Candidate / baseline | Result |
+|---|---|---:|---:|---:|---|
+| Trace second matching candidate | `278c5d7` | 4.070 s | 5.293 s | 1.300× | 30.0% slower; parity passed |
+| Halt-only trigger | `05c6aa0` | 4.024 s | 4.306 s | 1.070× | 7.0% slower; parity passed |
+| Suffix headroom 4 | `4c3542d` | 4.054 s | 4.173 s | 1.029× | 2.9% slower; parity passed |
+
+Each candidate also passed Release build, all 7 CTests, and length-1–4 parity
+checks in its own worktree. None met the 5% improvement target, so none is
+accepted. Raw paired samples are checked in under `results/hill-round1-*.json`.
+
+Next round will test a longer matching streak, a cooldown after low-yield
+traces, and a strengthened repeated-result signature. These are fresh
+hypotheses; do not combine them unless an individual result supports it.
