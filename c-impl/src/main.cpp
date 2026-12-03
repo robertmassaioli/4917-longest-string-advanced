@@ -839,6 +839,7 @@ int main(int argc, char **argv) {
     std::string length_text;
     bool generalize = false;
     bool generalize_cursor = false;
+    bool no_generalize = false;
     bool cursor_trigger_repeat = false;
     bool cursor_trigger_early_stop = false;
     bool cursor_break_even = false;
@@ -857,7 +858,8 @@ int main(int argc, char **argv) {
     run->add_flag("--json", json, "Write machine-readable JSON")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
-    CLI::App *search = app.add_subcommand("search", "Exhaustively search programs of a given length");
+    CLI::App *search = app.add_subcommand(
+        "search", "Exhaustively search programs of a given length (repeat-triggered generalization by default)");
     search->add_option("--length", length_text, "Program length (1-16)")
         ->required()->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--json", json, "Write machine-readable JSON")
@@ -867,6 +869,9 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--generalize-cursor", generalize_cursor,
                      "Skip contiguous wildcard suffixes with a monotone search cursor")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    search->add_flag("--no-generalize", no_generalize,
+                     "Disable the default repeat-signature trigger and evaluate every candidate")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--cursor-trigger-repeat", cursor_trigger_repeat,
                      "Start cursor generalization after adjacent candidates share a result signature")
@@ -952,6 +957,7 @@ int main(int argc, char **argv) {
         }
         const unsigned generalization_modes = static_cast<unsigned>(generalize) +
             static_cast<unsigned>(generalize_cursor) +
+            static_cast<unsigned>(no_generalize) +
             static_cast<unsigned>(cursor_trigger_repeat) +
             static_cast<unsigned>(cursor_trigger_early_stop) +
             static_cast<unsigned>(cursor_break_even);
@@ -959,6 +965,8 @@ int main(int argc, char **argv) {
             std::fputs("search generalization options are mutually exclusive\n", stderr);
             return 2;
         }
+        if (no_generalize)
+            return search_cmd(length, json);
         if (cursor_trigger_repeat)
             return repeat_trigger_search_cmd(length, json);
         if (cursor_trigger_early_stop)
@@ -967,7 +975,9 @@ int main(int argc, char **argv) {
             return generalized_cursor_search_cmd(length, json, false, true);
         if (generalize_cursor)
             return generalized_cursor_search_cmd(length, json);
-        return generalize ? generalized_search_cmd(length, json) : search_cmd(length, json);
+        if (generalize)
+            return generalized_search_cmd(length, json);
+        return repeat_trigger_search_cmd(length, json);
     }
 
     uint64_t r0 = 0, r1 = 0, pc = 0, output_characters = 0;

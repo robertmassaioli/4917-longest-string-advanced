@@ -44,10 +44,11 @@ termination, best-output, winner-count, and first-winner fields.
 
 The two-adjacent-signature trigger was the only policy faster than regular
 search in this benchmark. It is the candidate to retain for further work. The
-repeat-signature, early-stop, and break-even modes are integrated as opt-in
-options on the active CPU-search branch; regular search remains the default.
+repeat-signature mode is now the default on the active CPU-search branch;
+`--no-generalize` selects regular candidate-by-candidate search. Early-stop and
+break-even remain opt-in modes.
 The nibble-block and region-history implementations remain in their separate
 worktrees and branches because their cursor-loop changes overlap with the
-integrated modes. They should not be enabled by default based on these
-measurements. These timings are one machine's length-7 result and should be
+integrated modes. They should not be enabled based on these measurements.
+These timings are one machine's length-7 result and should be
 rechecked at other lengths before generalizing the result.

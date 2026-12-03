@@ -77,7 +77,10 @@ cannot emit any characters, so they cannot beat the known one-character
 Each searched candidate runs until it halts or a repeated execution state is
 found. HALT candidates can win; cycles are counted separately. The result is
 exhaustive if no searched candidate errors. Its JSON schema is
-`4917-search-v2`.
+`4917-search-v2`. By default, `search` evaluates candidates with the fast
+runner and begins traced cursor generalisation when two adjacent candidates
+share the same termination, output length, and step count. Use `--no-generalize`
+to disable that trigger and run the regular candidate-by-candidate search.
 
 `dataset` emits one JSON object per line with the candidate and its direct
 simulation result. `random` samples uniformly from the declared nibble space
