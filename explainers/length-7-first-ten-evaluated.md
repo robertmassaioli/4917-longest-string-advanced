@@ -1,4 +1,4 @@
-# Length-7 cursor generalisation: first ten representatives
+# Length-7 cursor generalisation: first 50 representatives
 
 This worked example follows the cursor-based search path:
 
@@ -6,76 +6,91 @@ This worked example follows the cursor-based search path:
 4917-cpp search --length 7 --generalize-cursor
 ```
 
-Here, “evaluated” means a representative program that is actually simulated.
-The cursor starts at the first nonzero length-7 ID and moves upward. After
-simulating a representative, it can skip a contiguous suffix of memory cells
-that the execution trace did not access. The skipped IDs form one contiguous,
-disjoint numeric interval. This is different from `--generalize`, which uses
-the earlier region-stack traversal.
+An “evaluated” program here is a representative that the cursor actually
+simulates. The **generalized program** column shows the fixed prefix followed
+by `*` for each untouched cell in the contiguous suffix certified by that
+representative's access trace. It is the cursor's suffix pattern, not output
+from the older Haskell generalizer. The simulation result is listed separately.
 
 ## How the cursor makes its first jump
 
-The first ID is `0x1000000`, which decodes to cells
-`[1,0,0,0,0,0,0]`. Cell 0 is the most significant nibble; the rightmost cell
-increments first during ordinary numeric counting.
+The first ID is `0x1000000`, which decodes to `[1,0,0,0,0,0,0]` (cell 0 is
+the most significant nibble). It halts after 2 steps with 0 output characters.
+The trace leaves cells 2–6 untouched, so the cursor's generalized program is
+`[1,0,*,*,*,*,*]`. Since the suffix begins at zero, it covers every suffix
+from `00000` through `FFFFF`: IDs `0x1000000`–`0x10fffff`, or `16^5 =
+1,048,576` programs. It resets the suffix to zero and increments the prefix;
+the next representative is `0x1100000`, `[1,1,0,0,0,0,0]`.
 
-The representative halts after 2 steps with output 0. Its access trace does
-not touch cells 2–6, so those five trailing cells are wildcarded. With the
-fixed prefix `[1,0]`, the cursor covers every suffix from `00000` through
-`fffff`: the inclusive ID interval `0x1000000`–`0x10fffff`, or
-`16^5 = 1,048,576` programs. It then resets that suffix to zero and increments
-the prefix, so the next representative is `0x1100000`, or
-`[1,1,0,0,0,0,0]`.
+Only a contiguous trailing suffix can be skipped. An untouched interior cell
+is kept fixed so each aggregate remains a contiguous, non-overlapping numeric
+ID interval. When no trailing cell is untouched, the generalized pattern is
+the exact program and the cursor advances by one ID.
 
-Only the contiguous trailing wildcard suffix is skipped. Even if the trace
-leaves an interior cell untouched, the cursor does not jump over it, because
-doing so would make the aggregated IDs noncontiguous or overlap another
-cursor interval.
+## First 50 representative simulations
 
-## First ten representative simulations
+| # | Representative ID | Program | Generalized program | Trailing wildcards | Class size | Simulation result |
+|---:|---:|---|---|---:|---:|---|
+| 1 | `0x1000000` | `[1,0,0,0,0,0,0]` | `[1,0,*,*,*,*,*]` | 5 | 1,048,576 | halted (2 steps, 0 output chars) |
+| 2 | `0x1100000` | `[1,1,0,0,0,0,0]` | `[1,1,0,*,*,*,*]` | 4 | 65,536 | halted (3 steps, 0 output chars) |
+| 3 | `0x1110000` | `[1,1,1,0,0,0,0]` | `[1,1,1,0,*,*,*]` | 3 | 4,096 | halted (4 steps, 0 output chars) |
+| 4 | `0x1111000` | `[1,1,1,1,0,0,0]` | `[1,1,1,1,0,*,*]` | 2 | 256 | halted (5 steps, 0 output chars) |
+| 5 | `0x1111100` | `[1,1,1,1,1,0,0]` | `[1,1,1,1,1,0,*]` | 1 | 16 | halted (6 steps, 0 output chars) |
+| 6 | `0x1111110` | `[1,1,1,1,1,1,0]` | `[1,1,1,1,1,1,0]` | 0 | 1 | halted (7 steps, 0 output chars) |
+| 7 | `0x1111111` | `[1,1,1,1,1,1,1]` | `[1,1,1,1,1,1,1]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 8 | `0x1111112` | `[1,1,1,1,1,1,2]` | `[1,1,1,1,1,1,2]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 9 | `0x1111113` | `[1,1,1,1,1,1,3]` | `[1,1,1,1,1,1,3]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 10 | `0x1111114` | `[1,1,1,1,1,1,4]` | `[1,1,1,1,1,1,4]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 11 | `0x1111115` | `[1,1,1,1,1,1,5]` | `[1,1,1,1,1,1,5]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 12 | `0x1111116` | `[1,1,1,1,1,1,6]` | `[1,1,1,1,1,1,6]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 13 | `0x1111117` | `[1,1,1,1,1,1,7]` | `[1,1,1,1,1,1,7]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 14 | `0x1111118` | `[1,1,1,1,1,1,8]` | `[1,1,1,1,1,1,8]` | 0 | 1 | halted (8 steps, 1 output chars) |
+| 15 | `0x1111119` | `[1,1,1,1,1,1,9]` | `[1,1,1,1,1,1,9]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 16 | `0x111111a` | `[1,1,1,1,1,1,A]` | `[1,1,1,1,1,1,A]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 17 | `0x111111b` | `[1,1,1,1,1,1,B]` | `[1,1,1,1,1,1,B]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 18 | `0x111111c` | `[1,1,1,1,1,1,C]` | `[1,1,1,1,1,1,C]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 19 | `0x111111d` | `[1,1,1,1,1,1,D]` | `[1,1,1,1,1,1,D]` | 0 | 1 | cycled (21 steps, 0 output chars) |
+| 20 | `0x111111e` | `[1,1,1,1,1,1,E]` | `[1,1,1,1,1,1,E]` | 0 | 1 | cycled (21 steps, 0 output chars) |
+| 21 | `0x111111f` | `[1,1,1,1,1,1,F]` | `[1,1,1,1,1,1,F]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 22 | `0x1111120` | `[1,1,1,1,1,2,0]` | `[1,1,1,1,1,2,0]` | 0 | 1 | halted (7 steps, 0 output chars) |
+| 23 | `0x1111121` | `[1,1,1,1,1,2,1]` | `[1,1,1,1,1,2,1]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 24 | `0x1111122` | `[1,1,1,1,1,2,2]` | `[1,1,1,1,1,2,2]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 25 | `0x1111123` | `[1,1,1,1,1,2,3]` | `[1,1,1,1,1,2,3]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 26 | `0x1111124` | `[1,1,1,1,1,2,4]` | `[1,1,1,1,1,2,4]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 27 | `0x1111125` | `[1,1,1,1,1,2,5]` | `[1,1,1,1,1,2,5]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 28 | `0x1111126` | `[1,1,1,1,1,2,6]` | `[1,1,1,1,1,2,6]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 29 | `0x1111127` | `[1,1,1,1,1,2,7]` | `[1,1,1,1,1,2,7]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 30 | `0x1111128` | `[1,1,1,1,1,2,8]` | `[1,1,1,1,1,2,8]` | 0 | 1 | halted (8 steps, 1 output chars) |
+| 31 | `0x1111129` | `[1,1,1,1,1,2,9]` | `[1,1,1,1,1,2,9]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 32 | `0x111112a` | `[1,1,1,1,1,2,A]` | `[1,1,1,1,1,2,A]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 33 | `0x111112b` | `[1,1,1,1,1,2,B]` | `[1,1,1,1,1,2,B]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 34 | `0x111112c` | `[1,1,1,1,1,2,C]` | `[1,1,1,1,1,2,C]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 35 | `0x111112d` | `[1,1,1,1,1,2,D]` | `[1,1,1,1,1,2,D]` | 0 | 1 | cycled (21 steps, 0 output chars) |
+| 36 | `0x111112e` | `[1,1,1,1,1,2,E]` | `[1,1,1,1,1,2,E]` | 0 | 1 | cycled (21 steps, 0 output chars) |
+| 37 | `0x111112f` | `[1,1,1,1,1,2,F]` | `[1,1,1,1,1,2,F]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 38 | `0x1111130` | `[1,1,1,1,1,3,0]` | `[1,1,1,1,1,3,0]` | 0 | 1 | halted (7 steps, 0 output chars) |
+| 39 | `0x1111131` | `[1,1,1,1,1,3,1]` | `[1,1,1,1,1,3,1]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 40 | `0x1111132` | `[1,1,1,1,1,3,2]` | `[1,1,1,1,1,3,2]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 41 | `0x1111133` | `[1,1,1,1,1,3,3]` | `[1,1,1,1,1,3,3]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 42 | `0x1111134` | `[1,1,1,1,1,3,4]` | `[1,1,1,1,1,3,4]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 43 | `0x1111135` | `[1,1,1,1,1,3,5]` | `[1,1,1,1,1,3,5]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 44 | `0x1111136` | `[1,1,1,1,1,3,6]` | `[1,1,1,1,1,3,6]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 45 | `0x1111137` | `[1,1,1,1,1,3,7]` | `[1,1,1,1,1,3,7]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 46 | `0x1111138` | `[1,1,1,1,1,3,8]` | `[1,1,1,1,1,3,8]` | 0 | 1 | halted (8 steps, 1 output chars) |
+| 47 | `0x1111139` | `[1,1,1,1,1,3,9]` | `[1,1,1,1,1,3,9]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 48 | `0x111113a` | `[1,1,1,1,1,3,A]` | `[1,1,1,1,1,3,A]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 49 | `0x111113b` | `[1,1,1,1,1,3,B]` | `[1,1,1,1,1,3,B]` | 0 | 1 | halted (8 steps, 0 output chars) |
+| 50 | `0x111113c` | `[1,1,1,1,1,3,C]` | `[1,1,1,1,1,3,C]` | 0 | 1 | halted (8 steps, 0 output chars) |
 
-“Suffix” is the number of trailing in-length cells omitted by the trace.
-“Class” is the number of IDs covered by that representative. Static-prune
-counts and termination counts are aggregated over the whole class. Cumulative
-totals are shown after each class is processed.
+The first five representatives certify suffixes of 5, 4, 3, 2, and 1 cells,
+covering class sizes `1,048,576`, `65,536`, `4,096`, `256`, and `16`. From row
+6 onward there is no untouched trailing cell, so each pattern is exact and each
+class contains one program. This is why the IDs then advance by ordinary
+hexadecimal counting; for example, rows 19 and 20 are the cycling programs
+`[1,1,1,1,1,1,D]` and `[1,1,1,1,1,1,E]`, and each remains its own class.
 
-| # | Representative ID | Program cells 0–6 | Simulation result | Suffix | Class size | Static prunes | Halted contribution | Cumulative covered | Cumulative static | Cumulative halted |
-|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | `0x1000000` | `[1,0,0,0,0,0,0]` | halted, 2 steps, output 0 | 5 | 1,048,576 | 371,293 | 677,283 | 1,048,576 | 371,293 | 677,283 |
-| 2 | `0x1100000` | `[1,1,0,0,0,0,0]` | halted, 3 steps, output 0 | 4 | 65,536 | 28,561 | 36,975 | 1,114,112 | 399,854 | 714,258 |
-| 3 | `0x1110000` | `[1,1,1,0,0,0,0]` | halted, 4 steps, output 0 | 3 | 4,096 | 2,197 | 1,899 | 1,118,208 | 402,051 | 716,157 |
-| 4 | `0x1111000` | `[1,1,1,1,0,0,0]` | halted, 5 steps, output 0 | 2 | 256 | 169 | 87 | 1,118,464 | 402,220 | 716,244 |
-| 5 | `0x1111100` | `[1,1,1,1,1,0,0]` | halted, 6 steps, output 0 | 1 | 16 | 13 | 3 | 1,118,480 | 402,233 | 716,247 |
-| 6 | `0x1111110` | `[1,1,1,1,1,1,0]` | halted, 7 steps, output 0 | 0 | 1 | 1 | 0 | 1,118,481 | 402,234 | 716,247 |
-| 7 | `0x1111111` | `[1,1,1,1,1,1,1]` | halted, 8 steps, output 0 | 0 | 1 | 1 | 0 | 1,118,482 | 402,235 | 716,247 |
-| 8 | `0x1111112` | `[1,1,1,1,1,1,2]` | halted, 8 steps, output 0 | 0 | 1 | 1 | 0 | 1,118,483 | 402,236 | 716,247 |
-| 9 | `0x1111113` | `[1,1,1,1,1,1,3]` | halted, 8 steps, output 0 | 0 | 1 | 1 | 0 | 1,118,484 | 402,237 | 716,247 |
-| 10 | `0x1111114` | `[1,1,1,1,1,1,4]` | halted, 8 steps, output 0 | 0 | 1 | 1 | 0 | 1,118,485 | 402,238 | 716,247 |
-
-For rows 1–5, the representative's touched cells leave the shown suffix
-untouched, so the cursor jumps to the next fixed prefix. For rows 6–10, there
-is no untouched trailing cell, so each class contains one ID and the cursor
-advances by one as an ordinary hexadecimal counter would.
-
-The static rule excludes programs that contain none of opcodes 8, 11, or 12.
-In the first class, the five free cells each have 13 values that avoid those
-opcodes, giving `13^5 = 371,293` static prunes. The other
-`1,048,576 - 371,293 = 677,283` members contain a relevant opcode somewhere
-in the suffix; because the trace certifies that suffix cannot affect this
-execution, those members also halt with output 0. The same calculation applies
-to the shorter suffixes in rows 2–5. Each singleton in rows 6–10 is statically
-pruned, so it adds no halted candidate.
-
-## What changes in the counters
-
-Each representative increments the simulated-representative count by one.
-Its full class size is added to generalized candidates covered; its static
-subset is added to statically pruned; and the non-static remainder is
-classified according to the representative's termination result. Here every
-representative halts with output 0, but only non-static members contribute to
-the halted count.
-
-After these ten simulations, the counters are 10 representatives,
-1,118,485 IDs covered, 402,238 statically pruned, 716,247 halted, and zero
-cycled or errored. All outputs are zero. Since the initial best output is 1,
-the best remains 1 and there are no winners.
+The output-character count in the final column is the representative's
+simulated output. All first 50 representatives produce zero characters except
+rows 14, 30, and 46, which produce one. Every listed class has the same
+termination behavior as its representative under the cursor's certified
+suffix rule.
