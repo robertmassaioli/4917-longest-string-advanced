@@ -12,6 +12,8 @@ def run(binary, length, mode):
         command.append("--generalize-cursor")
     elif mode == "early-stop":
         command.append("--cursor-trigger-early-stop")
+    elif mode == "break-even":
+        command.append("--cursor-trigger-break-even")
     return json.loads(subprocess.check_output(command, text=True))
 
 
@@ -37,7 +39,7 @@ def main():
     for length in range(1, 5):
         baseline = run(args.binary, length, "baseline")
         enumerated_space = 16**length - 16 ** (length - 1)
-        for mode in ("regions", "cursor", "early-stop"):
+        for mode in ("regions", "cursor", "early-stop", "break-even"):
             generalized = run(args.binary, length, mode)
             for key in result_keys:
                 assert baseline[key] == generalized[key], (
