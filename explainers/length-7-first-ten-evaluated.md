@@ -1,84 +1,86 @@
-# Length-7 search: first ten evaluated programs
+# Length-7 generalized search: first ten representatives
 
-This example follows the default sequential CPU search path:
+This follows the experimental generalized path:
 
-    4917-cpp search --length 7
+    4917-cpp search --length 7 --generalize
 
-It does not use the optional --generalize path. That experimental mode explores
-disjoint regions and does not visit programs in numeric ID order.
+Here, “evaluated program” means a representative program that the algorithm
+simulates to discover its memory-access trace. It does not enumerate IDs in
+ascending order. It keeps a stack of disjoint search regions, simulates one
+representative, counts the equivalent class it certifies, then pushes regions
+for the parts whose touched cells differ.
 
-## How IDs map to programs
+## How the first representative is chosen
 
-For length 7, each search ID is a seven-nibble number. Its digits are the
-program cells from left to right, and the least-significant (rightmost) nibble
-changes first.
+Each initial region fixes cell 0 to one of 1 through 15 and leaves cells 1–6
+free. The program pushes those 15 regions in ascending order onto a LIFO stack,
+so the first region popped fixes cell 0 to 15. Its representative sets all
+free cells to zero: [15,0,0,0,0,0,0], ID 0xf000000.
 
-The all-program space has IDs from 0x0000000 through 0xfffffff. Every ID whose
-first nibble is zero is skipped as one prefix of 16^6 = 16,777,216 programs.
-The loop therefore starts at ID 0x1000000, program [1,0,0,0,0,0,0].
+The representative executes opcode 15 at cell 0. Since r0 starts at zero, it
+does not take the jump; it advances to cell 2, where opcode 0 halts. Its trace
+touches cells 0, 1, and 2. Those cells are fixed for this class, while cells
+3–6 remain wildcards. This one representative therefore describes 16^4 =
+65,536 programs.
 
-Before executing a program, the search checks whether its initial memory has
-any opcode 8 (output), 11, or 12 (store). If none is present, the program
-cannot produce output and is statically pruned: the search increments its
-statically_pruned counter and advances the ID without running the machine.
+The remaining region is split into disjoint children for changes to touched
+free cells 1 and 2. Children for cell 1 are pushed first, then children for
+cell 2. Because the stack is LIFO, the next representative fixes cell 2 to
+15 while cell 1 stays zero: [15,0,15,0,0,0,0]. This pattern repeats as deeper
+representatives touch more cells.
 
-## First ten programs that actually run
+## First ten representative simulations
 
-Each row below is an actual machine evaluation. IDs between these rows are
-checked and statically pruned. The counter columns are cumulative immediately
-after the listed evaluation.
+The “class size” column is the number of programs summarized by that
+representative. Static-prune counts and termination counts are aggregated over
+the class. Cumulative counters are shown after processing each class.
 
-| Evaluated # | ID | Program cells 0–6 | Machine execution | Output chars | Static prunes | Halted | Best | Winners |
-|---:|---:|---|---|---:|---:|---:|---:|---:|
-| 1 | 0x1000008 | [1,0,0,0,0,0,8] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 8 | 1 | 1 | 0 |
-| 2 | 0x100000b | [1,0,0,0,0,0,11] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 10 | 2 | 1 | 0 |
-| 3 | 0x100000c | [1,0,0,0,0,0,12] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 10 | 3 | 1 | 0 |
-| 4 | 0x1000018 | [1,0,0,0,0,1,8] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 21 | 4 | 1 | 0 |
-| 5 | 0x100001b | [1,0,0,0,0,1,11] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 23 | 5 | 1 | 0 |
-| 6 | 0x100001c | [1,0,0,0,0,1,12] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 23 | 6 | 1 | 0 |
-| 7 | 0x1000028 | [1,0,0,0,0,2,8] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 34 | 7 | 1 | 0 |
-| 8 | 0x100002b | [1,0,0,0,0,2,11] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 36 | 8 | 1 | 0 |
-| 9 | 0x100002c | [1,0,0,0,0,2,12] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 36 | 9 | 1 | 0 |
-| 10 | 0x1000038 | [1,0,0,0,0,3,8] | pc 0: opcode 1; pc 1: opcode 0 halts | 0 | 47 | 10 | 1 | 0 |
+| # | Representative ID | Program cells 0–6 | Execution trace | Class size | Static prunes in class | Termination | Cumulative covered | Cumulative static pruned | Cumulative halted | Cumulative cycled |
+|---:|---:|---|---|---:|---:|---|---:|---:|---:|---:|
+| 1 | 0xf000000 | [15,0,0,0,0,0,0] | pc 0: opcode 15, r0=0 so fall through; pc 2: opcode 0 halts | 65,536 | 28,561 | halted | 65,536 | 28,561 | 36,975 | 0 |
+| 2 | 0xf0f0000 | [15,0,15,0,0,0,0] | pc 0: opcode 15 falls through; pc 2: opcode 15 falls through; pc 4: opcode 0 halts | 256 | 169 | halted | 65,792 | 28,730 | 37,062 | 0 |
+| 3 | 0xf0f0f00 | [15,0,15,0,15,0,0] | pc 0, 2, 4: opcode 15 falls through; pc 6: opcode 0 halts | 1 | 1 | halted | 65,793 | 28,731 | 37,062 | 0 |
+| 4 | 0xf0f0f0f | [15,0,15,0,15,0,15] | pc 0, 2, 4, 6: opcode 15 falls through; padded cell 8: opcode 0 halts | 1 | 1 | halted | 65,794 | 28,732 | 37,062 | 0 |
+| 5 | 0xf0f0f0e | [15,0,15,0,15,0,14] | opcodes 15 at pc 0, 2, 4 fall through; opcode 14 at pc 6 jumps to pc 0; cycle detected | 1 | 1 | cycle | 65,795 | 28,733 | 37,062 | 0 |
+| 6 | 0xf0f0f0d | [15,0,15,0,15,0,13] | opcodes 15 at pc 0, 2, 4 fall through; opcode 13 at pc 6 jumps to pc 0; cycle detected | 1 | 1 | cycle | 65,796 | 28,734 | 37,062 | 0 |
+| 7 | 0xf0f0f0c | [15,0,15,0,15,0,12] | opcodes 15 at pc 0, 2, 4 fall through; opcode 12 stores r1=0 in cell 0; padded cell 8 halts | 1 | 0 | halted | 65,797 | 28,734 | 37,063 | 0 |
+| 8 | 0xf0f0f0b | [15,0,15,0,15,0,11] | opcodes 15 at pc 0, 2, 4 fall through; opcode 11 stores r0=0 in cell 0; padded cell 8 halts | 1 | 0 | halted | 65,798 | 28,734 | 37,064 | 0 |
+| 9 | 0xf0f0f0a | [15,0,15,0,15,0,10] | opcodes 15 at pc 0, 2, 4 fall through; opcode 10 loads r1 from cell 0; padded cell 8 halts | 1 | 1 | halted | 65,799 | 28,735 | 37,064 | 0 |
+| 10 | 0xf0f0f09 | [15,0,15,0,15,0,9] | opcodes 15 at pc 0, 2, 4 fall through; opcode 9 loads r0 from cell 0; padded cell 8 halts | 1 | 1 | halted | 65,800 | 28,736 | 37,064 | 0 |
 
-All ten programs halt after two instructions. Opcode 1 leaves r0 unchanged
-because both registers start at zero. The output/store opcode that made each
-program pass the static check is at cell 6, but execution halts at cell 1
-before reaching it. So none emits output or changes memory.
+“Static prunes in class” counts members with no 8, 11, or 12 anywhere in their
+initial program. They are removed from the search result's evaluated
+candidate totals even though the representative may still be simulated to
+certify the class. That is why representatives 3–6 are simulated even though
+their one-member classes are fully statically pruned. Representatives 5 and 6
+cycle, but they contribute zero to the cycled counter because their only
+members are statically pruned.
 
-The baseline starts best_output_characters at 1 because [8,0,...] proves a
-one-character output is possible. These ten programs score 0, so they do not
-change best_output_characters or winner_count. They each increment halted by
-one. They do not increment cycled or errors.
+For the first class, cells 3–6 are free. There are 13 choices per free cell
+that avoid opcodes 8, 11, and 12, so 13^4 = 28,561 members are static prunes.
+The remaining 65,536 − 28,561 = 36,975 members contain one of those opcodes
+somewhere in cells 3–6, but those cells are never reached. The whole class
+halts with zero output, so halted increases by 36,975.
 
-The search loop does not maintain a separate candidate_count variable. In the
-final report it derives that value as the searched ID range minus the number
-of static prunes. After this prefix of 57 IDs, that derived count is 10.
+## What gets incremented
 
-## What the ID increment does
+After each representative, the generalized search:
 
-The first eight IDs, 0x1000000 through 0x1000007, contain no 8, 11, or 12.
-They each increment statically_pruned. Then 0x1000008 is run.
+1. Increments simulated_representatives by one.
+2. Adds the class size to generalized_candidates (the cumulative covered
+   column).
+3. Adds the class's static subset to statically_pruned.
+4. Adds class size minus static prunes to halted, cycled, or errors according
+   to the representative's result.
+5. Updates best output and tied winners only for non-static halted members.
 
-After that, the rightmost nibble keeps changing first:
+All ten representatives output zero. The current best starts at 1, so it
+stays 1 and winner_count stays 0. No errors occur. After these ten classes,
+the counters are 10 simulated representatives, 65,800 generalized
+candidates covered, 28,736 statically pruned, 37,064 halted, zero cycled,
+best output 1, and zero winners. The reported candidate count is derived from
+the non-static termination totals; it is not incremented separately.
 
-- 0x1000009 and 0x100000a are statically pruned; 0x100000b and 0x100000c run.
-- IDs 0x100000d through 0x1000017 are statically pruned; 0x1000018 runs.
-- The same pattern repeats as cell 5 increases: values 0–3 combined with
-  rightmost values 8, 11, or 12 pass the static check.
-
-By the time the tenth program has run, the first 57 IDs beginning at
-0x1000000 have been visited: 10 machine evaluations and 47 static prunes.
-The leading-zero prefix is accounted for separately as 16,777,216 skipped
-programs. In the completed search, skipped_candidate_count includes that
-prefix plus every statically pruned program.
-
-## Reproducing the individual runs
-
-For example:
-
-    4917-cpp run --program 1,0,0,0,0,0,8 --json
-
-The result reports termination halted, two steps, no output values, and
-output_characters 0. The search uses its aggregate runner, which records the
-same halt/output classification while also detecting cycles efficiently.
+This example also shows why the generalized traversal does not look like
+incrementing one global program ID: it follows the region stack, and one
+representative can account for tens of thousands of programs at once.
