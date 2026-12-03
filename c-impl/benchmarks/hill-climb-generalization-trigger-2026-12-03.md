@@ -80,3 +80,21 @@ campaign best:
 
 Use the same Release/CTest guardrails and five alternating length-7 queue pairs
 against `--cursor-trigger-repeat`. Parity remains anchored to `--no-generalize`.
+
+## Round 2 results and stop
+
+Five alternating length-7 pairs per candidate, serialized under the shared
+benchmark queue. Every candidate passed canonical JSON parity against regular
+search, Release configure/build, and all 7 CTests in its own worktree.
+
+| Candidate | Commit | Baseline median | Candidate median | Candidate / baseline | Result |
+|---|---|---:|---:|---:|---|
+| Cooldown after zero-wildcard trace (4 IDs) | `46a7e31` | 4.006 s | 4.118 s | 1.028× | 2.8% slower; parity passed |
+| Three-result streak | `204dd86` | 4.053 s | 4.118 s | 1.016× | 1.6% slower; parity passed |
+| Matching final PC | `2b86209` | 4.040 s | 4.100 s | 1.015× | 1.5% slower; parity passed |
+
+Raw paired samples are in `results/hill-round2-*.json`. The campaign target was
+not met, and two consecutive rounds produced no meaningful improvement. Per
+the stop rule, no candidate is promoted; the repeat-signature policy remains
+the campaign best. All six candidate worktrees and branches are retained for
+inspection. Nothing was pushed or merged into the starting branch.

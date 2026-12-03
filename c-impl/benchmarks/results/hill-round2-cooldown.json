@@ -1,0 +1,41 @@
+{
+  "length": 7,
+  "pairs": [
+    {
+      "pair": 1,
+      "baseline_elapsed_ns": 4055664875,
+      "candidate_elapsed_ns": 4114712792
+    },
+    {
+      "pair": 2,
+      "candidate_elapsed_ns": 4155570792,
+      "baseline_elapsed_ns": 4001231625
+    },
+    {
+      "pair": 3,
+      "baseline_elapsed_ns": 3995909625,
+      "candidate_elapsed_ns": 4118162375
+    },
+    {
+      "pair": 4,
+      "candidate_elapsed_ns": 4099560166,
+      "baseline_elapsed_ns": 4006186250
+    },
+    {
+      "pair": 5,
+      "baseline_elapsed_ns": 4034286833,
+      "candidate_elapsed_ns": 4119834292
+    }
+  ],
+  "baseline_median_ns": 4006186250,
+  "candidate_median_ns": 4118162375,
+  "candidate_over_baseline": 1.02795080358533,
+  "speedup": 0.9728092010942138,
+  "baseline_args": [
+    "--cursor-trigger-repeat"
+  ],
+  "candidate_args": [
+    "--cursor-trigger-cooldown"
+  ],
+  "result_parity": "passed"
+}
