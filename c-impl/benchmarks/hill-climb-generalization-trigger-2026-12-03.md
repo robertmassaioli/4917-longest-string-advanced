@@ -66,3 +66,17 @@ accepted. Raw paired samples are checked in under `results/hill-round1-*.json`.
 Next round will test a longer matching streak, a cooldown after low-yield
 traces, and a strengthened repeated-result signature. These are fresh
 hypotheses; do not combine them unless an individual result supports it.
+
+## Round 2 hypotheses
+
+Round 1 produced no improvement, so test three fresh policies from the unchanged
+campaign best:
+
+| Candidate | Hypothesis | Cost / risk |
+|---|---|---|
+| Cooldown after an unproductive trace | A trace that certifies no suffix predicts nearby probes may also be low-yield; wait 4 IDs before re-arming. | Cheap counter; may skip a productive neighboring opportunity. |
+| Three-result streak | Require three adjacent equal signatures before tracing the following candidate. | Cheap counter; spends an extra fast run and may miss short useful plateaus. |
+| Final-PC signature | Require matching final PC as well as termination/output/steps before tracing. | A few compares; may suppress useful equivalences with different final PCs. |
+
+Use the same Release/CTest guardrails and five alternating length-7 queue pairs
+against `--cursor-trigger-repeat`. Parity remains anchored to `--no-generalize`.
