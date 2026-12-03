@@ -10,6 +10,8 @@ def run(binary, length, mode):
         command.append("--generalize")
     elif mode == "cursor":
         command.append("--generalize-cursor")
+    elif mode == "repeat":
+        command.append("--cursor-trigger-repeat")
     return json.loads(subprocess.check_output(command, text=True))
 
 
@@ -35,7 +37,7 @@ def main():
     for length in range(1, 5):
         baseline = run(args.binary, length, "baseline")
         enumerated_space = 16**length - 16 ** (length - 1)
-        for mode in ("regions", "cursor"):
+        for mode in ("regions", "cursor", "repeat"):
             generalized = run(args.binary, length, mode)
             for key in result_keys:
                 assert baseline[key] == generalized[key], (

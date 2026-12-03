@@ -470,6 +470,89 @@ int generalized_search_cmd(uint64_t length, bool json) {
     return 0;
 }
 
+int repeat_trigger_search_cmd(uint64_t length, bool json) {
+    if (length < 1 || length > I4917_MEMORY_SIZE) {
+        std::fprintf(stderr, "search length must be from 1 through %u\n", static_cast<unsigned>(I4917_MEMORY_SIZE));
+        return 2;
+    }
+    const bool full = length == I4917_MEMORY_SIZE;
+    const uint64_t total = full ? 0 : pow16(static_cast<unsigned>(length));
+    const uint64_t skipped = pow16(static_cast<unsigned>(length - 1U));
+    const uint64_t searched = full ? (uint64_t{15} << 60U) : total - skipped;
+    SearchCount halted, cycled, errors, winners, pruned;
+    uint64_t best = 1, first_id = 0;
+    bool have_first = false, have_previous = false, trace_next = false;
+    i4917_run_result previous{};
+    uint64_t id = skipped, reps = 0, covered = 0;
+    const uint64_t max_id = full ? UINT64_MAX : total - 1U;
+    while (id <= max_id) {
+        if (has_no_output_or_store(id)) {
+            pruned.increment();
+            ++covered;
+            have_previous = false;
+            if (id == UINT64_MAX) break;
+            ++id;
+            continue;
+        }
+        uint64_t amount = 1, advance = 1;
+        uint16_t accesses = 0;
+        i4917_run_result result;
+        const bool tracked = trace_next;
+        if (tracked) {
+            result = i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+            ++reps;
+            unsigned wild = 0;
+            for (uint64_t cell = length; cell > 0; --cell) {
+                if (accesses & (uint16_t{1} << (cell - 1U))) break;
+                ++wild;
+            }
+            const uint64_t block = pow16(wild), suffix = id & (block - 1U);
+            advance = block - suffix;
+            amount = advance;
+            const uint64_t prefix = id >> (4U * wild);
+            const bool prefix_output = !has_no_output_or_store(prefix);
+            const uint64_t static_amount = prefix_output ? 0 :
+                pow13(wild) - static_suffix_values_less_than(suffix, wild);
+            pruned.add(static_amount);
+            amount -= static_amount;
+            covered += block - suffix;
+            trace_next = false;
+            have_previous = false;
+        } else {
+            result = i4917_detail::run_search_aggregate_candidate(id, length);
+            ++reps;
+            ++covered;
+            if (have_previous && previous.termination == result.termination &&
+                previous.output_characters == result.output_characters && previous.steps == result.steps)
+                trace_next = true;
+            previous = result;
+            have_previous = true;
+        }
+        if (result.termination == I4917_HALTED) {
+            halted.add(amount);
+            if (amount && result.output_characters > best) {
+                best = result.output_characters; winners = SearchCount{}; winners.add(amount); first_id = id; have_first = true;
+            } else if (amount && result.output_characters == best) {
+                if (winners.is_zero()) { first_id = id; have_first = true; }
+                winners.add(amount);
+            }
+        } else if (result.termination == I4917_CYCLE) cycled.add(amount);
+        else errors.add(amount);
+        if (id > max_id - (advance - 1U)) break;
+        id += advance;
+    }
+    const std::string candidate_count = std::to_string(searched - pruned.low);
+    const std::string search_space = full ? "18446744073709551616" : std::to_string(total);
+    if (json) {
+        std::printf("{\"schema\":\"4917-search-v2\",\"length\":%" PRIu64
+                    ",\"candidate_count\":\"%s\",\"search_space_count\":\"%s\",\"skipped_candidate_count\":\"%s\",\"statically_pruned\":\"%s\",\"halted\":\"%s\",\"cycled\":\"%s\",\"errors\":\"%s\",\"exhaustive\":%s,\"best_output_characters\":\"%" PRIu64 "\",\"winner_count\":\"%s\",\"first_winner\":[",
+                    length, candidate_count.c_str(), search_space.c_str(), std::to_string(skipped + pruned.low).c_str(), pruned.text().c_str(), halted.text().c_str(), cycled.text().c_str(), errors.text().c_str(), errors.is_zero()?"true":"false", best, winners.text().c_str());
+        for (uint64_t c=0;c<length;++c) std::printf("%s%u",c?",":"", have_first?unsigned((first_id>>(4U*(length-c-1U)))&15U):0U);
+        std::printf("],\"simulated_representatives\":\"%" PRIu64 "\",\"generalized_candidates\":\"%" PRIu64 "\"}\n", reps, covered);
+    } else std::printf("searched candidates: %s\n", candidate_count.c_str());
+    return 0;
+}
+
 int generalized_cursor_search_cmd(uint64_t length, bool json) {
     if (length < 1 || length > I4917_MEMORY_SIZE) {
         std::fprintf(stderr, "search length must be from 1 through %u\n",
@@ -722,6 +805,7 @@ int main(int argc, char **argv) {
     std::string length_text;
     bool generalize = false;
     bool generalize_cursor = false;
+    bool cursor_trigger_repeat = false;
     std::string max_steps_text = "10000";
     std::string dataset_length_text, dataset_count_text = "1000", dataset_max_steps_text = "1000000";
     std::string strategy = "random", dataset_program;
@@ -747,6 +831,9 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--generalize-cursor", generalize_cursor,
                      "Skip contiguous wildcard suffixes with a monotone search cursor")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    search->add_flag("--cursor-trigger-repeat", cursor_trigger_repeat,
+                     "Start cursor generalization after adjacent candidates share a result signature")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
     CLI::App *dataset = app.add_subcommand("dataset", "Generate directly evaluated candidate labels as JSONL");
@@ -821,10 +908,13 @@ int main(int argc, char **argv) {
                          static_cast<unsigned>(I4917_MEMORY_SIZE), length_text.c_str());
             return 2;
         }
-        if (generalize && generalize_cursor) {
-            std::fputs("search options --generalize and --generalize-cursor are mutually exclusive\n", stderr);
+        if (static_cast<unsigned>(generalize) + static_cast<unsigned>(generalize_cursor) +
+            static_cast<unsigned>(cursor_trigger_repeat) > 1U) {
+            std::fputs("search generalization options are mutually exclusive\n", stderr);
             return 2;
         }
+        if (cursor_trigger_repeat)
+            return repeat_trigger_search_cmd(length, json);
         if (generalize_cursor)
             return generalized_cursor_search_cmd(length, json);
         return generalize ? generalized_search_cmd(length, json) : search_cmd(length, json);
