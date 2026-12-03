@@ -487,6 +487,7 @@ int generalized_cursor_search_cmd(uint64_t length, bool json) {
     const uint64_t total = full_space ? 0 : pow16(static_cast<unsigned>(length));
     const uint64_t skipped = pow16(static_cast<unsigned>(length - 1U));
     uint64_t id = skipped;
+    uint64_t fast_since_probe = 0;
 
     // Process numeric ID ranges in ascending, non-overlapping order. A trace
     // can certify a suffix wildcard only when every cell in that suffix is
@@ -494,8 +495,16 @@ int generalized_cursor_search_cmd(uint64_t length, bool json) {
     // the first fixed cell to its left and zero the suffix for the next range.
     while (full_space || id < total) {
         uint16_t accesses = 0;
-        const i4917_run_result result =
-            i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+        const bool probe = fast_since_probe >= 256U;
+        const i4917_run_result result = probe
+            ? i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses)
+            : i4917_detail::run_search_aggregate_candidate(id, length);
+        if (!probe)
+            accesses = static_cast<uint16_t>((uint32_t{1} << length) - 1U);
+        if (probe)
+            fast_since_probe = 0;
+        else
+            ++fast_since_probe;
         ++simulated_representatives;
 
         unsigned wildcard_suffix = 0;
@@ -507,7 +516,13 @@ int generalized_cursor_search_cmd(uint64_t length, bool json) {
         }
         const uint64_t block_size = pow16(wildcard_suffix);
         const uint64_t suffix = id & (block_size - 1U);
-        const uint64_t class_size = block_size - suffix;
+        uint64_t class_size = block_size - suffix;
+        // Spend tracking cost only when the certified suffix covers at least
+        // four IDs. Otherwise count this probe once and resume fast runs.
+        if (probe && class_size < 4U) {
+            wildcard_suffix = 0;
+            class_size = 1;
+        }
         const uint64_t prefix = id >> (4U * wildcard_suffix);
         const unsigned prefix_digits = static_cast<unsigned>(length - wildcard_suffix);
         const bool prefix_has_output_or_store = !has_no_output_or_store(prefix);
@@ -722,6 +737,7 @@ int main(int argc, char **argv) {
     std::string length_text;
     bool generalize = false;
     bool generalize_cursor = false;
+    bool cursor_break_even = false;
     std::string max_steps_text = "10000";
     std::string dataset_length_text, dataset_count_text = "1000", dataset_max_steps_text = "1000000";
     std::string strategy = "random", dataset_program;
@@ -747,6 +763,9 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--generalize-cursor", generalize_cursor,
                      "Skip contiguous wildcard suffixes with a monotone search cursor")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    search->add_flag("--cursor-trigger-break-even", cursor_break_even,
+                     "Probe periodically and aggregate certified suffixes of at least four IDs")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
     CLI::App *dataset = app.add_subcommand("dataset", "Generate directly evaluated candidate labels as JSONL");
@@ -821,11 +840,12 @@ int main(int argc, char **argv) {
                          static_cast<unsigned>(I4917_MEMORY_SIZE), length_text.c_str());
             return 2;
         }
-        if (generalize && generalize_cursor) {
-            std::fputs("search options --generalize and --generalize-cursor are mutually exclusive\n", stderr);
+        if ((generalize && generalize_cursor) || (generalize && cursor_break_even) ||
+            (generalize_cursor && cursor_break_even)) {
+            std::fputs("search generalization options are mutually exclusive\n", stderr);
             return 2;
         }
-        if (generalize_cursor)
+        if (generalize_cursor || cursor_break_even)
             return generalized_cursor_search_cmd(length, json);
         return generalize ? generalized_search_cmd(length, json) : search_cmd(length, json);
     }
