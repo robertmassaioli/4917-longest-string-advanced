@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import subprocess
+
+
+def run(binary, length, generalized):
+    command = [binary, "search", "--length", str(length), "--json"]
+    if generalized:
+        command.append("--generalize")
+    return json.loads(subprocess.check_output(command, text=True))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", required=True)
+    args = parser.parse_args()
+    result_keys = (
+        "schema",
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner",
+    )
+    for length in range(1, 5):
+        baseline = run(args.binary, length, False)
+        generalized = run(args.binary, length, True)
+        for key in result_keys:
+            assert baseline[key] == generalized[key], (
+                f"length {length}: {key} differs: "
+                f"{baseline[key]!r} != {generalized[key]!r}"
+            )
+        enumerated_space = 16**length - 16 ** (length - 1)
+        assert int(generalized["generalized_candidates"]) == enumerated_space
+        assert int(generalized["simulated_representatives"]) <= enumerated_space
+
+
+if __name__ == "__main__":
+    main()

@@ -20,6 +20,11 @@ i4917_run_result run_search_aggregate_program(
 i4917_run_result run_search_aggregate_candidate(uint64_t candidate_id,
                                                 uint64_t length);
 
+// As above, also returning a conservative mask of every memory cell read or
+// written during the execution. Used to certify search-equivalent programs.
+i4917_run_result run_search_aggregate_candidate_with_accesses(
+    uint64_t candidate_id, uint64_t length, uint16_t &accessed_locations);
+
 } // namespace i4917_detail
 
 #endif

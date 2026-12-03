@@ -78,6 +78,9 @@ if(I4917_BUILD_TESTS)
   if(Python3_Interpreter_FOUND)
     add_test(NAME cli-contract COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli.py --binary $<TARGET_FILE:4917-cpp>)
+    add_test(NAME generalized-search-equivalence COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_generalized_search.py
+      --binary $<TARGET_FILE:4917-cpp>)
     if(APPLE)
       add_test(NAME metal-search-differential COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_metal_search.py
