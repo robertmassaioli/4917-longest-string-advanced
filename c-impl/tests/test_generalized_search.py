@@ -10,6 +10,8 @@ def run(binary, length, mode):
         command.append("--generalize")
     elif mode == "cursor":
         command.append("--generalize-cursor")
+    elif mode == "early-stop":
+        command.append("--cursor-trigger-early-stop")
     return json.loads(subprocess.check_output(command, text=True))
 
 
@@ -35,7 +37,7 @@ def main():
     for length in range(1, 5):
         baseline = run(args.binary, length, "baseline")
         enumerated_space = 16**length - 16 ** (length - 1)
-        for mode in ("regions", "cursor"):
+        for mode in ("regions", "cursor", "early-stop"):
             generalized = run(args.binary, length, mode)
             for key in result_keys:
                 assert baseline[key] == generalized[key], (
@@ -43,7 +45,8 @@ def main():
                     f"{baseline[key]!r} != {generalized[key]!r}"
                 )
             assert int(generalized["generalized_candidates"]) == enumerated_space
-            assert int(generalized["simulated_representatives"]) <= enumerated_space
+            simulation_limit = enumerated_space * (2 if mode == "early-stop" else 1)
+            assert int(generalized["simulated_representatives"]) <= simulation_limit
 
 
 if __name__ == "__main__":

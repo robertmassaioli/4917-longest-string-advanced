@@ -3,6 +3,7 @@
 
 #include <CLI/CLI.hpp>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cinttypes>
@@ -470,7 +471,7 @@ int generalized_search_cmd(uint64_t length, bool json) {
     return 0;
 }
 
-int generalized_cursor_search_cmd(uint64_t length, bool json) {
+int generalized_cursor_search_cmd(uint64_t length, bool json, bool early_stop_trigger = false) {
     if (length < 1 || length > I4917_MEMORY_SIZE) {
         std::fprintf(stderr, "search length must be from 1 through %u\n",
                      static_cast<unsigned>(I4917_MEMORY_SIZE));
@@ -486,6 +487,7 @@ int generalized_cursor_search_cmd(uint64_t length, bool json) {
     const bool full_space = length == I4917_MEMORY_SIZE;
     const uint64_t total = full_space ? 0 : pow16(static_cast<unsigned>(length));
     const uint64_t skipped = pow16(static_cast<unsigned>(length - 1U));
+    const uint16_t in_length = static_cast<uint16_t>((uint32_t{1} << length) - 1U);
     uint64_t id = skipped;
 
     // Process numeric ID ranges in ascending, non-overlapping order. A trace
@@ -493,10 +495,23 @@ int generalized_cursor_search_cmd(uint64_t length, bool json) {
     // untouched. We account for the remaining suffix interval, then carry into
     // the first fixed cell to its left and zero the suffix for the next range.
     while (full_space || id < total) {
-        uint16_t accesses = 0;
-        const i4917_run_result result =
-            i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
-        ++simulated_representatives;
+        uint16_t accesses = in_length;
+        i4917_run_result result;
+        if (!early_stop_trigger) {
+            result = i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+            ++simulated_representatives;
+        } else {
+            result = i4917_detail::run_search_aggregate_candidate(id, length);
+            ++simulated_representatives;
+            // The hint only chooses whether to pay for a trace. It never
+            // prunes a candidate. Short lengths use a floor of two steps.
+            const uint64_t trigger_steps = std::max<uint64_t>(2U, length / 3U);
+            if (result.termination == I4917_HALTED && result.steps <= trigger_steps) {
+                result = i4917_detail::run_search_aggregate_candidate_with_accesses(
+                    id, length, accesses);
+                ++simulated_representatives;
+            }
+        }
 
         unsigned wildcard_suffix = 0;
         for (uint64_t cell = length; cell > 0; --cell) {
@@ -722,6 +737,7 @@ int main(int argc, char **argv) {
     std::string length_text;
     bool generalize = false;
     bool generalize_cursor = false;
+    bool cursor_trigger_early_stop = false;
     std::string max_steps_text = "10000";
     std::string dataset_length_text, dataset_count_text = "1000", dataset_max_steps_text = "1000000";
     std::string strategy = "random", dataset_program;
@@ -747,6 +763,9 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
     search->add_flag("--generalize-cursor", generalize_cursor,
                      "Skip contiguous wildcard suffixes with a monotone search cursor")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    search->add_flag("--cursor-trigger-early-stop", cursor_trigger_early_stop,
+                     "Use a short-halt hint before tracing cursor intervals (threshold max(2, length/3))")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
     CLI::App *dataset = app.add_subcommand("dataset", "Generate directly evaluated candidate labels as JSONL");
@@ -821,10 +840,14 @@ int main(int argc, char **argv) {
                          static_cast<unsigned>(I4917_MEMORY_SIZE), length_text.c_str());
             return 2;
         }
-        if (generalize && generalize_cursor) {
-            std::fputs("search options --generalize and --generalize-cursor are mutually exclusive\n", stderr);
+        if ((generalize && generalize_cursor) ||
+            (generalize && cursor_trigger_early_stop) ||
+            (generalize_cursor && cursor_trigger_early_stop)) {
+            std::fputs("search generalization options are mutually exclusive\n", stderr);
             return 2;
         }
+        if (cursor_trigger_early_stop)
+            return generalized_cursor_search_cmd(length, json, true);
         if (generalize_cursor)
             return generalized_cursor_search_cmd(length, json);
         return generalize ? generalized_search_cmd(length, json) : search_cmd(length, json);
