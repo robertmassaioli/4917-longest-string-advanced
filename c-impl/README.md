@@ -125,9 +125,10 @@ search by specifying a program length from 1 through 16:
 ```sh
 ./build/make-release/4917-metal-search --length 9 --json
 ./build/make-release/4917-metal-search --length 10 --gpu-step-limit 256 --json
+./build/make-release/4917-metal-search --length 9 --generalize --json
 ```
 
-Every exhaustive search writes provisional best candidates to a JSONL file.
+Standard exhaustive search writes provisional best candidates to a JSONL file.
 By default the file is named
 `metal-search-length-N-provisional-winners.jsonl` in the current directory,
 where `N` is the searched program length. Pass `--winners-jsonl` to choose a
@@ -138,7 +139,14 @@ different path:
   --winners-jsonl ./length-10-winners.jsonl
 ```
 
-The command creates or replaces the file. It writes one JSON object per line,
+`--generalize` enables the repeat-signature cursor optimization: after two
+adjacent candidates have the same termination, step count, and output count,
+the search traces a representative and skips a certified untouched suffix.
+Generalized mode omits winner JSONL records because one representative can
+cover many candidate IDs. Use standard mode when you need individual winner
+records.
+
+In standard mode, the command creates or replaces the file. It writes one JSON object per line,
 with schema `4917-metal-candidate-log-v1`, the program length, decimal
 candidate ID, output-character score, and program vector. The log contains
 provisional candidates that matched or exceeded the best score observed so far;
@@ -159,6 +167,8 @@ only chooses where work runs; it does not limit the search or change its
 answer. A candidate with an unusually long execution can still take a long
 time to classify. The JSON summary schema is `4917-metal-search-v1`;
 `gpu_halted`, `gpu_cycled`, and `cpu_exact_fallback` expose the split. The
+generalized path also reports `generalized_candidates` and
+`simulated_representatives`. The
 Apple-only CTest
 `metal-search-differential` compares the solver against CPU exhaustive results
 for lengths 1–3 using several GPU budgets, and exercises a wrapped two-byte

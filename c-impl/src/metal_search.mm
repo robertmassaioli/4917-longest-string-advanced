@@ -179,7 +179,10 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
     ulong encoded = params.base_id + ulong(slot);
     ulong memory = reverse_nibbles(encoded) >> (4u * (16u - params.length));
     if (no_output_or_store(memory)) {
-        if (params.compact_results != 0) {
+        if (params.compact_results == 2u) {
+            device ulong *packed = reinterpret_cast<device ulong *>(result_bytes);
+            packed[slot] = 3ul;
+        } else if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);
             packed[slot] = 3u;
         } else {
@@ -192,7 +195,10 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
         return;
     }
     if (params.prune_single_output_cap != 0u && single_output_no_store(memory)) {
-        if (params.compact_results != 0) {
+        if (params.compact_results == 2u) {
+            device ulong *packed = reinterpret_cast<device ulong *>(result_bytes);
+            packed[slot] = 3ul;
+        } else if (params.compact_results != 0) {
             device uint *packed = reinterpret_cast<device uint *>(result_bytes);
             packed[slot] = 3u;
         } else {
@@ -229,8 +235,14 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
             }
         }
         const uint status = halted ? 1u : (cycled ? 2u : 0u);
-        device uint *packed = reinterpret_cast<device uint *>(result_bytes);
-        packed[slot] = (status & 3u) | (uint(output) << 2);
+        if (params.compact_results == 2u) {
+            device ulong *packed = reinterpret_cast<device ulong *>(result_bytes);
+            packed[slot] = (ulong(output) << 31) |
+                           (ulong(steps) << 2) | ulong(status & 3u);
+        } else {
+            device uint *packed = reinterpret_cast<device uint *>(result_bytes);
+            packed[slot] = (status & 3u) | (uint(output) << 2);
+        }
     } else {
         MachineState checkpoint = state;
         ulong power = 1ul;
@@ -294,6 +306,98 @@ struct BatchSummary {
     std::array<uint8_t, 16> first_program{};
     std::vector<uint64_t> best_indices;
 };
+
+struct CandidateSignature {
+    uint64_t steps = 0;
+    uint64_t output_characters = 0;
+    uint32_t termination = 0;
+    bool valid = false;
+};
+
+bool host_no_output_or_store(uint64_t memory) {
+    constexpr uint64_t lane = UINT64_C(0x1111111111111111);
+    const uint64_t b0 = memory & lane;
+    const uint64_t b1 = (memory >> 1) & lane;
+    const uint64_t b2 = (memory >> 2) & lane;
+    const uint64_t b3 = (memory >> 3) & lane;
+    const uint64_t is8 = b3 & ~b2 & ~b1 & ~b0;
+    const uint64_t is11 = b3 & ~b2 & b1 & b0;
+    const uint64_t is12 = b3 & b2 & ~b1 & ~b0;
+    return (is8 | is11 | is12) == 0;
+}
+
+uint64_t power13(unsigned exponent) {
+    uint64_t value = 1;
+    while (exponent-- > 0) value *= 13;
+    return value;
+}
+
+uint64_t power12(unsigned exponent) {
+    uint64_t value = 1;
+    while (exponent-- > 0) value *= 12;
+    return value;
+}
+
+uint64_t static_suffix_values_less_than(uint64_t suffix, unsigned digits) {
+    uint64_t less = 0;
+    for (unsigned position = 0; position < digits; ++position) {
+        const unsigned remaining = digits - position - 1;
+        const unsigned digit = static_cast<unsigned>((suffix >> (4U * remaining)) & 15U);
+        unsigned allowed_less = 0;
+        for (unsigned value = 0; value < digit; ++value)
+            if (value != 8U && value != 11U && value != 12U) ++allowed_less;
+        less += static_cast<uint64_t>(allowed_less) * power13(remaining);
+        if (digit == 8U || digit == 11U || digit == 12U) return less;
+    }
+    return less;
+}
+
+uint64_t single_output_suffix_values_less_than(uint64_t suffix, unsigned digits) {
+    uint64_t less = 0;
+    unsigned outputs_in_prefix = 0;
+    for (unsigned position = 0; position < digits; ++position) {
+        const unsigned remaining = digits - position - 1;
+        const unsigned digit = static_cast<unsigned>((suffix >> (4U * remaining)) & 15U);
+        for (unsigned value = 0; value < digit; ++value) {
+            if (value == 11U || value == 12U) continue;
+            const unsigned outputs = outputs_in_prefix + (value == 8U ? 1U : 0U);
+            if (outputs > 1U) continue;
+            if (outputs == 1U) less += power12(remaining);
+            else if (remaining > 0)
+                less += static_cast<uint64_t>(remaining) * power12(remaining - 1U);
+        }
+        if (digit == 11U || digit == 12U) return less;
+        if (digit == 8U && ++outputs_in_prefix > 1U) return less;
+    }
+    return less;
+}
+
+uint64_t single_output_class_range_values(uint64_t prefix, uint64_t start,
+                                         uint64_t count, unsigned wildcard_digits) {
+    unsigned outputs_in_prefix = 0;
+    for (uint64_t value = prefix; value != 0; value >>= 4U) {
+        const unsigned nibble = static_cast<unsigned>(value & 15U);
+        if (nibble == 11U || nibble == 12U) return 0;
+        if (nibble == 8U && ++outputs_in_prefix > 1U) return 0;
+    }
+    const uint64_t block_size = uint64_t{1} << (4U * wildcard_digits);
+    const uint64_t end = start + count;
+    auto count_less = [&](uint64_t limit) {
+        if (limit >= block_size) {
+            return outputs_in_prefix == 1U
+                ? power13(wildcard_digits)
+                : (wildcard_digits == 0 ? 0 :
+                   static_cast<uint64_t>(wildcard_digits) * power12(wildcard_digits - 1U));
+        }
+        if (outputs_in_prefix == 1U)
+            return static_suffix_values_less_than(limit, wildcard_digits);
+        if (wildcard_digits == 0) return uint64_t{0};
+        return single_output_suffix_values_less_than(limit, wildcard_digits);
+    };
+    const uint64_t total_less_end = count_less(end);
+    const uint64_t total_less_start = count_less(start);
+    return total_less_end - total_less_start;
+}
 
 void write_candidate_record(std::ofstream &output, uint64_t candidate_id,
                             uint64_t length, uint64_t output_characters) {
@@ -430,10 +534,12 @@ const char *termination_name(i4917_termination termination) {
 }
 
 void print_usage() {
-    std::puts("Usage: 4917-metal-search --length N [--gpu-step-limit N] [--winners-jsonl PATH] [--json]\n"
+    std::puts("Usage: 4917-metal-search --length N [--gpu-step-limit N] [--generalize] [--json]\n"
               "Exhaustively searches programs of 1-16 nibbles. GPU execution is bounded;\n"
               "every candidate not halted by the GPU budget is classified by the exact CPU runner.\n"
-              "Always saves provisional best candidates to a JSONL file; --winners-jsonl overrides its path.\n"
+              "--generalize enables repeat-signature cursor generalization. Standard mode evaluates every candidate\n"
+              "and enables provisional winner JSONL logging. Generalized mode omits winner JSONL records.\n"
+              "Use --winners-jsonl only in standard mode.\n"
               "       4917-metal-search --program NIBBLES [--gpu-step-limit N] [--json]\n"
               "The --program form traces one candidate and is useful for checking edge cases.\n"
               "Default GPU budget: 256 instructions per candidate.");
@@ -506,9 +612,10 @@ struct BatchSlot {
 };
 
 bool initialize_slot(id<MTLDevice> device, BatchSlot &slot,
-                     bool compact_results) {
-    const NSUInteger bytes = compact_results ? sizeof(uint32_t) * kChunkSize
-                                             : sizeof(GpuResult) * kChunkSize;
+                     uint32_t result_mode) {
+    const NSUInteger bytes = result_mode == 2U ? sizeof(uint64_t) * kChunkSize
+                            : result_mode == 1U ? sizeof(uint32_t) * kChunkSize
+                                                : sizeof(GpuResult) * kChunkSize;
     slot.result_buffer = [device newBufferWithLength:bytes
         options:MTLResourceStorageModeShared];
     if (slot.result_buffer == nil) return false;
@@ -521,11 +628,11 @@ bool initialize_slot(id<MTLDevice> device, BatchSlot &slot,
 bool submit_slot(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline,
                  BatchSlot &slot,
                  uint64_t base, uint32_t count, uint64_t length,
-                 uint64_t step_limit, bool compact_results, bool prune_single_output_cap) {
+                 uint64_t step_limit, uint32_t result_mode, bool prune_single_output_cap) {
     @autoreleasepool {
         const bool lane_schedule = count >= 256U && count % 256U == 0U;
         GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                             compact_results ? 1U : 0U, prune_single_output_cap ? 1U : 0U,
+                             result_mode, prune_single_output_cap ? 1U : 0U,
                              lane_schedule ? 1U : 0U};
         std::memcpy(slot.parameter_buffer.contents, &params, sizeof(params));
         id<MTLCommandBuffer> command = [[queue commandBuffer] retain];
@@ -605,7 +712,7 @@ int run_one(const std::array<uint8_t, 16> &program, uint64_t length,
 }
 
 int search(uint64_t length, uint64_t step_limit, bool json,
-           const std::string &winner_jsonl_path) {
+           const std::string &winner_jsonl_path, bool adaptive_generalization) {
     @autoreleasepool {
         const bool save_candidate_log = !winner_jsonl_path.empty();
         std::ofstream winner_output;
@@ -642,31 +749,106 @@ int search(uint64_t length, uint64_t step_limit, bool json,
         // nibble is zero occupies this contiguous prefix and halts at once.
         const uint64_t skipped = uint64_t{1} << (4 * (length - 1));
         const uint64_t searched = full_space ? (uint64_t{15} << 60) : total - skipped;
+        const uint64_t max_id = full_space ? UINT64_MAX : total - 1U;
         Counts halted, cycled, errors, winners, gpu_halted, gpu_cycled, cpu_fallback, statically_pruned;
+        Counts generalized_candidates, simulated_representatives;
         // [8,0,...] emits one character and halts for every declared length.
         uint64_t best = 1;
         uint64_t first_winner_index = UINT64_MAX;
         std::array<uint8_t, 16> first{};
-        const bool use_compact_results = step_limit < (uint64_t{1} << 29);
+        const uint32_t result_mode = step_limit >= (uint64_t{1} << 29) ? 0U
+            : adaptive_generalization ? 2U : 1U;
         const unsigned worker_count = std::min<unsigned>(
             8U, std::max(1U, std::thread::hardware_concurrency()));
         WorkerPool workers(worker_count);
         const auto started = std::chrono::steady_clock::now();
+        bool have_previous_signature = false;
+        bool trace_next = false;
+        CandidateSignature previous_signature{};
         std::array<BatchSlot, 2> slots{};
         for (BatchSlot &slot : slots) {
-            if (!initialize_slot(device, slot, use_compact_results)) {
+            if (!initialize_slot(device, slot, result_mode)) {
                 std::fputs("Metal buffer allocation failed\n", stderr);
                 return 1;
             }
         }
-        auto process_slot = [&](BatchSlot &slot) {
+        auto account_generalized_class = [&](uint64_t representative_id,
+                                             const i4917_run_result &result,
+                                             uint16_t accesses,
+                                             uint64_t first_batch_capacity) -> uint64_t {
+            unsigned wildcard_suffix = 0;
+            for (uint64_t cell = length; cell > 0; --cell) {
+                if ((accesses & (uint16_t{1} << (cell - 1U))) != 0) break;
+                ++wildcard_suffix;
+            }
+            // The first program cell is always executed for every searched
+            // candidate, so the suffix cannot cover all 16 nibbles.
+            const uint64_t block_size = uint64_t{1} << (4U * wildcard_suffix);
+            const uint64_t suffix = representative_id & (block_size - 1U);
+            const uint64_t class_size = block_size - suffix;
+            const uint64_t prefix = representative_id >> (4U * wildcard_suffix);
+            uint64_t static_in_class = host_no_output_or_store(prefix)
+                ? power13(wildcard_suffix) -
+                    static_suffix_values_less_than(suffix, wildcard_suffix)
+                : 0;
+            const uint64_t single_output_cap_count = single_output_class_range_values(
+                prefix, suffix, class_size, wildcard_suffix);
+            if (best > 512) {
+                static_in_class += single_output_cap_count;
+            } else if (result.termination == I4917_HALTED &&
+                       result.output_characters > 512) {
+                // The baseline kernel decides this prune once per batch.
+                // The traced representative starts a batch here: its own
+                // batch uses the old best, while later batches see the new
+                // best established by this representative.
+                const uint64_t first_batch = std::min(class_size, first_batch_capacity);
+                const uint64_t not_yet_pruned = single_output_class_range_values(
+                    prefix, suffix, first_batch, wildcard_suffix);
+                static_in_class += single_output_cap_count - not_yet_pruned;
+            }
+            const uint64_t evaluated = class_size - static_in_class;
+            generalized_candidates.add(class_size);
+            statically_pruned.add(static_in_class);
+            simulated_representatives.increment();
+            if (result.termination == I4917_HALTED) {
+                halted.add(evaluated);
+                if (evaluated != 0 && result.output_characters > best) {
+                    best = result.output_characters;
+                    winners = Counts{evaluated, false};
+                    first_winner_index = representative_id;
+                    for (uint64_t j = length; j > 0; --j) {
+                        first[static_cast<size_t>(j - 1U)] =
+                            static_cast<uint8_t>(representative_id & 15U);
+                        representative_id >>= 4U;
+                    }
+                } else if (evaluated != 0 && result.output_characters == best) {
+                    if (winners.zero()) {
+                        first_winner_index = representative_id;
+                        for (uint64_t j = length; j > 0; --j) {
+                            first[static_cast<size_t>(j - 1U)] =
+                                static_cast<uint8_t>(representative_id & 15U);
+                            representative_id >>= 4U;
+                        }
+                    }
+                    winners.add(evaluated);
+                }
+            } else if (result.termination == I4917_CYCLE) {
+                cycled.add(evaluated);
+            } else {
+                errors.add(evaluated);
+            }
+            return class_size;
+        };
+        auto process_slot = [&](BatchSlot &slot, uint32_t start_index = 0U) {
             if (!wait_slot(slot)) return false;
             const uint32_t count = slot.count;
             const uint64_t base = slot.base;
             const auto *compact = static_cast<const uint32_t *>(slot.result_buffer.contents);
+            auto *compact_signatures =
+                static_cast<uint64_t *>(slot.result_buffer.contents);
             const auto *results = static_cast<const GpuResult *>(slot.result_buffer.contents);
             std::array<BatchSummary, 8> summaries{};
-            std::atomic<uint32_t> next_candidate{0};
+            std::atomic<uint32_t> next_candidate{start_index};
             workers.run([&](unsigned worker) {
                 BatchSummary &summary = summaries[worker];
                 for (;;) {
@@ -676,11 +858,13 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                     for (uint32_t i = begin; i < end; ++i) {
                     uint64_t output_characters;
                     bool did_halt;
-                    const uint32_t gpu_status = use_compact_results
-                        ? compact[i] & 3U : results[i].status;
-                    const uint64_t gpu_output = use_compact_results
-                        ? static_cast<uint64_t>(compact[i] >> 2)
-                        : results[i].output_characters;
+                    const uint32_t gpu_status = result_mode == 2U
+                        ? static_cast<uint32_t>(compact_signatures[i] & 3U)
+                        : result_mode == 1U ? compact[i] & 3U : results[i].status;
+                    const uint64_t gpu_output = result_mode == 2U
+                        ? compact_signatures[i] >> 31
+                        : result_mode == 1U ? static_cast<uint64_t>(compact[i] >> 2)
+                                            : results[i].output_characters;
                     if (gpu_status == kStaticallyPruned) {
                         ++summary.statically_pruned;
                         continue;
@@ -700,6 +884,13 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                         ++summary.cpu_fallback;
                         output_characters = exact.output_characters;
                         did_halt = exact.termination == I4917_HALTED;
+                        if (adaptive_generalization) {
+                            const uint32_t signature_status = exact.termination == I4917_HALTED
+                                ? kHalted : exact.termination == I4917_CYCLE ? kCycled : 0U;
+                            compact_signatures[i] =
+                                (exact.output_characters << 31) |
+                                (exact.steps << 2) | uint64_t(signature_status);
+                        }
                         if (exact.termination == I4917_CYCLE) ++summary.cycled;
                         else if (exact.termination != I4917_HALTED) ++summary.errors;
                     }
@@ -741,6 +932,32 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                     }
                 }
             });
+            if (adaptive_generalization && !trace_next) {
+                for (uint32_t i = start_index; i < count; ++i) {
+                    const uint64_t packed_signature = compact_signatures[i];
+                    const uint32_t signature_status =
+                        static_cast<uint32_t>(packed_signature & 3U);
+                    if (signature_status == kStaticallyPruned) {
+                        have_previous_signature = false;
+                        continue;
+                    }
+                    const CandidateSignature signature{
+                        (packed_signature >> 2) & ((uint64_t{1} << 29) - 1U),
+                        packed_signature >> 31, signature_status, true};
+                    if (have_previous_signature &&
+                        previous_signature.termination == signature.termination &&
+                        previous_signature.steps == signature.steps &&
+                        previous_signature.output_characters == signature.output_characters) {
+                        trace_next = true;
+                        have_previous_signature = false;
+                        break;
+                    }
+                    previous_signature = signature;
+                    have_previous_signature = true;
+                }
+                generalized_candidates.add(count - start_index);
+                simulated_representatives.add(count - start_index);
+            }
             uint64_t batch_best = 0;
             uint64_t batch_winner_count = 0;
             uint64_t batch_first_index = UINT64_MAX;
@@ -817,29 +1034,122 @@ int search(uint64_t length, uint64_t step_limit, bool json,
         };
         uint64_t base = skipped;
         bool finished = false;
-        bool pending = false;
         unsigned active_slot = 0;
-        while (!finished) {
-            uint32_t count = kChunkSize;
-            if (!full_space) {
-                const uint64_t remaining = total - base;
-                count = static_cast<uint32_t>(std::min<uint64_t>(remaining, kChunkSize));
-            } else if (base > UINT64_MAX - (kChunkSize - 1U)) {
-                count = static_cast<uint32_t>(UINT64_MAX - base + 1U);
+        if (adaptive_generalization) {
+            bool pending = false;
+            unsigned pending_slot = 0;
+            uint32_t pending_skip = 0;
+            while (!finished) {
+                if (trace_next) {
+                    if (host_no_output_or_store(base)) {
+                        statically_pruned.increment();
+                        generalized_candidates.increment();
+                        if (base == max_id) {
+                            if (pending && !wait_slot(slots[pending_slot])) return 1;
+                            pending = false;
+                            finished = true;
+                            break;
+                        }
+                        ++base;
+                        have_previous_signature = false;
+                    } else {
+                        uint16_t accesses = 0;
+                        const i4917_run_result traced =
+                            i4917_detail::run_search_aggregate_candidate_with_accesses(
+                                base, length, accesses);
+                        const uint64_t first_batch_capacity = pending
+                            ? slots[pending_slot].count - pending_skip
+                            : std::min<uint64_t>(max_id - base + 1U, kChunkSize);
+                        const uint64_t advance = account_generalized_class(
+                            base, traced, accesses, first_batch_capacity);
+                        trace_next = false;
+                        have_previous_signature = false;
+                        if (advance > max_id - base) {
+                            if (pending && !wait_slot(slots[pending_slot])) return 1;
+                            pending = false;
+                            finished = true;
+                            break;
+                        }
+                        base += advance;
+                    }
+                    if (pending) {
+                        const BatchSlot &slot = slots[pending_slot];
+                        const uint64_t last = slot.base + slot.count - 1U;
+                        if (base > last) {
+                            if (!wait_slot(slots[pending_slot])) return 1;
+                            pending = false;
+                            pending_skip = 0;
+                        } else {
+                            pending_skip = static_cast<uint32_t>(base - slot.base);
+                        }
+                    }
+                    if (finished) break;
+                    continue;
+                }
+
+                if (!pending) {
+                    const uint64_t remaining = max_id - base + 1U;
+                    const uint32_t count = static_cast<uint32_t>(
+                        std::min<uint64_t>(remaining, kChunkSize));
+                    pending_slot = active_slot;
+                    pending_skip = 0;
+                    if (!submit_slot(queue, pipeline, slots[pending_slot], base, count,
+                                     length, step_limit, result_mode, best > 512)) return 1;
+                    pending = true;
+                    active_slot ^= 1U;
+                }
+
+                BatchSlot &current = slots[pending_slot];
+                const unsigned completed_slot = pending_slot;
+                const uint64_t last = current.base + current.count - 1U;
+                const unsigned following_slot = pending_slot ^ 1U;
+                bool prefetched = false;
+                if (last != max_id) {
+                    const uint64_t next_base = last + 1U;
+                    const uint32_t next_count = static_cast<uint32_t>(
+                        std::min<uint64_t>(max_id - next_base + 1U, kChunkSize));
+                    if (!submit_slot(queue, pipeline, slots[following_slot], next_base,
+                                     next_count, length, step_limit, result_mode,
+                                     best > 512)) return 1;
+                    prefetched = true;
+                }
+                if (!process_slot(current, pending_skip)) return 1;
+                pending = false;
+                pending_skip = 0;
+                if (last == max_id) finished = true;
+                else {
+                    base = last + 1U;
+                    if (prefetched) {
+                        pending_slot = following_slot;
+                        pending = true;
+                        active_slot = completed_slot;
+                    }
+                }
             }
-            if (!submit_slot(queue, pipeline, slots[active_slot], base, count,
-                             length, step_limit, use_compact_results, best > 512)) return 1;
-            if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
-            pending = true;
-            active_slot ^= 1U;
-            const uint64_t last = base + count - 1U;
-            if (full_space) {
-                if (last == UINT64_MAX) finished = true;
+        } else {
+            bool pending = false;
+            while (!finished) {
+                uint32_t count = kChunkSize;
+                if (!full_space) {
+                    const uint64_t remaining = total - base;
+                    count = static_cast<uint32_t>(std::min<uint64_t>(remaining, kChunkSize));
+                } else if (base > UINT64_MAX - (kChunkSize - 1U)) {
+                    count = static_cast<uint32_t>(UINT64_MAX - base + 1U);
+                }
+                if (!submit_slot(queue, pipeline, slots[active_slot], base, count,
+                                 length, step_limit, result_mode, best > 512)) return 1;
+                if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
+                pending = true;
+                active_slot ^= 1U;
+                const uint64_t last = base + count - 1U;
+                if (full_space) {
+                    if (last == UINT64_MAX) finished = true;
+                    else base = last + 1U;
+                } else if (last + 1U == total) finished = true;
                 else base = last + 1U;
-            } else if (last + 1U == total) finished = true;
-            else base = last + 1U;
+            }
+            if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
         }
-        if (pending && !process_slot(slots[active_slot ^ 1U])) return 1;
         if (save_candidate_log) {
             winner_output.flush();
             if (!winner_output || output_failed) {
@@ -868,9 +1178,11 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             for (uint64_t i = 0; i < length; ++i)
                 std::printf("%s%u", i ? "," : "", static_cast<unsigned>(first[static_cast<size_t>(i)]));
             std::printf("],\"gpu_halted\":\"%s\",\"gpu_cycled\":\"%s\","
-                        "\"cpu_exact_fallback\":\"%s\",\"seconds\":%.6f",
+                        "\"cpu_exact_fallback\":\"%s\",\"generalized_candidates\":\"%s\","
+                        "\"simulated_representatives\":\"%s\",\"seconds\":%.6f",
                         gpu_halted.string().c_str(), gpu_cycled.string().c_str(),
-                        cpu_fallback.string().c_str(), seconds);
+                        cpu_fallback.string().c_str(), generalized_candidates.string().c_str(),
+                        simulated_representatives.string().c_str(), seconds);
             if (save_candidate_log) {
                 const std::string winners_file_json = json_quote(winner_jsonl_path);
                 std::printf(",\"candidate_log_saved\":true,\"candidate_log_entries\":\"%" PRIu64
@@ -905,6 +1217,9 @@ int main(int argc, char **argv) {
     bool json = false;
     bool has_program = false;
     bool has_length = false;
+    bool generalize = false;
+    bool no_generalize = false;
+    bool explicit_winner_path = false;
     std::string winner_jsonl_path;
     std::array<uint8_t, 16> program{};
     for (int i = 1; i < argc; ++i) {
@@ -926,10 +1241,15 @@ int main(int argc, char **argv) {
             has_program = true;
         } else if (std::strcmp(argv[i], "--winners-jsonl") == 0 && i + 1 < argc) {
             winner_jsonl_path = argv[++i];
+            explicit_winner_path = true;
             if (winner_jsonl_path.empty()) {
                 std::fputs("--winners-jsonl requires a non-empty path\n", stderr);
                 return 2;
             }
+        } else if (std::strcmp(argv[i], "--generalize") == 0) {
+            generalize = true;
+        } else if (std::strcmp(argv[i], "--no-generalize") == 0) {
+            no_generalize = true;
         } else { std::fprintf(stderr, "unknown or incomplete argument: %s\n", argv[i]); return 2; }
     }
     if (has_program) {
@@ -941,9 +1261,17 @@ int main(int argc, char **argv) {
         return run_one(program, length, step_limit, json);
     }
     if (length < 1 || length > 16) { std::fputs("--length must be from 1 through 16\n", stderr); return 2; }
-    if (winner_jsonl_path.empty()) {
+    if (generalize && no_generalize) {
+        std::fputs("--generalize and --no-generalize are mutually exclusive\n", stderr);
+        return 2;
+    }
+    if (generalize && explicit_winner_path) {
+        std::fputs("--winners-jsonl requires standard search because generalized families are not individual records\n", stderr);
+        return 2;
+    }
+    if (!generalize && winner_jsonl_path.empty()) {
         winner_jsonl_path = "metal-search-length-" + std::to_string(length) +
                             "-provisional-winners.jsonl";
     }
-    return search(length, step_limit, json, winner_jsonl_path);
+    return search(length, step_limit, json, winner_jsonl_path, generalize);
 }

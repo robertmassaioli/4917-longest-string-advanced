@@ -43,13 +43,22 @@ def main():
         "first_winner",
     )
     for length in (1, 2, 3):
-        expected = run(args.cpu, ["search", "--length", str(length)])
+        expected = run(args.cpu, ["search", "--length", str(length), "--no-generalize"])
         for limit in (1, 2, 4096):
-            actual = run(args.metal, ["--length", str(length), "--gpu-step-limit", str(limit)])
+            actual = run(
+                args.metal,
+                ["--length", str(length), "--gpu-step-limit", str(limit), "--generalize"],
+            )
             for key in compared:
                 assert actual[key] == expected[key], (
                     f"length {length}, GPU budget {limit}, field {key}: "
                     f"Metal={actual[key]!r}, CPU={expected[key]!r}"
+                )
+            baseline = run(args.metal, ["--length", str(length), "--gpu-step-limit", str(limit)])
+            for key in compared:
+                assert actual[key] == baseline[key], (
+                    f"length {length}, GPU budget {limit}, field {key}: "
+                    f"generalized Metal={actual[key]!r}, regular Metal={baseline[key]!r}"
                 )
             assert int(actual["candidate_count"]) + int(actual["skipped_candidate_count"]) == int(
                 actual["search_space_count"]
@@ -82,7 +91,7 @@ def main():
             )
     # The compact result encoding reserves two low bits for status and only
     # uses uint output below 2^29 steps. Check both sides of that cutoff.
-    expected = run(args.cpu, ["search", "--length", "1"])
+    expected = run(args.cpu, ["search", "--length", "1", "--no-generalize"])
     for limit in ((1 << 29) - 1, 1 << 29):
         actual = run(args.metal, ["--length", "1", "--gpu-step-limit", str(limit)])
         for key in compared:
@@ -96,7 +105,8 @@ def main():
         path = f"{directory}/winners.jsonl"
         captured = run(
             args.metal,
-            ["--length", "4", "--gpu-step-limit", "4096", "--winners-jsonl", path],
+            ["--length", "4", "--gpu-step-limit", "4096", "--no-generalize",
+             "--winners-jsonl", path],
         )
         records = [json.loads(line) for line in open(path, encoding="utf-8")]
         ids = [int(record["candidate_id"]) for record in records]
@@ -107,7 +117,7 @@ def main():
             exact = run(args.cpu, ["run", "--program", csv])
             assert exact["termination"] == "halted"
             assert exact["output_characters"] == record["output_characters"]
-        expected = run(args.cpu, ["search", "--length", "4"])
+        expected = run(args.cpu, ["search", "--length", "4", "--no-generalize"])
         for key in compared:
             assert captured[key] == expected[key], f"length 4 field {key} differs"
     wrapped_print = run(
