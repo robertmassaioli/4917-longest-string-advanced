@@ -2,7 +2,11 @@ struct State { lo: u32, hi: u32, r0: u32, r1: u32, pc: u32 };
 struct Params { start_id: u32, count: u32, length: u32, budget: u32 };
 struct CandidateResult { status: u32, steps: u32, output_lo: u32, output_hi: u32 };
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read_write> results: array<CandidateResult>;
+// Output words are laid out as:
+//   [pending_count, 0, 0, 0, workgroup summaries..., pending IDs...]
+// Each 8-word summary is [pruned, halted, cycled, errors, best_lo, best_hi,
+// winner_count, first_winner_id]. Pending IDs are atomically compacted.
+@group(0) @binding(1) var<storage, read_write> results: array<atomic<u32>>;
 
 fn cell(s: State, address: u32) -> u32 {
   if (address < 8u) { return (s.lo >> (address * 4u)) & 15u; }
@@ -92,8 +96,88 @@ fn evaluate(id: u32) -> CandidateResult {
 }
 
 @compute @workgroup_size(64)
-fn search(@builtin(global_invocation_id) invocation: vec3<u32>) {
+fn search(@builtin(global_invocation_id) invocation: vec3<u32>,
+          @builtin(local_invocation_index) lane: u32,
+          @builtin(workgroup_id) group: vec3<u32>) {
   let index = invocation.x;
-  if (index >= params.count) { return; }
-  results[index] = evaluate(params.start_id + index);
+  let in_range = index < params.count;
+  var result = CandidateResult(2u, 0u, 0u, 0u);
+  if (in_range) { result = evaluate(params.start_id + index); }
+
+  var local_id = 0xffffffffu;
+  if (in_range) { local_id = params.start_id + index; }
+  var local_best_lo = 0u;
+  var local_best_hi = 0u;
+  if (in_range && result.status == 0u) {
+    local_best_lo = result.output_lo;
+    local_best_hi = result.output_hi;
+  }
+  work_pruned[lane] = select(0u, 1u, in_range && result.status == 4u);
+  work_halted[lane] = select(0u, 1u, in_range && result.status == 0u);
+  work_cycled[lane] = select(0u, 1u, in_range && result.status == 1u);
+  work_errors[lane] = select(0u, 1u, in_range && result.status == 3u);
+  work_best_lo[lane] = local_best_lo;
+  work_best_hi[lane] = local_best_hi;
+  work_first_id[lane] = select(0xffffffffu, local_id, in_range && result.status == 0u);
+  workgroupBarrier();
+
+  if (in_range && result.status == 2u) {
+    let pending_index = atomicAdd(&results[0], 1u);
+    let groups = (params.count + 63u) / 64u;
+    let pending_base = 4u + groups * 8u;
+    atomicStore(&results[pending_base + pending_index], local_id);
+  }
+
+  // Reduce integer counters and the highest 64-bit score across this group.
+  for (var stride = 32u; stride > 0u; stride >>= 1u) {
+    if (lane < stride) {
+      work_pruned[lane] += work_pruned[lane + stride];
+      work_halted[lane] += work_halted[lane + stride];
+      work_cycled[lane] += work_cycled[lane + stride];
+      work_errors[lane] += work_errors[lane + stride];
+      let other_hi = work_best_hi[lane + stride];
+      let other_lo = work_best_lo[lane + stride];
+      if (other_hi > work_best_hi[lane] ||
+          (other_hi == work_best_hi[lane] && other_lo > work_best_lo[lane])) {
+        work_best_hi[lane] = other_hi;
+        work_best_lo[lane] = other_lo;
+      }
+    }
+    workgroupBarrier();
+  }
+
+  // Count only halted programs with the group's maximum output and select the
+  // lowest candidate ID so merging summaries stays deterministic.
+  let is_group_winner = in_range && result.status == 0u &&
+    result.output_hi == work_best_hi[0] && result.output_lo == work_best_lo[0];
+  work_winners[lane] = select(0u, 1u, is_group_winner);
+  work_first_id[lane] = select(0xffffffffu, local_id, is_group_winner);
+  workgroupBarrier();
+  for (var stride = 32u; stride > 0u; stride >>= 1u) {
+    if (lane < stride) {
+      work_winners[lane] += work_winners[lane + stride];
+      work_first_id[lane] = min(work_first_id[lane], work_first_id[lane + stride]);
+    }
+    workgroupBarrier();
+  }
+  if (lane == 0u) {
+    let summary = 4u + group.x * 8u;
+    atomicStore(&results[summary], work_pruned[0]);
+    atomicStore(&results[summary + 1u], work_halted[0]);
+    atomicStore(&results[summary + 2u], work_cycled[0]);
+    atomicStore(&results[summary + 3u], work_errors[0]);
+    atomicStore(&results[summary + 4u], work_best_lo[0]);
+    atomicStore(&results[summary + 5u], work_best_hi[0]);
+    atomicStore(&results[summary + 6u], work_winners[0]);
+    atomicStore(&results[summary + 7u], work_first_id[0]);
+  }
 }
+
+var<workgroup> work_pruned: array<u32, 64>;
+var<workgroup> work_halted: array<u32, 64>;
+var<workgroup> work_cycled: array<u32, 64>;
+var<workgroup> work_errors: array<u32, 64>;
+var<workgroup> work_best_lo: array<u32, 64>;
+var<workgroup> work_best_hi: array<u32, 64>;
+var<workgroup> work_winners: array<u32, 64>;
+var<workgroup> work_first_id: array<u32, 64>;

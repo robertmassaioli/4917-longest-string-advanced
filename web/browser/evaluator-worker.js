@@ -128,33 +128,45 @@ async function searchRangeGpu(length, chunkSize) {
       if (cancelled) return;
       const count = Number((domain - start) < BigInt(chunkSize) ? domain - start : BigInt(chunkSize));
       const startId = Number(start);
-      const byteLength = count * 16;
-      const output = device.createBuffer({ size: byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-      const readback = device.createBuffer({ size: byteLength, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const groups = Math.ceil(count / 64);
+      const summaryWords = 4 + groups * 8;
+      const pendingBase = summaryWords;
+      const outputBytes = (summaryWords + count) * 4;
+      const output = device.createBuffer({ size: outputBytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      const readback = device.createBuffer({ size: outputBytes,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(uniform, 0, new Uint32Array([startId, count, length, 256]));
       const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: output } },
       ] });
       const encoder = device.createCommandEncoder();
+      encoder.clearBuffer(output, 0, 4);
       const pass = encoder.beginComputePass();
       pass.setPipeline(pipeline); pass.setBindGroup(0, bind);
-      pass.dispatchWorkgroups(Math.ceil(count / 64)); pass.end();
-      encoder.copyBufferToBuffer(output, 0, readback, 0, byteLength);
+      pass.dispatchWorkgroups(groups); pass.end();
+      encoder.copyBufferToBuffer(output, 0, readback, 0, outputBytes);
       device.queue.submit([encoder.finish()]);
       await readback.mapAsync(GPUMapMode.READ);
       const data = new Uint32Array(readback.getMappedRange().slice(0));
-      readback.unmap(); output.destroy(); readback.destroy();
-      const pending = [];
-      for (let i = 0; i < count; ++i) {
-        const offset = i * 4;
-        const record = { id: startId + i, status: data[offset], steps: data[offset + 1],
-          outputLo: data[offset + 2], outputHi: data[offset + 3] };
-        if (record.status === 2) pending.push(record.id);
-        else { addCandidate(totals, record); totals.gpuCandidates++; }
+      readback.unmap();
+      const summary = data.subarray(0, summaryWords);
+      const pendingCount = summary[0];
+      const pending = data.subarray(pendingBase, pendingBase + pendingCount);
+      for (let group = 0; group < groups; ++group) {
+        const offset = 4 + group * 8;
+        const [pruned, halted, cycled, errors, bestLo, bestHi, winners, firstWinner] = summary.subarray(offset, offset + 8);
+        totals.staticallyPruned += pruned;
+        totals.halted += halted;
+        totals.cycled += cycled;
+        totals.errors += errors;
+        if (winners) mergeWinnerSummary(totals, bestLo, bestHi, winners, firstWinner);
       }
+      output.destroy(); readback.destroy();
+      totals.gpuCandidates += count - pendingCount;
       // The shader resolves every candidate within 256 instructions. Longer
-      // candidates use the exact packed range evaluator through length 6 and
-      // the exact batched machine search ABI for lengths 7 and 8.
+      // candidates use exact WASM completion; lengths 7 and 8 use one batched
+      // call for the compact set of pending candidate IDs.
       if (pending.length) {
         if (length <= 6) {
           const Module = await machine();
