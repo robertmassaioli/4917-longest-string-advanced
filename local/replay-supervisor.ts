@@ -1,68 +1,103 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { LocalDomainService, type ReplayWorkItem, type ReplayResultSlice } from "./local-service.ts";
+import type { ReplayPort } from "./replay-port.ts";
+import type { ReplayWorkItem, ReplayResultSlice } from "./local-service.ts";
 
 const HEADER_BYTES = 32;
-const MAX_FRAME_BYTES = 256 * 1024 * 1024;
-const MAX_STDERR_BYTES = 1024 * 1024;
+/** Bounds persisted/transported checkpoints; it does not bound evaluator working memory. */
+export const MAX_REPLAY_CHECKPOINT_BYTES = 32 * 1024 * 1024;
+const MAX_STDERR_BYTES = 64 * 1024;
 
-function u32(frame: Buffer, offset: number): number {
-  return frame.readUInt32LE(offset);
-}
+function u32(frame: Buffer, offset: number): number { return frame.readUInt32LE(offset); }
 
-function parseFrame(frame: Buffer): ReplayResultSlice {
+function parseHeader(frame: Buffer): { status: ReplayResultSlice["status"]; steps: string; actualScore: string; checkpointSize: number } {
   if (frame.length < HEADER_BYTES || frame.toString("ascii", 0, 4) !== "P18R" || u32(frame, 4) !== 1) {
     throw new Error("native replay worker returned an invalid frame header");
   }
-  const status = u32(frame, 8);
+  const statuses: Record<number, ReplayResultSlice["status"]> = { 0: "halted", 1: "cycle", 2: "pending", 3: "error" };
+  const status = statuses[u32(frame, 8)];
+  if (!status) throw new Error("native replay worker returned an unknown status");
   const steps = ((BigInt(u32(frame, 16)) << 32n) | BigInt(u32(frame, 12))).toString();
   const actualScore = ((BigInt(u32(frame, 24)) << 32n) | BigInt(u32(frame, 20))).toString();
   const checkpointSize = u32(frame, 28);
-  if (frame.length !== HEADER_BYTES + checkpointSize || checkpointSize > MAX_FRAME_BYTES) {
-    throw new Error("native replay worker returned an invalid checkpoint size");
+  if (checkpointSize > MAX_REPLAY_CHECKPOINT_BYTES || ((status === "pending") !== (checkpointSize > 0))) {
+    throw new Error("native replay worker returned an invalid checkpoint size/status");
   }
-  const names: Record<number, ReplayResultSlice["status"]> = { 0: "halted", 1: "cycle", 2: "pending", 3: "error" };
-  const namedStatus = names[status];
-  if (!namedStatus) throw new Error("native replay worker returned an unknown status");
-  if ((namedStatus === "pending") !== (checkpointSize > 0)) {
-    throw new Error("native replay worker checkpoint/status mismatch");
-  }
-  return { status: namedStatus, actualScore, steps,
-    ...(checkpointSize ? { checkpoint: Buffer.from(frame.subarray(HEADER_BYTES)) } : {}) };
+  return { status, steps, actualScore, checkpointSize };
 }
 
-function invoke(executablePath: string, work: ReplayWorkItem,
-  onChild: (child: ChildProcessWithoutNullStreams | undefined) => void): Promise<ReplayResultSlice> {
+function signalWithEscalation(child: ChildProcessWithoutNullStreams, graceMs: number): Promise<void> {
+  if (child.exitCode !== null || child.killed && child.signalCode !== null) return Promise.resolve();
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; clearTimeout(escalation); child.off("close", finish); resolve(); };
+    const escalation = setTimeout(() => { if (child.exitCode === null) child.kill("SIGKILL"); }, graceMs);
+    child.once("close", finish);
+    child.kill("SIGTERM");
+  });
+}
+
+function invoke(executablePath: string, work: ReplayWorkItem, options: {
+  timeoutMs: number; killGraceMs: number; instructionBudget: number;
+  onChild: (child: ChildProcessWithoutNullStreams | undefined) => void;
+}): Promise<ReplayResultSlice> {
   return new Promise((resolve, reject) => {
-    const child: ChildProcessWithoutNullStreams = spawn(executablePath,
-      [String(work.length), work.candidateId], { stdio: ["pipe", "pipe", "pipe"] });
-    onChild(child);
-    const chunks: Buffer[] = [];
-    const errors: Buffer[] = [];
-    let outputBytes = 0;
-    let errorBytes = 0;
-    child.stdout.on("data", (chunk: Buffer) => {
-      outputBytes += chunk.length;
-      if (outputBytes > MAX_FRAME_BYTES + HEADER_BYTES) {
-        child.kill("SIGKILL");
-        reject(new Error("native replay checkpoint exceeded the 256 MiB safety cap"));
+    const child = spawn(executablePath, [String(work.length), work.candidateId, String(options.instructionBudget)],
+      { stdio: ["pipe", "pipe", "pipe"] });
+    options.onChild(child);
+    let frame = Buffer.alloc(0);
+    let used = 0;
+    let expectedBytes: number | undefined;
+    let stderr = "";
+    let failure: Error | undefined;
+    let settled = false;
+    const timer = setTimeout(() => fail(new Error(`native replay worker exceeded ${options.timeoutMs} ms`)), options.timeoutMs);
+    const fail = (error: Error) => {
+      if (failure) return;
+      failure = error;
+      void signalWithEscalation(child, options.killGraceMs);
+    };
+    const append = (chunk: Buffer) => {
+      const limit = HEADER_BYTES + MAX_REPLAY_CHECKPOINT_BYTES;
+      if (used + chunk.length > limit || (expectedBytes !== undefined && used + chunk.length > expectedBytes)) {
+        fail(new Error("native replay worker exceeded its checkpoint frame limit"));
         return;
       }
-      chunks.push(Buffer.from(chunk));
-    });
+      const needed = used + chunk.length;
+      if (needed > frame.length) {
+        let capacity = Math.max(HEADER_BYTES, frame.length || HEADER_BYTES);
+        while (capacity < needed) capacity = Math.min(limit, Math.max(capacity * 2, needed));
+        const next = Buffer.allocUnsafe(capacity);
+        if (used) frame.copy(next, 0, 0, used);
+        frame = next;
+      }
+      chunk.copy(frame, used);
+      used = needed;
+      if (expectedBytes === undefined && used >= HEADER_BYTES) {
+        try {
+          expectedBytes = HEADER_BYTES + parseHeader(frame).checkpointSize;
+          if (used > expectedBytes) fail(new Error("native replay worker wrote bytes beyond its declared frame"));
+        }
+        catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }
+      }
+    };
+    child.stdout.on("data", append);
     child.stderr.on("data", (chunk: Buffer) => {
-      if (errorBytes >= MAX_STDERR_BYTES) return;
-      const retained = chunk.subarray(0, MAX_STDERR_BYTES - errorBytes);
-      errorBytes += retained.length;
-      errors.push(Buffer.from(retained));
+      if (stderr.length < MAX_STDERR_BYTES) stderr += chunk.toString("utf8", 0, MAX_STDERR_BYTES - stderr.length);
     });
-    child.once("error", reject);
+    child.once("error", error => { failure = error; });
     child.once("close", code => {
-      onChild(undefined);
-      if (code !== 0) {
-        reject(new Error(`native replay worker exited ${code}: ${Buffer.concat(errors).toString("utf8")}`));
-        return;
-      }
-      try { resolve(parseFrame(Buffer.concat(chunks))); } catch (error) { reject(error); }
+      clearTimeout(timer);
+      options.onChild(undefined);
+      if (settled) return;
+      settled = true;
+      if (failure) { reject(failure); return; }
+      if (code !== 0) { reject(new Error(`native replay worker exited ${code}: ${stderr}`)); return; }
+      try {
+        if (expectedBytes === undefined || used !== expectedBytes) throw new Error("native replay worker returned a truncated frame");
+        const header = parseHeader(frame);
+        resolve({ status: header.status, steps: header.steps, actualScore: header.actualScore,
+          ...(header.checkpointSize ? { checkpoint: frame.subarray(HEADER_BYTES, expectedBytes) } : {}) });
+      } catch (error) { reject(error); }
     });
     if (work.checkpoint) child.stdin.end(work.checkpoint);
     else child.stdin.end();
@@ -72,12 +107,17 @@ function invoke(executablePath: string, work: ReplayWorkItem,
 export interface ReplaySupervisorOptions {
   executablePath: string;
   pollIntervalMs?: number;
+  executionLeaseMs?: number;
+  timeoutMs?: number;
+  killGraceMs?: number;
+  instructionBudget?: number;
+  recoveryPageSize?: number;
   onError?: (error: unknown) => void;
 }
 
-/** Durable, single-concurrency ingestion and bounded native replay scheduler. */
+/** Durable replay scheduler. Multiple instances coordinate through expiring SQLite claims. */
 export class ReplaySupervisor {
-  readonly #service: LocalDomainService;
+  readonly #service: ReplayPort;
   readonly #options: Required<ReplaySupervisorOptions>;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #activeChild: ChildProcessWithoutNullStreams | undefined;
@@ -85,27 +125,37 @@ export class ReplaySupervisor {
   #started = false;
   #busy = false;
 
-  constructor(service: LocalDomainService, options: ReplaySupervisorOptions) {
+  constructor(service: ReplayPort, options: ReplaySupervisorOptions) {
     this.#service = service;
     this.#options = {
       executablePath: options.executablePath,
       pollIntervalMs: options.pollIntervalMs ?? 250,
+      executionLeaseMs: options.executionLeaseMs ?? 30_000,
+      timeoutMs: options.timeoutMs ?? 20_000,
+      killGraceMs: options.killGraceMs ?? 500,
+      instructionBudget: options.instructionBudget ?? 100_000,
+      recoveryPageSize: options.recoveryPageSize ?? 32,
       onError: options.onError ?? (error => process.stderr.write(`Proposal 18 replay worker: ${String(error)}\n`)),
     };
-    if (!Number.isSafeInteger(this.#options.pollIntervalMs) || this.#options.pollIntervalMs <= 0) {
-      throw new RangeError("pollIntervalMs must be a positive safe integer");
+    for (const name of ["pollIntervalMs", "executionLeaseMs", "timeoutMs", "killGraceMs", "instructionBudget", "recoveryPageSize"] as const) {
+      if (!Number.isSafeInteger(this.#options[name]) || this.#options[name] <= 0) throw new RangeError(`${name} must be a positive safe integer`);
     }
+    if (this.#options.executionLeaseMs < this.#options.timeoutMs + this.#options.killGraceMs) {
+      throw new RangeError("executionLeaseMs must exceed timeoutMs plus killGraceMs");
+    }
+    if (this.#options.instructionBudget > 0xffff_ffff) throw new RangeError("instructionBudget must fit uint32");
+    if (this.#options.recoveryPageSize > 1024) throw new RangeError("recoveryPageSize must not exceed 1024");
   }
 
   start(): void {
     if (this.#started) return;
     this.#started = true;
-    this.#service.recoverInterruptedReplays();
     this.#schedule(0);
   }
 
   async runOne(): Promise<"idle" | "ingested" | "pending" | "replayed" | "rejected"> {
     this.#service.sweepExpiredRuns();
+    this.#service.recoverInterruptedReplays(this.#options.recoveryPageSize);
     const ingestion = this.#service.pendingOutbox().find(item => item.kind === "ingest-submission");
     if (ingestion) {
       const payload = ingestion.payload as { submissionId?: unknown };
@@ -113,10 +163,14 @@ export class ReplaySupervisor {
       this.#service.ingestOne(payload.submissionId);
       return "ingested";
     }
-    const work = this.#service.claimReplayOne();
+    const work = this.#service.claimReplayOne(this.#options.executionLeaseMs);
     if (!work) return "idle";
     try {
-      const slice = await invoke(this.#options.executablePath, work, child => { this.#activeChild = child; });
+      const slice = await invoke(this.#options.executablePath, work, {
+        timeoutMs: this.#options.timeoutMs, killGraceMs: this.#options.killGraceMs,
+        instructionBudget: this.#options.instructionBudget,
+        onChild: child => { this.#activeChild = child; },
+      });
       return this.#service.recordReplaySlice(work, slice);
     } catch (error) {
       this.#service.retryReplay(work);
@@ -129,11 +183,7 @@ export class ReplaySupervisor {
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = undefined;
     const child = this.#activeChild;
-    if (child && child.exitCode === null) {
-      const exited = new Promise<void>(resolve => child.once("close", () => resolve()));
-      child.kill("SIGTERM");
-      await exited;
-    }
+    if (child) await signalWithEscalation(child, this.#options.killGraceMs);
     await this.#tickPromise;
     this.#activeChild = undefined;
   }
@@ -143,9 +193,7 @@ export class ReplaySupervisor {
     this.#timer = setTimeout(() => {
       const tick = this.#tick();
       this.#tickPromise = tick;
-      void tick.finally(() => {
-        if (this.#tickPromise === tick) this.#tickPromise = undefined;
-      });
+      void tick.finally(() => { if (this.#tickPromise === tick) this.#tickPromise = undefined; });
     }, delay);
   }
 
@@ -159,8 +207,6 @@ export class ReplaySupervisor {
     } catch (error) {
       this.#options.onError(error);
       this.#schedule(this.#options.pollIntervalMs);
-    } finally {
-      this.#busy = false;
-    }
+    } finally { this.#busy = false; }
   }
 }

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { type AssignedInterval } from "../shared/domain.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
@@ -14,8 +15,9 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9") {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-replay-"));
   const path = join(directory, "campaign.sqlite");
   let id = 0;
+  let now = 1_800_000_000_000;
   const makeService = () => new LocalDomainService(path, {
-    clock: () => 1_800_000_000_000,
+    clock: () => now,
     idFactory: () => `replay-id-${++id}`,
   });
   let service = makeService();
@@ -23,8 +25,9 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9") {
   const guest = service.createGuest("guest-1");
   const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
   const supervisors: ReplaySupervisor[] = [];
-  const makeSupervisor = (target: LocalDomainService) => {
-    const supervisor = new ReplaySupervisor(target, { executablePath: replayExecutable });
+  const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number } = {}) => {
+    const supervisor = new ReplaySupervisor(target, { executablePath: options.executablePath ?? replayExecutable,
+      timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs, executionLeaseMs: options.executionLeaseMs });
     supervisors.push(supervisor);
     return supervisor;
   };
@@ -41,6 +44,7 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9") {
     makeSupervisor,
     run,
     replaceService: () => { service.close(); service = makeService(); return service; },
+    advance: (milliseconds: number) => { now += milliseconds; },
   };
 }
 
@@ -76,6 +80,30 @@ test("ingestion is idempotent and verified native replay publishes one exact bes
   assert.equal(f.service().pendingOutbox().length, 0);
   assert.equal(f.service().ingestOne("submission-8").winners.length, 1);
   assert.equal(f.service().pendingOutbox().length, 0);
+});
+
+test("hung, malformed, and oversized native frames defer replay without rejecting the candidate", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-bad-worker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const workerPath = join(directory, "fake-replay-worker");
+  const scripts = [
+    { name: "hang", source: "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n", timeoutMs: 100 },
+    { name: "malformed", source: "#!/usr/bin/env node\nprocess.stdout.write(Buffer.alloc(32));\n", timeoutMs: 2_000 },
+    { name: "oversized", source: "#!/usr/bin/env node\nconst b=Buffer.alloc(32); b.write('P18R'); b.writeUInt32LE(1,4); b.writeUInt32LE(2,8); b.writeUInt32LE(33554433,28); process.stdout.write(b); setInterval(() => {}, 1000);\n", timeoutMs: 2_000 },
+  ];
+  for (const fixtureCase of scripts) {
+    await writeFile(workerPath, fixtureCase.source);
+    await chmod(workerPath, 0o755);
+    const supervisor = f.makeSupervisor(f.service(), { executablePath: workerPath, timeoutMs: fixtureCase.timeoutMs,
+      killGraceMs: 100, executionLeaseMs: 2_500 });
+    await assert.rejects(supervisor.runOne());
+    assert.deepEqual(f.service().reportEvidence("submission-8").winners,
+      [{ candidateId: "8", claimedScore: "1", replayState: "queued", actualScore: null }], fixtureCase.name);
+    f.advance(60_000);
+  }
 });
 
 test("native replay rejects a false claimed score without publishing a best", async context => {
@@ -137,14 +165,61 @@ test("an empty claimed winner set records the interval but leaves assurance unse
   assert.equal(await f.supervisor.runOne(), "idle");
 });
 
-test("restart fences a claimed replay generation and recovers its durable job", async context => {
+test("healthy claims are not stolen; expired restart recovery preserves checkpoint and fences stale workers", async context => {
   const f = await fixture(context);
   await candidateEight(f);
   await f.supervisor.runOne();
-  const oldWork = f.service().claimReplayOne();
+  const oldWork = f.service().claimReplayOne(1_000);
   assert.ok(oldWork);
+  assert.equal(f.service().recoverInterruptedReplays(), 0);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  assert.equal(await f.makeSupervisor(f.service()).runOne(), "idle");
+  const checkpoint = Buffer.from("trusted-versioned-checkpoint");
+  assert.equal(f.service().recordReplaySlice(oldWork, { status: "pending", actualScore: "0", steps: "100", checkpoint }), "pending");
+  const runningWork = f.service().claimReplayOne(1_000);
+  assert.ok(runningWork);
   const reopened = f.replaceService();
+  assert.equal(reopened.recoverInterruptedReplays(), 0);
+  f.advance(1_001);
   assert.equal(reopened.recoverInterruptedReplays(), 1);
-  assert.throws(() => reopened.recordReplaySlice(oldWork, { status: "halted", actualScore: "1", steps: "1" }), /stale/);
-  assert.equal(await f.makeSupervisor(reopened).runOne(), "replayed");
+  assert.throws(() => reopened.recordReplaySlice(runningWork, { status: "halted", actualScore: "1", steps: "1" }), /stale/);
+  const recovered = reopened.claimReplayOne(1_000);
+  assert.ok(recovered);
+  assert.deepEqual(recovered.checkpoint, checkpoint);
+  assert.equal(reopened.retryReplay(runningWork), false);
+  assert.equal(reopened.recordReplaySlice(recovered, { status: "halted", actualScore: "1", steps: "1" }), "replayed");
+});
+
+test("healthy continuation slices do not increase infrastructure retry backoff", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne();
+  assert.ok(first);
+  assert.equal(first.failureCount, 0);
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint: Buffer.from("cp1") });
+  const continuation = f.service().claimReplayOne();
+  assert.ok(continuation);
+  assert.equal(continuation.attempts, first.attempts + 1);
+  assert.equal(continuation.failureCount, 0);
+  assert.equal(f.service().retryReplay(continuation), true);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(250);
+  const retry = f.service().claimReplayOne();
+  assert.ok(retry);
+  assert.equal(retry.failureCount, 1);
+  assert.equal(f.service().retryReplay(retry), true);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(499);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(1);
+  assert.ok(f.service().claimReplayOne());
+});
+
+test("native instruction budget is bounded and validated", () => {
+  assert.throws(() => new ReplaySupervisor({} as LocalDomainService, {
+    executablePath: replayExecutable, instructionBudget: 0x1_0000_0000,
+  }), /instructionBudget must fit uint32/);
+  const invalid = spawnSync(replayExecutable, ["1", "8", "0"], { input: Buffer.alloc(0) });
+  assert.equal(invalid.status, 2);
 });

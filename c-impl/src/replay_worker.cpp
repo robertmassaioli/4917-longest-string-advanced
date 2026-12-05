@@ -10,8 +10,8 @@
 #include <vector>
 
 namespace {
-constexpr uint32_t kBudget = 100'000;
-constexpr size_t kMaxCheckpointBytes = 256U * 1024U * 1024U;
+constexpr uint32_t kDefaultBudget = 100'000;
+constexpr size_t kMaxCheckpointBytes = 32U * 1024U * 1024U;
 constexpr char kMagic[] = "P18R";
 
 bool number(const char *text, uint64_t &value) {
@@ -45,10 +45,12 @@ void write_u32(uint32_t value) {
 
 int main(int argc, char **argv) {
     uint64_t length_arg = 0, id = 0;
-    if (argc != 3 || !number(argv[1], length_arg) || !number(argv[2], id) ||
+    uint64_t budget_arg = kDefaultBudget;
+    if ((argc != 3 && argc != 4) || !number(argv[1], length_arg) || !number(argv[2], id) ||
+        (argc == 4 && !number(argv[3], budget_arg)) || budget_arg == 0 || budget_arg > UINT32_MAX ||
         length_arg < 1 || length_arg > 16 ||
         (length_arg < 16 && id >= (UINT64_C(1) << (4U * static_cast<unsigned>(length_arg))))) {
-        std::fputs("usage: 4917-replay-worker LENGTH CANDIDATE_ID\n", stderr);
+        std::fputs("usage: 4917-replay-worker LENGTH CANDIDATE_ID [INSTRUCTION_BUDGET]\n", stderr);
         return 2;
     }
     const size_t length = static_cast<size_t>(length_arg);
@@ -69,11 +71,16 @@ int main(int argc, char **argv) {
     }
 
     uint32_t output[6]{};
-    i4917_resume_advance_flat(evaluation, kBudget, output);
+    i4917_resume_advance_flat(evaluation, static_cast<uint32_t>(budget_arg), output);
     const uint32_t status = output[0];
     size_t checkpoint_size = 0;
     if (status == I4917_RESUME_PENDING) {
         checkpoint_size = i4917_resume_checkpoint_size(evaluation);
+        if (checkpoint_size == 0 || checkpoint_size > kMaxCheckpointBytes) {
+            i4917_resume_destroy(evaluation);
+            std::fputs("replay checkpoint exceeds 32 MiB output limit; defer from trusted checkpoint\n", stderr);
+            return 6;
+        }
         checkpoint.resize(checkpoint_size);
         if (checkpoint_size == 0 || !i4917_resume_checkpoint_write(evaluation, checkpoint.data(), checkpoint.size())) {
             i4917_resume_destroy(evaluation);

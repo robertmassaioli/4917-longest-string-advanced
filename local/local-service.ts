@@ -109,7 +109,10 @@ export interface ReplayWorkItem {
   claimedScore: string;
   generation: number;
   attempts: number;
+  failureCount: number;
   checkpoint: Buffer | null;
+  leaseToken: string;
+  leaseExpiresAtMs: number;
 }
 
 export interface ReplayResultSlice {
@@ -260,8 +263,11 @@ export class LocalDomainService implements ApplicationPort {
         state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'replayed', 'rejected')),
         generation INTEGER NOT NULL,
         attempts INTEGER NOT NULL,
+        failure_count INTEGER NOT NULL DEFAULT 0,
         checkpoint BLOB,
         next_attempt_at_ms INTEGER NOT NULL,
+        execution_lease_token TEXT,
+        execution_lease_expires_at_ms INTEGER,
         actual_score TEXT,
         termination TEXT,
         steps TEXT,
@@ -292,6 +298,19 @@ export class LocalDomainService implements ApplicationPort {
         PRIMARY KEY (semantics_revision, length)
       );
     `);
+    const replayColumns = this.#db.prepare("PRAGMA table_info(replay_jobs)").all() as Array<{ name: string }>;
+    if (!replayColumns.some(column => column.name === "execution_lease_token")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN execution_lease_token TEXT");
+    }
+    if (!replayColumns.some(column => column.name === "execution_lease_expires_at_ms")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN execution_lease_expires_at_ms INTEGER");
+    }
+    if (!replayColumns.some(column => column.name === "failure_count")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0");
+    }
+    const startupNow = this.#clock();
+    this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
+      WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle (run_id, state, stop_condition, duration_ms, deadline_at_ms)
       SELECT run_id, state, 'manual', NULL, NULL FROM runs`).run();
   }
@@ -803,31 +822,47 @@ export class LocalDomainService implements ApplicationPort {
     return rows.map(row => ({ outboxId: row.outbox_id, kind: row.kind, payload: JSON.parse(row.payload_json) as unknown }));
   }
 
-  recoverInterruptedReplays(): number {
+  recoverInterruptedReplays(limit = 32): number {
     const now = this.#clock();
-    const result = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', generation = generation + 1,
-      next_attempt_at_ms = ?, updated_at_ms = ? WHERE state = 'running'`).run(now, now);
-    return result.changes;
+    if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("recovery limit must be from 1 to 1024");
+    return this.#db.transaction(() => {
+      const rows = this.#db.prepare(`SELECT replay_id FROM replay_jobs WHERE state = 'running'
+        AND execution_lease_expires_at_ms <= ? ORDER BY execution_lease_expires_at_ms, replay_id LIMIT ?`).all(now, limit) as Array<{ replay_id: string }>;
+      const update = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', generation = generation + 1,
+        execution_lease_token = NULL, execution_lease_expires_at_ms = NULL,
+        next_attempt_at_ms = ?, updated_at_ms = ? WHERE replay_id = ? AND state = 'running'
+        AND execution_lease_expires_at_ms <= ?`);
+      for (const row of rows) update.run(now, now, row.replay_id, now);
+      return rows.length;
+    }).immediate();
   }
 
-  claimReplayOne(): ReplayWorkItem | undefined {
+  claimReplayOne(leaseDurationMs = 30_000): ReplayWorkItem | undefined {
+    if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0 || leaseDurationMs > 300_000) {
+      throw new RangeError("replay lease duration must be from 1 to 300000 ms");
+    }
     const now = this.#clock();
     return this.#db.transaction((): ReplayWorkItem | undefined => {
       const row = this.#db.prepare(`SELECT * FROM replay_jobs WHERE state = 'queued' AND next_attempt_at_ms <= ?
         ORDER BY created_at_ms, replay_id LIMIT 1`).get(now) as {
           replay_id: string; semantics_revision: string; length: number; candidate_id: string;
-          claimed_score: string; generation: number; attempts: number; checkpoint: Buffer | null;
+          claimed_score: string; generation: number; attempts: number; failure_count: number; checkpoint: Buffer | null;
         } | undefined;
       if (!row) return undefined;
       const generation = row.generation + 1;
+      const leaseToken = this.#idFactory();
+      const leaseExpiresAtMs = now + leaseDurationMs;
+      if (!Number.isSafeInteger(leaseExpiresAtMs)) throw new RangeError("replay lease expiry exceeds safe clock range");
       this.#db.prepare(`UPDATE replay_jobs SET state = 'running', generation = ?, attempts = attempts + 1,
-        updated_at_ms = ? WHERE replay_id = ? AND state = 'queued' AND generation = ?`)
-        .run(generation, now, row.replay_id, row.generation);
+        execution_lease_token = ?, execution_lease_expires_at_ms = ?, updated_at_ms = ?
+        WHERE replay_id = ? AND state = 'queued' AND generation = ?`)
+        .run(generation, leaseToken, leaseExpiresAtMs, now, row.replay_id, row.generation);
       this.#db.prepare(`UPDATE outbox SET dispatched_at_ms = ? WHERE outbox_id = ? AND dispatched_at_ms IS NULL`)
         .run(now, `replay:${row.replay_id}`);
       return { replayId: row.replay_id, semanticsRevision: row.semantics_revision, length: row.length,
         candidateId: row.candidate_id, claimedScore: row.claimed_score, generation, attempts: row.attempts + 1,
-        checkpoint: row.checkpoint };
+        failureCount: row.failure_count,
+        checkpoint: row.checkpoint, leaseToken, leaseExpiresAtMs };
     }).immediate();
   }
 
@@ -838,24 +873,37 @@ export class LocalDomainService implements ApplicationPort {
     const now = this.#clock();
     return this.#db.transaction((): "pending" | "replayed" | "rejected" => {
       const current = this.#db.prepare("SELECT * FROM replay_jobs WHERE replay_id = ?").get(work.replayId) as
-        { state: string; generation: number; semantics_revision: string; length: number; candidate_id: string; claimed_score: string } | undefined;
+        { state: string; generation: number; semantics_revision: string; length: number; candidate_id: string; claimed_score: string; execution_lease_token: string | null; execution_lease_expires_at_ms: number | null } | undefined;
       if (!current || current.state !== "running" || current.generation !== work.generation ||
+          current.execution_lease_token !== work.leaseToken || current.execution_lease_expires_at_ms === null || current.execution_lease_expires_at_ms <= now ||
           current.semantics_revision !== work.semanticsRevision || current.length !== work.length ||
           current.candidate_id !== work.candidateId || current.claimed_score !== work.claimedScore) {
         throw new RangeError("replay worker result is stale or does not match its generation-fenced job");
       }
       if (status === "pending") {
         if (!slice.checkpoint || slice.checkpoint.length === 0) throw new RangeError("pending replay requires a versioned checkpoint");
-        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, next_attempt_at_ms = ?, updated_at_ms = ?
-          WHERE replay_id = ? AND generation = ? AND state = 'running'`)
-          .run(slice.checkpoint, now, now, work.replayId, work.generation);
+        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, failure_count = 0, execution_lease_token = NULL,
+          execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
+          WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
+          AND execution_lease_expires_at_ms > ?`)
+          .run(slice.checkpoint, now, now, work.replayId, work.generation, work.leaseToken, now);
+        return "pending";
+      }
+      if (status === "error") {
+        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', execution_lease_token = NULL,
+          execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
+          WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
+          AND execution_lease_expires_at_ms > ?`)
+          .run(now + 1_000, now, work.replayId, work.generation, work.leaseToken, now);
         return "pending";
       }
 
       const verified = status === "halted" && actualScore === work.claimedScore;
-      this.#db.prepare(`UPDATE replay_jobs SET state = ?, checkpoint = NULL, actual_score = ?, termination = ?,
-        steps = ?, updated_at_ms = ? WHERE replay_id = ? AND generation = ? AND state = 'running'`)
-        .run(verified ? "replayed" : "rejected", actualScore, status, steps, now, work.replayId, work.generation);
+      this.#db.prepare(`UPDATE replay_jobs SET state = ?, checkpoint = NULL, execution_lease_token = NULL,
+        execution_lease_expires_at_ms = NULL, actual_score = ?, termination = ?,
+        steps = ?, failure_count = 0, updated_at_ms = ? WHERE replay_id = ? AND generation = ? AND state = 'running'
+        AND execution_lease_token = ? AND execution_lease_expires_at_ms > ?`)
+        .run(verified ? "replayed" : "rejected", actualScore, status, steps, now, work.replayId, work.generation, work.leaseToken, now);
       if (verified) {
         this.#db.prepare(`INSERT OR IGNORE INTO replay_witnesses (replay_id, actual_score, steps, replayed_at_ms)
           VALUES (?, ?, ?, ?)`)
@@ -877,13 +925,21 @@ export class LocalDomainService implements ApplicationPort {
     }).immediate();
   }
 
-  retryReplay(work: ReplayWorkItem): void {
+  retryReplay(work: ReplayWorkItem): boolean {
     const now = this.#clock();
-    const delay = Math.min(60_000, 250 * (2 ** Math.min(work.attempts, 8)));
-    const changed = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', next_attempt_at_ms = ?, updated_at_ms = ?
-      WHERE replay_id = ? AND state = 'running' AND generation = ?`)
-      .run(now + delay, now, work.replayId, work.generation).changes;
-    if (changed !== 1) throw new RangeError("cannot retry a stale replay worker generation");
+    return this.#db.transaction(() => {
+      const current = this.#db.prepare(`SELECT failure_count FROM replay_jobs WHERE replay_id = ? AND state = 'running'
+        AND generation = ? AND execution_lease_token = ? AND execution_lease_expires_at_ms > ?`)
+        .get(work.replayId, work.generation, work.leaseToken, now) as { failure_count: number } | undefined;
+      if (!current) return false;
+      const delay = Math.min(60_000, 250 * (2 ** Math.min(current.failure_count, 8)));
+      const changed = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', execution_lease_token = NULL,
+        execution_lease_expires_at_ms = NULL, failure_count = failure_count + 1,
+        next_attempt_at_ms = ?, updated_at_ms = ? WHERE replay_id = ? AND state = 'running' AND generation = ?
+        AND execution_lease_token = ? AND execution_lease_expires_at_ms > ?`)
+        .run(now + delay, now, work.replayId, work.generation, work.leaseToken, now).changes;
+      return changed === 1;
+    }).immediate();
   }
 
   verifiedBest(semanticsRevision: string, length: number): { candidateId: string; score: string } | undefined {
