@@ -1,10 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { ReplayPort } from "./replay-port.ts";
 import type { ReplayWorkItem, ReplayResultSlice } from "./local-service.ts";
+import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
 
 const HEADER_BYTES = 32;
-/** Bounds persisted/transported checkpoints; it does not bound evaluator working memory. */
-export const MAX_REPLAY_CHECKPOINT_BYTES = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 
 function u32(frame: Buffer, offset: number): number { return frame.readUInt32LE(offset); }
@@ -166,12 +165,13 @@ export class ReplaySupervisor {
     const work = this.#service.claimReplayOne(this.#options.executionLeaseMs);
     if (!work) return "idle";
     try {
-      const slice = await invoke(this.#options.executablePath, work, {
+      const executableWork = { ...work, checkpoint: await this.#service.readReplayCheckpoint(work) };
+      const slice = await invoke(this.#options.executablePath, executableWork, {
         timeoutMs: this.#options.timeoutMs, killGraceMs: this.#options.killGraceMs,
         instructionBudget: this.#options.instructionBudget,
         onChild: child => { this.#activeChild = child; },
       });
-      return this.#service.recordReplaySlice(work, slice);
+      return await this.#service.recordReplaySliceDurable(work, slice);
     } catch (error) {
       this.#service.retryReplay(work);
       throw error;

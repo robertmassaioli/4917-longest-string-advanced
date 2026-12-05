@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node --experimental-strip-types start.ts",
     "build:replay": "cmake -S ../c-impl -B ../build/native-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../build/native-proposal18 --target 4917-replay-worker -j4",
-    "test": "npm run build:replay && node --experimental-strip-types --test application-port.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts"
+    "test": "npm run build:replay && node --experimental-strip-types --test application-port.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts object-store.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0"

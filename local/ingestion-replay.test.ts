@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { type AssignedInterval } from "../shared/domain.ts";
+import type { ObjectStore } from "../coordinator/core/object-store.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor } from "./replay-supervisor.ts";
+import { FileObjectStore } from "./file-object-store.ts";
 
 const replayExecutable = resolve(dirname(fileURLToPath(import.meta.url)), "../build/native-proposal18/4917-replay-worker");
 
-async function fixture(context: test.TestContext, length = 1, allowance = "9") {
+async function fixture(context: test.TestContext, length = 1, allowance = "9", objectStore?: ObjectStore) {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-replay-"));
   const path = join(directory, "campaign.sqlite");
   let id = 0;
@@ -19,6 +21,7 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9") {
   const makeService = () => new LocalDomainService(path, {
     clock: () => now,
     idFactory: () => `replay-id-${++id}`,
+    ...(objectStore ? { objectStore } : {}),
   });
   let service = makeService();
   service.createCampaign({ campaignId: "campaign-1", length, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
@@ -176,6 +179,12 @@ test("healthy claims are not stolen; expired restart recovery preserves checkpoi
   assert.equal(await f.makeSupervisor(f.service()).runOne(), "idle");
   const checkpoint = Buffer.from("trusted-versioned-checkpoint");
   assert.equal(f.service().recordReplaySlice(oldWork, { status: "pending", actualScore: "0", steps: "100", checkpoint }), "pending");
+  const legacyWork = f.service().claimReplayOne(1_000);
+  assert.ok(legacyWork);
+  assert.deepEqual(await f.service().readReplayCheckpoint(legacyWork), checkpoint);
+  const checkpointV2 = Buffer.from("immutable-object-checkpoint-v2");
+  assert.equal(await f.service().recordReplaySliceDurable(legacyWork,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: checkpointV2 }), "pending");
   const runningWork = f.service().claimReplayOne(1_000);
   assert.ok(runningWork);
   const reopened = f.replaceService();
@@ -185,9 +194,69 @@ test("healthy claims are not stolen; expired restart recovery preserves checkpoi
   assert.throws(() => reopened.recordReplaySlice(runningWork, { status: "halted", actualScore: "1", steps: "1" }), /stale/);
   const recovered = reopened.claimReplayOne(1_000);
   assert.ok(recovered);
-  assert.deepEqual(recovered.checkpoint, checkpoint);
+  assert.equal(recovered.checkpoint, null);
+  assert.ok(recovered.checkpointRef);
+  assert.deepEqual(await reopened.readReplayCheckpoint(recovered), checkpointV2);
   assert.equal(reopened.retryReplay(runningWork), false);
+  const staleRevision = { ...recovered, checkpointRevision: recovered.checkpointRevision - 1 };
+  await assert.rejects(reopened.recordReplaySliceDurable(staleRevision,
+    { status: "pending", actualScore: "0", steps: "300", checkpoint: Buffer.from("stale revision object") }), /stale/);
   assert.equal(reopened.recordReplaySlice(recovered, { status: "halted", actualScore: "1", steps: "1" }), "replayed");
+});
+
+test("failed object conversion leaves the legacy checkpoint authoritative", async context => {
+  const objectStore = {
+    async put(): Promise<never> { throw new Error("injected object-store failure"); },
+    async read(): Promise<Uint8Array> { throw new Error("read should not be attempted"); },
+  };
+  const f = await fixture(context, 1, "9", objectStore);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne();
+  assert.ok(first);
+  const checkpoint = Buffer.from("trusted-legacy-checkpoint");
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint });
+  const conversion = f.service().claimReplayOne();
+  assert.ok(conversion);
+  await assert.rejects(f.service().recordReplaySliceDurable(conversion,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: Buffer.from("new checkpoint") }), /injected/);
+  assert.equal(f.service().retryReplay(conversion), true);
+  f.advance(250);
+  const retry = f.service().claimReplayOne();
+  assert.ok(retry);
+  assert.equal(retry.checkpointRef, null);
+  assert.deepEqual(await f.service().readReplayCheckpoint(retry), checkpoint);
+});
+
+test("checkpoint object written before an expired fenced commit stays unreferenced and prior BLOB survives", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-stale-object-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const storage = new FileObjectStore(join(directory, "objects"));
+  let f: Awaited<ReturnType<typeof fixture>>;
+  const store: ObjectStore = {
+    async put(bytes) {
+      const ref = await storage.put(bytes);
+      f.advance(1_001);
+      return ref;
+    },
+    read(ref) { return storage.read(ref); },
+  };
+  f = await fixture(context, 1, "9", store);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne(1_000);
+  assert.ok(first);
+  const trusted = Buffer.from("last trusted sqlite checkpoint");
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint: trusted });
+  const stale = f.service().claimReplayOne(1_000);
+  assert.ok(stale);
+  await assert.rejects(f.service().recordReplaySliceDurable(stale,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: Buffer.from("orphan object bytes") }), /stale/);
+  assert.equal(f.service().recoverInterruptedReplays(), 1);
+  const recovered = f.service().claimReplayOne();
+  assert.ok(recovered);
+  assert.equal(recovered.checkpointRef, null);
+  assert.deepEqual(await f.service().readReplayCheckpoint(recovered), trusted);
 });
 
 test("healthy continuation slices do not increase infrastructure retry backoff", async context => {

@@ -1,5 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
+import { FileObjectStore } from "./file-object-store.ts";
+import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
+import { validateObjectRef, type ObjectRef, type ObjectStore } from "../coordinator/core/object-store.ts";
 import {
   candidateSpaceSize,
   canonicalUnitResultBytes,
@@ -43,6 +46,7 @@ export type {
 export interface LocalServiceOptions {
   clock?: () => number;
   idFactory?: () => string;
+  objectStore?: ObjectStore;
 }
 
 interface CampaignRow {
@@ -111,6 +115,8 @@ export interface ReplayWorkItem {
   attempts: number;
   failureCount: number;
   checkpoint: Buffer | null;
+  checkpointRef: ObjectRef | null;
+  checkpointRevision: number;
   leaseToken: string;
   leaseExpiresAtMs: number;
 }
@@ -146,10 +152,12 @@ export class LocalDomainService implements ApplicationPort {
   readonly #db: Database.Database;
   readonly #clock: () => number;
   readonly #idFactory: () => string;
+  readonly #objectStore: ObjectStore;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
     this.#idFactory = options.idFactory ?? randomUUID;
+    this.#objectStore = options.objectStore ?? new FileObjectStore(`${path}.objects`);
     this.#db = new Database(path);
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("synchronous = FULL");
@@ -265,6 +273,8 @@ export class LocalDomainService implements ApplicationPort {
         attempts INTEGER NOT NULL,
         failure_count INTEGER NOT NULL DEFAULT 0,
         checkpoint BLOB,
+        checkpoint_ref_json TEXT,
+        checkpoint_revision INTEGER NOT NULL DEFAULT 0,
         next_attempt_at_ms INTEGER NOT NULL,
         execution_lease_token TEXT,
         execution_lease_expires_at_ms INTEGER,
@@ -307,6 +317,12 @@ export class LocalDomainService implements ApplicationPort {
     }
     if (!replayColumns.some(column => column.name === "failure_count")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!replayColumns.some(column => column.name === "checkpoint_ref_json")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN checkpoint_ref_json TEXT");
+    }
+    if (!replayColumns.some(column => column.name === "checkpoint_revision")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN checkpoint_revision INTEGER NOT NULL DEFAULT 0");
     }
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
@@ -847,6 +863,7 @@ export class LocalDomainService implements ApplicationPort {
         ORDER BY created_at_ms, replay_id LIMIT 1`).get(now) as {
           replay_id: string; semantics_revision: string; length: number; candidate_id: string;
           claimed_score: string; generation: number; attempts: number; failure_count: number; checkpoint: Buffer | null;
+          checkpoint_ref_json: string | null; checkpoint_revision: number;
         } | undefined;
       if (!row) return undefined;
       const generation = row.generation + 1;
@@ -862,48 +879,73 @@ export class LocalDomainService implements ApplicationPort {
       return { replayId: row.replay_id, semanticsRevision: row.semantics_revision, length: row.length,
         candidateId: row.candidate_id, claimedScore: row.claimed_score, generation, attempts: row.attempts + 1,
         failureCount: row.failure_count,
-        checkpoint: row.checkpoint, leaseToken, leaseExpiresAtMs };
+        checkpoint: row.checkpoint,
+        checkpointRef: row.checkpoint_ref_json === null ? null : validateObjectRef(JSON.parse(row.checkpoint_ref_json)),
+        checkpointRevision: row.checkpoint_revision,
+        leaseToken, leaseExpiresAtMs };
     }).immediate();
   }
 
-  recordReplaySlice(work: ReplayWorkItem, slice: ReplayResultSlice): "pending" | "replayed" | "rejected" {
+  async readReplayCheckpoint(work: ReplayWorkItem): Promise<Buffer | null> {
+    if (work.checkpointRef) {
+      const bytes = await this.#objectStore.read(work.checkpointRef);
+      if (bytes.byteLength !== work.checkpointRef.length) throw new Error("replay checkpoint object length changed during read");
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    return work.checkpoint;
+  }
+
+  async recordReplaySliceDurable(work: ReplayWorkItem, slice: ReplayResultSlice): Promise<"pending" | "replayed" | "rejected"> {
+    if (slice.status !== "pending") return this.recordReplaySlice(work, slice);
+    if (!slice.checkpoint || slice.checkpoint.length === 0) throw new RangeError("pending replay requires a versioned checkpoint");
+    if (slice.checkpoint.byteLength > MAX_REPLAY_CHECKPOINT_BYTES) throw new RangeError("replay checkpoint exceeds the 32 MiB persistence limit");
+    // Filesystem I/O precedes the fenced, short SQLite transaction. A stale write may leave an orphan object.
+    const objectRef = await this.#objectStore.put(slice.checkpoint);
+    return this.recordReplaySlice(work, slice, objectRef);
+  }
+
+  recordReplaySlice(work: ReplayWorkItem, slice: ReplayResultSlice, checkpointRef?: ObjectRef): "pending" | "replayed" | "rejected" {
     const status = slice.status;
     const actualScore = parseDecimalUint(slice.actualScore, "actualScore").toString();
     const steps = parseDecimalUint(slice.steps, "steps", UINT64_EXCLUSIVE_END).toString();
     const now = this.#clock();
     return this.#db.transaction((): "pending" | "replayed" | "rejected" => {
       const current = this.#db.prepare("SELECT * FROM replay_jobs WHERE replay_id = ?").get(work.replayId) as
-        { state: string; generation: number; semantics_revision: string; length: number; candidate_id: string; claimed_score: string; execution_lease_token: string | null; execution_lease_expires_at_ms: number | null } | undefined;
+        { state: string; generation: number; semantics_revision: string; length: number; candidate_id: string; claimed_score: string; execution_lease_token: string | null; execution_lease_expires_at_ms: number | null; checkpoint_revision: number } | undefined;
       if (!current || current.state !== "running" || current.generation !== work.generation ||
           current.execution_lease_token !== work.leaseToken || current.execution_lease_expires_at_ms === null || current.execution_lease_expires_at_ms <= now ||
+          current.checkpoint_revision !== work.checkpointRevision ||
           current.semantics_revision !== work.semanticsRevision || current.length !== work.length ||
           current.candidate_id !== work.candidateId || current.claimed_score !== work.claimedScore) {
         throw new RangeError("replay worker result is stale or does not match its generation-fenced job");
       }
       if (status === "pending") {
         if (!slice.checkpoint || slice.checkpoint.length === 0) throw new RangeError("pending replay requires a versioned checkpoint");
-        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, failure_count = 0, execution_lease_token = NULL,
+        const refJson = checkpointRef === undefined ? null : JSON.stringify(validateObjectRef(checkpointRef));
+        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, checkpoint_ref_json = ?,
+          checkpoint_revision = checkpoint_revision + 1, failure_count = 0, execution_lease_token = NULL,
           execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
           WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
-          AND execution_lease_expires_at_ms > ?`)
-          .run(slice.checkpoint, now, now, work.replayId, work.generation, work.leaseToken, now);
+          AND execution_lease_expires_at_ms > ? AND checkpoint_revision = ?`)
+          .run(checkpointRef === undefined ? slice.checkpoint : null, refJson, now, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
         return "pending";
       }
       if (status === "error") {
         this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', execution_lease_token = NULL,
           execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
           WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
-          AND execution_lease_expires_at_ms > ?`)
-          .run(now + 1_000, now, work.replayId, work.generation, work.leaseToken, now);
+          AND execution_lease_expires_at_ms > ? AND checkpoint_revision = ?`)
+          .run(now + 1_000, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
         return "pending";
       }
 
       const verified = status === "halted" && actualScore === work.claimedScore;
-      this.#db.prepare(`UPDATE replay_jobs SET state = ?, checkpoint = NULL, execution_lease_token = NULL,
+      this.#db.prepare(`UPDATE replay_jobs SET state = ?, checkpoint = NULL, checkpoint_ref_json = NULL,
+        checkpoint_revision = checkpoint_revision + 1, execution_lease_token = NULL,
         execution_lease_expires_at_ms = NULL, actual_score = ?, termination = ?,
         steps = ?, failure_count = 0, updated_at_ms = ? WHERE replay_id = ? AND generation = ? AND state = 'running'
-        AND execution_lease_token = ? AND execution_lease_expires_at_ms > ?`)
-        .run(verified ? "replayed" : "rejected", actualScore, status, steps, now, work.replayId, work.generation, work.leaseToken, now);
+        AND execution_lease_token = ? AND execution_lease_expires_at_ms > ? AND checkpoint_revision = ?`)
+        .run(verified ? "replayed" : "rejected", actualScore, status, steps, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
       if (verified) {
         this.#db.prepare(`INSERT OR IGNORE INTO replay_witnesses (replay_id, actual_score, steps, replayed_at_ms)
           VALUES (?, ?, ?, ?)`)
