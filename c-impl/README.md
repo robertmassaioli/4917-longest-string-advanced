@@ -125,26 +125,29 @@ search by specifying a program length from 1 through 16:
 ```sh
 ./build/make-release/4917-metal-search --length 9 --json
 ./build/make-release/4917-metal-search --length 10 --gpu-step-limit 256 --json
-./build/make-release/4917-metal-search --length 9 --generalize --json
+./build/make-release/4917-metal-search --length 9 --no-generalize --json
 ```
 
-Standard exhaustive search writes provisional best candidates to a JSONL file.
+Repeat-signature cursor generalization is enabled by default: after two
+adjacent candidates have the same termination, step count, and output count,
+the search traces a representative and skips a certified untouched suffix.
+Generalized mode omits individual winner JSONL records because one
+representative can stand for many candidate IDs.
+
+Use `--no-generalize` to run standard exhaustive search candidate by candidate.
+That mode writes provisional best candidates to a JSONL file.
 By default the file is named
 `metal-search-length-N-provisional-winners.jsonl` in the current directory,
 where `N` is the searched program length. Pass `--winners-jsonl` to choose a
 different path:
 
 ```sh
-./build/make-release/4917-metal-search --length 10 --json \
+./build/make-release/4917-metal-search --length 10 --no-generalize --json \
   --winners-jsonl ./length-10-winners.jsonl
 ```
 
-`--generalize` enables the repeat-signature cursor optimization: after two
-adjacent candidates have the same termination, step count, and output count,
-the search traces a representative and skips a certified untouched suffix.
-Generalized mode omits winner JSONL records because one representative can
-cover many candidate IDs. Use standard mode when you need individual winner
-records.
+Pass `--winners-jsonl` only with `--no-generalize` when you need individual
+candidate records.
 
 In standard mode, the command creates or replaces the file. It writes one JSON object per line,
 with schema `4917-metal-candidate-log-v1`, the program length, decimal

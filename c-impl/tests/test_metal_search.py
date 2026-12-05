@@ -47,14 +47,17 @@ def main():
         for limit in (1, 2, 4096):
             actual = run(
                 args.metal,
-                ["--length", str(length), "--gpu-step-limit", str(limit), "--generalize"],
+                ["--length", str(length), "--gpu-step-limit", str(limit)],
             )
             for key in compared:
                 assert actual[key] == expected[key], (
                     f"length {length}, GPU budget {limit}, field {key}: "
                     f"Metal={actual[key]!r}, CPU={expected[key]!r}"
                 )
-            baseline = run(args.metal, ["--length", str(length), "--gpu-step-limit", str(limit)])
+            baseline = run(
+                args.metal,
+                ["--length", str(length), "--gpu-step-limit", str(limit), "--no-generalize"],
+            )
             for key in compared:
                 assert actual[key] == baseline[key], (
                     f"length {length}, GPU budget {limit}, field {key}: "

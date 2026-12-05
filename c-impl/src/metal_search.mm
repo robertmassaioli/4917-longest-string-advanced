@@ -534,12 +534,12 @@ const char *termination_name(i4917_termination termination) {
 }
 
 void print_usage() {
-    std::puts("Usage: 4917-metal-search --length N [--gpu-step-limit N] [--generalize] [--json]\n"
+    std::puts("Usage: 4917-metal-search --length N [--gpu-step-limit N] [--no-generalize] [--json]\n"
               "Exhaustively searches programs of 1-16 nibbles. GPU execution is bounded;\n"
               "every candidate not halted by the GPU budget is classified by the exact CPU runner.\n"
-              "--generalize enables repeat-signature cursor generalization. Standard mode evaluates every candidate\n"
-              "and enables provisional winner JSONL logging. Generalized mode omits winner JSONL records.\n"
-              "Use --winners-jsonl only in standard mode.\n"
+              "Repeat-signature cursor generalization is enabled by default. --no-generalize evaluates every\n"
+              "candidate and enables provisional winner JSONL logging. Generalized mode omits winner JSONL records.\n"
+              "Use --winners-jsonl only with --no-generalize.\n"
               "       4917-metal-search --program NIBBLES [--gpu-step-limit N] [--json]\n"
               "The --program form traces one candidate and is useful for checking edge cases.\n"
               "Default GPU budget: 256 instructions per candidate.");
@@ -1217,7 +1217,7 @@ int main(int argc, char **argv) {
     bool json = false;
     bool has_program = false;
     bool has_length = false;
-    bool generalize = false;
+    bool generalize = true;
     bool no_generalize = false;
     bool explicit_winner_path = false;
     std::string winner_jsonl_path;
@@ -1250,6 +1250,7 @@ int main(int argc, char **argv) {
             generalize = true;
         } else if (std::strcmp(argv[i], "--no-generalize") == 0) {
             no_generalize = true;
+            generalize = false;
         } else { std::fprintf(stderr, "unknown or incomplete argument: %s\n", argv[i]); return 2; }
     }
     if (has_program) {

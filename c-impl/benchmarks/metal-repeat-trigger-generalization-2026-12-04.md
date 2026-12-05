@@ -2,13 +2,14 @@
 
 ## Change
 
-The Metal search now accepts `--generalize`. It compares adjacent result
-signatures (termination, steps, and output count); after a match it traces a
-representative with the existing CPU memory-access generalizer, then skips the
-certified contiguous wildcard suffix. The ordinary Metal path remains the
-default and retains per-winner JSONL logging. Generalized mode omits that log
-because one representative can stand for many candidate IDs; pass
-`--winners-jsonl` only in ordinary mode.
+The Metal search uses repeat-signature cursor generalization by default. It
+compares adjacent result signatures (termination, steps, and output count);
+after a match it traces a representative with the existing CPU memory-access
+generalizer, then skips the certified contiguous wildcard suffix. Pass
+`--no-generalize` to run the ordinary candidate-by-candidate search, which
+retains per-winner JSONL logging. Generalized mode omits that log because one
+representative can stand for many candidate IDs; pass `--winners-jsonl` only
+with `--no-generalize`.
 
 The generalized path keeps the Metal kernel for batch execution. It stores the
 exact step/output signature in a compact 64-bit result and keeps one batch
@@ -18,7 +19,7 @@ prefetched while the host classifies the previous batch.
 
 Three alternating baseline/candidate pairs ran through the shared benchmark
 queue on the same machine. The baseline is the unmodified Metal search from
-commit `108034d`; the candidate is this worktree's `--generalize` path. The
+commit `108034d`; the candidate is this worktree's generalized path. The
 benchmark checks the search space, exhaustive status, best output, winner
 count, and first winner for exact parity. Both runs also pass their internal
 candidate-accounting checks.
@@ -26,10 +27,10 @@ candidate-accounting checks.
 | Mode | Median elapsed | Paired runs |
 | --- | ---: | --- |
 | Baseline | 54.137 s | 54.444, 53.782, 54.137 s |
-| `--generalize` | 52.318 s | 52.090, 52.318, 52.321 s |
+| Generalization (default) | 52.318 s | 52.090, 52.318, 52.321 s |
 
 That is a 3.36% reduction in elapsed time; all three pairs favored
-`--generalize` by 2.72–4.32%.
+generalization by 2.72–4.32%.
 Both modes report an exhaustive search, best output length 678, one winner,
 and first winner `[8,8,13,1,14,5,2,6,15]`.
 
