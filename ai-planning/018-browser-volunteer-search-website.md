@@ -29,14 +29,22 @@ interval independently verified on that basis would be incorrect.
   Use a measured, budgeted trusted sample as an additional check. This roughly
   doubles volunteer work instead of server search compute, but colluding or
   attacker-controlled identities can still agree on a false report.
+- **D — Adaptive volunteer replication:** Start new workers at option C's
+  full replication, then automatically reduce the fraction of independently
+  replicated intervals as checked evidence accumulates. Retain unpredictable
+  checks, bounded trusted audits, and a nonzero checking floor. Public
+  Contribution Credit measures accepted work; a separate Reliability record
+  controls checking. This saves volunteer compute at the cost of accepting
+  some intervals without independent recomputation.
 
-**Recommendation: C — Volunteer replication with bounded trusted checks.**
-This directly checks empty/low reports without paying for trusted full
-recomputation of every interval. It is a proposed policy, not yet accepted.
-Label its assurance as replica agreement rather than mathematical proof.
-Budget the trusted sample from measurements; 5% in option A and the cost
-examples is no longer the recommended default. For a strict completeness
-claim, require trusted full coverage or a separately validated proof/certificate
+**Recommendation: D — Adaptive volunteer replication.** This incorporates the
+proposed automatic reputation mechanism while retaining C for new or suspect
+workers. The policy and numerical thresholds below remain proposed, not yet
+accepted. Label single-report acceptance, replica agreement, and trusted audits
+separately; none becomes mathematical proof through reputation. Budget the
+trusted sample from measurements; 5% in option A and the cost examples is not
+the recommended default. For a strict completeness claim, require trusted
+full coverage or a separately validated proof/certificate
 scheme; see “Detecting omitted winners” below.
 
 ### Q4. What should happen when verification demand exceeds its operating budget?
@@ -82,10 +90,11 @@ minimal browser harness, and direct WGSL candidate evaluation. Native and JS
 range differential tests pass. This is a partial implementation baseline:
 the WASM toolchain and browser runtime were unavailable in the implementation
 environment, so WASM execution and actual WebGPU shader execution remain
-unverified. C++ continuation state is in-memory only, GPU pending work restarts
-from the canonical candidate on CPU, and browser aggregation/tied-winner
-reporting remain unimplemented. Later implementation steps and open decisions
-are unchanged. See [the browser evaluator README](../web/browser/README.md) for
+unverified. The C++ continuation has a versioned checkpoint format, but the
+browser harness does not persist checkpoints; GPU pending work restarts from
+the canonical candidate on CPU, and browser aggregation/tied-winner reporting
+remain unimplemented. Later implementation steps and open decisions are
+unchanged. See [the browser evaluator README](../web/browser/README.md) for
 setup and reproducible commands.
 
 ## Summary
@@ -104,8 +113,9 @@ page, signs in, or returns after a browser restart.
 
 The first release includes the browser client, exact resumable evaluation,
 range allocation, guest sessions, optional accounts, durable result handling,
-and a public campaign progress view. The complete server must run both on a
-local computer and in an AWS Lambda deployment, using shared application logic.
+and public campaign progress and contributor leaderboard views. The complete
+server must run both on a local computer and in an AWS Lambda deployment,
+using shared application logic.
 
 ## Deployment and capacity decisions
 
@@ -120,6 +130,13 @@ both the local and AWS deployment profiles, with appropriate callback origins.
 Confirm each winner's canonical execution and exact output score before
 publishing it as validated. Q2 remains open for the separate omitted-winner
 and completeness policy; no replication or sampling option has been accepted.
+
+**A public contributor leaderboard is required.** Use the proposed public name
+**Contribution Credit**, shortened to **Credits** in the interface. Keep
+scheduling Reliability separate from this public contribution measure. Public
+attribution uses an opted-in alias; participation does not require exposing a
+real name. Adaptive checking is the Q2 recommendation, with its thresholds
+still subject to acceptance and measurement.
 
 **Q3 option B remains the capacity target: 5,000 simultaneously solving
 browser sessions.** The selected smallest Droplet below is now the fixed
@@ -475,6 +492,34 @@ the account/provider identifiers and contribution data needed for the service;
 do not require public disclosure of email or precise hardware identifiers.
 Account deletion removes personal attribution while retaining anonymized
 campaign evidence and deduplicated coverage.
+
+The required public leaderboard is readable without login. Signed-in accounts
+can opt in with a public alias, see lifetime and last-30-days rankings, and
+view search and validation credit separately. Show unique campaign coverage
+separately from execution credit: an intentional replica is useful validation
+work, but does not discover a second copy of the same search interval. Use
+bounded, periodically refreshed leaderboard snapshots rather than sorting all
+history per page view or updating a global ranking on every submission.
+
+Guests retain useful work and can claim its credit through the existing login
+flow. Persistent account Reliability and leaderboard attribution require
+login; a guest remains fully cross-checked under the proposed adaptive policy.
+Do not infer reliability from linked, previously unchecked guest history.
+Requiring every participant to log in would change accepted Q1 and remains a
+separate decision. Multiple accounts still do not prove independent people.
+
+Award Credits from an idempotent server-side ledger after winner replay and
+the assigned assurance policy succeed. Use versioned, server-assigned work
+weights fixed before assignment and calibrated against reference benchmarks;
+account for task difficulty and pruning rather than awarding points for task
+count, claimed wall time, hardware, or a self-reported score. Splitting a job
+must not multiply its credit. Pending uploads/checks earn pending credit only.
+An unreplicated result accepted under Q2 D may earn policy-accepted credit,
+clearly distinguished from independently checked work; it cannot itself
+increase Reliability. Record later corrections as ledger adjustments, preserve
+their evidence, and requeue disputed coverage. Retry, account linking, and
+duplicate delivery must never mint extra credit. Keep emails, provider IDs,
+IP addresses, and worker identifiers off public leaderboard responses.
 
 Use one active run per browser profile by default. Coordinate tabs locally
 when supported and enforce active run/lease limits on the server. A second
@@ -1026,7 +1071,9 @@ Use the assurance policy from Q2. Label these quantities separately:
 - **Audited coverage:** Intervals independently recomputed under the recorded
   trusted audit policy. Volunteer replica agreement is reported separately.
 - **Replica-agreed coverage:** Intervals with matching normalized results
-  from the required distinct contributor executions, if Q2 option C is chosen.
+  from the required distinct contributor executions under Q2 C or D.
+- **Adaptive-accepted coverage:** Single-report intervals accepted under Q2 D's
+  recorded checking policy. These are not counted as replica-agreed or audited.
 - **Validated best program:** A submitted halting program whose score was
   independently replayed by the canonical evaluator.
 - **Unresolved work:** Candidate holes, execution errors, or pending checks
@@ -1041,8 +1088,9 @@ original evidence, and make any credit corrections auditable.
 
 Publish progress per declared length, backend, and evaluator revision.
 Contributor history distinguishes completed primary work, audit contribution,
-and locally pending uploads. A public opt-in contribution list must not reward
-claimed raw speed, fabricated hardware, or duplicated submissions.
+and locally pending uploads. The required public leaderboard uses opt-in
+attribution and must not reward claimed raw speed, fabricated hardware, or
+duplicated submissions.
 
 Limit personally attributable operational logs to 30 days by default. Keep
 guest/account contribution history until the owner clears or deletes it, and
@@ -1058,7 +1106,8 @@ this entire assigned interval produces more.” An empty winner list is also a
 claim requiring completeness assurance, not a free pass through validation.
 There is no established cheap completeness verifier in the current project.
 
-If Q2 option C is selected, use this pipeline:
+If Q2 option C is selected, or an interval is selected for replication under
+option D, use this pipeline:
 
 1. Create a canonical logical interval and two separate execution-instance
    records. Assign them independently, avoiding the same known contributor,
@@ -1082,8 +1131,10 @@ If Q2 option C is selected, use this pipeline:
    completeness remains disputed. Persistent disagreement goes to a bounded
    trusted audit queue, never an automatic false-complete result.
 5. Use unpredictable, budgeted trusted spot checks and contributor reliability
-   signals as additional detection mechanisms. Do not reduce a selected
-   replication requirement merely because an identity has a good history.
+   signals as additional detection mechanisms. Under fixed option C, history
+   does not reduce replication. Under option D, only the versioned adaptive
+   policy below may change the checking probability for future assignments;
+   it must not waive checks already required for a submitted interval.
    Withhold final contribution credit until the selected agreement/checking
    policy is satisfied; distinguish contributed replica work from unique
    global coverage.
@@ -1108,6 +1159,73 @@ both assignments can return the same omission; shared evaluator bugs can also
 agree. Assignment randomization, identity diversity, and reputation reduce
 some risks but provide no cryptographic independence guarantee. A third
 matching report has the same fundamental limitation.
+
+### Automatic Reliability and adaptive replication
+
+Automatically qualify established workers for reduced replication, without
+equating them with an operator-designated trusted verifier. Track Reliability
+per account, enrolled browser worker, backend, and evaluator revision: a
+reliable CPU path does not automatically establish a reliable GPU path or new
+device. Worker enrollment is continuity evidence, not hardware attestation.
+Total Credits and account age alone never trigger promotion.
+
+This follows the general approach of
+[BOINC's adaptive replication](https://boinc.berkeley.edu/boinc_a_platform_for_volunteer_computing.pdf),
+which tracks successful replicated work per host and application version and
+reduces replication as that history grows. The following schedule is our
+illustrative policy, not a statistically established safety guarantee:
+
+| Qualifying independently checked intervals | Fraction receiving a volunteer replica | Expected volunteer executions per primary interval |
+| --- | --- | --- |
+| Fewer than 100 | 100% | 2.00 |
+| At least 100 | 50% | 1.50 |
+| At least 1,000 | 10% | 1.10 |
+| At least 10,000 | 1% minimum | 1.01 |
+
+The execution factor is `1 + replication_probability`, excluding disputes,
+retries, and additional trusted audits. Counts are necessary evidence, not
+sufficient promotion criteria. Require meaningful normalized checked work,
+checks distributed over time and representative task difficulty, diverse
+independently assigned peers, and a measured minimum of trusted random audits.
+Unchecked submissions, repeated copies of one interval, tiny-task splitting,
+and circular endorsements cannot build Reliability. Peers from the same known
+account cannot validate each other. Do not automatically promote an entire
+colluding group solely because its reports agree with each other; trusted
+anchors remain necessary, and Sybil independence remains unproven.
+
+Choose checks server-side unpredictably and reveal selection only after the
+worker has durably committed its report. Do not disclose a first worker's
+answer to a replica before its own commitment. Keep a random volunteer-replica
+floor of at least 1% in this example, with trusted checks budgeted separately;
+no account automatically reaches zero checks. Recompute eligibility from
+recent evidence with aging, and require requalification after long inactivity
+or worker/backend/evaluator changes. All returned winners still receive
+canonical server replay regardless of Reliability.
+
+Record the checking policy version, probability, Reliability snapshot,
+selection, and subsequent evidence for every execution. Bound outstanding
+unreplicated work per account and worker using server-weighted work units;
+when that risk allowance is exhausted, require an independent check before
+issuing more single-copy work. Apply campaign-wide limits as well. Select
+these allowances from measured audit capacity and tolerable exposure, not a
+promise that one percent is safe. If required checks cannot run within the
+Droplet's budget, apply backpressure rather than skipping them.
+
+A discrepancy first quarantines work and schedules reconciliation; it does
+not automatically identify which participant is wrong. A confirmed incorrect
+report immediately restores full cross-checking for the affected worker and
+places related account work under review. Pause reduced-check assignments,
+hold disputed credit, and prioritize review/reassignment of its unchecked
+intervals. Preserve the evidence and allow an evaluator bug to be distinguished
+from deliberate cheating. Lifetime Credits need not disappear for an honest
+device failure; incorrect or unsupported credited work is corrected explicitly.
+
+This is a cost/assurance tradeoff, especially for rare record winners. Someone
+can compute honestly for months and then omit one exceptional result. At a 1%
+random checking rate that particular false report can escape that check with
+99% probability. Reputation and risk allowances reduce exposure, not eliminate
+it. Never label adaptive-accepted coverage as exhaustively verified; final
+claims still require the separately chosen completeness assurance policy.
 
 Random spot checks are useful detection, not assurance for a particular rare
 winner. A single fabricated interval checked with probability 5% escapes that
@@ -1168,9 +1286,14 @@ Recomputing all volunteered work on the server would substantially duplicate
 the search, irrespective of the hosting provider. The 5% sample below is a
 cost illustration for Q2 option A, not the recommended policy or an accepted
 proof of exhaustive correctness. Q2 option C instead adds roughly one extra
-volunteer execution per interval plus budgeted trusted checks. Keep reported,
-replica-agreed, and trusted-audited coverage separate, and approve the actual
-policy and budget using measured costs before public deployment.
+volunteer execution per interval plus budgeted trusted checks. Q2 D reduces
+that extra volunteer work to the eligible workers' checking fraction: 10%
+replication means roughly 10% extra volunteer executions, and 1% means roughly
+1%, before retries, disputes, and trusted audits. This does not reduce every
+server cost by the same percentage: winner replay, ingestion, and accounting
+still run. Keep reported, adaptive-accepted, replica-agreed, and trusted-audited
+coverage separate, and approve the actual policy and budget using measured
+costs before public deployment.
 
 ### Pricing inputs and an illustrative 5,000-visitor workload
 
@@ -1320,7 +1443,11 @@ from those measurements; reducing validation silently is not a hosting saving.
 5. **Add optional accounts.** Implement the accepted Google and GitHub login
    providers (Q1 option A), transactional
    guest-history claiming, saved preferences, cross-device history, logout,
-   account deletion, and opt-in public attribution.
+   account deletion, and opt-in public attribution. Implement the required
+   public Contribution Credit leaderboard with idempotent credit adjustments
+   and bounded ranking snapshots. If Q2 D is accepted, add separate Reliability
+   evidence, versioned adaptive scheduling, random checks, and demotion; do not
+   expand the step-1 evaluator baseline to include these coordinator features.
 6. **Validate the selected Basic Droplet.** Apply accepted Q5 and the
    low-memory deployment requirements. Measure peak RSS, disk/WAL growth,
    sustainable sessions, verification service time, and queue recovery. Exercise
@@ -1364,7 +1491,9 @@ demonstrated:
 | Recovery | Close the tab, kill the browser worker, lose network, expire a lease, lose site storage, and terminate a Lambda invocation; durable receipts survive, accepted work remains credited, and unfinished work is retryable. |
 | Idempotence | Duplicate, delayed, overlapping, conflicting, and already-reassigned submissions never double coverage or personal credit. |
 | Trust | Malformed results, omitted winners in audit fixtures, oversized tie sets, provider/session failures, and audit disagreements are rejected or remain visibly pending/disputed. |
-| Omission policy | If Q2 option C is selected, test an empty/low false report against an honest replica, conflicting ties, differing pruning partitions, replica retries, and matching malicious identities. Detect discrepancies without double coverage; colluding agreement must never be labeled proof. |
+| Omission policy | For Q2 C and replicated Q2 D work, test an empty/low false report against an honest replica, conflicting ties, differing pruning partitions, replica retries, and matching malicious identities. Detect discrepancies without double coverage; colluding agreement must never be labeled proof. |
+| Adaptive Reliability | If Q2 D is selected, use seeded selection and a fake clock to test promotion only from qualifying independent evidence, nonzero checking, policy-version receipts, risk limits, aging, backend/version requalification, confirmed-error demotion, colluding identities, and bounded audit queues. Unchecked credit cannot promote Reliability; pending disputes cannot falsely identify a culprit. |
+| Public leaderboard | Public readers can view lifetime/recent alias rankings and search/validation breakdowns. Duplicate delivery, task splitting, guest linking, opt-out, deletion, and later credit corrections do not inflate totals or expose private identifiers; replica credit never doubles unique coverage. Both deployment profiles produce equal ledger totals. |
 | Certificate boundaries | Any future certified path rejects fabricated access masks, gaps, overlaps, changed semantics, and incomplete cycle witnesses; unsupported intervals remain ordinary or unresolved work. |
 | Browser support | Test supported current Safari and Chrome on Apple silicon plus a CPU-only browser path; add Windows GPU coverage before advertising Windows support. |
 | Multiple tabs | A second tab cannot silently start another run or exceed a shared run allowance; explicit takeover preserves expiry and releases old leases. |

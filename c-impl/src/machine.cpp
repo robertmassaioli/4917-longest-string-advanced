@@ -2,8 +2,10 @@
 #include "candidate_range.hpp"
 #include "machine_internal.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <unordered_set>
+#include <vector>
 
 using i4917_resume_key = std::array<uint8_t, I4917_MEMORY_SIZE + 3>;
 struct i4917_resume_key_hash {
@@ -652,4 +654,120 @@ void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction
     output[3] = static_cast<uint32_t>(advanced.result.output_characters);
     output[4] = static_cast<uint32_t>(advanced.result.output_characters >> 32U);
     output[5] = static_cast<uint32_t>(advanced.result.termination);
+}
+
+namespace {
+constexpr uint8_t kResumeMagic[8] = {'4', '9', '1', '7', 'R', 'S', 'M', '1'};
+constexpr size_t kResumeHeaderSize = 67;
+constexpr size_t kResumeKeySize = I4917_MEMORY_SIZE + 3;
+
+void write_u32(uint8_t *&cursor, uint32_t value) {
+    for (uint32_t i = 0; i < 4; ++i) *cursor++ = static_cast<uint8_t>(value >> (8U * i));
+}
+void write_u64(uint8_t *&cursor, uint64_t value) {
+    for (uint32_t i = 0; i < 8; ++i) *cursor++ = static_cast<uint8_t>(value >> (8U * i));
+}
+bool read_u32(const uint8_t *&cursor, const uint8_t *end, uint32_t &value) {
+    if (static_cast<size_t>(end - cursor) < 4) return false;
+    value = 0;
+    for (uint32_t i = 0; i < 4; ++i) value |= uint32_t(*cursor++) << (8U * i);
+    return true;
+}
+bool read_u64(const uint8_t *&cursor, const uint8_t *end, uint64_t &value) {
+    if (static_cast<size_t>(end - cursor) < 8) return false;
+    value = 0;
+    for (uint32_t i = 0; i < 8; ++i) value |= uint64_t(*cursor++) << (8U * i);
+    return true;
+}
+bool valid_resume_key(const i4917_resume_key &key) {
+    i4917_state state{};
+    std::memcpy(state.memory, key.data(), I4917_MEMORY_SIZE);
+    state.r0 = key[I4917_MEMORY_SIZE];
+    state.r1 = key[I4917_MEMORY_SIZE + 1];
+    state.pc = key[I4917_MEMORY_SIZE + 2];
+    return i4917_state_valid(&state);
+}
+} // namespace
+
+size_t i4917_resume_checkpoint_size(const i4917_resumable *evaluation) {
+    if (evaluation == nullptr || evaluation->visited.size() >
+        (SIZE_MAX - kResumeHeaderSize) / kResumeKeySize) return 0;
+    return kResumeHeaderSize + evaluation->visited.size() * kResumeKeySize;
+}
+
+bool i4917_resume_checkpoint_write(const i4917_resumable *evaluation,
+                                   uint8_t *buffer, size_t buffer_size) {
+    const size_t required = i4917_resume_checkpoint_size(evaluation);
+    if (required == 0 || buffer == nullptr || buffer_size < required) return false;
+    uint8_t *cursor = buffer;
+    std::memcpy(cursor, kResumeMagic, sizeof(kResumeMagic));
+    cursor += sizeof(kResumeMagic);
+    write_u32(cursor, 1);
+    write_u32(cursor, static_cast<uint32_t>(evaluation->done ? evaluation->terminal : I4917_RESUME_PENDING));
+    std::memcpy(cursor, evaluation->state.memory, I4917_MEMORY_SIZE);
+    cursor += I4917_MEMORY_SIZE;
+    *cursor++ = evaluation->state.r0;
+    *cursor++ = evaluation->state.r1;
+    *cursor++ = evaluation->state.pc;
+    write_u64(cursor, evaluation->state.output_characters);
+    write_u64(cursor, evaluation->steps);
+    write_u64(cursor, evaluation->initial_output);
+    write_u64(cursor, static_cast<uint64_t>(evaluation->visited.size()));
+
+    std::vector<i4917_resume_key> ordered(evaluation->visited.begin(), evaluation->visited.end());
+    std::sort(ordered.begin(), ordered.end());
+    for (const auto &key : ordered) {
+        std::memcpy(cursor, key.data(), key.size());
+        cursor += key.size();
+    }
+    return static_cast<size_t>(cursor - buffer) == required;
+}
+
+i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer,
+                                                 size_t buffer_size) {
+    if (buffer == nullptr || buffer_size < kResumeHeaderSize ||
+        std::memcmp(buffer, kResumeMagic, sizeof(kResumeMagic)) != 0) return nullptr;
+    const uint8_t *cursor = buffer + sizeof(kResumeMagic);
+    const uint8_t *end = buffer + buffer_size;
+    uint32_t version = 0, status = 0;
+    if (!read_u32(cursor, end, version) || version != 1 || !read_u32(cursor, end, status) ||
+        status > static_cast<uint32_t>(I4917_RESUME_ERROR)) return nullptr;
+
+    i4917_state state{};
+    if (static_cast<size_t>(end - cursor) < I4917_MEMORY_SIZE + 3) return nullptr;
+    std::memcpy(state.memory, cursor, I4917_MEMORY_SIZE);
+    cursor += I4917_MEMORY_SIZE;
+    state.r0 = *cursor++;
+    state.r1 = *cursor++;
+    state.pc = *cursor++;
+    uint64_t steps = 0, initial_output = 0, visited_count = 0;
+    if (!read_u64(cursor, end, state.output_characters) || !read_u64(cursor, end, steps) ||
+        !read_u64(cursor, end, initial_output) || !read_u64(cursor, end, visited_count) ||
+        !i4917_state_valid(&state) || initial_output > state.output_characters ||
+        visited_count == 0 || visited_count > (SIZE_MAX - kResumeHeaderSize) / kResumeKeySize ||
+        buffer_size != kResumeHeaderSize + static_cast<size_t>(visited_count) * kResumeKeySize) {
+        return nullptr;
+    }
+
+    auto *evaluation = new i4917_resumable{};
+    evaluation->state = state;
+    evaluation->steps = steps;
+    evaluation->initial_output = initial_output;
+    evaluation->done = status != I4917_RESUME_PENDING;
+    evaluation->terminal = static_cast<i4917_resume_status>(status);
+    const i4917_termination termination = status == I4917_RESUME_HALTED ? I4917_HALTED :
+        status == I4917_RESUME_CYCLED ? I4917_CYCLE : I4917_RUN_ERROR;
+    if (evaluation->done)
+        evaluation->final = result(state, steps, initial_output, termination);
+
+    while (visited_count-- > 0) {
+        i4917_resume_key key{};
+        std::memcpy(key.data(), cursor, key.size());
+        cursor += key.size();
+        if (!valid_resume_key(key) || !evaluation->visited.insert(key).second) {
+            delete evaluation;
+            return nullptr;
+        }
+    }
+    return evaluation;
 }

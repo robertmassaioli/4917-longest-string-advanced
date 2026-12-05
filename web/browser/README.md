@@ -36,8 +36,9 @@ bun web/browser/test-range.js
 
 The C++ tests compare terminal outcomes, steps, scores, and final machine state
 for resumable runs at instruction budgets 1, 2, and 7. They also check pending
-scores, explicit output-overflow errors, invalid inputs, candidate encoding,
-range validation, and the length-16 exclusive endpoint. The JS range test checks
+scores, explicit output-overflow errors, invalid inputs, checkpoint
+serialization/restoration (including truncated-checkpoint rejection), candidate
+encoding, range validation, and the length-16 exclusive endpoint. The JS range test checks
 decimal-string/BigInt behavior and exact low/high u32 conversion.
 
 ## Limits of this baseline
@@ -47,7 +48,8 @@ and output counters and complete-state cycle comparison, up to a 256-instruction
 GPU slice. It is a correctness baseline, not a throughput implementation.
 Pending GPU candidates are evaluated from their canonical start on CPU; GPU
 partial state is not imported into the C++ continuation. The C++ continuation
-retains all visited states in memory and is resumable within its owning worker,
-but this first cut does not serialize checkpoints across worker/browser restarts.
+retains all visited states and exposes a versioned checkpoint byte format, but
+the browser harness does not persist those checkpoints across worker/browser
+restarts.
 The harness currently supports one candidate per run and does not aggregate
 winner counts or tied winners.

@@ -58,6 +58,11 @@ i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
                                          uint64_t instruction_budget);
 void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
                               uint32_t output[6]);
+size_t i4917_resume_checkpoint_size(const i4917_resumable *evaluation);
+bool i4917_resume_checkpoint_write(const i4917_resumable *evaluation,
+                                   uint8_t *buffer, size_t buffer_size);
+i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer,
+                                                 size_t buffer_size);
 void i4917_resume_destroy(i4917_resumable *evaluation);
 
 #ifdef __cplusplus

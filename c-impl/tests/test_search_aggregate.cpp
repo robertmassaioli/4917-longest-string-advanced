@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 static void compare(const std::array<uint8_t, I4917_MEMORY_SIZE> &memory) {
     i4917_state initial{};
@@ -46,11 +47,25 @@ static void compare_resumable(const std::array<uint8_t, I4917_MEMORY_SIZE> &memo
     i4917_resumable *evaluation = i4917_resume_create(memory.data(), memory.size());
     assert(evaluation != nullptr);
     i4917_resume_result actual{};
+    bool checkpointed = false;
     do {
         actual = i4917_resume_advance(evaluation, budget);
         if (actual.status == I4917_RESUME_PENDING) {
             assert(actual.result.termination == I4917_LIMIT_REACHED);
             assert(actual.result.termination != I4917_CYCLE);
+            if (!checkpointed) {
+                const size_t size = i4917_resume_checkpoint_size(evaluation);
+                assert(size > 0);
+                std::vector<uint8_t> bytes(size);
+                assert(i4917_resume_checkpoint_write(evaluation, bytes.data(), bytes.size()));
+                assert(i4917_resume_checkpoint_restore(bytes.data(), bytes.size() - 1) == nullptr);
+                i4917_resumable *restored =
+                    i4917_resume_checkpoint_restore(bytes.data(), bytes.size());
+                assert(restored != nullptr);
+                i4917_resume_destroy(evaluation);
+                evaluation = restored;
+                checkpointed = true;
+            }
         }
     } while (actual.status == I4917_RESUME_PENDING);
     const i4917_resume_status expected_status = expected.termination == I4917_HALTED
