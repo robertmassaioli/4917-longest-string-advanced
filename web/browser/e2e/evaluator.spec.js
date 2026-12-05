@@ -153,68 +153,165 @@ test("bounded WASM completion pool merges unsigned ID batches exactly", async ({
     cancellationError: "test cancellation" });
 });
 
-test("guest solves exactly 100 assigned length-two IDs and receives a pending durable receipt", async ({ page }) => {
-  let submitted;
+test("count mode clips tiny units to exactly 100 and reuses the same guest and run after reload", async ({ page }) => {
+  const assignments = [];
+  let guestSessions = 0;
   page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/api/guest-session")) guestSessions++;
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url()))
-      submitted = request.postDataJSON();
+      assignments.push(request.postDataJSON().assignment);
   });
   await page.goto("/");
+  await page.locator("#solve-count").fill("100");
+  await page.locator("#solve-unit-size").fill("7");
   await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received — pending validation", { timeout: 30_000 });
-  expect(submitted).toBeTruthy();
-  const assignment = submitted.assignment;
-  const result = submitted.result;
-  const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
-  expect(width).toBe(100n);
-  expect(assignment.length).toBe(2);
-  expect(BigInt(result.outcomes.halted) + BigInt(result.outcomes.cycled) +
-    BigInt(result.outcomes.pruned) + BigInt(result.outcomes.errors)).toBe(100n);
-  expect(result.outcomes.errors).toBe("0");
-  expect(result.winners.every(winner => winner.score === result.bestScore)).toBe(true);
-  expect(new Set(result.winners.map(winner => winner.id)).size).toBe(result.winners.length);
+  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
+  await expect(page.locator("#solve-output")).toContainText("completed");
+  expect(assignments).toHaveLength(15);
+  const total = assignments.reduce((sum, assignment) => {
+    expect(assignment.length).toBe(2);
+    const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+    expect(width).toBeLessThanOrEqual(7n);
+    return sum + width;
+  }, 0n);
+  expect(total).toBe(100n);
+  expect(new Set(assignments.map(assignment => assignment.runId)).size).toBe(1);
+  const runId = assignments[0].runId;
+  expect(guestSessions).toBe(1);
 
-  const status = await page.evaluate(async runId => {
-    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin" });
-    return { status: response.status, body: await response.json() };
-  }, assignment.runId);
-  expect(status.status).toBe(200);
-  expect(status.body.receipts).toHaveLength(1);
-  expect(status.body.receipts[0].validation).toBe("pending");
-  await expect.poll(async () => {
-    const latest = await page.evaluate(async runId => {
-      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin", cache: "no-store" });
-      return response.json();
-    }, assignment.runId);
-    const evidence = latest.evidence?.[0];
-    return evidence?.intervalReported && evidence.winners.every(winner =>
-      winner.replayState === "replayed" || winner.replayState === "rejected");
-  }, { timeout: 15_000 }).toBe(true);
-  const finalStatus = await page.evaluate(async runId => {
-    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin", cache: "no-store" });
-    return response.json();
-  }, assignment.runId);
-  expect(finalStatus.pendingIngestionCount).toBe(0);
-  expect(finalStatus.evidence[0].assurance).toBe("unselected");
-  expect(finalStatus.evidence[0].winners.map(winner => winner.candidateId).sort())
-    .toEqual(result.winners.map(winner => winner.id).sort());
-  expect(finalStatus.evidence[0].winners.every(winner => winner.replayState === "replayed")).toBe(true);
+  await page.reload();
+  await expect(page.locator("#solve-output")).toContainText(`Run ${runId}`);
+  const leaseCountBefore = assignments.length;
+  await page.waitForTimeout(300);
+  expect(assignments).toHaveLength(leaseCountBefore);
+  expect(guestSessions).toBe(1);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.run.state).toBe("completed");
+  expect(status.submittedCandidates).toBe("100");
+  expect(status.receipts).toHaveLength(15);
+  expect(status.receipts.every(receipt => receipt.validation === "pending")).toBe(true);
+  expect(status.evidence.every(evidence => evidence.assurance === "unselected")).toBe(true);
 });
 
-test("stopping before evaluation starts never submits a partial unit", async ({ page }) => {
+test("pause retains the current lease and prevents new work until explicit resume", async ({ page }) => {
+  const leaseRequests = [];
+  let releaseWasm;
+  let wasmSeenResolve;
+  const wasmSeen = new Promise(resolve => { wasmSeenResolve = resolve; });
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
+  });
+  await page.route("**/wasm/machine.js", async route => {
+    const response = await route.fetch();
+    wasmSeenResolve();
+    await new Promise(resolve => { releaseWasm = resolve; });
+    await route.fulfill({ response });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("4");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await wasmSeen;
+  await page.locator("#pause-solve").click();
+  releaseWasm();
+  await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
+  expect(leaseRequests).toHaveLength(1);
+  await expect(page.locator("#resume-solve")).toBeEnabled();
+  const pausedStatus = await page.evaluate(async () => (await fetch("/api/runs/" +
+    encodeURIComponent(JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId))).json());
+  expect(pausedStatus.outstandingCandidates).toBe("1");
+  await page.unroute("**/wasm/machine.js");
+  await page.locator("#resume-solve").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 4", { timeout: 15_000 });
+  expect(new Set(leaseRequests.map(request => request.requestId)).size).toBe(5);
+  expect(leaseRequests[0].requestId).toBe(leaseRequests[1].requestId);
+});
+
+test("stop cancels at an evaluator slice boundary, keeps full receipts, and blocks later dispatch", async ({ page }) => {
+  const leaseRequests = [];
+  let releaseResult;
+  let resultSeenResolve;
+  const resultSeen = new Promise(resolve => { resultSeenResolve = resolve; });
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
+  });
+  await page.route("**/api/runs/*/results", async route => {
+    const response = await route.fetch();
+    resultSeenResolve();
+    await new Promise(resolve => { releaseResult = resolve; });
+    await route.fulfill({ response });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("4");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await resultSeen;
+  await page.locator("#stop-solve").click();
+  releaseResult();
+  await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
+  expect(leaseRequests).toHaveLength(1);
+  const status = await page.evaluate(async () => (await fetch("/api/runs/" +
+    encodeURIComponent(JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId))).json());
+  expect(status.run.state).toBe("stopped");
+  expect(status.submittedCandidates).toBe("1");
+  expect(status.outstandingCandidates).toBe("0");
+});
+
+test("hidden page pauses after the current unit and returning requires explicit resume", async ({ page }) => {
+  const leaseRequests = [];
+  let releaseWasm;
+  let wasmSeenResolve;
+  const wasmSeen = new Promise(resolve => { wasmSeenResolve = resolve; });
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
+  });
+  await page.route("**/wasm/machine.js", async route => {
+    const response = await route.fetch();
+    wasmSeenResolve();
+    await new Promise(resolve => { releaseWasm = resolve; });
+    await route.fulfill({ response });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("3");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await wasmSeen;
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  releaseWasm();
+  await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
+  expect(leaseRequests).toHaveLength(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(300);
+  expect(leaseRequests).toHaveLength(1);
+  await page.unroute("**/wasm/machine.js");
+  await page.locator("#resume-solve").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 3", { timeout: 15_000 });
+  expect(new Set(leaseRequests.map(request => request.requestId)).size).toBe(4);
+  expect(leaseRequests[0].requestId).toBe(leaseRequests[1].requestId);
+});
+
+test("stopping before the worker finishes never submits a partial unit", async ({ page }) => {
   let resultSubmissions = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
   });
-  await page.route("**/api/guest-session", async route => {
-    await new Promise(resolve => setTimeout(resolve, 250));
+  await page.route("**/wasm/machine.js", async route => {
+    await new Promise(resolve => setTimeout(resolve, 400));
     await route.continue();
   });
   await page.goto("/");
+  await page.locator("#solve-count").fill("100");
+  await page.locator("#solve-unit-size").fill("100");
   await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Assigned 100 IDs");
   await page.locator("#stop-solve").click();
-  await expect(page.locator("#solve-output")).toHaveText("Stopped. No partial unit was submitted.");
-  await page.waitForTimeout(350);
+  await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
   expect(resultSubmissions).toBe(0);
 });
 

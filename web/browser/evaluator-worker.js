@@ -376,7 +376,7 @@ async function solveAssignedUnit(assignment) {
   try {
     let id = start;
     while (id < end) {
-      if (cancelled) return;
+      if (cancelled) return false;
       const program = decodeProgramId(id.toString(), length).slice(0, length);
       if (!program.some(op => op === 8 || op === 11 || op === 12)) {
         totals.pruned++;
@@ -389,7 +389,7 @@ async function solveAssignedUnit(assignment) {
         let status = 2;
         try {
           while (status === 2) {
-            if (cancelled) return;
+            if (cancelled) return false;
             Module._i4917_resume_advance_flat(handle, 10_000, outPtr);
             status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
             if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
@@ -405,9 +405,12 @@ async function solveAssignedUnit(assignment) {
         } finally { Module._i4917_resume_destroy(handle); }
       }
       id++;
-      if ((id - start) % 10n === 0n || id === end) self.postMessage({ type: "solve-progress", completed: (id - start).toString(), total: (end - start).toString() });
+      if ((id - start) % 10n === 0n || id === end) {
+        self.postMessage({ type: "solve-progress", completed: (id - start).toString(), total: (end - start).toString() });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
     }
-    if (cancelled) return;
+    if (cancelled) return false;
     const result = {
       protocolVersion: assignment.protocolVersion, kind: "unit-result",
       jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
@@ -417,6 +420,7 @@ async function solveAssignedUnit(assignment) {
       bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
     };
     self.postMessage({ type: "solve-result", result, contentHash: await hashUnitResult(result) });
+    return true;
   } finally { Module._free(outPtr); }
 }
 
@@ -443,7 +447,8 @@ self.onmessage = async ({ data }) => {
       return;
     }
     if (data.type === "solve-unit") {
-      await solveAssignedUnit(data.assignment);
+      if (await solveAssignedUnit(data.assignment) === false)
+        self.postMessage({ type: "solve-cancelled" });
       return;
     }
     let gpu = null;
