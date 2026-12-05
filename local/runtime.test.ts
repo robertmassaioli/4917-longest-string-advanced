@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import test from "node:test";
+import { startLocalRuntime } from "./runtime.ts";
+import { writeEvaluatorManifest } from "./write-evaluator-manifest.ts";
+import { connect, createServer } from "node:net";
+import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
+
+async function fixture(context: { after(callback: () => void): void }) {
+  const directory = await mkdtemp(join(tmpdir(), "p18-runtime-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, "evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath });
+  return { directory, manifestPath };
+}
+
+test("runtime preflight refuses missing build artifacts without invoking a build", async context => {
+  const f = await fixture(context);
+  const absentRoot = join(f.directory, "no-build-happened");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: join(absentRoot, "worker"),
+    port: 0,
+  }), /native replay worker is missing/);
+  await assert.rejects(import("node:fs/promises").then(fs => fs.access(absentRoot)));
+
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db2.sqlite"),
+    objectDirectory: join(f.directory, "objects2"),
+    evaluatorManifestPath: join(f.directory, "missing-manifest.json"),
+    nativeWorkerPath: NATIVE,
+    port: 0,
+  }), /evaluator\/build manifest is missing/);
+
+  const tamperedWorker = join(f.directory, "tampered-worker");
+  await copyFile(NATIVE, tamperedWorker);
+  await chmod(tamperedWorker, 0o755);
+  await writeFile(tamperedWorker, "tampered executable bytes");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db3.sqlite"),
+    objectDirectory: join(f.directory, "objects3"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: tamperedWorker,
+    port: 0,
+  }), /native replay worker size does not match/);
+});
+
+test("runtime rejects unwritable persistence before becoming ready", async context => {
+  const f = await fixture(context);
+  const blocker = join(f.directory, "not-a-directory");
+  await writeFile(blocker, "file");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(blocker, "campaign.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+  }), /database directory is not writable|EEXIST/);
+});
+
+test("occupied loopback port never starts the replay supervisor", async context => {
+  const f = await fixture(context);
+  const occupied = createServer();
+  await new Promise<void>((resolveListen, reject) => {
+    occupied.once("error", reject);
+    occupied.listen(0, "127.0.0.1", resolveListen);
+  });
+  context.after(() => new Promise<void>(resolveClose => occupied.close(() => resolveClose())));
+  const port = (occupied.address() as { port: number }).port;
+  let starts = 0;
+  let stops = 0;
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port,
+    replaySupervisorFactory: () => ({ start: () => { starts++; }, stop: async () => { stops++; } }),
+  }), /EADDRINUSE/);
+  assert.equal(starts, 0);
+  assert.equal(stops, 0);
+});
+
+function readyLine(output: string): number | undefined {
+  const match = output.match(/Proposal 18 local demo listening at http:\/\/127\.0\.0\.1:(\d+)/);
+  return match ? Number(match[1]) : undefined;
+}
+
+async function launchRuntime(env: NodeJS.ProcessEnv) {
+  const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "local/start.ts")], {
+    cwd: ROOT,
+    env: { ...process.env, ...env, P18_PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", data => { output += data; });
+  child.stderr.setEncoding("utf8").on("data", data => { output += data; });
+  const deadline = Date.now() + 10_000;
+  while (readyLine(output) === undefined && Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`runtime exited before readiness: ${output}`);
+    await new Promise(resolveWait => setTimeout(resolveWait, 20));
+  }
+  const port = readyLine(output);
+  if (port === undefined) { child.kill("SIGKILL"); throw new Error(`runtime did not become ready: ${output}`); }
+  return { child, port, get output() { return output; } };
+}
+
+async function stopTwice(child: ReturnType<typeof spawn>): Promise<number> {
+  child.kill("SIGTERM");
+  child.kill("SIGTERM");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exit = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+  const [code, signal] = await Promise.race([
+    exit,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("runtime shutdown exceeded 5 seconds")), 5_000); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  assert.equal(signal, null);
+  return code ?? -1;
+}
+
+test("repeated SIGTERM shuts down cleanly and guest session survives runtime restart", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "persistent.sqlite");
+  const env = {
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: f.manifestPath,
+    P18_REPLAY_EXECUTABLE: NATIVE,
+  };
+  const first = await launchRuntime(env);
+  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/guest-session`, {
+    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, "Content-Type": "application/json" }, body: "{}",
+  });
+  assert.equal(guestResponse.status, 201);
+  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+  assert.equal(await stopTwice(first.child), 0);
+
+  const second = await launchRuntime(env);
+  const create = await fetch(`http://127.0.0.1:${second.port}/api/runs`, {
+    method: "POST",
+    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, "Content-Type": "application/json" },
+    body: JSON.stringify({ campaignId: "demo-length-2", candidateAllowance: "1" }),
+  });
+  assert.equal(create.status, 201, await create.text());
+  assert.equal(await stopTwice(second.child), 0);
+});
+
+test("shutdown deadline bounds an active incomplete HTTP request", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "active-request.sqlite");
+  const runtime = await launchRuntime({
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: f.manifestPath,
+    P18_REPLAY_EXECUTABLE: NATIVE,
+    P18_SHUTDOWN_DEADLINE_MS: "250",
+  });
+  const socket = connect(runtime.port, "127.0.0.1");
+  context.after(() => socket.destroy());
+  await once(socket, "connect");
+  socket.write(`POST /api/guest-session HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{`);
+  const started = Date.now();
+  runtime.child.kill("SIGTERM");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exit = once(runtime.child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+  const [code] = await Promise.race([
+    exit,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("active request prevented bounded shutdown")), 3_000); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  assert.equal(code, 1);
+  assert.ok(Date.now() - started < 2_500);
+});
+
+test("SIGTERM stops an active replay child before closing durable state", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "active-child.sqlite");
+  const service = new LocalDomainService(db);
+  service.createCampaign({ campaignId: "demo-length-2", length: 2,
+    evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-demo-v1" } });
+  const guest = service.createGuest("runtime-replay-guest");
+  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "demo-length-2", candidateAllowance: "139" });
+  service.lease({ runId: "runtime-replay-run", requestId: "skip-138", requestedCandidates: "138", leaseDurationMs: 120_000 });
+  const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-138", requestedCandidates: "1", leaseDurationMs: 120_000 });
+  assert.ok(assignment);
+  const result = {
+    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 2, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
+    bestScore: "2", winners: [{ id: "138", score: "2" }],
+  };
+  service.submit({ submissionId: "runtime-replay-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  service.close();
+
+  const sentinel = join(f.directory, "child-started");
+  const fakeWorker = join(f.directory, "fake-replay-worker");
+  await writeFile(fakeWorker, `#!/bin/sh\nprintf started > '${sentinel}'\nexec /bin/sleep 60\n`);
+  await chmod(fakeWorker, 0o755);
+  const manifestPath = join(f.directory, "fake-evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: fakeWorker, outputPath: manifestPath });
+  const runtime = await launchRuntime({
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: manifestPath,
+    P18_REPLAY_EXECUTABLE: fakeWorker,
+  });
+  const deadline = Date.now() + 5_000;
+  let childStarted = false;
+  while (Date.now() < deadline) {
+    try { await import("node:fs/promises").then(fs => fs.access(sentinel)); childStarted = true; break; }
+    catch { await new Promise(resolveWait => setTimeout(resolveWait, 25)); }
+  }
+  assert.equal(childStarted, true, "replay worker was dispatched after HTTP readiness");
+  assert.equal(await stopTwice(runtime.child), 0);
+
+  const reopened = new LocalDomainService(db);
+  context.after(() => { try { reopened.close(); } catch { /* already closed */ } });
+  assert.deepEqual(reopened.reportEvidence("runtime-replay-submission").winners,
+    [{ candidateId: "138", claimedScore: "2", replayState: "queued", actualScore: null }]);
+});

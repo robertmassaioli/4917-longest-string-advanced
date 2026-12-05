@@ -1,0 +1,276 @@
+import { constants } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { access, mkdir, open, readFile, unlink, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
+import { FileObjectStore } from "./file-object-store.ts";
+import { LocalDomainService } from "./local-service.ts";
+import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervisor.ts";
+
+const REQUIRED_STATIC_ASSETS = [
+  "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "upload-queue.js",
+  "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
+  "solver.wgsl", "solver-search.wgsl",
+];
+
+export interface EvaluatorManifest {
+  version: 1;
+  campaignId: string;
+  length: number;
+  semanticsRevision: string;
+  buildId: string;
+  wasmModule: string;
+  wasmBinary: string;
+  artifacts: {
+    nativeWorker: { sha256: string; bytes: number };
+    wasmModule: { sha256: string; bytes: number };
+    wasmBinary: { sha256: string; bytes: number };
+  };
+}
+
+export interface LocalRuntimePaths {
+  projectRoot: string;
+  databasePath: string;
+  objectDirectory: string;
+  staticDirectory: string;
+  nativeWorkerPath: string;
+  evaluatorManifestPath: string;
+  wasmModulePath: string;
+  wasmBinaryPath: string;
+}
+
+export interface LocalRuntimeOptions {
+  projectRoot?: string;
+  databasePath?: string;
+  objectDirectory?: string;
+  staticDirectory?: string;
+  nativeWorkerPath?: string;
+  evaluatorManifestPath?: string;
+  port?: number;
+  shutdownDeadlineMs?: number;
+  installSignalHandlers?: boolean;
+  replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath">>;
+  /** Test seam; production startup uses ReplaySupervisor directly. */
+  replaySupervisorFactory?: (service: LocalDomainService, options: ReplaySupervisorOptions) => Pick<ReplaySupervisor, "start" | "stop">;
+}
+
+export interface LocalRuntime {
+  address: AddressInfo;
+  paths: LocalRuntimePaths;
+  close(): Promise<number>;
+  waitForShutdown(): Promise<number>;
+  readonly shutdownExitCode: number | undefined;
+}
+
+function resolveFromRoot(projectRoot: string, value: string): string {
+  return isAbsolute(value) ? resolve(value) : resolve(projectRoot, value);
+}
+
+function parseManifest(value: unknown): EvaluatorManifest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("evaluator manifest must be an object");
+  const object = value as Record<string, unknown>;
+  if (object.version !== 1 || typeof object.campaignId !== "string" || object.campaignId.length === 0 ||
+      !Number.isSafeInteger(object.length) || (object.length as number) < 1 || (object.length as number) > 16 ||
+      typeof object.semanticsRevision !== "string" || object.semanticsRevision.length === 0 ||
+      typeof object.buildId !== "string" || object.buildId.length === 0 ||
+      typeof object.wasmModule !== "string" || typeof object.wasmBinary !== "string" ||
+      !object.artifacts || typeof object.artifacts !== "object") {
+    throw new TypeError("evaluator manifest is missing a valid identity or WASM asset path");
+  }
+  for (const path of [object.wasmModule, object.wasmBinary]) {
+    if (path.startsWith("/") || path.split(/[\\/]/).includes("..")) throw new TypeError("manifest asset paths must be relative and stay inside static assets");
+  }
+  for (const key of ["nativeWorker", "wasmModule", "wasmBinary"] as const) {
+    const artifact = (object.artifacts as Record<string, unknown>)[key];
+    if (!artifact || typeof artifact !== "object" || !/^[a-f0-9]{64}$/.test(String((artifact as Record<string, unknown>).sha256)) ||
+        !Number.isSafeInteger((artifact as Record<string, unknown>).bytes) || ((artifact as Record<string, unknown>).bytes as number) < 1) {
+      throw new TypeError(`evaluator manifest has an invalid ${key} digest`);
+    }
+  }
+  return object as EvaluatorManifest;
+}
+
+async function ensureReadableFile(path: string, label: string): Promise<void> {
+  try { await access(path, constants.R_OK); }
+  catch { throw new Error(`required ${label} is missing or unreadable: ${path}`); }
+}
+
+async function verifyArtifact(path: string, expected: { sha256: string; bytes: number }, label: string): Promise<void> {
+  const metadata = await stat(path);
+  if (!metadata.isFile() || metadata.size !== expected.bytes) throw new Error(`${label} size does not match evaluator manifest: ${path}`);
+  const bytes = await readFile(path);
+  const actual = createHash("sha256").update(bytes).digest("hex");
+  if (actual !== expected.sha256) throw new Error(`${label} SHA-256 does not match evaluator manifest: ${path}`);
+}
+
+async function ensureWritableDirectory(path: string, label: string): Promise<void> {
+  await mkdir(path, { recursive: true });
+  const probePath = join(path, `.p18-write-check-${process.pid}-${randomUUID()}`);
+  let handle;
+  try {
+    handle = await open(probePath, "wx", 0o600);
+    await handle.writeFile(new Uint8Array([0]));
+    await handle.sync();
+  } catch (error) {
+    throw new Error(`${label} is not writable: ${path}`, { cause: error });
+  } finally {
+    if (handle) await handle.close().catch(() => undefined);
+    await unlink(probePath).catch(() => undefined);
+  }
+}
+
+async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
+  await ensureReadableFile(paths.evaluatorManifestPath, "evaluator/build manifest");
+  let manifest: EvaluatorManifest;
+  try { manifest = parseManifest(JSON.parse(await readFile(paths.evaluatorManifestPath, "utf8")) as unknown); }
+  catch (error) { throw new Error(`invalid evaluator/build manifest: ${String(error)}`, { cause: error }); }
+  for (const asset of REQUIRED_STATIC_ASSETS) await ensureReadableFile(join(paths.staticDirectory, asset), `static asset ${asset}`);
+  const manifestWasmModule = resolve(paths.staticDirectory, manifest.wasmModule);
+  const manifestWasmBinary = resolve(paths.staticDirectory, manifest.wasmBinary);
+  if (manifestWasmModule !== paths.wasmModulePath || manifestWasmBinary !== paths.wasmBinaryPath) {
+    throw new Error("manifest WASM paths do not match resolved runtime WASM paths");
+  }
+  await ensureReadableFile(paths.wasmModulePath, "WASM module");
+  await ensureReadableFile(paths.wasmBinaryPath, "WASM binary");
+  await verifyArtifact(paths.wasmModulePath, manifest.artifacts.wasmModule, "WASM module");
+  await verifyArtifact(paths.wasmBinaryPath, manifest.artifacts.wasmBinary, "WASM binary");
+  try { await access(paths.nativeWorkerPath, constants.R_OK | constants.X_OK); }
+  catch { throw new Error(`required executable native replay worker is missing or not executable: ${paths.nativeWorkerPath}`); }
+  await verifyArtifact(paths.nativeWorkerPath, manifest.artifacts.nativeWorker, "native replay worker");
+  await ensureWritableDirectory(dirname(paths.databasePath), "database directory");
+  try {
+    await access(paths.databasePath, constants.W_OK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`database is not writable: ${paths.databasePath}`, { cause: error });
+  }
+  await ensureWritableDirectory(paths.objectDirectory, "object store directory");
+  return manifest;
+}
+
+export function resolveLocalRuntimePaths(options: LocalRuntimeOptions = {}): LocalRuntimePaths {
+  const projectRoot = resolve(options.projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), ".."));
+  const databasePath = resolveFromRoot(projectRoot, options.databasePath ?? "local/data/campaign.sqlite");
+  const staticDirectory = resolveFromRoot(projectRoot, options.staticDirectory ?? "web/browser");
+  return {
+    projectRoot,
+    databasePath,
+    objectDirectory: resolveFromRoot(projectRoot, options.objectDirectory ?? `${databasePath}.objects`),
+    staticDirectory,
+    nativeWorkerPath: resolveFromRoot(projectRoot, options.nativeWorkerPath ?? "build/native-proposal18/4917-replay-worker"),
+    evaluatorManifestPath: resolveFromRoot(projectRoot, options.evaluatorManifestPath ?? "build/native-proposal18/evaluator-manifest.json"),
+    wasmModulePath: join(staticDirectory, "wasm", "machine.js"),
+    wasmBinaryPath: join(staticDirectory, "wasm", "machine.wasm"),
+  };
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolveClose, reject) => {
+    if (!server.listening) { resolveClose(); return; }
+    server.close(error => error ? reject(error) : resolveClose());
+    server.closeIdleConnections();
+  });
+}
+
+export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Promise<LocalRuntime> {
+  const paths = resolveLocalRuntimePaths(options);
+  const port = options.port ?? 8000;
+  const shutdownDeadlineMs = options.shutdownDeadlineMs ?? 5_000;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new RangeError("port must be an integer from 0 through 65535");
+  if (!Number.isSafeInteger(shutdownDeadlineMs) || shutdownDeadlineMs <= 0) throw new RangeError("shutdownDeadlineMs must be positive");
+  const manifest = await preflight(paths);
+  const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory) });
+  let server: Server | undefined;
+  let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
+  let signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
+  let shutdownExitCode: number | undefined;
+  let shutdownPromise: Promise<number> | undefined;
+  let resolveStopped: (code: number) => void = () => undefined;
+  const stopped = new Promise<number>(resolveStoppedValue => { resolveStopped = resolveStoppedValue; });
+  let address: AddressInfo;
+  let startupInterrupted = false;
+  const onStartupSignal = () => { startupInterrupted = true; server?.closeAllConnections(); };
+  const startupSignalHandlers: Array<[NodeJS.Signals, () => void]> = options.installSignalHandlers
+    ? [["SIGINT", onStartupSignal], ["SIGTERM", onStartupSignal]] : [];
+  try {
+    service.ensureCampaign({ campaignId: manifest.campaignId, length: manifest.length,
+      evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } });
+    server = createLocalApiServer(service, { staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100", leaseDurationMs: 120_000 });
+    for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
+    address = await listenLocalApi(server, port);
+    for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
+    if (startupInterrupted) throw new Error("startup interrupted by shutdown signal");
+    const replayOptions = { executablePath: paths.nativeWorkerPath, ...options.replaySupervisorOptions };
+    replay = options.replaySupervisorFactory
+      ? options.replaySupervisorFactory(service, replayOptions)
+      : new ReplaySupervisor(service, replayOptions);
+    const close = (): Promise<number> => {
+      if (shutdownPromise) return shutdownPromise;
+      shutdownPromise = (async () => {
+        let failed = false;
+        const serverClose = closeServer(server!);
+        const replayStop = replay!.stop();
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const results = await Promise.race([
+          Promise.allSettled([serverClose, replayStop]).then(result => ({ timedOut: false as const, result })),
+          new Promise<{ timedOut: true; result?: never }>(resolveTimeout => {
+            deadlineTimer = setTimeout(() => {
+              failed = true;
+              server?.closeAllConnections();
+              resolveTimeout({ timedOut: true });
+            }, shutdownDeadlineMs);
+          }),
+        ]);
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+        if (results.timedOut) {
+          failed = true;
+          server?.closeAllConnections();
+        } else if (results.result.some(result => result.status === "rejected")) failed = true;
+        try { service.close(); } catch { failed = true; }
+        shutdownExitCode = failed ? 1 : 0;
+        for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+        signalHandlers = [];
+        resolveStopped(shutdownExitCode);
+        return shutdownExitCode;
+      })();
+      return shutdownPromise;
+    };
+    if (options.installSignalHandlers) {
+      const onSignal = () => { void close(); };
+      signalHandlers = [["SIGINT", onSignal], ["SIGTERM", onSignal]];
+      for (const [signal, handler] of signalHandlers) process.once(signal, handler);
+    }
+    replay.start();
+    return {
+      address,
+      paths,
+      close,
+      waitForShutdown: () => stopped,
+      get shutdownExitCode() { return shutdownExitCode; },
+    };
+  } catch (error) {
+    for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
+    for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+    if (server?.listening) await closeServer(server).catch(() => undefined);
+    try { await replay?.stop(); } catch { /* preserve startup error */ }
+    try { service.close(); } catch { /* preserve startup error */ }
+    throw error;
+  }
+}
+
+export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalRuntimeOptions {
+  const resolvedRoot = resolve(projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), ".."));
+  return {
+    projectRoot: resolvedRoot,
+    ...(process.env.P18_DATABASE_PATH ? { databasePath: process.env.P18_DATABASE_PATH } : {}),
+    ...(process.env.P18_OBJECT_DIRECTORY ? { objectDirectory: process.env.P18_OBJECT_DIRECTORY } : {}),
+    ...(process.env.P18_STATIC_DIRECTORY ? { staticDirectory: process.env.P18_STATIC_DIRECTORY } : {}),
+    ...(process.env.P18_REPLAY_EXECUTABLE ? { nativeWorkerPath: process.env.P18_REPLAY_EXECUTABLE } : {}),
+    ...(process.env.P18_EVALUATOR_MANIFEST ? { evaluatorManifestPath: process.env.P18_EVALUATOR_MANIFEST } : {}),
+    port: Number(process.env.P18_PORT ?? "8000"),
+    shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
+    installSignalHandlers: true,
+  };
+}
