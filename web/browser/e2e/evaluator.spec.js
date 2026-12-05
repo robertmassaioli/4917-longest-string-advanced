@@ -181,7 +181,24 @@ test("guest solves exactly 100 assigned length-two IDs and receives a pending du
   expect(status.status).toBe(200);
   expect(status.body.receipts).toHaveLength(1);
   expect(status.body.receipts[0].validation).toBe("pending");
-  expect(status.body.pendingIngestionCount).toBe(1);
+  await expect.poll(async () => {
+    const latest = await page.evaluate(async runId => {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin", cache: "no-store" });
+      return response.json();
+    }, assignment.runId);
+    const evidence = latest.evidence?.[0];
+    return evidence?.intervalReported && evidence.winners.every(winner =>
+      winner.replayState === "replayed" || winner.replayState === "rejected");
+  }, { timeout: 15_000 }).toBe(true);
+  const finalStatus = await page.evaluate(async runId => {
+    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin", cache: "no-store" });
+    return response.json();
+  }, assignment.runId);
+  expect(finalStatus.pendingIngestionCount).toBe(0);
+  expect(finalStatus.evidence[0].assurance).toBe("unselected");
+  expect(finalStatus.evidence[0].winners.map(winner => winner.candidateId).sort())
+    .toEqual(result.winners.map(winner => winner.id).sort());
+  expect(finalStatus.evidence[0].winners.every(winner => winner.replayState === "replayed")).toBe(true);
 });
 
 test("stopping before evaluation starts never submits a partial unit", async ({ page }) => {

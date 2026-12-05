@@ -24,6 +24,7 @@ web/browser/node_modules/
 shared/node_modules/
 local/node_modules/
 local/data/
+build/
 web/browser/wasm/
 web/browser/test-results/
 web/browser/playwright-report/

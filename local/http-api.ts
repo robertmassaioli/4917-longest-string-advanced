@@ -225,6 +225,7 @@ export function createLocalApiServer(
 
         if (method === "GET" && !action) {
           json(response, 200, { run, receipts: service.listRunReceipts(runId),
+            evidence: service.listRunEvidence(runId),
             pendingIngestionCount: service.pendingIngestionCount(runId) });
           return;
         }

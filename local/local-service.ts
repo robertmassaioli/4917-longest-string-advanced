@@ -103,6 +103,31 @@ interface ReceiptRow {
   received_at_ms: number;
 }
 
+export interface ReplayWorkItem {
+  replayId: string;
+  semanticsRevision: string;
+  length: number;
+  candidateId: string;
+  claimedScore: string;
+  generation: number;
+  attempts: number;
+  checkpoint: Buffer | null;
+}
+
+export interface ReplayResultSlice {
+  status: "pending" | "halted" | "cycle" | "error";
+  actualScore: string;
+  steps: string;
+  checkpoint?: Buffer;
+}
+
+export interface ReportEvidenceStatus {
+  submissionId: string;
+  intervalReported: boolean;
+  assurance: "unselected";
+  winners: Array<{ candidateId: string; claimedScore: string; replayState: "queued" | "running" | "replayed" | "rejected"; actualScore: string | null }>;
+}
+
 function requireText(value: unknown, label: string): string {
   if (typeof value !== "string" || value.length === 0) throw new TypeError(`${label} must be a non-empty string`);
   return value;
@@ -202,6 +227,56 @@ export class LocalDomainService {
         payload_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
         dispatched_at_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS reported_intervals (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
+        submission_id TEXT NOT NULL UNIQUE REFERENCES submission_receipts(submission_id),
+        start_id TEXT NOT NULL,
+        end_id TEXT NOT NULL,
+        outcomes_json TEXT NOT NULL,
+        best_score TEXT,
+        winner_count INTEGER NOT NULL,
+        recorded_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS replay_jobs (
+        replay_id TEXT PRIMARY KEY,
+        semantics_revision TEXT NOT NULL,
+        length INTEGER NOT NULL,
+        candidate_id TEXT NOT NULL,
+        claimed_score TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'replayed', 'rejected')),
+        generation INTEGER NOT NULL,
+        attempts INTEGER NOT NULL,
+        checkpoint BLOB,
+        next_attempt_at_ms INTEGER NOT NULL,
+        actual_score TEXT,
+        termination TEXT,
+        steps TEXT,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL,
+        UNIQUE (semantics_revision, length, candidate_id, claimed_score)
+      );
+      CREATE TABLE IF NOT EXISTS submission_replay_claims (
+        submission_id TEXT NOT NULL REFERENCES submission_receipts(submission_id),
+        replay_id TEXT NOT NULL REFERENCES replay_jobs(replay_id),
+        candidate_id TEXT NOT NULL,
+        claimed_score TEXT NOT NULL,
+        PRIMARY KEY (submission_id, replay_id)
+      );
+      CREATE TABLE IF NOT EXISTS replay_witnesses (
+        replay_id TEXT PRIMARY KEY REFERENCES replay_jobs(replay_id),
+        actual_score TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        replayed_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS verified_bests (
+        semantics_revision TEXT NOT NULL,
+        length INTEGER NOT NULL,
+        candidate_id TEXT NOT NULL,
+        score TEXT NOT NULL,
+        replay_id TEXT NOT NULL REFERENCES replay_jobs(replay_id),
+        updated_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (semantics_revision, length)
       );
     `);
   }
@@ -457,6 +532,95 @@ export class LocalDomainService {
     return row ? this.#receipt(row) : undefined;
   }
 
+  /** Expand one immutable received receipt into a report row and deduplicated replay jobs. */
+  ingestOne(submissionIdValue: string): ReportEvidenceStatus {
+    const submissionId = requireText(submissionIdValue, "submissionId");
+    return this.#db.transaction((): ReportEvidenceStatus => {
+      const receipt = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
+        .get(submissionId) as ReceiptRow | undefined;
+      if (!receipt) throw new RangeError("submission receipt does not exist");
+      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
+        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
+        WHERE j.job_id = ?`).get(receipt.job_id) as JobRow | undefined;
+      if (!job || receipt.generation !== job.generation || job.state !== "submitted") {
+        throw new RangeError("receipt no longer matches its immutable submitted assignment");
+      }
+      const assignment = this.#assignment(job);
+      const stored = JSON.parse(receipt.result_json) as CanonicalUnitResult;
+      const { validation: _validation, ...reportedResult } = stored;
+      const canonical = parseCanonicalUnitResult(reportedResult, assignment);
+      const expectedStored = JSON.stringify({ ...canonical, validation: stored.validation });
+      if (receipt.result_json !== expectedStored || hashUnitResult(reportedResult, assignment) !== receipt.content_hash) {
+        throw new RangeError("stored receipt canonical content or hash failed ingestion recheck");
+      }
+
+      const recordedAt = this.#clock();
+      const existingReport = this.#db.prepare("SELECT * FROM reported_intervals WHERE job_id = ?")
+        .get(job.job_id) as { submission_id: string; start_id: string; end_id: string; outcomes_json: string; best_score: string | null; winner_count: number } | undefined;
+      if (existingReport) {
+        if (existingReport.submission_id !== submissionId || existingReport.start_id !== canonical.interval.startId ||
+            existingReport.end_id !== canonical.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
+            existingReport.best_score !== canonical.bestScore || existingReport.winner_count !== canonical.winners.length) {
+          throw new RangeError("reported interval conflicts with the immutable receipt");
+        }
+      } else {
+        this.#db.prepare(`INSERT INTO reported_intervals
+          (job_id, submission_id, start_id, end_id, outcomes_json, best_score, winner_count, recorded_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(job.job_id, submissionId, canonical.interval.startId, canonical.interval.endId,
+            JSON.stringify(canonical.outcomes), canonical.bestScore, canonical.winners.length, recordedAt);
+      }
+
+      for (const winner of canonical.winners) {
+        this.#db.prepare(`INSERT OR IGNORE INTO replay_jobs
+          (replay_id, semantics_revision, length, candidate_id, claimed_score, state, generation,
+           attempts, checkpoint, next_attempt_at_ms, created_at_ms, updated_at_ms)
+          VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?, ?, ?)`)
+          .run(this.#idFactory(), job.semantics_revision, job.length, winner.id, winner.score,
+            recordedAt, recordedAt, recordedAt);
+        const replay = this.#db.prepare(`SELECT replay_id, state FROM replay_jobs
+          WHERE semantics_revision = ? AND length = ? AND candidate_id = ? AND claimed_score = ?`)
+          .get(job.semantics_revision, job.length, winner.id, winner.score) as { replay_id: string; state: string };
+        this.#db.prepare(`INSERT OR IGNORE INTO submission_replay_claims
+          (submission_id, replay_id, candidate_id, claimed_score) VALUES (?, ?, ?, ?)`)
+          .run(submissionId, replay.replay_id, winner.id, winner.score);
+        this.#db.prepare(`INSERT OR IGNORE INTO outbox (outbox_id, kind, payload_json, created_at_ms)
+          VALUES (?, 'replay-winner', ?, ?)`)
+          .run(`replay:${replay.replay_id}`, JSON.stringify({ replayId: replay.replay_id }), recordedAt);
+      }
+      this.#db.prepare(`UPDATE outbox SET dispatched_at_ms = ?
+        WHERE outbox_id = ? AND kind = 'ingest-submission' AND dispatched_at_ms IS NULL`)
+        .run(recordedAt, `ingest:${submissionId}`);
+      return this.#reportEvidence(submissionId);
+    }).immediate();
+  }
+
+  reportEvidence(submissionId: string): ReportEvidenceStatus {
+    return this.#reportEvidence(requireText(submissionId, "submissionId"));
+  }
+
+  listRunEvidence(runId: string): ReportEvidenceStatus[] {
+    const rows = this.#db.prepare(`SELECT submission_id FROM submission_receipts r
+      JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
+      .all(requireText(runId, "runId")) as Array<{ submission_id: string }>;
+    return rows.map(row => this.#reportEvidence(row.submission_id));
+  }
+
+  #reportEvidence(submissionId: string): ReportEvidenceStatus {
+    const report = this.#db.prepare(`SELECT 1 FROM reported_intervals WHERE submission_id = ?`).get(submissionId);
+    const winners = this.#db.prepare(`SELECT c.candidate_id, c.claimed_score, r.state, r.actual_score
+      FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id = c.replay_id
+      WHERE c.submission_id = ? ORDER BY length(c.candidate_id), c.candidate_id`)
+      .all(submissionId) as Array<{ candidate_id: string; claimed_score: string; state: "queued" | "running" | "replayed" | "rejected"; actual_score: string | null }>;
+    return {
+      submissionId,
+      intervalReported: report !== undefined,
+      assurance: "unselected",
+      winners: winners.map(winner => ({ candidateId: winner.candidate_id, claimedScore: winner.claimed_score,
+        replayState: winner.state, actualScore: winner.actual_score })),
+    };
+  }
+
   listRunReceipts(runId: string): SubmissionReceipt[] {
     const rows = this.#db.prepare(`SELECT r.* FROM submission_receipts r
       JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
@@ -477,6 +641,95 @@ export class LocalDomainService {
     const rows = this.#db.prepare(`SELECT outbox_id, kind, payload_json FROM outbox
       WHERE dispatched_at_ms IS NULL ORDER BY rowid`).all() as Array<{ outbox_id: string; kind: string; payload_json: string }>;
     return rows.map(row => ({ outboxId: row.outbox_id, kind: row.kind, payload: JSON.parse(row.payload_json) as unknown }));
+  }
+
+  recoverInterruptedReplays(): number {
+    const now = this.#clock();
+    const result = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', generation = generation + 1,
+      next_attempt_at_ms = ?, updated_at_ms = ? WHERE state = 'running'`).run(now, now);
+    return result.changes;
+  }
+
+  claimReplayOne(): ReplayWorkItem | undefined {
+    const now = this.#clock();
+    return this.#db.transaction((): ReplayWorkItem | undefined => {
+      const row = this.#db.prepare(`SELECT * FROM replay_jobs WHERE state = 'queued' AND next_attempt_at_ms <= ?
+        ORDER BY created_at_ms, replay_id LIMIT 1`).get(now) as {
+          replay_id: string; semantics_revision: string; length: number; candidate_id: string;
+          claimed_score: string; generation: number; attempts: number; checkpoint: Buffer | null;
+        } | undefined;
+      if (!row) return undefined;
+      const generation = row.generation + 1;
+      this.#db.prepare(`UPDATE replay_jobs SET state = 'running', generation = ?, attempts = attempts + 1,
+        updated_at_ms = ? WHERE replay_id = ? AND state = 'queued' AND generation = ?`)
+        .run(generation, now, row.replay_id, row.generation);
+      this.#db.prepare(`UPDATE outbox SET dispatched_at_ms = ? WHERE outbox_id = ? AND dispatched_at_ms IS NULL`)
+        .run(now, `replay:${row.replay_id}`);
+      return { replayId: row.replay_id, semanticsRevision: row.semantics_revision, length: row.length,
+        candidateId: row.candidate_id, claimedScore: row.claimed_score, generation, attempts: row.attempts + 1,
+        checkpoint: row.checkpoint };
+    }).immediate();
+  }
+
+  recordReplaySlice(work: ReplayWorkItem, slice: ReplayResultSlice): "pending" | "replayed" | "rejected" {
+    const status = slice.status;
+    const actualScore = parseDecimalUint(slice.actualScore, "actualScore").toString();
+    const steps = parseDecimalUint(slice.steps, "steps", UINT64_EXCLUSIVE_END).toString();
+    const now = this.#clock();
+    return this.#db.transaction((): "pending" | "replayed" | "rejected" => {
+      const current = this.#db.prepare("SELECT * FROM replay_jobs WHERE replay_id = ?").get(work.replayId) as
+        { state: string; generation: number; semantics_revision: string; length: number; candidate_id: string; claimed_score: string } | undefined;
+      if (!current || current.state !== "running" || current.generation !== work.generation ||
+          current.semantics_revision !== work.semanticsRevision || current.length !== work.length ||
+          current.candidate_id !== work.candidateId || current.claimed_score !== work.claimedScore) {
+        throw new RangeError("replay worker result is stale or does not match its generation-fenced job");
+      }
+      if (status === "pending") {
+        if (!slice.checkpoint || slice.checkpoint.length === 0) throw new RangeError("pending replay requires a versioned checkpoint");
+        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, next_attempt_at_ms = ?, updated_at_ms = ?
+          WHERE replay_id = ? AND generation = ? AND state = 'running'`)
+          .run(slice.checkpoint, now, now, work.replayId, work.generation);
+        return "pending";
+      }
+
+      const verified = status === "halted" && actualScore === work.claimedScore;
+      this.#db.prepare(`UPDATE replay_jobs SET state = ?, checkpoint = NULL, actual_score = ?, termination = ?,
+        steps = ?, updated_at_ms = ? WHERE replay_id = ? AND generation = ? AND state = 'running'`)
+        .run(verified ? "replayed" : "rejected", actualScore, status, steps, now, work.replayId, work.generation);
+      if (verified) {
+        this.#db.prepare(`INSERT OR IGNORE INTO replay_witnesses (replay_id, actual_score, steps, replayed_at_ms)
+          VALUES (?, ?, ?, ?)`)
+          .run(work.replayId, actualScore, steps, now);
+        const best = this.#db.prepare(`SELECT candidate_id, score FROM verified_bests
+          WHERE semantics_revision = ? AND length = ?`)
+          .get(work.semanticsRevision, work.length) as { candidate_id: string; score: string } | undefined;
+        if (!best || BigInt(actualScore) > BigInt(best.score) ||
+            (actualScore === best.score && BigInt(work.candidateId) < BigInt(best.candidate_id))) {
+          this.#db.prepare(`INSERT INTO verified_bests
+            (semantics_revision, length, candidate_id, score, replay_id, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(semantics_revision, length) DO UPDATE SET candidate_id = excluded.candidate_id,
+              score = excluded.score, replay_id = excluded.replay_id, updated_at_ms = excluded.updated_at_ms`)
+            .run(work.semanticsRevision, work.length, work.candidateId, actualScore, work.replayId, now);
+        }
+        return "replayed";
+      }
+      return "rejected";
+    }).immediate();
+  }
+
+  retryReplay(work: ReplayWorkItem): void {
+    const now = this.#clock();
+    const delay = Math.min(60_000, 250 * (2 ** Math.min(work.attempts, 8)));
+    const changed = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', next_attempt_at_ms = ?, updated_at_ms = ?
+      WHERE replay_id = ? AND state = 'running' AND generation = ?`)
+      .run(now + delay, now, work.replayId, work.generation).changes;
+    if (changed !== 1) throw new RangeError("cannot retry a stale replay worker generation");
+  }
+
+  verifiedBest(semanticsRevision: string, length: number): { candidateId: string; score: string } | undefined {
+    const row = this.#db.prepare(`SELECT candidate_id, score FROM verified_bests WHERE semantics_revision = ? AND length = ?`)
+      .get(semanticsRevision, length) as { candidate_id: string; score: string } | undefined;
+    return row ? { candidateId: row.candidate_id, score: row.score } : undefined;
   }
 
   #assignment(job: JobRow): AssignedInterval {

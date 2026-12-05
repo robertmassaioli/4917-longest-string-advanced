@@ -33,6 +33,19 @@ async function apiJson(path, body) {
   return response.status === 204 ? null : response.json();
 }
 
+async function waitForReplayEvidence(runId, submissionId) {
+  for (let attempt = 0; attempt < 80 && !solveStopped; attempt += 1) {
+    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) throw new Error(`Status request returned ${response.status}`);
+    const status = await response.json();
+    const evidence = status.evidence.find(item => item.submissionId === submissionId);
+    if (evidence?.intervalReported && evidence.winners.every(winner => winner.replayState === "replayed" || winner.replayState === "rejected"))
+      return evidence;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  return null;
+}
+
 solveButton.addEventListener("click", async () => {
   solveStopped = false;
   solveButton.disabled = true;
@@ -66,6 +79,11 @@ solveButton.addEventListener("click", async () => {
             interval: assignment.interval, outcomes: data.result.outcomes,
             bestScore: data.result.bestScore, winners: data.result.winners,
           }, null, 2)}`;
+          const evidence = await waitForReplayEvidence(run.runId, response.receipt.submissionId);
+          if (evidence && !solveStopped) {
+            const rejected = evidence.winners.filter(winner => winner.replayState === "rejected").length;
+            solveOutput.textContent += `\nInterval reported. Winner replays: ${evidence.winners.length - rejected} replayed, ${rejected} rejected. Assurance: ${evidence.assurance}.`;
+          }
         } catch (error) {
           if (!solveStopped) solveOutput.textContent = `Submission error: ${error.message}`;
         } finally { finishSolve(); }

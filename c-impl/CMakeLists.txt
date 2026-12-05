@@ -48,6 +48,8 @@ endif()
 if(I4917_BUILD_CLI)
   add_executable(4917-cpp src/main.cpp)
   target_link_libraries(4917-cpp PRIVATE 4917_core CLI11::CLI11)
+  add_executable(4917-replay-worker src/replay_worker.cpp)
+  target_link_libraries(4917-replay-worker PRIVATE 4917_core)
 endif()
 
 if(EMSCRIPTEN)
