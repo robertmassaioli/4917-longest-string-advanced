@@ -7,6 +7,7 @@ import {
   parseCanonicalUnitResult,
   parseDecimalUint,
   UINT64_EXCLUSIVE_END,
+  UINT64_MAX,
   type AssignedInterval,
   type CanonicalUnitResult,
   type DecimalUint,
@@ -34,9 +35,21 @@ export interface Run {
   campaignId: string;
   candidateAllowance: DecimalUint;
   allocatedCandidates: DecimalUint;
-  state: "created" | "active";
+  state: "created" | "active" | "paused" | "stopped" | "expired" | "completed";
   createdAt: string;
+  stopCondition: RunStopCondition;
+  expiresAt: string | null;
 }
+
+export type RunStopCondition =
+  | { kind: "manual" }
+  | { kind: "count" }
+  | { kind: "duration"; durationMs: number }
+  | { kind: "deadline"; deadlineAt: string };
+
+export type LeaseOutcome =
+  | { status: "leased"; assignment: AssignedInterval }
+  | { status: "waiting" | "exhausted" | "paused" | "stopped" | "expired" };
 
 export interface LeaseRequest {
   runId: string;
@@ -71,6 +84,14 @@ interface RunRow {
   allocated_candidates: string;
   state: "created" | "active";
   created_at_ms: number;
+}
+
+interface RunLifecycleRow {
+  run_id: string;
+  state: Run["state"];
+  stop_condition: RunStopCondition["kind"];
+  duration_ms: number | null;
+  deadline_at_ms: number | null;
 }
 
 interface JobRow {
@@ -204,6 +225,28 @@ export class LocalDomainService {
       );
       CREATE INDEX IF NOT EXISTS jobs_expired_by_run
         ON jobs(run_id, state, lease_expires_at_ms);
+      CREATE TABLE IF NOT EXISTS run_lifecycle (
+        run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+        state TEXT NOT NULL CHECK (state IN ('created', 'active', 'paused', 'stopped', 'expired', 'completed')),
+        stop_condition TEXT NOT NULL CHECK (stop_condition IN ('manual', 'count', 'duration', 'deadline')),
+        duration_ms INTEGER,
+        deadline_at_ms INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS returned_jobs (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
+        returned_at_ms INTEGER NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('expired', 'stopped', 'run-expired'))
+      );
+      CREATE TABLE IF NOT EXISTS ready_intervals (
+        ready_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        start_id TEXT NOT NULL,
+        end_id TEXT NOT NULL,
+        generation TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
+        ON ready_intervals(campaign_id, created_at_ms, ready_id);
       CREATE TABLE IF NOT EXISTS lease_requests (
         run_id TEXT NOT NULL REFERENCES runs(run_id),
         request_id TEXT NOT NULL,
@@ -279,6 +322,8 @@ export class LocalDomainService {
         PRIMARY KEY (semantics_revision, length)
       );
     `);
+    this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle (run_id, state, stop_condition, duration_ms, deadline_at_ms)
+      SELECT run_id, state, 'manual', NULL, NULL FROM runs`).run();
   }
 
   close(): void {
@@ -341,41 +386,158 @@ export class LocalDomainService {
   }
 
   /** Creating a run only records its allowance; no work is leased or started. */
-  createRun(input: { runId: string; guestId: string; campaignId: string; candidateAllowance: DecimalUint }): Run {
+  createRun(input: { runId: string; guestId: string; campaignId: string; candidateAllowance?: DecimalUint; stopCondition?: RunStopCondition }): Run {
     const runId = requireText(input.runId, "runId");
     const guestId = requireText(input.guestId, "guestId");
     const campaignId = requireText(input.campaignId, "campaignId");
     const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
     if (!campaign) throw new RangeError("campaign does not exist");
-    const allowance = parseDecimalUint(input.candidateAllowance, "candidateAllowance", candidateSpaceSize(campaign.length));
+    const allowance = input.candidateAllowance === undefined
+      ? candidateSpaceSize(campaign.length)
+      : parseDecimalUint(input.candidateAllowance, "candidateAllowance", candidateSpaceSize(campaign.length));
     if (allowance === 0n) throw new RangeError("candidateAllowance must be positive");
     const createdAtMs = this.#clock();
-    const createdAt = isoTime(createdAtMs);
-    this.#db.prepare(`INSERT INTO runs
-      (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
-      VALUES (?, ?, ?, ?, '0', 'created', ?)`)
-      .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
-    return {
-      runId, guestId, campaignId, candidateAllowance: allowance.toString(), allocatedCandidates: "0",
-      state: "created", createdAt,
-    };
+    isoTime(createdAtMs);
+    const stopCondition = input.stopCondition ?? { kind: "manual" as const };
+    let durationMs: number | null = null;
+    let deadlineAtMs: number | null = null;
+    if (stopCondition.kind === "duration") {
+      if (!Number.isSafeInteger(stopCondition.durationMs) || stopCondition.durationMs <= 0 ||
+          !Number.isSafeInteger(createdAtMs + stopCondition.durationMs)) {
+        throw new RangeError("durationMs must be a positive safe integer that fits the server clock");
+      }
+      durationMs = stopCondition.durationMs;
+    } else if (stopCondition.kind === "deadline") {
+      const parsed = Date.parse(stopCondition.deadlineAt);
+      if (!Number.isFinite(parsed) || parsed <= createdAtMs || isoTime(parsed) !== stopCondition.deadlineAt) {
+        throw new RangeError("deadlineAt must be a future canonical ISO-8601 UTC timestamp");
+      }
+      deadlineAtMs = parsed;
+    } else if (stopCondition.kind !== "manual" && stopCondition.kind !== "count") {
+      throw new RangeError("stopCondition.kind must be manual, count, duration, or deadline");
+    }
+    this.#db.transaction(() => {
+      this.#db.prepare(`INSERT INTO runs
+        (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
+        VALUES (?, ?, ?, ?, '0', 'created', ?)`)
+        .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
+      this.#db.prepare(`INSERT INTO run_lifecycle
+        (run_id, state, stop_condition, duration_ms, deadline_at_ms) VALUES (?, 'created', ?, ?, ?)`)
+        .run(runId, stopCondition.kind, durationMs, deadlineAtMs);
+    }).immediate();
+    return this.getRun(runId)!;
   }
 
   getRun(runId: string): Run | undefined {
-    const row = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
-    if (!row) return undefined;
+    const now = this.#clock();
+    return this.#db.transaction((): Run | undefined => {
+      this.#refreshRunLifecycle(runId, now);
+      this.#returnExpiredLeases(now);
+      this.#refreshCompletion(runId);
+      const row = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+      if (!row) return undefined;
+      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
+        .get(runId) as RunLifecycleRow | undefined;
+      if (!lifecycle) throw new Error("run lifecycle record is missing");
+      const expiresAtMs = lifecycle.stop_condition === "duration"
+        ? row.created_at_ms + lifecycle.duration_ms!
+        : lifecycle.stop_condition === "deadline" ? lifecycle.deadline_at_ms : null;
+      const stopCondition: RunStopCondition = lifecycle.stop_condition === "duration"
+        ? { kind: "duration", durationMs: lifecycle.duration_ms! }
+        : lifecycle.stop_condition === "deadline"
+          ? { kind: "deadline", deadlineAt: isoTime(lifecycle.deadline_at_ms!) }
+          : { kind: lifecycle.stop_condition };
+      return {
+        runId: row.run_id,
+        guestId: row.guest_id,
+        campaignId: row.campaign_id,
+        candidateAllowance: row.candidate_allowance,
+        allocatedCandidates: row.allocated_candidates,
+        state: lifecycle.state,
+        createdAt: isoTime(row.created_at_ms),
+        stopCondition,
+        expiresAt: expiresAtMs === null ? null : isoTime(expiresAtMs),
+      };
+    }).immediate();
+  }
+
+  runStatus(runId: string): { outstandingLeases: Array<{ jobId: string; interval: { startId: string; endId: string }; generation: string; expiresAt: string }>; outstandingCandidates: string; submittedCandidates: string } {
+    const run = this.getRun(runId);
+    if (!run) throw new RangeError("run does not exist");
+    const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
+      FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.rowid`).all(runId) as
+      Array<{ job_id: string; start_id: string; end_id: string; generation: string; lease_expires_at_ms: number }>;
+    const submitted = this.#db.prepare(`SELECT start_id, end_id FROM jobs WHERE run_id = ? AND state = 'submitted'`)
+      .all(runId) as Array<{ start_id: string; end_id: string }>;
     return {
-      runId: row.run_id,
-      guestId: row.guest_id,
-      campaignId: row.campaign_id,
-      candidateAllowance: row.candidate_allowance,
-      allocatedCandidates: row.allocated_candidates,
-      state: row.state,
-      createdAt: isoTime(row.created_at_ms),
+      outstandingLeases: rows.map(row => ({ jobId: row.job_id, interval: { startId: row.start_id, endId: row.end_id },
+        generation: row.generation, expiresAt: isoTime(row.lease_expires_at_ms) })),
+      outstandingCandidates: rows.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n).toString(),
+      submittedCandidates: submitted.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n).toString(),
     };
   }
 
+  pauseRun(runIdValue: string): Run {
+    const runId = requireText(runIdValue, "runId");
+    const now = this.#clock();
+    this.#db.transaction(() => {
+      this.#refreshRunLifecycle(runId, now);
+      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
+      if (!row) throw new RangeError("run does not exist");
+      if (row.state === "created" || row.state === "active") {
+        this.#db.prepare("UPDATE run_lifecycle SET state = 'paused' WHERE run_id = ?").run(runId);
+      } else if (row.state !== "paused") throw new RangeError(`cannot pause a ${row.state} run`);
+    }).immediate();
+    return this.getRun(runId)!;
+  }
+
+  resumeRun(runIdValue: string): Run {
+    const runId = requireText(runIdValue, "runId");
+    const now = this.#clock();
+    this.#db.transaction(() => {
+      this.#refreshRunLifecycle(runId, now);
+      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
+      if (!row) throw new RangeError("run does not exist");
+      if (row.state !== "paused") throw new RangeError(`cannot resume a ${row.state} run`);
+      this.#db.prepare("UPDATE run_lifecycle SET state = 'active' WHERE run_id = ?").run(runId);
+      this.#db.prepare("UPDATE runs SET state = 'active' WHERE run_id = ?").run(runId);
+      this.#returnExpiredLeases(now);
+    }).immediate();
+    return this.getRun(runId)!;
+  }
+
+  stopRun(runIdValue: string): Run {
+    const runId = requireText(runIdValue, "runId");
+    const now = this.#clock();
+    this.#db.transaction(() => {
+      this.#refreshRunLifecycle(runId, now);
+      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
+      if (!row) throw new RangeError("run does not exist");
+      if (row.state !== "stopped" && row.state !== "expired" && row.state !== "completed") {
+        this.#db.prepare("UPDATE run_lifecycle SET state = 'stopped' WHERE run_id = ?").run(runId);
+        this.#returnOutstanding(runId, now, "stopped");
+      }
+    }).immediate();
+    return this.getRun(runId)!;
+  }
+
+  sweepExpiredRuns(): number {
+    const now = this.#clock();
+    return this.#db.transaction(() => {
+      const rows = this.#db.prepare("SELECT run_id FROM run_lifecycle WHERE state IN ('created', 'active', 'paused')")
+        .all() as Array<{ run_id: string }>;
+      for (const row of rows) this.#refreshRunLifecycle(row.run_id, now);
+      return this.#returnExpiredLeases(now);
+    }).immediate();
+  }
+
   lease(input: LeaseRequest): AssignedInterval | null {
+    const outcome = this.leaseOutcome(input);
+    return outcome.status === "leased" ? outcome.assignment : null;
+  }
+
+  leaseOutcome(input: LeaseRequest): LeaseOutcome {
     const runId = requireText(input.runId, "runId");
     const requestId = requireText(input.requestId, "requestId");
     const requested = parseDecimalUint(input.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
@@ -388,58 +550,72 @@ export class LocalDomainService {
     const expiresAtMs = now + input.leaseDurationMs;
     isoTime(expiresAtMs);
 
-    return this.#db.transaction((): AssignedInterval | null => {
+    return this.#db.transaction((): LeaseOutcome => {
+      const run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+      if (!run) throw new RangeError("run does not exist");
+      this.#refreshRunLifecycle(runId, now);
+      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
+        .get(runId) as RunLifecycleRow;
+      if (lifecycle.state === "paused" || lifecycle.state === "stopped" ||
+          lifecycle.state === "expired" || lifecycle.state === "completed") {
+        return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
+      }
+      this.#returnExpiredLeases(now);
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
         JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
       if (priorRequest) {
         const request = priorRequest as LeaseRequestRow;
-        // A retry returns the immutable assignment issued for this request,
-        // even after another request has reclaimed the expired job.
-        return this.#assignment({
+        if (Number(request.request_expires_at_ms) <= now || request.generation !== request.request_generation ||
+            this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(request.job_id)) {
+          return { status: "waiting" };
+        }
+        return { status: "leased", assignment: this.#assignment({
           ...request,
           generation: request.request_generation,
           lease_token: request.request_lease_token,
           lease_expires_at_ms: request.request_expires_at_ms,
-        });
+        }) };
       }
 
-      const run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
-      if (!run) throw new RangeError("run does not exist");
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
-      const expiredJob = this.#db.prepare(`SELECT * FROM jobs
-        WHERE run_id = ? AND state = 'leased' AND lease_expires_at_ms <= ?
-        ORDER BY rowid LIMIT 1`).get(runId, now) as JobRow | undefined;
-      if (expiredJob) {
-        const generation = (BigInt(expiredJob.generation) + 1n).toString();
-        const token = this.#idFactory();
-        this.#db.prepare(`UPDATE jobs SET generation = ?, lease_token = ?, lease_expires_at_ms = ?
-          WHERE job_id = ? AND generation = ? AND state = 'leased'`)
-          .run(generation, token, expiresAtMs, expiredJob.job_id, expiredJob.generation);
-        this.#db.prepare(`INSERT INTO lease_requests
-          (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(runId, requestId, expiredJob.job_id, generation, token, expiresAtMs);
-        const renewed = { ...expiredJob, generation, lease_token: token, lease_expires_at_ms: expiresAtMs };
-        return this.#assignment(renewed);
-      }
-
       const allocated = BigInt(run.allocated_candidates);
       const allowance = BigInt(run.candidate_allowance);
       const remainingAllowance = allowance - allocated;
+      if (remainingAllowance <= 0n) {
+        const outstanding = this.#outstandingCount(runId);
+        if (outstanding === 0) this.#refreshCompletion(runId);
+        return { status: outstanding > 0 ? "waiting" : "exhausted" };
+      }
+
+      const ready = this.#db.prepare(`SELECT * FROM ready_intervals WHERE campaign_id = ?
+        ORDER BY created_at_ms, ready_id LIMIT 1`).get(run.campaign_id) as {
+          ready_id: string; start_id: string; end_id: string; generation: string;
+        } | undefined;
       const campaignEnd = candidateSpaceSize(campaign.length);
       const campaignCursor = BigInt(campaign.next_id);
-      const remainingCampaign = campaignEnd - campaignCursor;
-      if (remainingAllowance <= 0n || remainingCampaign <= 0n) return null;
-      const amount = [requested, remainingAllowance, remainingCampaign].reduce((a, b) => a < b ? a : b);
-      const end = campaignCursor + amount;
+      const intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
+      const intervalEnd = ready ? BigInt(ready.end_id) : campaignEnd;
+      const available = intervalEnd - intervalStart;
+      if (available < 0n) throw new Error("ready interval inventory contains an empty or reversed range");
+      if (available === 0n) {
+        const outstanding = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j
+          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+          WHERE j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL`).get(run.campaign_id) as { count: number };
+        if (outstanding.count > 0) return { status: "waiting" };
+        this.#db.prepare("UPDATE run_lifecycle SET state = 'completed' WHERE run_id = ?").run(runId);
+        return { status: "exhausted" };
+      }
+      const amount = [requested, remainingAllowance, available].reduce((a, b) => a < b ? a : b);
+      const end = intervalStart + amount;
       const job: JobRow = {
         job_id: this.#idFactory(),
         campaign_id: campaign.campaign_id,
         run_id: run.run_id,
         length: campaign.length,
-        start_id: campaignCursor.toString(),
+        start_id: intervalStart.toString(),
         end_id: end.toString(),
-        generation: "1",
+        generation: ready ? (BigInt(ready.generation) + 1n).toString() : "1",
         lease_token: this.#idFactory(),
         lease_expires_at_ms: expiresAtMs,
         state: "leased",
@@ -452,14 +628,24 @@ export class LocalDomainService {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?)`)
         .run(job.job_id, job.campaign_id, job.run_id, job.length, job.start_id, job.end_id, job.generation,
           job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id);
-      this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
-        .run(end.toString(), campaign.campaign_id, campaign.next_id);
+      if (ready) {
+        if (end === BigInt(ready.end_id)) {
+          this.#db.prepare("DELETE FROM ready_intervals WHERE ready_id = ?").run(ready.ready_id);
+        } else {
+          this.#db.prepare("UPDATE ready_intervals SET start_id = ? WHERE ready_id = ?")
+            .run(end.toString(), ready.ready_id);
+        }
+      } else {
+        this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
+          .run(end.toString(), campaign.campaign_id, campaign.next_id);
+      }
       this.#db.prepare("UPDATE runs SET allocated_candidates = ?, state = 'active' WHERE run_id = ?")
         .run((allocated + amount).toString(), run.run_id);
+      this.#db.prepare("UPDATE run_lifecycle SET state = 'active' WHERE run_id = ? AND state = 'created'").run(runId);
       this.#db.prepare(`INSERT INTO lease_requests
         (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(runId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
-      return this.#assignment(job);
+      return { status: "leased", assignment: this.#assignment(job) };
     }).immediate();
   }
 
@@ -489,6 +675,13 @@ export class LocalDomainService {
         return this.#receipt(existing);
       }
 
+      this.#refreshRunLifecycle(assignment.runId, now);
+      const lifecycle = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?")
+        .get(assignment.runId) as { state: Run["state"] } | undefined;
+      if (!lifecycle || lifecycle.state === "stopped" || lifecycle.state === "expired" || lifecycle.state === "completed") {
+        throw new RangeError(`run does not accept new results in ${lifecycle?.state ?? "missing"} state`);
+      }
+
       const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
         c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
         WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
@@ -515,13 +708,15 @@ export class LocalDomainService {
         VALUES (?, ?, ?, ?, ?, ?)`)
         .run(receiptRow.submission_id, receiptRow.job_id, receiptRow.generation, receiptRow.content_hash,
           receiptRow.result_json, receiptRow.received_at_ms);
-      this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
-        .run(job.job_id, job.generation);
+      const changed = this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
+        .run(job.job_id, job.generation).changes;
+      if (changed !== 1) throw new RangeError("assignment is no longer an outstanding lease");
       const outboxId = `ingest:${submissionId}`;
       const payload = JSON.stringify({ submissionId, jobId: job.job_id });
       this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)
         VALUES (?, 'ingest-submission', ?, ?)`)
         .run(outboxId, payload, now);
+      this.#refreshCompletion(job.run_id);
       return this.#receipt(receiptRow, receivedAt);
     }).immediate();
   }
@@ -730,6 +925,87 @@ export class LocalDomainService {
     const row = this.#db.prepare(`SELECT candidate_id, score FROM verified_bests WHERE semantics_revision = ? AND length = ?`)
       .get(semanticsRevision, length) as { candidate_id: string; score: string } | undefined;
     return row ? { candidateId: row.candidate_id, score: row.score } : undefined;
+  }
+
+  #refreshRunLifecycle(runId: string, now: number): void {
+    const row = this.#db.prepare(`SELECT l.*, r.created_at_ms FROM run_lifecycle l
+      JOIN runs r ON r.run_id = l.run_id WHERE l.run_id = ?`).get(runId) as
+      (RunLifecycleRow & { created_at_ms: number }) | undefined;
+    if (!row) return;
+    if (!(["created", "active", "paused"] as string[]).includes(row.state)) return;
+    const expiry = row.stop_condition === "duration" ? row.created_at_ms + row.duration_ms!
+      : row.stop_condition === "deadline" ? row.deadline_at_ms! : null;
+    if (expiry !== null && now >= expiry) {
+      this.#db.prepare("UPDATE run_lifecycle SET state = 'expired' WHERE run_id = ?").run(runId);
+      this.#returnOutstanding(runId, now, "run-expired");
+    }
+  }
+
+  #returnOutstanding(runId: string, now: number, reason: "stopped" | "run-expired"): number {
+    const rows = this.#db.prepare(`SELECT j.* FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.rowid`).all(runId) as JobRow[];
+    let count = 0n;
+    for (const job of rows) {
+      this.#returnJob(job, now, reason);
+      count += BigInt(job.end_id) - BigInt(job.start_id);
+    }
+    if (count > 0n) {
+      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(runId) as { allocated_candidates: string };
+      const allocated = BigInt(run.allocated_candidates);
+      if (allocated < count) throw new Error("returned run allowance would become negative");
+      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?")
+        .run((allocated - count).toString(), runId);
+    }
+    return rows.length;
+  }
+
+  #returnJob(job: JobRow, now: number, reason: "expired" | "stopped" | "run-expired"): void {
+    const generation = BigInt(job.generation) + 1n;
+    if (generation > UINT64_MAX) throw new RangeError("lease generation exhausted uint64 space");
+    const changed = this.#db.prepare(`UPDATE jobs SET generation = ?, lease_token = ?, lease_expires_at_ms = ?
+      WHERE job_id = ? AND generation = ? AND state = 'leased'
+        AND NOT EXISTS (SELECT 1 FROM returned_jobs WHERE job_id = jobs.job_id)`)
+      .run(generation.toString(), this.#idFactory(), now, job.job_id, job.generation).changes;
+    if (changed !== 1) return;
+    this.#db.prepare("INSERT INTO returned_jobs (job_id, returned_at_ms, reason) VALUES (?, ?, ?)")
+      .run(job.job_id, now, reason);
+    this.#db.prepare(`INSERT INTO ready_intervals
+      (ready_id, campaign_id, start_id, end_id, generation, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
+  }
+
+  #returnExpiredLeases(now: number): number {
+    const rows = this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
+      LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
+        AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.rowid`).all(now) as JobRow[];
+    for (const job of rows) {
+      this.#returnJob(job, now, "expired");
+      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(job.run_id) as { allocated_candidates: string };
+      const count = BigInt(job.end_id) - BigInt(job.start_id);
+      const allocated = BigInt(run.allocated_candidates);
+      if (allocated < count) throw new Error("expired run allowance would become negative");
+      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?")
+        .run((allocated - count).toString(), job.run_id);
+    }
+    return rows.length;
+  }
+
+  #outstandingCount(runId: string): number {
+    const row = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL`).get(runId) as { count: number };
+    return row.count;
+  }
+
+  #refreshCompletion(runId: string): void {
+    const lifecycle = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as
+      { state: Run["state"] } | undefined;
+    if (!lifecycle || !(lifecycle.state === "created" || lifecycle.state === "active" || lifecycle.state === "paused")) return;
+    const run = this.#db.prepare("SELECT candidate_allowance, allocated_candidates FROM runs WHERE run_id = ?").get(runId) as
+      { candidate_allowance: string; allocated_candidates: string };
+    if (BigInt(run.allocated_candidates) >= BigInt(run.candidate_allowance) && this.#outstandingCount(runId) === 0) {
+      this.#db.prepare("UPDATE run_lifecycle SET state = 'completed' WHERE run_id = ?").run(runId);
+    }
   }
 
   #assignment(job: JobRow): AssignedInterval {

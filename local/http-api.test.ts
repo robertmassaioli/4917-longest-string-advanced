@@ -244,3 +244,41 @@ test("browser and shared canonical result bytes have exact parity", async contex
   } }));
   await api.close();
 });
+
+test("run pause, resume, stop and expiry expose distinct lease outcomes and outstanding work", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service, 1);
+  const api = await h.makeApi(service);
+  const guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "4" }, guest.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "before-pause", requestedCandidates: "2" }, guest.cookie);
+  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/pause`, {}, guest.cookie)).status, 200);
+  const pausedLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "paused-request" }, guest.cookie);
+  assert.deepEqual(await pausedLease.json(), { status: "paused" });
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/resume`, {}, guest.cookie)).status, 200);
+  const status = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
+  const body = await status.json() as { run: { state: string }; outstandingLeases: Array<{ jobId: string }> };
+  assert.equal(body.run.state, "active");
+  assert.deepEqual(body.outstandingLeases.map(item => item.jobId), [assignment.jobId]);
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/stop`, {}, guest.cookie)).status, 200);
+  const afterStop = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "stopped-request" }, guest.cookie);
+  assert.deepEqual(await afterStop.json(), { status: "stopped" });
+  const stoppedStatus = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
+  const stopped = await stoppedStatus.json() as { run: { state: string; allocatedCandidates: string }; outstandingLeases: unknown[] };
+  assert.equal(stopped.run.state, "stopped");
+  assert.equal(stopped.run.allocatedCandidates, "0");
+  assert.deepEqual(stopped.outstandingLeases, []);
+
+  const timed = await post(api.baseUrl, "/api/runs", {
+    campaignId: "campaign-1", candidateAllowance: "1", stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 1_000).toISOString() },
+  }, guest.cookie);
+  const { run: timedRun } = await timed.json() as { run: { runId: string } };
+  h.now.value += 1_000;
+  const expiredStatus = await fetch(`${api.baseUrl}/api/runs/${timedRun.runId}`, { headers: { Cookie: guest.cookie } });
+  assert.equal((await expiredStatus.json() as { run: { state: string } }).run.state, "expired");
+  const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestId: "after-deadline" }, guest.cookie);
+  assert.deepEqual(await expiredLease.json(), { status: "expired" });
+});

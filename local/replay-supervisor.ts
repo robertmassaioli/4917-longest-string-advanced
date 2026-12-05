@@ -105,6 +105,7 @@ export class ReplaySupervisor {
   }
 
   async runOne(): Promise<"idle" | "ingested" | "pending" | "replayed" | "rejected"> {
+    this.#service.sweepExpiredRuns();
     const ingestion = this.#service.pendingOutbox().find(item => item.kind === "ingest-submission");
     if (ingestion) {
       const payload = ingestion.payload as { submissionId?: unknown };

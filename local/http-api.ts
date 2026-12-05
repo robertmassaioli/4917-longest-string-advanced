@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
 import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
-import { LocalDomainService } from "./local-service.ts";
+import { LocalDomainService, type RunStopCondition } from "./local-service.ts";
 
 const SESSION_COOKIE = "p18_guest";
 
@@ -204,18 +204,39 @@ export function createLocalApiServer(
         if (!guestId) throw new HttpError(401, "guest session required");
 
         if (method === "POST" && path === "/api/runs") {
-          const body = parseObject(await readJson(request, maxRequestBytes), ["campaignId", "candidateAllowance"]);
-          if (typeof body.campaignId !== "string" || typeof body.candidateAllowance !== "string") {
-            throw new HttpError(400, "campaignId and candidateAllowance must be strings");
+          const body = parseObject(await readJson(request, maxRequestBytes), ["campaignId"], ["candidateAllowance", "stopCondition"]);
+          if (typeof body.campaignId !== "string" ||
+              (body.candidateAllowance !== undefined && typeof body.candidateAllowance !== "string")) {
+            throw new HttpError(400, "campaignId must be a string and candidateAllowance must be an optional string");
+          }
+          let stopCondition: RunStopCondition | undefined;
+          if (body.stopCondition !== undefined) {
+            const value = body.stopCondition;
+            if (value === null || typeof value !== "object" || Array.isArray(value) || typeof (value as { kind?: unknown }).kind !== "string") {
+              throw new HttpError(400, "stopCondition must be a tagged object");
+            }
+            const kind = (value as { kind: string }).kind;
+            if (kind === "manual" || kind === "count") {
+              parseObject(value, ["kind"]);
+              stopCondition = { kind };
+            } else if (kind === "duration") {
+              const config = parseObject(value, ["kind", "durationMs"]);
+              if (typeof config.durationMs !== "number") throw new HttpError(400, "durationMs must be a number");
+              stopCondition = { kind, durationMs: config.durationMs };
+            } else if (kind === "deadline") {
+              const config = parseObject(value, ["kind", "deadlineAt"]);
+              if (typeof config.deadlineAt !== "string") throw new HttpError(400, "deadlineAt must be a string");
+              stopCondition = { kind, deadlineAt: config.deadlineAt };
+            } else throw new HttpError(400, "stopCondition.kind must be manual, count, duration, or deadline");
           }
           const run = service.createRun({
-            runId: idFactory(), guestId, campaignId: body.campaignId, candidateAllowance: body.candidateAllowance,
+            runId: idFactory(), guestId, campaignId: body.campaignId, candidateAllowance: body.candidateAllowance, stopCondition,
           });
           json(response, 201, { run });
           return;
         }
 
-        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results))?$/.exec(path);
+        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results|pause|resume|stop))?$/.exec(path);
         if (!runRoute) throw new HttpError(404, "route not found");
         const runId = decodePathId(runRoute[1]!);
         const run = service.getRun(runId);
@@ -224,9 +245,17 @@ export function createLocalApiServer(
         const action = runRoute[2];
 
         if (method === "GET" && !action) {
-          json(response, 200, { run, receipts: service.listRunReceipts(runId),
+          json(response, 200, { run, ...service.runStatus(runId), receipts: service.listRunReceipts(runId),
             evidence: service.listRunEvidence(runId),
             pendingIngestionCount: service.pendingIngestionCount(runId) });
+          return;
+        }
+
+        if (method === "POST" && (action === "pause" || action === "resume" || action === "stop")) {
+          parseObject(await readJson(request, maxRequestBytes), []);
+          const updated = action === "pause" ? service.pauseRun(runId)
+            : action === "resume" ? service.resumeRun(runId) : service.stopRun(runId);
+          json(response, 200, { run: updated });
           return;
         }
 
@@ -236,17 +265,13 @@ export function createLocalApiServer(
           const requested = body.requestedCandidates === undefined ? maxUnitSize :
             parseDecimalUint(body.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
           if (requested === 0n) throw new HttpError(400, "requestedCandidates must be positive");
-          const assignment = service.lease({
+          const outcome = service.leaseOutcome({
             runId,
             requestId: body.requestId,
             requestedCandidates: (requested < maxUnitSize ? requested : maxUnitSize).toString(),
             leaseDurationMs,
           });
-          if (!assignment) {
-            json(response, 204);
-            return;
-          }
-          json(response, 200, { assignment });
+          json(response, 200, outcome);
           return;
         }
 

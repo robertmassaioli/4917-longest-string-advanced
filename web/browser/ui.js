@@ -56,11 +56,12 @@ solveButton.addEventListener("click", async () => {
     if (solveStopped) return;
     const { run } = await apiJson("/api/runs", { campaignId: "demo-length-2", candidateAllowance: "100" });
     if (solveStopped) return;
-    const { assignment } = await apiJson(`/api/runs/${encodeURIComponent(run.runId)}/lease`, {
+    const lease = await apiJson(`/api/runs/${encodeURIComponent(run.runId)}/lease`, {
       requestId: crypto.randomUUID(), requestedCandidates: "100",
     });
     if (solveStopped) return;
-    if (!assignment) throw new Error("No candidate interval was available");
+    const { assignment } = lease;
+    if (!assignment) throw new Error(`Run has no lease available (${lease.status ?? "exhausted"})`);
     solveOutput.textContent = `Evaluating assigned IDs ${assignment.interval.startId}–${BigInt(assignment.interval.endId) - 1n}…`;
     solveWorker?.terminate();
     solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
