@@ -87,6 +87,30 @@ evidence.**
 
 ### R2: resume exact CPU fallbacks
 
-In progress on `codex/metal-length9-r2-resume-fallback`, based on R1. The
-candidate will carry complete GPU interpreter and Brent cycle-detection state
-into exact CPU fallback to avoid replaying the already simulated prefix.
+Commit `1bd3f9c4ed8b5e518fcbd6a7294e8eb07e4a59ea` carries current interpreter
+state and the Brent checkpoint through a 40-byte per-candidate side buffer for
+pending lanes. The CPU aggregate evaluator resumes from that state. Release
+CTest passed 9/9, including replay comparisons at cut points 1/8/64/128/256,
+a self-modifying program, and a cycle detected at step 1,647.
+
+Three serialized length-9 runs passed exact exhaustive accounting and winner
+checks:
+
+| Run | Elapsed | Candidate count | Skipped | Best | Winners | First winner |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 56.3701 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+| 2 | 56.4492 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+| 3 | 56.2842 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+
+Median 56.3701 s, mean 56.3678 s, range 0.1650 s. This is 0.2882 s
+(0.51%) slower than the fresh baseline median and 4.0521 s slower than the
+historical target. All category totals, zero-error status, and the unique
+winner matched. **Reject for speed; retain the candidate branch as evidence.**
+
+## Campaign outcome
+
+Neither of the two candidates produced a meaningful speed improvement. The
+target of a median below 52.318 s remains unmet. No candidate implementation
+is promoted. The `codex/browser-solver-proposal` branch remains on its original
+implementation; this campaign report and registry are pushed with that branch
+so the measurements and candidate branches remain discoverable.
