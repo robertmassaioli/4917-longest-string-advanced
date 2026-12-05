@@ -193,6 +193,180 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
   expect(status.evidence.every(evidence => evidence.assurance === "unselected")).toBe(true);
 });
 
+test("a matching durable acknowledgement clears the one-item queue before the next lease", async ({ page }) => {
+  const events = [];
+  let queueAtSecondLease;
+  let finishFirstResponse;
+  let firstResponseReached;
+  const firstResponseReady = new Promise(resolve => { firstResponseReached = resolve; });
+  const releaseFirstResponse = new Promise(resolve => { finishFirstResponse = resolve; });
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) events.push("lease");
+  });
+  await page.route("**/api/runs/*/lease", async route => {
+    if (events.filter(event => event === "lease").length === 2) {
+      queueAtSecondLease = await page.evaluate(async () => {
+        const { getPendingUpload } = await import("/upload-queue.js");
+        return getPendingUpload();
+      });
+    }
+    await route.continue();
+  });
+  await page.route("**/api/runs/*/results", async route => {
+    const response = await route.fetch();
+    if (events.filter(event => event === "lease").length === 1) {
+      firstResponseReached();
+      await releaseFirstResponse;
+    }
+    await route.fulfill({ response });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("2");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await firstResponseReady;
+  await expect(page.locator("#solve-upload-status")).toContainText("Uploading saved complete unit");
+  expect(events.filter(event => event === "lease")).toHaveLength(1);
+  const queuedBeforeAck = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    return getPendingUpload();
+  });
+  expect(queuedBeforeAck).not.toBeNull();
+  const queueLimits = await page.evaluate(async () => {
+    const { getPendingUpload, putPendingUpload, MAX_UPLOAD_RECORD_BYTES } = await import("/upload-queue.js");
+    const current = (await getPendingUpload()).payload;
+    const oversized = { ...current, result: { ...current.result, padding: "x".repeat(MAX_UPLOAD_RECORD_BYTES) } };
+    const sizeError = await putPendingUpload(oversized).then(() => null, error => error.message);
+    const second = { ...current, submissionId: crypto.randomUUID(), contentHash: "a".repeat(64) };
+    const fullError = await putPendingUpload(second).then(() => null, error => error.message);
+    return { sizeError, fullError };
+  });
+  expect(queueLimits.sizeError).toContain("exceeds 1048576 bytes");
+  expect(queueLimits.fullError).toContain("Upload queue is full");
+
+  finishFirstResponse();
+  await expect(page.locator("#solve-upload-status")).toContainText("durable server receipt", { timeout: 10_000 });
+  // Two assigned units plus one final request that reports the allowance exhausted.
+  await expect.poll(() => events.filter(event => event === "lease").length).toBe(3);
+  expect(queueAtSecondLease).toBeNull();
+  const queueAfterCompletion = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    return getPendingUpload();
+  });
+  expect(queueAfterCompletion).toBeNull();
+  const status = await page.evaluate(async () => {
+    const saved = JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2"));
+    return (await fetch(`/api/runs/${encodeURIComponent(saved.runId)}`)).json();
+  });
+  expect(status.submittedCandidates).toBe("2");
+  expect(status.receipts).toHaveLength(2);
+});
+
+test("lost upload response retries the same durable receipt after reload without another lease", async ({ page }) => {
+  const submissions = [];
+  let leaseCount = 0;
+  let firstAttempt = true;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(request.postDataJSON());
+  });
+  await page.route("**/api/runs/*/results", async route => {
+    if (firstAttempt) {
+      firstAttempt = false;
+      await route.fetch(); // The server commits receipt+outbox, then the browser loses the response.
+      await route.abort();
+    } else {
+      await route.continue();
+    }
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("1");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
+  const savedBeforeReload = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    const record = await getPendingUpload();
+    return record && { submissionId: record.submissionId, payload: record.payload, bytes: record.byteLength };
+  });
+  expect(savedBeforeReload.bytes).toBeGreaterThan(0);
+  expect(savedBeforeReload.bytes).toBeLessThanOrEqual(1_048_576);
+  expect(leaseCount).toBe(1);
+  expect(submissions).toHaveLength(1);
+
+  await page.reload();
+  await expect(page.locator("#solve-upload-status")).toContainText("durable server receipt", { timeout: 10_000 });
+  expect(submissions).toHaveLength(2);
+  expect(submissions[1]).toEqual(submissions[0]);
+  expect(leaseCount).toBe(1);
+  const savedAfterReload = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    return getPendingUpload();
+  });
+  expect(savedAfterReload).toBeNull();
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), submissions[0].assignment.runId);
+  expect(status.receipts).toHaveLength(1);
+  expect(status.submittedCandidates).toBe("1");
+});
+
+test("offline pending upload survives reload and reconnect without resuming computation", async ({ page }) => {
+  let leaseCount = 0;
+  let resultAttempts = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultAttempts++;
+  });
+  await page.route("**/api/runs/*/results", route => route.abort());
+  await page.goto("/");
+  await page.locator("#solve-count").fill("2");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
+  expect(leaseCount).toBe(1);
+
+  await page.reload();
+  await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
+  expect(leaseCount).toBe(1);
+  await page.unroute("**/api/runs/*/results");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator("#solve-upload-status")).toContainText("durable server receipt", { timeout: 10_000 });
+  expect(resultAttempts).toBeGreaterThanOrEqual(2);
+  expect(leaseCount).toBe(1);
+});
+
+test("upload from a stopped and reassigned lease remains visible and uncredited", async ({ page }) => {
+  let leaseCount = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+  });
+  await page.route("**/api/runs/*/results", route => route.abort());
+  await page.goto("/");
+  await page.locator("#solve-count").fill("1");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
+  const queued = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    return getPendingUpload();
+  });
+  expect(queued).not.toBeNull();
+  await page.locator("#stop-solve").click();
+  await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
+  await page.unroute("**/api/runs/*/results");
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator("#solve-upload-status")).toContainText("stale or rejected", { timeout: 10_000 });
+  expect(leaseCount).toBe(1);
+  const retained = await page.evaluate(async () => {
+    const { getPendingUpload } = await import("/upload-queue.js");
+    return getPendingUpload();
+  });
+  expect(retained.submissionId).toBe(queued.submissionId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), queued.runId);
+  expect(status.run.state).toBe("stopped");
+  expect(status.receipts).toHaveLength(0);
+  expect(status.submittedCandidates).toBe("0");
+});
+
 test("pause retains the current lease and prevents new work until explicit resume", async ({ page }) => {
   const leaseRequests = [];
   let releaseWasm;

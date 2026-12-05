@@ -183,6 +183,8 @@ test("stop returns unsubmitted leases to ready inventory with a new fenced assig
   assert.equal(stopped.state, "stopped");
   assert.equal(stopped.allocatedCandidates, "2");
   assert.equal(service.getReceipt("received-before-stop")?.contentHash, receivedReceipt.contentHash);
+  assert.deepEqual(service.submit({ submissionId: "received-before-stop", assignment: alreadyCompleted,
+    result: receivedResult, contentHash: receivedReceipt.contentHash }), receivedReceipt);
   assert.equal(service.runStatus("run-1").submittedCandidates, "2");
   assert.equal(service.ingestOne("received-before-stop").intervalReported, true);
   assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "another", requestedCandidates: "1", leaseDurationMs: 60_000 }),

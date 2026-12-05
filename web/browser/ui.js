@@ -1,5 +1,6 @@
 import { decodeProgramId, parseExactDecimal } from "./candidate-range.js";
 import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLocalTime } from "./local-time-resolver.js";
+import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -22,6 +23,7 @@ const solveDeadlineTime = document.querySelector("#solve-deadline-time");
 const solveTimeZone = document.querySelector("#solve-time-zone");
 const solveOffset = document.querySelector("#solve-offset");
 const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
+const solveUploadStatus = document.querySelector("#solve-upload-status");
 const solveRunStorageKey = "p18-demo-length-2-run-v2";
 const solveGuestStorageKey = "p18-demo-length-2-guest-v1";
 let worker;
@@ -33,6 +35,7 @@ let solveStopRequested = false;
 let solveRunInfo;
 let solveCompletedLocal = 0n;
 let localTimeDeadlineMono = null;
+let uploadDeliveryPromise;
 
 function readSavedSolveRun() {
   try { return JSON.parse(localStorage.getItem(solveRunStorageKey) ?? "null"); }
@@ -45,8 +48,80 @@ async function solveRequest(path, body, method = "POST") {
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const value = response.status === 204 ? null : await response.json();
-  if (!response.ok) throw new Error(`Server returned ${response.status}: ${value?.error ?? "request failed"}`);
+  if (!response.ok) {
+    const error = new Error(`Server returned ${response.status}: ${value?.error ?? "request failed"}`);
+    error.status = response.status;
+    throw error;
+  }
   return value;
+}
+
+function showUploadQueueMessage(message) {
+  solveUploadStatus.textContent = message;
+}
+
+async function migrateLegacyPendingUpload() {
+  const saved = readSavedSolveRun();
+  if (!saved?.pendingSubmission) return;
+  await putPendingUpload(saved.pendingSubmission);
+  delete saved.pendingSubmission;
+  localStorage.setItem(solveRunStorageKey, JSON.stringify(saved));
+}
+
+function receiptMatchesPayload(receipt, payload) {
+  const receiptResult = receipt?.result && typeof receipt.result === "object" ? { ...receipt.result } : null;
+  if (receiptResult) delete receiptResult.validation;
+  return receipt?.state === "received" && receipt.validation === "pending" &&
+    receipt.submissionId === payload.submissionId && receipt.contentHash === payload.contentHash &&
+    receipt.jobId === payload.assignment.jobId &&
+    receiptResult?.runId === payload.assignment.runId && receiptResult.jobId === payload.assignment.jobId &&
+    receiptResult.leaseGeneration === payload.assignment.lease.generation &&
+    JSON.stringify(receiptResult) === JSON.stringify(payload.result);
+}
+
+async function deliverPendingUploadOnce() {
+  let record;
+  try {
+    await migrateLegacyPendingUpload();
+    record = await getPendingUpload();
+    if (!record) {
+      showUploadQueueMessage("No pending unit upload.");
+      return true;
+    }
+    if (!navigator.onLine) {
+      showUploadQueueMessage(`One complete unit is safely queued (${record.byteLength} bytes); waiting for a connection.`);
+      return false;
+    }
+    showUploadQueueMessage(`Uploading saved complete unit ${record.submissionId}…`);
+    const response = await solveRequest(`/api/runs/${encodeURIComponent(record.runId)}/results`, record.payload);
+    if (!receiptMatchesPayload(response?.receipt, record.payload))
+      throw new Error("Server acknowledgement did not match the saved receipt; evidence remains queued");
+    await deletePendingUpload(record.submissionId, record.contentHash);
+    if (solveRunInfo?.runId === record.runId) {
+      const active = solveRunInfo.activeAssignment;
+      if (!active || active.jobId === record.payload.assignment.jobId) {
+        delete solveRunInfo.activeRequestId;
+        delete solveRunInfo.activeAssignment;
+        localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+      }
+    }
+    showUploadQueueMessage(`Unit ${record.submissionId} has a durable server receipt; validation is pending.`);
+    if (solveRunInfo?.runId === record.runId) await refreshSolveStatus().catch(() => null);
+    return true;
+  } catch (error) {
+    if (record && (error.status === 400 || error.status === 409)) {
+      showUploadQueueMessage(`Saved unit ${record.submissionId} is stale or rejected. It remains stored locally and has not been credited: ${error.message}`);
+    } else {
+      showUploadQueueMessage(`Upload remains queued locally${record ? ` (${record.byteLength} bytes)` : ""}; no new unit will be leased: ${error.message}`);
+    }
+    return false;
+  }
+}
+
+function deliverPendingUpload() {
+  if (uploadDeliveryPromise) return uploadDeliveryPromise;
+  uploadDeliveryPromise = deliverPendingUploadOnce().finally(() => { uploadDeliveryPromise = undefined; });
+  return uploadDeliveryPromise;
 }
 
 async function ensureSolveGuest() {
@@ -322,23 +397,14 @@ async function solveLoop(config) {
       await createSolveRun(config ?? buildSolveConfig());
       status = await refreshSolveStatus();
     }
+    // Drain the one durable payload before looking at lifecycle state or asking for any new work.
+    if (!await deliverPendingUpload()) return;
     if (status?.run.state === "paused") throw new Error("This run is paused. Choose Resume to continue it.");
     if (["stopped", "expired", "completed"].includes(status?.run.state)) throw new Error(`This run is ${status.run.state}. Choose New run to create another.`);
     if (solvePauseRequested && solveRunInfo) {
       await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     }
     if (!await checkLocalDeadline()) return;
-
-    const pending = solveRunInfo.pendingSubmission;
-    if (pending) {
-      solveOutput.textContent = "Retrying the saved complete unit submission…";
-      await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/results`, pending);
-      delete solveRunInfo.pendingSubmission;
-      delete solveRunInfo.activeRequestId;
-      delete solveRunInfo.activeAssignment;
-      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-      await refreshSolveStatus();
-    }
 
     while (!solvePauseRequested && !solveStopRequested) {
       if (!await checkLocalDeadline()) break;
@@ -394,14 +460,10 @@ async function solveLoop(config) {
         submissionId: crypto.randomUUID(), assignment,
         result: evaluated.result, contentHash: evaluated.contentHash,
       };
-      solveRunInfo.pendingSubmission = payload;
+      await putPendingUpload(payload);
+      showUploadQueueMessage("Complete unit saved locally before upload.");
+      if (!await deliverPendingUpload()) break;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-      await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/results`, payload);
-      delete solveRunInfo.pendingSubmission;
-      delete solveRunInfo.activeRequestId;
-      delete solveRunInfo.activeAssignment;
-      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-      await refreshSolveStatus();
       if (solvePauseRequested || solveStopRequested) break;
     }
   } catch (error) {
@@ -503,7 +565,16 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-void loadSavedSolveRun();
+window.addEventListener("online", () => { void deliverPendingUpload(); });
+window.addEventListener("offline", () => {
+  void getPendingUpload().then(record => {
+    if (record) showUploadQueueMessage(`One complete unit is safely queued (${record.byteLength} bytes); waiting for a connection.`);
+  }).catch(error => showUploadQueueMessage(error.message));
+});
+void (async () => {
+  await loadSavedSolveRun({ quiet: true });
+  await deliverPendingUpload();
+})();
 
 function updateSearchBackends() {
   const gpuRequired = Number(document.querySelector("#search-length").value) > 6;
