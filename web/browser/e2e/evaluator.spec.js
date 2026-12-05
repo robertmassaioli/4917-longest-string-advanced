@@ -115,6 +115,44 @@ test("WASM batch search aggregates arbitrary unsigned candidate IDs", async ({ p
   expect(rejectsZeroLeading).toBe(true);
 });
 
+test("bounded WASM completion pool merges unsigned ID batches exactly", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { WasmCompletionPool, mergeWasmCompletion } = await import("/wasm-completion-pool.js");
+    const pool = new WasmCompletionPool();
+    const totals = { processed: 0, staticallyPruned: 0, halted: 0, cycled: 0, errors: 0,
+      best: 1n, winners: 0, firstWinner: null };
+    const batches = [
+      new Uint32Array([0x80000020, 0x10000000]),
+      new Uint32Array([0x80000000, 0x80000000]),
+      new Uint32Array([0xd0000000, 0xffffffff]),
+    ];
+    try {
+      const results = await Promise.all(batches.map((ids) => pool.submit(8, ids)));
+      for (const { values } of results) mergeWasmCompletion(totals, values);
+      const saturated = Array.from({ length: pool.maxOutstanding }, () =>
+        pool.submit(8, new Uint32Array([0x80000000])));
+      const overCapacityError = await pool.submit(8, new Uint32Array([0x80000000]))
+        .then(() => null, (error) => error.message);
+      await Promise.all(saturated);
+      const interrupted = pool.submit(8, new Uint32Array([0x80000000]));
+      pool.close(new Error("test cancellation"));
+      const cancellationError = await interrupted.then(() => null, (error) => error.message);
+      return { processed: totals.processed, staticallyPruned: totals.staticallyPruned,
+        halted: totals.halted, cycled: totals.cycled, errors: totals.errors,
+        best: totals.best.toString(), winners: totals.winners,
+        firstWinner: totals.firstWinner, outstanding: pool.outstanding,
+        maxOutstanding: pool.maxOutstanding, overCapacityError, cancellationError };
+    } finally {
+      pool.close();
+    }
+  });
+  expect(result).toEqual({ processed: 6, staticallyPruned: 3, halted: 3, cycled: 0, errors: 0,
+    best: "1", winners: 3, firstWinner: 0x80000000, outstanding: 0, maxOutstanding: 8,
+    overCapacityError: "completion worker pool is at its bounded capacity",
+    cancellationError: "test cancellation" });
+});
+
 test("WebGPU shader executes when a usable adapter is exposed @webgpu", async ({ page }) => {
   const result = await evaluate(page, { length: 1, id: "0", backend: "gpu" });
   test.skip(result.backend !== "webgpu", `WebGPU unavailable: ${result.gpu?.reason ?? "adapter test did not execute"}`);

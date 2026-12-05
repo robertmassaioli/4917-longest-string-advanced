@@ -1,8 +1,20 @@
 import createMachine from "./wasm/machine.js";
 import { decodeProgramId, splitU64 } from "./candidate-range.js";
+import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
+  mergeWasmCompletion } from "./wasm-completion-pool.js";
 
 let machinePromise;
 let cancelled = false;
+const cancelWaiters = new Set();
+
+function waitForJobsOrCancel(jobs) {
+  if (cancelled) return Promise.resolve(false);
+  let resolveCancellation;
+  const cancellation = new Promise((resolve) => { resolveCancellation = () => resolve(false); });
+  cancelWaiters.add(resolveCancellation);
+  return Promise.race([Promise.all(jobs).then(() => true), cancellation])
+    .finally(() => cancelWaiters.delete(resolveCancellation));
+}
 
 async function machine() {
   machinePromise ??= createMachine();
@@ -105,7 +117,7 @@ function mergeWinnerSummary(totals, outputLo, outputHi, winners, firstWinner) {
   }
 }
 
-async function searchRangeGpu(length, chunkSize) {
+async function searchRangeGpu(length, chunkSize, diagnosticsEnabled = false) {
   if (!self.navigator?.gpu) throw new Error("WebGPU unavailable in this worker");
   const adapter = await self.navigator.gpu.requestAdapter();
   if (!adapter) throw new Error("No usable WebGPU adapter");
@@ -121,39 +133,91 @@ async function searchRangeGpu(length, chunkSize) {
   const total = Number(domain - firstNonzero);
   const totals = { processed: 0, staticallyPruned: 0, halted: 0, cycled: 0, errors: 0,
     best: 1n, winners: 0, firstWinner: null, gpuCandidates: 0, gpuFallbackCandidates: 0 };
-  const uniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const started = performance.now();
+  const diagnostics = { gpuReadbackWaitMs: 0, summaryMergeMs: 0, fallbackWasmMs: 0,
+    fallbackJobs: 0, fallbackCandidates: 0 };
+  const completionJobs = new Set();
+  let completionError = null;
+  let pool = null;
+  const slots = [];
+  const inFlight = [];
+  const groupsPerChunk = Math.ceil(chunkSize / 64);
+  const maxOutputBytes = (4 + groupsPerChunk * 8 + chunkSize) * 4;
+  let nextStart = firstNonzero;
+
+  function submitBatch(slot) {
+    if (nextStart >= domain) return false;
+    const count = Number((domain - nextStart) < BigInt(chunkSize) ? domain - nextStart : BigInt(chunkSize));
+    const startId = Number(nextStart);
+    const groups = Math.ceil(count / 64);
+    const summaryWords = 4 + groups * 8;
+    const outputBytes = (summaryWords + count) * 4;
+    device.queue.writeBuffer(slot.uniform, 0, new Uint32Array([startId, count, length, 256]));
+    const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: slot.uniform } },
+      { binding: 1, resource: { buffer: slot.output, offset: 0, size: outputBytes } },
+    ] });
+    const encoder = device.createCommandEncoder();
+    encoder.clearBuffer(slot.output, 0, 4);
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline); pass.setBindGroup(0, bind);
+    pass.dispatchWorkgroups(groups); pass.end();
+    encoder.copyBufferToBuffer(slot.output, 0, slot.readback, 0, outputBytes);
+    const submittedAt = performance.now();
+    device.queue.submit([encoder.finish()]);
+    const batch = { slot, count, startId, groups, summaryWords, outputBytes, submittedAt,
+      mapPromise: slot.readback.mapAsync(GPUMapMode.READ).then(() => { slot.mapped = true; }) };
+    inFlight.push(batch);
+    nextStart += BigInt(count);
+    return true;
+  }
+
+  async function submitCompletion(ids) {
+    while (pool.outstanding >= COMPLETION_MAX_OUTSTANDING) {
+      if (completionError) throw completionError;
+      if (!await waitForJobsOrCancel(completionJobs)) return false;
+      if (completionError) throw completionError;
+    }
+    if (cancelled) return false;
+    const task = pool.submit(length, ids);
+    let tracked;
+    tracked = task.then(({ values, elapsedMs }) => {
+      mergeWasmCompletion(totals, values, false);
+      totals.gpuFallbackCandidates += values[0];
+      diagnostics.fallbackWasmMs += elapsedMs;
+      diagnostics.fallbackJobs++;
+      diagnostics.fallbackCandidates += values[0];
+    }).catch((error) => { completionError ??= error; })
+      .finally(() => completionJobs.delete(tracked));
+    completionJobs.add(tracked);
+    return true;
+  }
+
   try {
-    for (let start = firstNonzero; start < domain;) {
-      if (cancelled) return;
-      const count = Number((domain - start) < BigInt(chunkSize) ? domain - start : BigInt(chunkSize));
-      const startId = Number(start);
-      const groups = Math.ceil(count / 64);
-      const summaryWords = 4 + groups * 8;
-      const pendingBase = summaryWords;
-      const outputBytes = (summaryWords + count) * 4;
-      const output = device.createBuffer({ size: outputBytes,
+    if (length > 6) pool = new WasmCompletionPool();
+    const slotCount = length > 6 ? 3 : 1;
+    for (let i = 0; i < slotCount; ++i) {
+      const slot = { mapped: false, uniform: null, output: null, readback: null };
+      slots.push(slot);
+      slot.uniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      slot.output = device.createBuffer({ size: maxOutputBytes,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-      const readback = device.createBuffer({ size: outputBytes,
+      slot.readback = device.createBuffer({ size: maxOutputBytes,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(uniform, 0, new Uint32Array([startId, count, length, 256]));
-      const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: output } },
-      ] });
-      const encoder = device.createCommandEncoder();
-      encoder.clearBuffer(output, 0, 4);
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(pipeline); pass.setBindGroup(0, bind);
-      pass.dispatchWorkgroups(groups); pass.end();
-      encoder.copyBufferToBuffer(output, 0, readback, 0, outputBytes);
-      device.queue.submit([encoder.finish()]);
-      await readback.mapAsync(GPUMapMode.READ);
-      const data = new Uint32Array(readback.getMappedRange().slice(0));
-      readback.unmap();
-      const summary = data.subarray(0, summaryWords);
+    }
+    for (const slot of slots) submitBatch(slot);
+    while (inFlight.length) {
+      const batch = inFlight.shift();
+      await batch.mapPromise;
+      diagnostics.gpuReadbackWaitMs += performance.now() - batch.submittedAt;
+      if (cancelled) break;
+      const data = new Uint32Array(batch.slot.readback.getMappedRange());
+      const summary = data.subarray(0, batch.summaryWords);
       const pendingCount = summary[0];
+      const pendingBase = batch.summaryWords;
       const pending = data.subarray(pendingBase, pendingBase + pendingCount);
-      for (let group = 0; group < groups; ++group) {
+      const mergeStarted = performance.now();
+      for (let group = 0; group < batch.groups; ++group) {
         const offset = 4 + group * 8;
         const [pruned, halted, cycled, errors, bestLo, bestHi, winners, firstWinner] = summary.subarray(offset, offset + 8);
         totals.staticallyPruned += pruned;
@@ -162,17 +226,15 @@ async function searchRangeGpu(length, chunkSize) {
         totals.errors += errors;
         if (winners) mergeWinnerSummary(totals, bestLo, bestHi, winners, firstWinner);
       }
-      output.destroy(); readback.destroy();
-      totals.gpuCandidates += count - pendingCount;
-      // The shader resolves every candidate within 256 instructions. Longer
-      // candidates use exact WASM completion; lengths 7 and 8 use one batched
-      // call for the compact set of pending candidate IDs.
-      if (pending.length) {
+      diagnostics.summaryMergeMs += performance.now() - mergeStarted;
+      totals.gpuCandidates += batch.count - pendingCount;
+      if (pendingCount) {
         if (length <= 6) {
           const Module = await machine();
           const outPtr = Module._malloc(40);
           try {
-            for (const id of pending) {
+            for (let i = 0; i < pending.length; ++i) {
+              const id = pending[i];
               if (!Module._i4917_search_range(length, id, 1, outPtr)) throw new Error("WASM fallback rejected candidate");
               const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 10);
               const winnerCount = values[7];
@@ -185,37 +247,30 @@ async function searchRangeGpu(length, chunkSize) {
             }
           } finally { Module._free(outPtr); }
         } else {
-          const Module = await machine();
-          const candidateIds = Uint32Array.from(pending);
-          const idsPtr = Module._malloc(candidateIds.byteLength);
-          const outPtr = Module._malloc(40);
-          try {
-            Module.HEAPU8.set(new Uint8Array(candidateIds.buffer), idsPtr);
-            if (!Module._i4917_search_ids(length, idsPtr, pending.length, outPtr))
-              throw new Error("WASM batch fallback rejected candidate IDs");
-            const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 10).slice();
-            totals.staticallyPruned += values[1];
-            totals.halted += values[2];
-            totals.cycled += values[3];
-            totals.errors += values[4];
-            mergeWinnerSummary(totals, values[5], values[6], values[7], values[8]);
-            totals.gpuFallbackCandidates += pending.length;
-          } finally {
-            Module._free(idsPtr);
-            Module._free(outPtr);
+          for (let offset = 0; offset < pending.length; offset += COMPLETION_BATCH_SIZE) {
+            if (completionError) throw completionError;
+            const end = Math.min(offset + COMPLETION_BATCH_SIZE, pending.length);
+            const candidateIds = pending.slice(offset, end);
+            if (!await submitCompletion(candidateIds)) break;
           }
         }
       }
-      totals.processed += count;
-      start += BigInt(count);
-      if (totals.processed % (chunkSize * 8) < count || start === domain) {
+      batch.slot.readback.unmap();
+      batch.slot.mapped = false;
+      totals.processed += batch.count;
+      if (totals.processed % (chunkSize * 8) < batch.count || totals.processed === total) {
         const seconds = Math.max((performance.now() - started) / 1000, 0.001);
         self.postMessage({ type: "search-progress", processed: totals.processed, total,
           rate: Math.round(totals.processed / seconds) });
       }
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (completionError) throw completionError;
+      if (!cancelled) submitBatch(batch.slot);
     }
+    if (cancelled) return;
+    if (!await waitForJobsOrCancel(completionJobs)) return;
+    if (completionError) throw completionError;
     const seconds = (performance.now() - started) / 1000;
+    if (diagnosticsEnabled) self.postMessage({ type: "search-diagnostics", diagnostics });
     self.postMessage({ type: "search-result", result: {
       schema: "4917-browser-search-v1", backend: "webgpu+wasm-completion", length,
       searchSpaceSize: String(domain), candidateIdsVisited: totals.processed,
@@ -229,7 +284,16 @@ async function searchRangeGpu(length, chunkSize) {
       firstWinnerProgram: totals.firstWinner === null ? null : decodeProgramId(String(totals.firstWinner), length).slice(0, length),
       gpuCandidates: totals.gpuCandidates, gpuFallbackCandidates: totals.gpuFallbackCandidates,
     } });
-  } finally { uniform.destroy(); device.destroy(); }
+  } finally {
+    await Promise.allSettled(inFlight.map((batch) => batch.mapPromise));
+    for (const slot of slots) {
+      if (slot.mapped) { slot.readback.unmap(); slot.mapped = false; }
+      slot.uniform?.destroy(); slot.output?.destroy(); slot.readback?.destroy();
+    }
+    if (pool) pool.close(cancelled ? new Error("search cancelled") : undefined);
+    await Promise.allSettled(completionJobs);
+    device.destroy();
+  }
 }
 
 async function tryGpu(idText, length, budget) {
@@ -300,7 +364,11 @@ function runCpu(idText, length, budget) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data.type === "cancel") { cancelled = true; return; }
+  if (data.type === "cancel") {
+    cancelled = true;
+    for (const resolve of cancelWaiters) resolve();
+    return;
+  }
   cancelled = false;
   try {
     if (data.type === "search") {
@@ -309,7 +377,7 @@ self.onmessage = async ({ data }) => {
       const chunkSize = Math.max(256, Math.min(1_048_576, data.chunkSize | 0));
       if (data.backend === "cpu") await searchRangeCpu(data.length, chunkSize);
       else {
-        try { await searchRangeGpu(data.length, data.length > 6 ? 1_048_576 : Math.min(chunkSize, 8192)); }
+        try { await searchRangeGpu(data.length, data.length > 6 ? 1_048_576 : Math.min(chunkSize, 8192), data.diagnostics === true); }
         catch (error) {
           if (data.backend === "webgpu") throw error;
           await searchRangeCpu(data.length, chunkSize, { gpuFallbackReason: error.message });
