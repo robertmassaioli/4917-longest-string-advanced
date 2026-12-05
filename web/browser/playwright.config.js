@@ -9,6 +9,7 @@ mkdirSync(resolve("../../local/data"), { recursive: true });
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
+  grepInvert: /@webgpu/,
   reporter: "list",
   timeout: 30_000,
   use: {

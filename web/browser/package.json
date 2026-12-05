@@ -4,7 +4,7 @@
   "description": "This directory contains a small, static correctness harness for one candidate. The CPU path runs the resumable C++ core compiled to WASM in one ordinary dedicated Web Worker. The automatic path attempts a real WebGPU adapter, compiles and runs `solver.wgsl`, and sends pending/error candidates to that same CPU evaluator. It has no site, coordinator, persistence, or campaign logic.",
   "main": "candidate-range.js",
   "scripts": {
-    "test": "node --test local-time-resolver.test.js && playwright test",
+    "test": "node --test local-time-resolver.test.js assigned-unit-backend.test.js && playwright test",
     "benchmark": "node benchmark-search.js",
     "benchmark:gpu": "node benchmark-search.js --backend=webgpu",
     "test:e2e": "playwright test",

@@ -3,6 +3,7 @@ import { decodeProgramId, splitU64 } from "./candidate-range.js";
 import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
   mergeWasmCompletion } from "./wasm-completion-pool.js";
 import { hashUnitResult } from "./canonical-result.js";
+import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 
 let machinePromise;
 let cancelled = false;
@@ -364,51 +365,85 @@ function runCpu(idText, length, budget) {
   }));
 }
 
-async function solveAssignedUnit(assignment, remainingMs = null, deadlineEpochMs = null) {
+function makeUnitStopCheck(remainingMs, deadlineEpochMs) {
+  const monotonicDeadline = Number.isFinite(remainingMs) ? performance.now() + Math.max(0, remainingMs) : Infinity;
+  return () => cancelled ? "cancelled" :
+    (performance.now() >= monotonicDeadline || (Number.isFinite(deadlineEpochMs) && Date.now() >= deadlineEpochMs)
+      ? "expired" : null);
+}
+
+function createUnitTotals() {
+  return { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, best: null, winners: [] };
+}
+
+function recordUnitCandidate(totals, id, status, score = 0n) {
+  if (status === 0) {
+    totals.halted++;
+    if (totals.best === null || score > totals.best) {
+      totals.best = score;
+      totals.winners = [{ id: id.toString(), score: score.toString() }];
+    } else if (score === totals.best) totals.winners.push({ id: id.toString(), score: score.toString() });
+  } else if (status === 1) totals.cycled++;
+  else totals.errors++;
+}
+
+async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason = null) {
+  const result = {
+    protocolVersion: assignment.protocolVersion, kind: "unit-result",
+    jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
+    length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator,
+    outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },
+    bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
+  };
+  return { result, contentHash: await hashUnitResult(result), backendUsed, fallbackReason };
+}
+
+async function evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice) {
+  const programPtr = Module._malloc(program.length);
+  Module.HEAPU8.set(program, programPtr);
+  const handle = Module._i4917_resume_create(programPtr, program.length);
+  Module._free(programPtr);
+  if (!handle) throw new Error("WASM evaluator rejected the candidate");
+  try {
+    let status = 2;
+    while (status === 2) {
+      const stopped = stopCheck();
+      if (stopped) return stopped;
+      Module._i4917_resume_advance_flat(handle, instructionsPerSlice, outPtr);
+      status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
+      if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6);
+    return { status, steps: (BigInt(values[2]) << 32n) | BigInt(values[1]),
+      score: (BigInt(values[4]) << 32n) | BigInt(values[3]) };
+  } finally { Module._i4917_resume_destroy(handle); }
+}
+
+async function solveAssignedUnitCpu(assignment, stopCheck, intensity) {
   const length = assignment.length;
   if (!Number.isInteger(length) || length < 1 || length > 16) throw new RangeError("assignment length must be 1 through 16");
   const start = BigInt(assignment.interval.startId);
   const end = BigInt(assignment.interval.endId);
   if (start < 0n || end <= start || end > (1n << BigInt(4 * length))) throw new RangeError("invalid assigned interval");
-  const monotonicDeadline = Number.isFinite(remainingMs) ? performance.now() + Math.max(0, remainingMs) : Infinity;
-  const expired = () => performance.now() >= monotonicDeadline ||
-    (Number.isFinite(deadlineEpochMs) && Date.now() >= deadlineEpochMs);
   const Module = await machine();
-  if (expired()) return "expired";
+  const stopped = stopCheck();
+  if (stopped) return { [stopped]: true };
   const outPtr = Module._malloc(24);
-  const totals = { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, best: null, winners: [] };
+  const totals = createUnitTotals();
+  const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
   try {
     let id = start;
     while (id < end) {
-      if (cancelled) return false;
-      if (expired()) return "expired";
+      const reason = stopCheck();
+      if (reason) return { [reason]: true };
       const program = decodeProgramId(id.toString(), length).slice(0, length);
       if (!program.some(op => op === 8 || op === 11 || op === 12)) {
         totals.pruned++;
       } else {
-        const programPtr = Module._malloc(program.length);
-        Module.HEAPU8.set(program, programPtr);
-        const handle = Module._i4917_resume_create(programPtr, length);
-        Module._free(programPtr);
-        if (!handle) throw new Error(`WASM evaluator rejected candidate ${id}`);
-        let status = 2;
-        try {
-          while (status === 2) {
-            if (cancelled) return false;
-            if (expired()) return "expired";
-            Module._i4917_resume_advance_flat(handle, 10_000, outPtr);
-            status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
-            if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
-          }
-          const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6);
-          const score = (BigInt(values[4]) << 32n) | BigInt(values[3]);
-          if (status === 0) {
-            totals.halted++;
-            if (totals.best === null || score > totals.best) { totals.best = score; totals.winners = [{ id: id.toString(), score: score.toString() }]; }
-            else if (score === totals.best) totals.winners.push({ id: id.toString(), score: score.toString() });
-          } else if (status === 1) totals.cycled++;
-          else totals.errors++;
-        } finally { Module._i4917_resume_destroy(handle); }
+        const evaluated = await evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice);
+        if (typeof evaluated === "string") return { [evaluated]: true };
+        recordUnitCandidate(totals, id, evaluated.status, evaluated.score);
       }
       id++;
       if ((id - start) % 10n === 0n || id === end) {
@@ -416,18 +451,151 @@ async function solveAssignedUnit(assignment, remainingMs = null, deadlineEpochMs
         await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
-    if (cancelled) return false;
-    const result = {
-      protocolVersion: assignment.protocolVersion, kind: "unit-result",
-      jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
-      length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-      evaluator: assignment.evaluator,
-      outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },
-      bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
-    };
-    self.postMessage({ type: "solve-result", result, contentHash: await hashUnitResult(result) });
-    return true;
+    const reason = stopCheck();
+    if (reason) return { [reason]: true };
+    return await makeUnitResponse(assignment, totals, "cpu");
   } finally { Module._free(outPtr); }
+}
+
+function gpuTimeout(promise, operation, timeoutMs = 30_000) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`WebGPU ${operation} timed out after ${timeoutMs} ms`)), timeoutMs);
+  })]).finally(() => clearTimeout(timer));
+}
+
+async function waitForGpuReadback(readbackPromise) {
+  let cancel;
+  const cancelledPromise = new Promise(resolve => {
+    if (cancelled) resolve(false);
+    else { cancel = () => resolve(false); cancelWaiters.add(cancel); }
+  });
+  try {
+    return await Promise.race([gpuTimeout(readbackPromise, "readback"), cancelledPromise]);
+  } finally {
+    if (cancel) cancelWaiters.delete(cancel);
+  }
+}
+
+async function solveAssignedUnitGpu(assignment, stopCheck, intensity) {
+  const length = assignment.length;
+  if (!Number.isInteger(length) || length < 1 || length > 8)
+    throw new RangeError("assigned-unit WebGPU supports lengths 1 through 8");
+  const start = BigInt(assignment.interval.startId);
+  const end = BigInt(assignment.interval.endId);
+  if (start < 0n || end <= start || end > (1n << BigInt(4 * length))) throw new RangeError("invalid assigned interval");
+  if (!self.navigator?.gpu) throw new Error("WebGPU is unavailable in this worker");
+  const adapter = await gpuTimeout(self.navigator.gpu.requestAdapter(), "adapter request");
+  if (!adapter) throw new Error("No usable WebGPU adapter");
+  const device = await gpuTimeout(adapter.requestDevice(), "device request");
+  let uniform, output, readback, mapped = false, Module, outPtr;
+  try {
+    const shaderText = await gpuTimeout(fetch(new URL("./solver.wgsl", import.meta.url)).then(response => {
+      if (!response.ok) throw new Error(`could not load solver.wgsl (${response.status})`);
+      return response.text();
+    }), "shader load");
+    const shader = device.createShaderModule({ code: shaderText });
+    const info = await gpuTimeout(shader.getCompilationInfo(), "shader compilation");
+    const errors = info.messages.filter(message => message.type === "error");
+    if (errors.length) throw new Error(`WGSL compilation failed: ${errors.map(error => error.message).join("; ")}`);
+    const pipeline = device.createComputePipeline({ layout: "auto", compute: { module: shader, entryPoint: "main" } });
+    uniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    output = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    readback = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: output } },
+    ] });
+    const gpuBudgets = { low: 8, balanced: 64, high: 256 };
+    const budget = gpuBudgets[intensity] ?? gpuBudgets.balanced;
+    const totals = createUnitTotals();
+    let gpuFallbackCandidates = 0;
+    const dispatch = async (id, dispatchLength, dispatchBudget) => {
+      const before = stopCheck();
+      if (before) return { stop: before };
+      const { lo, hi } = splitU64(id.toString());
+      device.queue.writeBuffer(uniform, 0, new Uint32Array([lo, hi, dispatchLength, dispatchBudget]));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      encoder.copyBufferToBuffer(output, 0, readback, 0, 16);
+      device.queue.submit([encoder.finish()]);
+      const mappedSuccessfully = await waitForGpuReadback(readback.mapAsync(GPUMapMode.READ).then(() => true));
+      if (!mappedSuccessfully) return { stop: "cancelled" };
+      mapped = true;
+      const [status, steps, outputLo, outputHi] = new Uint32Array(readback.getMappedRange().slice(0));
+      readback.unmap();
+      mapped = false;
+      const after = stopCheck();
+      if (after) return { stop: after };
+      return { status, steps: BigInt(steps), score: (BigInt(outputHi) << 32n) | BigInt(outputLo) };
+    };
+
+    // A fixed known program validates the compiled shader, parameter packing,
+    // result layout, and readback path against the exact WASM evaluator.
+    const fixtureId = 128n; // length-2 program [OUTPUT, 0], which halts with score 1.
+    const fixtureProgram = decodeProgramId(fixtureId.toString(), 2).slice(0, 2);
+    Module = await machine();
+    outPtr = Module._malloc(24);
+    const wasmFixture = await evaluateWasmCandidate(Module, fixtureProgram, outPtr, stopCheck, 50_000);
+    if (typeof wasmFixture === "string") return { [wasmFixture]: true };
+    if (wasmFixture.status !== 0 || wasmFixture.score !== 1n)
+      throw new Error("WASM known-fixture self-test did not halt with score 1");
+    const gpuFixture = await dispatch(fixtureId, 2, 256);
+    if (gpuFixture.stop) return { [gpuFixture.stop]: true };
+    if (gpuFixture.status !== wasmFixture.status || gpuFixture.steps !== wasmFixture.steps || gpuFixture.score !== wasmFixture.score)
+      throw new Error("WebGPU known-fixture self-test disagreed with exact WASM; GPU results were discarded");
+
+    for (let id = start; id < end; id++) {
+      const reasonBefore = stopCheck();
+      if (reasonBefore) return { [reasonBefore]: true };
+      const program = decodeProgramId(id.toString(), length).slice(0, length);
+      if (!program.some(op => op === 8 || op === 11 || op === 12)) {
+        totals.pruned++;
+      } else {
+        const result = await dispatch(id, length, budget);
+        if (result.stop) return { [result.stop]: true };
+        if (result.status === 2) {
+          gpuFallbackCandidates++;
+          const exact = await evaluateWasmCandidate(Module, program, outPtr, stopCheck,
+            ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000);
+          if (typeof exact === "string") return { [exact]: true };
+          recordUnitCandidate(totals, id, exact.status, exact.score);
+        } else if (result.status === 0 || result.status === 1) {
+          recordUnitCandidate(totals, id, result.status, result.score);
+        } else {
+          throw new Error(`WebGPU returned uncertain candidate status ${result.status}; exact unit recomputation is required`);
+        }
+      }
+      const completed = id - start + 1n;
+      if (completed % 10n === 0n || id + 1n === end) {
+        self.postMessage({ type: "solve-progress", completed: completed.toString(), total: (end - start).toString(), backend: "webgpu" });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    const reason = stopCheck();
+    if (reason) return { [reason]: true };
+    return { ...(await makeUnitResponse(assignment, totals, "webgpu")), gpuFallbackCandidates };
+  } finally {
+    if (mapped) { try { readback.unmap(); } catch { /* The device may already be lost. */ } }
+    if (outPtr !== undefined) Module._free(outPtr);
+    uniform?.destroy(); output?.destroy(); readback?.destroy();
+    device.destroy();
+  }
+}
+
+async function solveAssignedUnit(assignment, remainingMs, deadlineEpochMs, backend, intensity) {
+  const stopCheck = makeUnitStopCheck(remainingMs, deadlineEpochMs);
+  const stopReason = () => {
+    const reason = stopCheck();
+    return reason ? { [reason]: true } : null;
+  };
+  return evaluateAssignedUnitBackend({ backend,
+    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity),
+    cpu: () => solveAssignedUnitCpu(assignment, stopCheck, intensity),
+    stopReason });
 }
 
 self.onmessage = async ({ data }) => {
@@ -453,10 +621,12 @@ self.onmessage = async ({ data }) => {
       return;
     }
     if (data.type === "solve-unit") {
-      const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs);
-      if (result === false)
+      const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs,
+        data.backend ?? "auto", data.intensity ?? "balanced");
+      if (result.cancelled)
         self.postMessage({ type: "solve-cancelled" });
-      else if (result === "expired") self.postMessage({ type: "solve-time-expired" });
+      else if (result.expired) self.postMessage({ type: "solve-time-expired" });
+      else self.postMessage({ type: "solve-result", ...result });
       return;
     }
     let gpu = null;

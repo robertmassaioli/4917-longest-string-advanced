@@ -13,10 +13,13 @@ const pauseSolveButton = document.querySelector("#pause-solve");
 const resumeSolveButton = document.querySelector("#resume-solve");
 const stopSolveButton = document.querySelector("#stop-solve");
 const newSolveRunButton = document.querySelector("#new-solve-run");
+const switchSolveCpuButton = document.querySelector("#solve-switch-cpu");
 const solveOutput = document.querySelector("#solve-output");
 const solveMode = document.querySelector("#solve-mode");
 const solveCount = document.querySelector("#solve-count");
 const solveUnitSize = document.querySelector("#solve-unit-size");
+const solveBackend = document.querySelector("#solve-backend");
+const solveIntensity = document.querySelector("#solve-intensity");
 const solveDuration = document.querySelector("#solve-duration");
 const solveDeadlineDate = document.querySelector("#solve-deadline-date");
 const solveDeadlineTime = document.querySelector("#solve-deadline-time");
@@ -24,6 +27,7 @@ const solveTimeZone = document.querySelector("#solve-time-zone");
 const solveOffset = document.querySelector("#solve-offset");
 const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
 const solveUploadStatus = document.querySelector("#solve-upload-status");
+const solveBackendStatus = document.querySelector("#solve-backend-status");
 const solveRunStorageKey = "p18-demo-length-2-run-v2";
 const solveGuestStorageKey = "p18-demo-length-2-guest-v1";
 let worker;
@@ -202,10 +206,11 @@ updateDeadlinePreview();
 function buildSolveConfig() {
   const mode = solveMode.value;
   const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
-  if (mode === "count") return { mode, allowance: validPositiveInput(solveCount, 65_536, "Candidate count").toString(), unitSize: unitSize.toString() };
+  const execution = { backend: solveBackend.value, intensity: solveIntensity.value };
+  if (mode === "count") return { ...execution, mode, allowance: validPositiveInput(solveCount, 65_536, "Candidate count").toString(), unitSize: unitSize.toString() };
   if (mode === "duration") {
     const { durationMs } = parsePositiveElapsedMinutes(solveDuration.value.trim());
-    return { mode, allowance: "256", unitSize: unitSize.toString(), durationMs,
+    return { ...execution, mode, allowance: "256", unitSize: unitSize.toString(), durationMs,
       clientDeadlineAt: new Date(Date.now() + durationMs).toISOString(),
       localDeadlineMono: performance.now() + durationMs };
   }
@@ -215,13 +220,13 @@ function buildSolveConfig() {
     if (resolved.ambiguous) throw new RangeError("Choose an explicit UTC offset for the repeated local time");
     if (!resolved.utc) throw new RangeError("Choose one of the valid UTC offsets");
     const remaining = resolved.chosen.epochMs - Date.now();
-    return { mode, allowance: "256", unitSize: unitSize.toString(), deadlineAt: resolved.utc,
+    return { ...execution, mode, allowance: "256", unitSize: unitSize.toString(), deadlineAt: resolved.utc,
       expiresAt: resolved.utc, clientDeadlineAt: resolved.utc,
       deadlineLocalDate: solveDeadlineDate.value, deadlineLocalTime: solveDeadlineTime.value,
       deadlineTimeZone: solveTimeZone.value.trim(), deadlineOffsetMinutes: resolved.chosen.offsetMinutes,
       localDeadlineMono: performance.now() + remaining };
   }
-  return { mode: "manual", allowance: "256", unitSize: unitSize.toString() };
+  return { ...execution, mode: "manual", allowance: "256", unitSize: unitSize.toString() };
 }
 
 function setLocalDeadlineFromExpiry(runInfo) {
@@ -257,6 +262,8 @@ async function checkLocalDeadline() {
 
 function setSolveControls(state) {
   solveButton.disabled = solveRunning;
+  solveBackend.disabled = solveRunning;
+  solveIntensity.disabled = solveRunning;
   pauseSolveButton.disabled = solvePauseRequested || solveStopRequested || !(solveRunning || state === "active");
   resumeSolveButton.disabled = solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
   stopSolveButton.disabled = !solveRunning && !["created", "active", "paused"].includes(state);
@@ -295,6 +302,8 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
     solveRunInfo = saved;
     if (saved.mode) solveMode.value = saved.mode;
     if (saved.unitSize) solveUnitSize.value = saved.unitSize;
+    solveBackend.value = saved.backend ?? "auto";
+    solveIntensity.value = saved.intensity ?? "balanced";
     if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
     if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
     if (saved.mode === "deadline") {
@@ -334,11 +343,14 @@ async function createSolveRun(config) {
     campaignId: "demo-length-2", candidateAllowance: allowance.toString(),
     stopCondition,
   });
-  solveRunInfo = { runId: run.runId, ...config, expiresAt: run.expiresAt, completedLocal: "0" };
+  solveRunInfo = { runId: run.runId, ...config, backend: config.backend ?? solveBackend.value,
+    intensity: config.intensity ?? solveIntensity.value, expiresAt: run.expiresAt, completedLocal: "0" };
   delete solveRunInfo.localDeadlineMono;
   localTimeDeadlineMono = config.localDeadlineMono ?? null;
   solveMode.value = config.mode;
   solveUnitSize.value = config.unitSize;
+  solveBackend.value = solveRunInfo.backend;
+  solveIntensity.value = solveRunInfo.intensity;
   if (config.mode === "count") solveCount.value = allowance.toString();
   if (config.mode === "duration") solveDuration.value = String(Math.round(config.durationMs / 60_000));
   if (config.mode === "deadline") updateDeadlinePreview();
@@ -349,7 +361,7 @@ async function createSolveRun(config) {
   return run;
 }
 
-async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null) {
+async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null, backend = "auto", intensity = "balanced") {
   solveWorker?.terminate();
   solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
   return new Promise((resolve, reject) => {
@@ -380,7 +392,8 @@ async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochM
       current.terminate();
       reject(new Error(event.message));
     };
-    current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null, deadlineEpochMs });
+    current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null,
+      deadlineEpochMs, backend, intensity });
   });
 }
 
@@ -444,7 +457,8 @@ async function solveLoop(config) {
       const to = BigInt(assignment.interval.endId);
       solveOutput.textContent = `Assigned ${to - from} IDs (${from}–${to - 1n}); evaluating…`;
       const remaining = remainingTimeBudgetMs();
-      const evaluated = await runSolveWorker(assignment, remaining, solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : null);
+      const evaluated = await runSolveWorker(assignment, remaining, solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : null,
+        solveRunInfo.backend ?? solveBackend.value, solveRunInfo.intensity ?? solveIntensity.value);
       if (evaluated?.expired) {
         await pauseForLocalExpiry();
         break;
@@ -453,6 +467,9 @@ async function solveLoop(config) {
         if (solveStopRequested || solvePauseRequested) break;
         throw new Error("Unit evaluation was interrupted. It remains assigned and can be retried after its lease expires.");
       }
+      solveBackendStatus.textContent = evaluated.fallbackReason
+        ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the entire assigned unit was recomputed on CPU.`
+        : `Unit completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : "WASM CPU"}.`;
 
       solveCompletedLocal += to - from;
       solveRunInfo.completedLocal = solveCompletedLocal.toString();
@@ -468,6 +485,7 @@ async function solveLoop(config) {
     }
   } catch (error) {
     solveOutput.textContent = `Solve controller paused: ${error.message}`;
+    switchSolveCpuButton.hidden = solveRunInfo?.backend !== "gpu";
   } finally {
     solveWorker?.terminate(); solveWorker = undefined;
     solveRunning = false;
@@ -490,6 +508,25 @@ async function solveLoop(config) {
     setSolveControls(solveRunInfo?.state ?? "created");
   }
 }
+
+for (const control of [solveBackend, solveIntensity]) {
+  control.addEventListener("change", () => {
+    switchSolveCpuButton.hidden = true;
+    if (!solveRunInfo || solveRunning) return;
+    solveRunInfo.backend = solveBackend.value;
+    solveRunInfo.intensity = solveIntensity.value;
+    localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+  });
+}
+
+switchSolveCpuButton.addEventListener("click", () => {
+  if (!solveRunInfo || solveRunning) return;
+  solveBackend.value = "cpu";
+  solveRunInfo.backend = "cpu";
+  localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+  switchSolveCpuButton.hidden = true;
+  solveOutput.textContent = "This run is set to WASM CPU. Start / Continue will retry the outstanding assignment on this same run.";
+});
 
 solveButton.addEventListener("click", () => {
   try {

@@ -37,9 +37,13 @@
       <pre id="solve-deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre>
     </div>
     <label>Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" value="10"></label>
+    <label>Unit backend <select id="solve-backend"><option value="auto" selected>Automatic (WebGPU with whole-unit CPU fallback)</option><option value="gpu">WebGPU only</option><option value="cpu">WASM CPU only</option></select></label>
+    <label>Intensity <select id="solve-intensity"><option value="low">Low</option><option value="balanced" selected>Balanced</option><option value="high">High</option></select></label>
     <button id="solve-unit">Start / Continue</button>
+    <button id="solve-switch-cpu" hidden>Switch this run to CPU</button>
     <button id="pause-solve" disabled>Pause</button> <button id="resume-solve" disabled>Resume</button>
     <button id="stop-solve" disabled>Stop</button> <button id="new-solve-run">New run</button>
+    <p id="solve-backend-status" aria-live="polite">No unit backend has run yet.</p>
     <p id="solve-upload-status" aria-live="polite">No pending unit upload.</p>
     <pre id="solve-output" aria-live="polite">Ready. Nothing runs until you start a unit.</pre>
     </section>

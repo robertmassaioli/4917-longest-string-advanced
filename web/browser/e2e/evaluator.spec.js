@@ -10,6 +10,34 @@ async function evaluate(page, { length, id, backend }) {
   return JSON.parse(await page.locator("#output").textContent());
 }
 
+async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced") {
+  return page.evaluate(({ assignment, backend, intensity }) => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
+    const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
+    worker.onmessage = ({ data }) => {
+      if (data.type === "solve-result") {
+        clearTimeout(timeout); worker.terminate(); resolve(data);
+      } else if (data.type === "error") {
+        clearTimeout(timeout); worker.terminate(); reject(new Error(data.message));
+      } else if (data.type === "solve-cancelled" || data.type === "solve-time-expired") {
+        clearTimeout(timeout); worker.terminate(); reject(new Error(data.type));
+      }
+    };
+    worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
+    worker.postMessage({ type: "solve-unit", assignment, backend, intensity,
+      remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity });
+}
+
+function syntheticAssignment(length, startId, endId) {
+  return {
+    protocolVersion: "proposal18-wire-v1", kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
+    campaignId: "demo-length-2", runId: `test-run-${length}-${startId}`, length,
+    interval: { startId: String(startId), endId: String(endId) }, lease: { generation: "1" },
+    evaluator: { semanticsRevision: "4917-machine-v1", buildId: "playwright-test" },
+  };
+}
+
 test("WASM CPU evaluates a halting output program in the worker", async ({ page }) => {
   const result = await evaluate(page, { length: 2, id: "143", backend: "cpu" });
   expect(result).toMatchObject({
@@ -28,6 +56,15 @@ test("WASM CPU reports a complete-state cycle", async ({ page }) => {
     steps: "1",
     outputCharacters: "0",
   });
+});
+
+test("assigned CPU preserves every tied winner in a two-ID interval", async ({ page }) => {
+  await page.goto("/");
+  const assignment = syntheticAssignment(2, 128n, 130n);
+  const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
+  expect(cpu.result.outcomes).toEqual({ halted: "2", cycled: "0", pruned: "0", errors: "0" });
+  expect(cpu.result.bestScore).toBe("1");
+  expect(cpu.result.winners).toEqual([{ id: "128", score: "1" }, { id: "129", score: "1" }]);
 });
 
 test("invalid candidate IDs are rejected before a worker starts", async ({ page }) => {
@@ -153,6 +190,73 @@ test("bounded WASM completion pool merges unsigned ID batches exactly", async ({
     cancellationError: "test cancellation" });
 });
 
+test("automatic assigned-unit GPU failure discards the attempt and completes the whole unit on CPU", async ({ page }) => {
+  await page.route("**/solver.wgsl", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: "this is intentionally invalid WGSL" });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("2");
+  await page.locator("#solve-unit-size").fill("2");
+  await page.locator("#solve-backend").selectOption("auto");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 2", { timeout: 30_000 });
+  await expect(page.locator("#solve-backend-status")).toContainText("entire assigned unit was recomputed on CPU");
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.receipts).toHaveLength(1);
+  expect(status.submittedCandidates).toBe("2");
+  expect(status.evidence.every(item => item.assurance === "unselected")).toBe(true);
+});
+
+test("explicit GPU failure offers same-run CPU retry without a new assignment", async ({ page }) => {
+  const leases = [];
+  const submissions = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leases.push(request.postDataJSON());
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(request.postDataJSON());
+  });
+  await page.route("**/solver.wgsl", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: "this is intentionally invalid WGSL" });
+  });
+  await page.goto("/");
+  await page.locator("#solve-count").fill("2");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-backend").selectOption("gpu");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-switch-cpu")).toBeVisible({ timeout: 10_000 });
+  expect(leases).toHaveLength(1);
+  expect(submissions).toHaveLength(0);
+  const failedAssignment = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).activeAssignment);
+
+  await page.locator("#solve-switch-cpu").click();
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 2", { timeout: 20_000 });
+  expect(leases.length).toBeGreaterThanOrEqual(3);
+  expect(leases[0].requestId).toBe(leases[1].requestId);
+  expect(submissions).toHaveLength(2);
+  expect(submissions[0].assignment.jobId).toBe(failedAssignment.jobId);
+  expect(submissions[1].assignment.jobId).not.toBe(failedAssignment.jobId);
+});
+
+test("WASM CPU completes a 100-ID assigned unit with durable pending-validation receipt @webgpu", async ({ page }) => {
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Run the 100-ID CPU/GPU backend receipts in the GPU test configuration with its fresh database");
+  await page.locator("#solve-count").fill("100");
+  await page.locator("#solve-unit-size").fill("100");
+  await page.locator("#solve-backend").selectOption("cpu");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.receipts).toHaveLength(1);
+  expect(status.receipts[0].validation).toBe("pending");
+  expect(status.evidence[0].assurance).toBe("unselected");
+}, { tag: "@webgpu" });
+
 test("count mode clips tiny units to exactly 100 and reuses the same guest and run after reload", async ({ page }) => {
   const assignments = [];
   let guestSessions = 0;
@@ -164,6 +268,8 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
   await page.goto("/");
   await page.locator("#solve-count").fill("100");
   await page.locator("#solve-unit-size").fill("7");
+  await page.locator("#solve-backend").selectOption("auto");
+  await page.locator("#solve-intensity").selectOption("high");
   await page.locator("#solve-unit").click();
   await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
   await expect(page.locator("#solve-output")).toContainText("completed");
@@ -181,6 +287,8 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
 
   await page.reload();
   await expect(page.locator("#solve-output")).toContainText(`Run ${runId}`);
+  await expect(page.locator("#solve-backend")).toHaveValue("auto");
+  await expect(page.locator("#solve-intensity")).toHaveValue("high");
   const leaseCountBefore = assignments.length;
   await page.waitForTimeout(300);
   expect(assignments).toHaveLength(leaseCountBefore);
@@ -584,6 +692,50 @@ test("WebGPU shader executes when a usable adapter is exposed @webgpu", async ({
   const result = await evaluate(page, { length: 1, id: "0", backend: "gpu" });
   test.skip(result.backend !== "webgpu", `WebGPU unavailable: ${result.gpu?.reason ?? "adapter test did not execute"}`);
   expect(result).toMatchObject({ outcome: "halted", backend: "webgpu", steps: "1" });
+});
+
+test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and uint32 edges @webgpu", async ({ page }) => {
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  const cases = [
+    { length: 1, start: 8n, end: 10n },
+    { length: 2, start: 128n, end: 130n }, // two tied winners
+    { length: 4, start: 0x8000n, end: 0x8001n },
+    { length: 8, start: 0x8000_0000n, end: 0x8000_0001n },
+    { length: 8, start: 0x8097_54f4n, end: 0x8097_54f5n, intensity: "low" }, // loop exceeds the 8-step GPU budget
+    { length: 8, start: 0xffff_ffffn, end: 0x1_0000_0000n },
+  ];
+  for (const fixture of cases) {
+    const assignment = syntheticAssignment(fixture.length, fixture.start, fixture.end);
+    const intensity = fixture.intensity ?? "high";
+    const cpu = await evaluateAssignedUnit(page, assignment, "cpu", intensity);
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", intensity);
+    expect(gpu.backendUsed).toBe("webgpu");
+    expect(gpu.result).toEqual(cpu.result);
+    expect(gpu.contentHash).toBe(cpu.contentHash);
+    if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
+    if (fixture.start === 128n) expect(gpu.result.winners).toHaveLength(2);
+  }
+});
+
+test("WebGPU backend receives and records an exact 100-ID Solve unit @webgpu", async ({ page }) => {
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  await page.locator("#solve-count").fill("100");
+  await page.locator("#solve-unit-size").fill("100");
+  await page.locator("#solve-backend").selectOption("gpu");
+  await page.locator("#solve-intensity").selectOption("balanced");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 60_000 });
+  await expect(page.locator("#solve-backend-status")).toContainText("completed with WebGPU");
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.receipts).toHaveLength(1);
+  expect(status.submittedCandidates).toBe("100");
+  expect(status.receipts[0].validation).toBe("pending");
+  expect(status.evidence[0].assurance).toBe("unselected");
 });
 
 test("WebGPU range search matches the exact length-three CPU totals @webgpu", async ({ page }) => {
