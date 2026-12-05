@@ -73,6 +73,7 @@ interface RunLifecycleRow {
   stop_condition: RunStopCondition["kind"];
   duration_ms: number | null;
   deadline_at_ms: number | null;
+  expires_at_ms: number | null;
 }
 
 interface JobRow {
@@ -206,13 +207,20 @@ export class LocalDomainService implements ApplicationPort {
       );
       CREATE INDEX IF NOT EXISTS jobs_expired_by_run
         ON jobs(run_id, state, lease_expires_at_ms);
+      CREATE INDEX IF NOT EXISTS jobs_outstanding_by_run
+        ON jobs(run_id, state, job_id);
+      CREATE INDEX IF NOT EXISTS jobs_outstanding_global
+        ON jobs(state, run_id, job_id);
       CREATE TABLE IF NOT EXISTS run_lifecycle (
         run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
         state TEXT NOT NULL CHECK (state IN ('created', 'active', 'paused', 'stopped', 'expired', 'completed')),
         stop_condition TEXT NOT NULL CHECK (stop_condition IN ('manual', 'count', 'duration', 'deadline')),
         duration_ms INTEGER,
-        deadline_at_ms INTEGER
+        deadline_at_ms INTEGER,
+        expires_at_ms INTEGER
       );
+      CREATE INDEX IF NOT EXISTS jobs_expired_global
+        ON jobs(state, lease_expires_at_ms, job_id);
       CREATE TABLE IF NOT EXISTS returned_jobs (
         job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
         returned_at_ms INTEGER NOT NULL,
@@ -324,11 +332,21 @@ export class LocalDomainService implements ApplicationPort {
     if (!replayColumns.some(column => column.name === "checkpoint_revision")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN checkpoint_revision INTEGER NOT NULL DEFAULT 0");
     }
+    const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
+    if (!lifecycleColumns.some(column => column.name === "expires_at_ms")) {
+      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN expires_at_ms INTEGER");
+      this.#db.exec(`UPDATE run_lifecycle SET expires_at_ms = CASE
+        WHEN stop_condition = 'deadline' THEN deadline_at_ms
+        WHEN stop_condition = 'duration' THEN (SELECT created_at_ms + duration_ms FROM runs WHERE runs.run_id = run_lifecycle.run_id)
+        ELSE NULL END`);
+    }
+    this.#db.exec("CREATE INDEX IF NOT EXISTS run_lifecycle_by_expiry ON run_lifecycle(state, expires_at_ms, run_id)");
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
-    this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle (run_id, state, stop_condition, duration_ms, deadline_at_ms)
-      SELECT run_id, state, 'manual', NULL, NULL FROM runs`).run();
+    this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle
+      (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms)
+      SELECT run_id, state, 'manual', NULL, NULL, NULL FROM runs`).run();
   }
 
   close(): void {
@@ -426,9 +444,11 @@ export class LocalDomainService implements ApplicationPort {
         (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
         VALUES (?, ?, ?, ?, '0', 'created', ?)`)
         .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
+      const expiresAtMs = stopCondition.kind === "duration" ? createdAtMs + durationMs!
+        : stopCondition.kind === "deadline" ? deadlineAtMs : null;
       this.#db.prepare(`INSERT INTO run_lifecycle
-        (run_id, state, stop_condition, duration_ms, deadline_at_ms) VALUES (?, 'created', ?, ?, ?)`)
-        .run(runId, stopCondition.kind, durationMs, deadlineAtMs);
+        (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms) VALUES (?, 'created', ?, ?, ?, ?)`)
+        .run(runId, stopCondition.kind, durationMs, deadlineAtMs, expiresAtMs);
     }).immediate();
     return this.getRun(runId)!;
   }
@@ -437,7 +457,11 @@ export class LocalDomainService implements ApplicationPort {
     const now = this.#clock();
     return this.#db.transaction((): Run | undefined => {
       this.#refreshRunLifecycle(runId, now);
-      this.#returnExpiredLeases(now);
+      const lifecycleState = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?")
+        .get(runId) as { state: Run["state"] } | undefined;
+      if (lifecycleState && ["stopped", "expired", "completed"].includes(lifecycleState.state)) {
+        this.#returnOutstanding(runId, now, lifecycleState.state === "stopped" ? "stopped" : "run-expired");
+      } else this.#returnExpiredLeases(now, 32, runId);
       this.#refreshCompletion(runId);
       const row = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
       if (!row) return undefined;
@@ -507,7 +531,7 @@ export class LocalDomainService implements ApplicationPort {
       if (row.state !== "paused") throw new RangeError(`cannot resume a ${row.state} run`);
       this.#db.prepare("UPDATE run_lifecycle SET state = 'active' WHERE run_id = ?").run(runId);
       this.#db.prepare("UPDATE runs SET state = 'active' WHERE run_id = ?").run(runId);
-      this.#returnExpiredLeases(now);
+      this.#returnExpiredLeases(now, 32, runId);
     }).immediate();
     return this.getRun(runId)!;
   }
@@ -527,13 +551,17 @@ export class LocalDomainService implements ApplicationPort {
     return this.getRun(runId)!;
   }
 
-  sweepExpiredRuns(): number {
+  sweepExpiredRuns(limit = 32): number {
+    if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("maintenance page size must be from 1 to 1024");
     const now = this.#clock();
     return this.#db.transaction(() => {
-      const rows = this.#db.prepare("SELECT run_id FROM run_lifecycle WHERE state IN ('created', 'active', 'paused')")
-        .all() as Array<{ run_id: string }>;
-      for (const row of rows) this.#refreshRunLifecycle(row.run_id, now);
-      return this.#returnExpiredLeases(now);
+      const dueRuns = this.#db.prepare(`SELECT run_id FROM run_lifecycle
+        WHERE state IN ('created', 'active', 'paused') AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?
+        ORDER BY expires_at_ms, run_id LIMIT ?`).all(now, limit) as Array<{ run_id: string }>;
+      for (const row of dueRuns) this.#refreshRunLifecycle(row.run_id, now);
+      const expiredLeases = this.#returnExpiredLeases(now, limit);
+      const stoppedLeases = this.#returnTerminalOutstanding(now, limit);
+      return dueRuns.length + expiredLeases + stoppedLeases;
     }).immediate();
   }
 
@@ -565,7 +593,7 @@ export class LocalDomainService implements ApplicationPort {
           lifecycle.state === "expired" || lifecycle.state === "completed") {
         return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
       }
-      this.#returnExpiredLeases(now);
+      this.#returnExpiredLeases(now, 32, runId);
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
         JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
@@ -991,22 +1019,18 @@ export class LocalDomainService implements ApplicationPort {
   }
 
   #refreshRunLifecycle(runId: string, now: number): void {
-    const row = this.#db.prepare(`SELECT l.*, r.created_at_ms FROM run_lifecycle l
-      JOIN runs r ON r.run_id = l.run_id WHERE l.run_id = ?`).get(runId) as
-      (RunLifecycleRow & { created_at_ms: number }) | undefined;
+    const row = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?").get(runId) as RunLifecycleRow | undefined;
     if (!row) return;
     if (!(["created", "active", "paused"] as string[]).includes(row.state)) return;
-    const expiry = row.stop_condition === "duration" ? row.created_at_ms + row.duration_ms!
-      : row.stop_condition === "deadline" ? row.deadline_at_ms! : null;
+    const expiry = row.expires_at_ms;
     if (expiry !== null && now >= expiry) {
       this.#db.prepare("UPDATE run_lifecycle SET state = 'expired' WHERE run_id = ?").run(runId);
-      this.#returnOutstanding(runId, now, "run-expired");
     }
   }
 
-  #returnOutstanding(runId: string, now: number, reason: "stopped" | "run-expired"): number {
+  #returnOutstanding(runId: string, now: number, reason: "stopped" | "run-expired", limit = 128): number {
     const rows = this.#db.prepare(`SELECT j.* FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.rowid`).all(runId) as JobRow[];
+      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.job_id LIMIT ?`).all(runId, limit) as JobRow[];
     let count = 0n;
     for (const job of rows) {
       this.#returnJob(job, now, reason);
@@ -1018,6 +1042,24 @@ export class LocalDomainService implements ApplicationPort {
       if (allocated < count) throw new Error("returned run allowance would become negative");
       this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?")
         .run((allocated - count).toString(), runId);
+    }
+    return rows.length;
+  }
+
+  #returnTerminalOutstanding(now: number, limit: number): number {
+    const rows = this.#db.prepare(`SELECT j.*, l.state AS lifecycle_state FROM jobs j
+      JOIN run_lifecycle l ON l.run_id = j.run_id
+      LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.state = 'leased' AND r.job_id IS NULL AND l.state IN ('stopped', 'expired', 'completed')
+      ORDER BY j.job_id LIMIT ?`).all(limit) as Array<JobRow & { lifecycle_state: Run["state"] }>;
+    for (const job of rows) this.#returnJob(job, now, job.lifecycle_state === "stopped" ? "stopped" : "run-expired");
+    const byRun = new Map<string, bigint>();
+    for (const job of rows) byRun.set(job.run_id, (byRun.get(job.run_id) ?? 0n) + BigInt(job.end_id) - BigInt(job.start_id));
+    for (const [runId, count] of byRun) {
+      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(runId) as { allocated_candidates: string };
+      const allocated = BigInt(run.allocated_candidates);
+      if (allocated < count) throw new Error("returned run allowance would become negative");
+      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?").run((allocated - count).toString(), runId);
     }
     return rows.length;
   }
@@ -1037,11 +1079,16 @@ export class LocalDomainService implements ApplicationPort {
       .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
   }
 
-  #returnExpiredLeases(now: number): number {
-    const rows = this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
-      LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
-        AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.rowid`).all(now) as JobRow[];
+  #returnExpiredLeases(now: number, limit = 32, runId?: string): number {
+    const rows = (runId === undefined
+      ? this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
+          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+          WHERE j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
+            AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.job_id LIMIT ?`).all(now, limit)
+      : this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
+          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+          WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
+            AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.job_id LIMIT ?`).all(runId, now, limit)) as JobRow[];
     for (const job of rows) {
       this.#returnJob(job, now, "expired");
       const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(job.run_id) as { allocated_candidates: string };

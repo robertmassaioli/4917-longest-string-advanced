@@ -153,6 +153,66 @@ test("exact 100-ID allowance splits into one-ID leases without overlap", async c
   assert.equal(service.runStatus("run-1").outstandingLeases.length, 100);
 });
 
+test("stop returns work in bounded pages and maintenance drains remaining lease fragments", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service, 3, "300");
+  for (let index = 0; index < 300; index++) {
+    const lease = service.lease({ runId: "run-1", requestId: `page-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
+    assert.ok(lease);
+  }
+
+  const stopped = service.stopRun("run-1");
+  assert.equal(stopped.state, "stopped");
+  assert.equal(stopped.allocatedCandidates, "44", "stop returns at most two bounded chunks including its status projection");
+  let returned = 0;
+  for (let page = 0; page < 10; page++) {
+    const count = service.sweepExpiredRuns(10);
+    assert.ok(count <= 10, "one maintenance call cannot return more jobs than its page cap");
+    returned += count;
+    if (count === 0) break;
+  }
+  assert.equal(returned, 44);
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, "0");
+  assert.equal(service.runStatus("run-1").outstandingLeases.length, 0);
+
+  const retryRun = service.createRun({ runId: "retry-after-pages", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: "300" });
+  assert.equal(retryRun.allocatedCandidates, "0");
+  const seen = new Set<string>();
+  for (let index = 0; index < 300; index++) {
+    const lease = service.lease({ runId: "retry-after-pages", requestId: `reclaim-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
+    assert.ok(lease);
+    const id = lease.interval.startId;
+    assert.equal(seen.has(id), false, `candidate ${id} was returned more than once`);
+    seen.add(id);
+  }
+  assert.equal(seen.size, 300);
+});
+
+test("expired runs transition immediately while unfinished leases drain in indexed pages", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service, 3, "300");
+  for (let index = 0; index < 300; index++) {
+    assert.ok(service.lease({ runId: "run-1", requestId: `expiry-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 }));
+  }
+  h.now.value += 10;
+  const expired = service.createRun({ runId: "timed-run", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: "300",
+    stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 5).toISOString() } });
+  assert.equal(expired.state, "created");
+  for (let index = 0; index < 300; index++) {
+    assert.ok(service.lease({ runId: "timed-run", requestId: `timed-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 }));
+  }
+  h.now.value += 5;
+  assert.equal(service.getRun("timed-run")?.state, "expired");
+  assert.equal(service.leaseOutcome({ runId: "timed-run", requestId: "late", requestedCandidates: "1", leaseDurationMs: 60_000 }).status, "expired");
+  let pages = 0;
+  while (service.sweepExpiredRuns(16) > 0) pages++;
+  assert.ok(pages >= 10, "each sweep drains only a bounded number of outstanding fragments");
+  assert.equal(service.getRun("timed-run")?.allocatedCandidates, "0");
+  assert.equal(service.runStatus("timed-run").outstandingLeases.length, 0);
+});
+
 test("pause retains outstanding work and request IDs are gated by current run state", async context => {
   const h = await harness(context);
   const service = h.makeService();
