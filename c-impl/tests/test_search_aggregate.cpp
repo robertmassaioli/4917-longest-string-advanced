@@ -122,6 +122,51 @@ int main() {
         assert(output[7] == winners && output[8] == first_winner);
     }
 
+    // Arbitrary-ID batches preserve exact aggregation even when input order is
+    // scrambled, winners repeat, and a length-eight ID uses all 32 unsigned bits.
+    {
+        const uint32_t ids[] = {0x80000020U, 0x10000000U, 0x80000000U,
+                                0x80000000U, 0xd0000000U, 0xffffffffU};
+        uint32_t output[10]{};
+        assert(i4917_search_ids(8, ids, 6, output));
+        uint32_t pruned = 0, halted = 0, cycled = 0, errors = 0, winners = 0;
+        uint64_t best = 1;
+        uint32_t first_winner = 0;
+        for (const uint32_t id : ids) {
+            bool can_output = false;
+            for (uint32_t i = 0; i < 8; ++i) {
+                const uint32_t opcode = (id >> (4U * (7U - i))) & 15U;
+                can_output = can_output || opcode == 8U || opcode == 11U || opcode == 12U;
+            }
+            if (!can_output) { ++pruned; continue; }
+            const auto result = i4917_detail::run_search_aggregate_candidate(id, 8);
+            if (result.termination == I4917_HALTED) {
+                ++halted;
+                if (result.output_characters > best) {
+                    best = result.output_characters;
+                    winners = 1;
+                    first_winner = id;
+                } else if (result.output_characters == best) {
+                    if (winners == 0 || id < first_winner) first_winner = id;
+                    ++winners;
+                }
+            } else if (result.termination == I4917_CYCLE) ++cycled;
+            else ++errors;
+        }
+        assert(output[0] == 6 && output[1] == pruned && output[2] == halted &&
+               output[3] == cycled && output[4] == errors);
+        assert(((uint64_t{output[6]} << 32U) | output[5]) == best);
+        assert(output[7] == winners && output[8] == first_winner);
+
+        const uint32_t zero_leading = 0x0fffffffU;
+        assert(!i4917_search_ids(8, &zero_leading, 1, output));
+        assert(!i4917_search_ids(8, nullptr, 1, output));
+        assert(i4917_search_ids(8, nullptr, 0, output));
+        assert(output[0] == 0 && output[1] == 0 && output[2] == 0 &&
+               output[3] == 0 && output[4] == 0 && output[5] == 1 &&
+               output[6] == 0 && output[7] == 0 && output[8] == 0);
+    }
+
     {
         using i4917_detail::CandidateEndpoint;
         assert(i4917_detail::candidate_range_valid(16, UINT64_MAX,

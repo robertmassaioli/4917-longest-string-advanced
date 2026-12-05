@@ -72,6 +72,12 @@ void i4917_resume_destroy(i4917_resumable *evaluation);
 bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
                        uint32_t output[10]);
 
+/* Evaluate an arbitrary batch of candidate IDs (length 1-8) with the exact
+   aggregate search evaluator. IDs must belong to the nonzero-leading search
+   domain for their length. output[0..9] use the same layout as search_range. */
+bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids,
+                      uint32_t count, uint32_t output[10]);
+
 #ifdef __cplusplus
 }
 #endif

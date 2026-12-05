@@ -703,6 +703,71 @@ bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
     return true;
 }
 
+bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids,
+                      uint32_t count, uint32_t output[10]) {
+    if (output == nullptr || length == 0 || length > 8 ||
+        (candidate_ids == nullptr && count != 0))
+        return false;
+
+    const uint64_t domain_size = uint64_t{1} << (4U * length);
+    const uint32_t first_nonzero = uint32_t{1} << (4U * (length - 1U));
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t id = candidate_ids[i];
+        if (id < first_nonzero || id >= domain_size)
+            return false;
+    }
+
+    uint32_t statically_pruned = 0;
+    uint32_t halted = 0;
+    uint32_t cycled = 0;
+    uint32_t errors = 0;
+    uint64_t best = 1;
+    uint32_t winners = 0;
+    uint32_t first_winner = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t id = candidate_ids[i];
+        bool can_output = false;
+        for (uint32_t cell = 0; cell < length; ++cell) {
+            const unsigned shift = 4U * (length - 1U - cell);
+            const uint32_t op = (id >> shift) & 15U;
+            can_output = can_output || op == 8U || op == 11U || op == 12U;
+        }
+        if (!can_output) {
+            ++statically_pruned;
+            continue;
+        }
+
+        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, length);
+        if (result.termination == I4917_HALTED) {
+            ++halted;
+            if (result.output_characters > best) {
+                best = result.output_characters;
+                winners = 1;
+                first_winner = id;
+            } else if (result.output_characters == best) {
+                if (winners == 0 || id < first_winner)
+                    first_winner = id;
+                ++winners;
+            }
+        } else if (result.termination == I4917_CYCLE) {
+            ++cycled;
+        } else {
+            ++errors;
+        }
+    }
+    output[0] = count;
+    output[1] = statically_pruned;
+    output[2] = halted;
+    output[3] = cycled;
+    output[4] = errors;
+    output[5] = static_cast<uint32_t>(best);
+    output[6] = static_cast<uint32_t>(best >> 32U);
+    output[7] = winners;
+    output[8] = first_winner;
+    output[9] = 0;
+    return true;
+}
+
 void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
                               uint32_t output[6]) {
     if (output == nullptr) return;

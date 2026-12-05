@@ -84,11 +84,25 @@ function addCandidate(totals, record) {
     const score = (BigInt(record.outputHi) << 32n) | BigInt(record.outputLo);
     if (score > totals.best) { totals.best = score; totals.winners = 1; totals.firstWinner = record.id; }
     else if (score === totals.best) {
-      if (totals.winners === 0) totals.firstWinner = record.id;
+      if (totals.firstWinner === null || record.id < totals.firstWinner) totals.firstWinner = record.id;
       totals.winners++;
     }
   } else if (record.status === 1) totals.cycled++;
   else if (record.status === 3) totals.errors++;
+}
+
+function mergeWinnerSummary(totals, outputLo, outputHi, winners, firstWinner) {
+  if (!winners) return;
+  const score = (BigInt(outputHi) << 32n) | BigInt(outputLo);
+  if (score > totals.best) {
+    totals.best = score;
+    totals.winners = winners;
+    totals.firstWinner = firstWinner;
+  } else if (score === totals.best) {
+    totals.winners += winners;
+    if (totals.firstWinner === null || firstWinner < totals.firstWinner)
+      totals.firstWinner = firstWinner;
+  }
 }
 
 async function searchRangeGpu(length, chunkSize) {
@@ -139,8 +153,8 @@ async function searchRangeGpu(length, chunkSize) {
         else { addCandidate(totals, record); totals.gpuCandidates++; }
       }
       // The shader resolves every candidate within 256 instructions. Longer
-      // candidates use the exact packed range evaluator through length 6 and the
-      // resumable machine evaluator for lengths 7 and 8.
+      // candidates use the exact packed range evaluator through length 6 and
+      // the exact batched machine search ABI for lengths 7 and 8.
       if (pending.length) {
         if (length <= 6) {
           const Module = await machine();
@@ -159,13 +173,24 @@ async function searchRangeGpu(length, chunkSize) {
             }
           } finally { Module._free(outPtr); }
         } else {
-          for (const id of pending) {
-            const cpu = await runCpu(String(id), length, 250000);
-            if (cpu.cancelled) return;
-            const score = BigInt(cpu.outputCharacters);
-            addCandidate(totals, { id, status: cpu.status, outputLo: Number(score & 0xffffffffn),
-              outputHi: Number((score >> 32n) & 0xffffffffn) });
-            totals.gpuFallbackCandidates++;
+          const Module = await machine();
+          const candidateIds = Uint32Array.from(pending);
+          const idsPtr = Module._malloc(candidateIds.byteLength);
+          const outPtr = Module._malloc(40);
+          try {
+            Module.HEAPU8.set(new Uint8Array(candidateIds.buffer), idsPtr);
+            if (!Module._i4917_search_ids(length, idsPtr, pending.length, outPtr))
+              throw new Error("WASM batch fallback rejected candidate IDs");
+            const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 10).slice();
+            totals.staticallyPruned += values[1];
+            totals.halted += values[2];
+            totals.cycled += values[3];
+            totals.errors += values[4];
+            mergeWinnerSummary(totals, values[5], values[6], values[7], values[8]);
+            totals.gpuFallbackCandidates += pending.length;
+          } finally {
+            Module._free(idsPtr);
+            Module._free(outPtr);
           }
         }
       }

@@ -66,6 +66,55 @@ test("browser search exhausts the length-one candidate IDs", async ({ page }) =>
   });
 });
 
+test("WASM batch search aggregates arbitrary unsigned candidate IDs", async ({ page }) => {
+  await page.goto("/");
+  const { values, rejectsZeroLeading } = await page.evaluate(async () => {
+    const wasmUrl = new URL("/wasm/machine.js", location.href).href;
+    const workerSource = `import createMachine from ${JSON.stringify(wasmUrl)};
+      self.onmessage = async () => {
+        const Module = await createMachine();
+        const ids = new Uint32Array([0x80000020, 0x10000000, 0x80000000,
+          0x80000000, 0xd0000000, 0xffffffff]);
+        const inputPtr = Module._malloc(ids.byteLength);
+        const outputPtr = Module._malloc(40);
+        try {
+          Module.HEAPU8.set(new Uint8Array(ids.buffer), inputPtr);
+          if (!Module._i4917_search_ids(8, inputPtr, ids.length, outputPtr))
+            throw new Error("batch search rejected valid IDs");
+          const values = Array.from(new Uint32Array(Module.HEAPU8.buffer, outputPtr, 10));
+          const invalidPtr = Module._malloc(4);
+          try {
+            new DataView(Module.HEAPU8.buffer).setUint32(invalidPtr, 0x0fffffff, true);
+            const rejectsZeroLeading = !Module._i4917_search_ids(8, invalidPtr, 1, outputPtr);
+            self.postMessage({ values, rejectsZeroLeading });
+          } finally {
+            Module._free(invalidPtr);
+          }
+        } catch (error) {
+          self.postMessage({ error: String(error) });
+        } finally {
+          Module._free(inputPtr);
+          Module._free(outputPtr);
+        }
+      };
+    `;
+    const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    const worker = new Worker(workerUrl, { type: "module" });
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
+        worker.onerror = (event) => reject(new Error(event.message));
+        worker.postMessage({});
+      });
+    } finally {
+      worker.terminate();
+      URL.revokeObjectURL(workerUrl);
+    }
+  });
+  expect(values).toEqual([6, 3, 3, 0, 0, 1, 0, 3, 0x80000000, 0]);
+  expect(rejectsZeroLeading).toBe(true);
+});
+
 test("WebGPU shader executes when a usable adapter is exposed @webgpu", async ({ page }) => {
   const result = await evaluate(page, { length: 1, id: "0", backend: "gpu" });
   test.skip(result.backend !== "webgpu", `WebGPU unavailable: ${result.gpu?.reason ?? "adapter test did not execute"}`);
