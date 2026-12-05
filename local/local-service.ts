@@ -10,62 +10,39 @@ import {
   UINT64_MAX,
   type AssignedInterval,
   type CanonicalUnitResult,
-  type DecimalUint,
 } from "../shared/domain.ts";
+import type {
+  ApplicationPort,
+  Campaign,
+  CreateRunInput,
+  GuestSession,
+  LeaseOutcome,
+  LeaseRequest,
+  ReportEvidenceStatus,
+  Run,
+  RunStatus,
+  RunStopCondition,
+  SubmissionReceipt,
+  SubmitUnitResultInput,
+} from "../coordinator/core/contracts.ts";
+
+export type {
+  Campaign,
+  CreateRunInput,
+  GuestSession,
+  LeaseOutcome,
+  LeaseRequest,
+  ReportEvidenceStatus,
+  Run,
+  RunStatus,
+  RunStopCondition,
+  SubmissionReceipt,
+  SubmitUnitResultInput,
+} from "../coordinator/core/contracts.ts";
 
 export interface LocalServiceOptions {
   clock?: () => number;
   idFactory?: () => string;
-}
-
-export interface GuestSession {
-  guestId: string;
-  createdAt: string;
-}
-
-export interface Campaign {
-  campaignId: string;
-  length: number;
-  evaluator: { semanticsRevision: string; buildId: string };
-}
-
-export interface Run {
-  runId: string;
-  guestId: string;
-  campaignId: string;
-  candidateAllowance: DecimalUint;
-  allocatedCandidates: DecimalUint;
-  state: "created" | "active" | "paused" | "stopped" | "expired" | "completed";
-  createdAt: string;
-  stopCondition: RunStopCondition;
-  expiresAt: string | null;
-}
-
-export type RunStopCondition =
-  | { kind: "manual" }
-  | { kind: "count" }
-  | { kind: "duration"; durationMs: number }
-  | { kind: "deadline"; deadlineAt: string };
-
-export type LeaseOutcome =
-  | { status: "leased"; assignment: AssignedInterval }
-  | { status: "waiting" | "exhausted" | "paused" | "stopped" | "expired" };
-
-export interface LeaseRequest {
-  runId: string;
-  requestId: string;
-  requestedCandidates: DecimalUint;
-  leaseDurationMs: number;
-}
-
-export interface SubmissionReceipt {
-  submissionId: string;
-  jobId: string;
-  contentHash: string;
-  state: "received";
-  validation: "pending";
-  receivedAt: string;
-  result: CanonicalUnitResult;
 }
 
 interface CampaignRow {
@@ -142,13 +119,6 @@ export interface ReplayResultSlice {
   checkpoint?: Buffer;
 }
 
-export interface ReportEvidenceStatus {
-  submissionId: string;
-  intervalReported: boolean;
-  assurance: "unselected";
-  winners: Array<{ candidateId: string; claimedScore: string; replayState: "queued" | "running" | "replayed" | "rejected"; actualScore: string | null }>;
-}
-
 function requireText(value: unknown, label: string): string {
   if (typeof value !== "string" || value.length === 0) throw new TypeError(`${label} must be a non-empty string`);
   return value;
@@ -169,7 +139,7 @@ export function hashUnitResult(value: unknown, assignment: unknown): string {
  * Durable local domain service. It deliberately implements no auth, AWS
  * adapter, final contribution credit, or assurance policy.
  */
-export class LocalDomainService {
+export class LocalDomainService implements ApplicationPort {
   readonly #db: Database.Database;
   readonly #clock: () => number;
   readonly #idFactory: () => string;
@@ -386,7 +356,7 @@ export class LocalDomainService {
   }
 
   /** Creating a run only records its allowance; no work is leased or started. */
-  createRun(input: { runId: string; guestId: string; campaignId: string; candidateAllowance?: DecimalUint; stopCondition?: RunStopCondition }): Run {
+  createRun(input: CreateRunInput): Run {
     const runId = requireText(input.runId, "runId");
     const guestId = requireText(input.guestId, "guestId");
     const campaignId = requireText(input.campaignId, "campaignId");
@@ -461,7 +431,7 @@ export class LocalDomainService {
     }).immediate();
   }
 
-  runStatus(runId: string): { outstandingLeases: Array<{ jobId: string; interval: { startId: string; endId: string }; generation: string; expiresAt: string }>; outstandingCandidates: string; submittedCandidates: string } {
+  runStatus(runId: string): RunStatus {
     const run = this.getRun(runId);
     if (!run) throw new RangeError("run does not exist");
     const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
@@ -649,12 +619,7 @@ export class LocalDomainService {
     }).immediate();
   }
 
-  submit(input: {
-    submissionId: string;
-    assignment: unknown;
-    result: unknown;
-    contentHash: string;
-  }): SubmissionReceipt {
+  submit(input: SubmitUnitResultInput): SubmissionReceipt {
     const submissionId = requireText(input.submissionId, "submissionId");
     if (!/^[a-f0-9]{64}$/.test(input.contentHash)) throw new TypeError("contentHash must be lowercase SHA-256 hex");
     const assignment = parseAssignedInterval(input.assignment);

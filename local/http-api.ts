@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
 import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
-import { LocalDomainService, type RunStopCondition } from "./local-service.ts";
+import type { ApplicationPort, RunStopCondition } from "../coordinator/core/contracts.ts";
 
 const SESSION_COOKIE = "p18_guest";
 
@@ -158,7 +158,7 @@ async function serveStatic(directory: string, pathname: string, response: Server
 
 /** Create the local HTTPS-terminator-ready API handler; callers bind loopback only. */
 export function createLocalApiServer(
-  service: LocalDomainService,
+  service: ApplicationPort,
   options: LocalApiOptions = {},
 ): Server {
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
@@ -188,7 +188,7 @@ export function createLocalApiServer(
           const token = tokenFactory();
           if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) throw new Error("tokenFactory must return a base64url token of at least 32 characters");
           const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
-          const guest = service.createGuestSession(tokenHash, idFactory());
+          const guest = await service.createGuestSession(tokenHash, idFactory());
           response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
           json(response, 201, { guestSession: { createdAt: guest.createdAt } });
           return;
@@ -200,7 +200,7 @@ export function createLocalApiServer(
         }
 
         const token = cookieToken(request);
-        const guestId = token ? service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
+        const guestId = token ? await service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
         if (!guestId) throw new HttpError(401, "guest session required");
 
         if (method === "POST" && path === "/api/runs") {
@@ -229,7 +229,7 @@ export function createLocalApiServer(
               stopCondition = { kind, deadlineAt: config.deadlineAt };
             } else throw new HttpError(400, "stopCondition.kind must be manual, count, duration, or deadline");
           }
-          const run = service.createRun({
+          const run = await service.createRun({
             runId: idFactory(), guestId, campaignId: body.campaignId, candidateAllowance: body.candidateAllowance, stopCondition,
           });
           json(response, 201, { run });
@@ -239,22 +239,24 @@ export function createLocalApiServer(
         const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results|pause|resume|stop))?$/.exec(path);
         if (!runRoute) throw new HttpError(404, "route not found");
         const runId = decodePathId(runRoute[1]!);
-        const run = service.getRun(runId);
+        const run = await service.getRun(runId);
         if (!run) throw new HttpError(404, "run not found");
         if (run.guestId !== guestId) throw new HttpError(404, "run not found");
         const action = runRoute[2];
 
         if (method === "GET" && !action) {
-          json(response, 200, { run, ...service.runStatus(runId), receipts: service.listRunReceipts(runId),
-            evidence: service.listRunEvidence(runId),
-            pendingIngestionCount: service.pendingIngestionCount(runId) });
+          const [status, receipts, evidence, pendingIngestionCount] = await Promise.all([
+            service.runStatus(runId), service.listRunReceipts(runId), service.listRunEvidence(runId),
+            service.pendingIngestionCount(runId),
+          ]);
+          json(response, 200, { run, ...status, receipts, evidence, pendingIngestionCount });
           return;
         }
 
         if (method === "POST" && (action === "pause" || action === "resume" || action === "stop")) {
           parseObject(await readJson(request, maxRequestBytes), []);
-          const updated = action === "pause" ? service.pauseRun(runId)
-            : action === "resume" ? service.resumeRun(runId) : service.stopRun(runId);
+          const updated = action === "pause" ? await service.pauseRun(runId)
+            : action === "resume" ? await service.resumeRun(runId) : await service.stopRun(runId);
           json(response, 200, { run: updated });
           return;
         }
@@ -265,7 +267,7 @@ export function createLocalApiServer(
           const requested = body.requestedCandidates === undefined ? maxUnitSize :
             parseDecimalUint(body.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
           if (requested === 0n) throw new HttpError(400, "requestedCandidates must be positive");
-          const outcome = service.leaseOutcome({
+          const outcome = await service.leaseOutcome({
             runId,
             requestId: body.requestId,
             requestedCandidates: (requested < maxUnitSize ? requested : maxUnitSize).toString(),
@@ -282,7 +284,7 @@ export function createLocalApiServer(
           }
           const assignment = parseAssignedInterval(body.assignment);
           if (assignment.runId !== runId) throw new HttpError(409, "submission does not belong to this run");
-          const receipt = service.submit({
+          const receipt = await service.submit({
             submissionId: body.submissionId,
             assignment,
             result: body.result,
