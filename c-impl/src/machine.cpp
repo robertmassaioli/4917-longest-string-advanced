@@ -1,7 +1,31 @@
 #include "4917/machine.h"
+#include "candidate_range.hpp"
 #include "machine_internal.hpp"
 
 #include <cstring>
+#include <unordered_set>
+
+using i4917_resume_key = std::array<uint8_t, I4917_MEMORY_SIZE + 3>;
+struct i4917_resume_key_hash {
+    size_t operator()(const i4917_resume_key &key) const noexcept {
+        size_t hash = 1469598103934665603ULL;
+        for (uint8_t byte : key) {
+            hash ^= byte;
+            hash *= 1099511628211ULL;
+        }
+        return hash;
+    }
+};
+
+struct i4917_resumable {
+    i4917_state state{};
+    uint64_t steps = 0;
+    uint64_t initial_output = 0;
+    bool done = false;
+    i4917_resume_status terminal = I4917_RESUME_PENDING;
+    i4917_run_result final{};
+    std::unordered_set<i4917_resume_key, i4917_resume_key_hash> visited;
+};
 
 bool i4917_state_valid(const i4917_state *s) {
     if (s == NULL || s->r0 > 15 || s->r1 > 15 || s->pc > 15)
@@ -112,6 +136,16 @@ static i4917_run_result result(i4917_state s, uint64_t steps, uint64_t start_out
     i4917_run_result r = {s, steps, s.output_characters - start_output, why};
     return r;
 }
+
+static std::array<uint8_t, I4917_MEMORY_SIZE + 3> resumable_key(const i4917_state &s) {
+    std::array<uint8_t, I4917_MEMORY_SIZE + 3> key{};
+    std::memcpy(key.data(), s.memory, I4917_MEMORY_SIZE);
+    key[I4917_MEMORY_SIZE] = s.r0;
+    key[I4917_MEMORY_SIZE + 1] = s.r1;
+    key[I4917_MEMORY_SIZE + 2] = s.pc;
+    return key;
+}
+
 
 i4917_run_result i4917_run_bounded(const i4917_state *initial, uint64_t limit) {
     if (initial == NULL) {
@@ -513,43 +547,109 @@ i4917_run_result i4917_detail::run_search_aggregate_program(
     return run_search_initialized_packed_aggregate(memory);
 }
 
-static uint64_t reverse_nibbles(uint64_t value) {
-    value = ((value & 0x0f0f0f0f0f0f0f0fULL) << 4U) |
-            ((value & 0xf0f0f0f0f0f0f0f0ULL) >> 4U);
-    value = ((value & 0x00ff00ff00ff00ffULL) << 8U) |
-            ((value & 0xff00ff00ff00ff00ULL) >> 8U);
-    value = ((value & 0x0000ffff0000ffffULL) << 16U) |
-            ((value & 0xffff0000ffff0000ULL) >> 16U);
-    return (value << 32U) | (value >> 32U);
-}
-
 i4917_run_result i4917_detail::run_search_aggregate_candidate(
     uint64_t candidate_id, uint64_t length) {
-    if (length < 1 || length > I4917_MEMORY_SIZE ||
-        (length < I4917_MEMORY_SIZE &&
-         candidate_id >= (uint64_t{1} << (4U * static_cast<uint32_t>(length))))) {
+    std::array<uint8_t, I4917_MEMORY_SIZE> program{};
+    if (!candidate_id_valid(candidate_id, length) ||
+        !decode_candidate_id(candidate_id, length, program)) {
         i4917_state empty{};
         return result(empty, 0, 0, I4917_RUN_ERROR);
     }
-    const uint32_t padding_bits = 4U * (I4917_MEMORY_SIZE - static_cast<uint32_t>(length));
-    const uint64_t memory = reverse_nibbles(candidate_id) >> padding_bits;
-    return run_search_initialized_packed_aggregate(memory);
+    return run_search_aggregate_program(program);
 }
 
 i4917_run_result i4917_detail::run_search_aggregate_candidate_with_accesses(
     uint64_t candidate_id, uint64_t length, uint16_t &accessed_locations) {
-    if (length < 1 || length > I4917_MEMORY_SIZE ||
-        (length < I4917_MEMORY_SIZE &&
-         candidate_id >= (uint64_t{1} << (4U * static_cast<uint32_t>(length))))) {
+    std::array<uint8_t, I4917_MEMORY_SIZE> program{};
+    if (!candidate_id_valid(candidate_id, length) ||
+        !decode_candidate_id(candidate_id, length, program)) {
         i4917_state empty{};
         accessed_locations = UINT16_MAX;
         return result(empty, 0, 0, I4917_RUN_ERROR);
     }
     uint64_t memory = 0;
-    for (uint64_t cell = 0; cell < length; ++cell) {
-        const uint32_t shift = static_cast<uint32_t>(4U * cell);
-        const uint32_t source_shift = static_cast<uint32_t>(4U * (length - cell - 1U));
-        memory |= ((candidate_id >> source_shift) & 15U) << shift;
-    }
+    for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
+        memory |= static_cast<uint64_t>(program[cell]) << (4U * cell);
     return run_search_initialized_packed_aggregate(memory, &accessed_locations);
+}
+
+i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length) {
+    if (length > I4917_MEMORY_SIZE || (length != 0 && program == nullptr))
+        return nullptr;
+    auto *evaluation = new i4917_resumable{};
+    i4917_init(&evaluation->state, program, length);
+    evaluation->visited.insert(resumable_key(evaluation->state));
+    return evaluation;
+}
+
+i4917_resumable *i4917_resume_create_from_state(const i4917_state *initial) {
+    if (!i4917_state_valid(initial)) return nullptr;
+    auto *evaluation = new i4917_resumable{};
+    evaluation->state = *initial;
+    evaluation->initial_output = initial->output_characters;
+    evaluation->visited.insert(resumable_key(evaluation->state));
+    return evaluation;
+}
+
+i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
+                                         uint64_t instruction_budget) {
+    i4917_state empty{};
+    if (evaluation == nullptr) {
+        return {I4917_RESUME_ERROR, result(empty, 0, 0, I4917_RUN_ERROR)};
+    }
+    if (!evaluation->done) {
+        for (uint64_t n = 0; n < instruction_budget; ++n) {
+            if (evaluation->steps == UINT64_MAX) {
+                evaluation->done = true;
+                evaluation->terminal = I4917_RESUME_ERROR;
+                evaluation->final = result(evaluation->state, evaluation->steps,
+                                           evaluation->initial_output, I4917_RUN_ERROR);
+                break;
+            }
+            i4917_event event{};
+            const i4917_error error = i4917_step(&evaluation->state, &event);
+            if (error != I4917_OK) {
+                evaluation->done = true;
+                evaluation->terminal = I4917_RESUME_ERROR;
+                evaluation->final = result(evaluation->state, evaluation->steps,
+                                           evaluation->initial_output, I4917_RUN_ERROR);
+                break;
+            }
+            ++evaluation->steps;
+            if (event.halted) {
+                evaluation->done = true;
+                evaluation->terminal = I4917_RESUME_HALTED;
+                evaluation->final = result(evaluation->state, evaluation->steps,
+                                           evaluation->initial_output, I4917_HALTED);
+                break;
+            }
+            if (!evaluation->visited.insert(resumable_key(evaluation->state)).second) {
+                evaluation->done = true;
+                evaluation->terminal = I4917_RESUME_CYCLED;
+                evaluation->final = result(evaluation->state, evaluation->steps,
+                                           evaluation->initial_output, I4917_CYCLE);
+                break;
+            }
+        }
+    }
+    if (evaluation->done)
+        return {evaluation->terminal, evaluation->final};
+    return {I4917_RESUME_PENDING,
+            result(evaluation->state, evaluation->steps, evaluation->initial_output,
+                   I4917_LIMIT_REACHED)};
+}
+
+void i4917_resume_destroy(i4917_resumable *evaluation) { delete evaluation; }
+
+void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
+                              uint32_t output[6]) {
+    if (output == nullptr) return;
+    const i4917_resume_result advanced =
+        i4917_resume_advance(evaluation, instruction_budget);
+    output[0] = static_cast<uint32_t>(advanced.status);
+    output[1] = static_cast<uint32_t>(advanced.result.steps);
+    output[2] = static_cast<uint32_t>(advanced.result.steps >> 32U);
+    output[3] = static_cast<uint32_t>(advanced.result.output_characters);
+    output[4] = static_cast<uint32_t>(advanced.result.output_characters >> 32U);
+    output[5] = static_cast<uint32_t>(advanced.result.termination);
 }

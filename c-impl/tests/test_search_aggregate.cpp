@@ -1,4 +1,5 @@
 #include "4917/machine.h"
+#include "candidate_range.hpp"
 #include "machine_internal.hpp"
 
 #include <array>
@@ -37,7 +38,90 @@ static void compare_candidate(uint64_t id, uint64_t length,
         assert(actual.output_characters == expected.output_characters);
 }
 
+static void compare_resumable(const std::array<uint8_t, I4917_MEMORY_SIZE> &memory,
+                             uint64_t budget) {
+    i4917_state initial{};
+    for (size_t i = 0; i < memory.size(); ++i) initial.memory[i] = memory[i];
+    const i4917_run_result expected = i4917_run_until_halt_or_cycle(&initial);
+    i4917_resumable *evaluation = i4917_resume_create(memory.data(), memory.size());
+    assert(evaluation != nullptr);
+    i4917_resume_result actual{};
+    do {
+        actual = i4917_resume_advance(evaluation, budget);
+        if (actual.status == I4917_RESUME_PENDING) {
+            assert(actual.result.termination == I4917_LIMIT_REACHED);
+            assert(actual.result.termination != I4917_CYCLE);
+        }
+    } while (actual.status == I4917_RESUME_PENDING);
+    const i4917_resume_status expected_status = expected.termination == I4917_HALTED
+        ? I4917_RESUME_HALTED : expected.termination == I4917_CYCLE
+        ? I4917_RESUME_CYCLED : I4917_RESUME_ERROR;
+    assert(actual.status == expected_status);
+    assert(actual.result.termination == expected.termination);
+    assert(actual.result.steps == expected.steps);
+    assert(actual.result.output_characters == expected.output_characters);
+    assert(actual.result.final_state.r0 == expected.final_state.r0);
+    assert(actual.result.final_state.r1 == expected.final_state.r1);
+    assert(actual.result.final_state.pc == expected.final_state.pc);
+    assert(actual.result.final_state.output_characters == expected.final_state.output_characters);
+    assert(std::memcmp(actual.result.final_state.memory, expected.final_state.memory,
+                       I4917_MEMORY_SIZE) == 0);
+    i4917_resume_destroy(evaluation);
+}
+
 int main() {
+    {
+        using i4917_detail::CandidateEndpoint;
+        assert(i4917_detail::candidate_range_valid(16, UINT64_MAX,
+                                                   CandidateEndpoint{0, true}));
+        assert(!i4917_detail::candidate_range_valid(15, 0, CandidateEndpoint{0, true}));
+        assert(i4917_detail::candidate_range_valid(15, (uint64_t{1} << 60U) - 1U,
+                                                   CandidateEndpoint{uint64_t{1} << 60U, false}));
+        assert(!i4917_detail::candidate_range_valid(15, 0,
+                                                    CandidateEndpoint{(uint64_t{1} << 60U) + 1U, false}));
+        assert(!i4917_detail::candidate_range_valid(16, 2, CandidateEndpoint{2, false}));
+        for (uint64_t length = 1; length <= 16; ++length) {
+            const uint64_t id = length == 16 ? UINT64_MAX :
+                (uint64_t{1} << (4U * static_cast<uint32_t>(length))) - 1U;
+            std::array<uint8_t, I4917_MEMORY_SIZE> decoded{};
+            assert(i4917_detail::decode_candidate_id(id, length, decoded));
+            assert(i4917_detail::encode_candidate_id(decoded, length) == id);
+            for (uint64_t i = length; i < I4917_MEMORY_SIZE; ++i) assert(decoded[i] == 0);
+        }
+    }
+
+    {
+        i4917_state invalid{};
+        invalid.r0 = 16;
+        assert(i4917_resume_create_from_state(&invalid) == nullptr);
+        assert(i4917_resume_create(nullptr, 17) == nullptr);
+
+        // Pending reports the actual partial score while remaining explicitly
+        // unresolved; it is not represented as a cycle or a zero-score halt.
+        const uint8_t output_then_loop[] = {8, 1, 13, 0};
+        i4917_resumable *partial = i4917_resume_create(output_then_loop, sizeof(output_then_loop));
+        assert(partial != nullptr);
+        i4917_resume_result first = i4917_resume_advance(partial, 1);
+        assert(first.status == I4917_RESUME_PENDING);
+        assert(first.result.termination == I4917_LIMIT_REACHED);
+        assert(first.result.output_characters == 1);
+        i4917_resume_destroy(partial);
+
+        // Output overflow keeps the failing instruction uncommitted and is an
+        // error, never a cycle classification.
+        i4917_state near_overflow{};
+        near_overflow.memory[0] = 8;
+        near_overflow.memory[1] = 15;
+        near_overflow.output_characters = UINT64_MAX;
+        i4917_resumable *overflow = i4917_resume_create_from_state(&near_overflow);
+        assert(overflow != nullptr);
+        i4917_resume_result failed = i4917_resume_advance(overflow, 8);
+        assert(failed.status == I4917_RESUME_ERROR);
+        assert(failed.result.termination == I4917_RUN_ERROR);
+        assert(failed.result.steps == 0);
+        i4917_resume_destroy(overflow);
+    }
+
     // Exhaustive short domains cover each opcode, wrapped operands, and stores.
     for (uint32_t length = 1; length <= 4; ++length) {
         const uint32_t total = uint32_t{1} << (4U * length);
@@ -50,6 +134,9 @@ int main() {
             }
             compare(memory);
             compare_candidate(id, length, memory);
+            compare_resumable(memory, 1);
+            compare_resumable(memory, 2);
+            compare_resumable(memory, 7);
         }
     }
 
@@ -65,6 +152,18 @@ int main() {
                 compare_candidate(id, length, memory);
             }
         }
+    }
+
+    // These hand-picked programs cover output before a cycle, direct halt,
+    // backward control flow, wrapped operands, and a self-modifying store.
+    for (const auto &program : {
+             std::array<uint8_t, 16>{0},
+             std::array<uint8_t, 16>{8, 1, 13, 0},
+             std::array<uint8_t, 16>{13, 0},
+             std::array<uint8_t, 16>{11, 4, 13, 4, 8, 15, 0},
+             std::array<uint8_t, 16>{0, 0, 0, 0, 0, 0, 0, 0,
+                                    0, 0, 0, 0, 0, 0, 0, 8}}) {
+        for (uint64_t budget : {1ULL, 3ULL, 32ULL}) compare_resumable(program, budget);
     }
 
     // Randomized candidate IDs exercise all supported widths, especially the

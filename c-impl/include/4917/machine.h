@@ -33,11 +33,32 @@ typedef struct {
     i4917_termination termination;
 } i4917_run_result;
 
+/* A resumable canonical search evaluation. The opaque object owns its exact
+   cycle-detector checkpoints and must be released with i4917_resume_destroy. */
+typedef struct i4917_resumable i4917_resumable;
+typedef enum {
+    I4917_RESUME_HALTED = 0,
+    I4917_RESUME_CYCLED,
+    I4917_RESUME_PENDING,
+    I4917_RESUME_ERROR
+} i4917_resume_status;
+typedef struct {
+    i4917_resume_status status;
+    i4917_run_result result;
+} i4917_resume_result;
+
 bool i4917_state_valid(const i4917_state *state);
 void i4917_init(i4917_state *state, const uint8_t *program, size_t length);
 i4917_error i4917_step(i4917_state *state, i4917_event *event);
 i4917_run_result i4917_run_bounded(const i4917_state *initial, uint64_t limit);
 i4917_run_result i4917_run_until_halt_or_cycle(const i4917_state *initial);
+i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length);
+i4917_resumable *i4917_resume_create_from_state(const i4917_state *initial);
+i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
+                                         uint64_t instruction_budget);
+void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
+                              uint32_t output[6]);
+void i4917_resume_destroy(i4917_resumable *evaluation);
 
 #ifdef __cplusplus
 }
