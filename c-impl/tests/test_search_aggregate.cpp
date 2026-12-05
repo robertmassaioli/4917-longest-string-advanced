@@ -85,6 +85,43 @@ static void compare_resumable(const std::array<uint8_t, I4917_MEMORY_SIZE> &memo
 }
 
 int main() {
+    // The browser range ABI must match direct aggregate evaluation and retain
+    // the same static-pruning and winner-count semantics as the CLI search.
+    for (uint32_t length = 1; length <= 3; ++length) {
+        const uint32_t domain = uint32_t{1} << (4U * length);
+        const uint32_t first_nonzero = uint32_t{1} << (4U * (length - 1U));
+        uint32_t output[10]{};
+        assert(i4917_search_range(length, first_nonzero, domain - first_nonzero, output));
+        uint32_t pruned = 0, halted = 0, cycled = 0, errors = 0, winners = 0;
+        uint64_t best = 1;
+        uint32_t first_winner = 0;
+        for (uint32_t id = first_nonzero; id < domain; ++id) {
+            std::array<uint8_t, I4917_MEMORY_SIZE> program{};
+            assert(i4917_detail::decode_candidate_id(id, length, program));
+            bool has_output_or_store = false;
+            for (uint32_t i = 0; i < length; ++i)
+                has_output_or_store = has_output_or_store || program[i] == 8 ||
+                    program[i] == 11 || program[i] == 12;
+            if (!has_output_or_store) { ++pruned; continue; }
+            const auto result = i4917_detail::run_search_aggregate_program(program);
+            if (result.termination == I4917_HALTED) {
+                ++halted;
+                if (result.output_characters > best) {
+                    best = result.output_characters; winners = 1; first_winner = id;
+                } else if (result.output_characters == best) {
+                    if (winners == 0) first_winner = id;
+                    ++winners;
+                }
+            } else if (result.termination == I4917_CYCLE) ++cycled;
+            else ++errors;
+        }
+        assert(output[0] == domain - first_nonzero);
+        assert(output[1] == pruned && output[2] == halted && output[3] == cycled &&
+               output[4] == errors);
+        assert(((uint64_t{output[6]} << 32U) | output[5]) == best);
+        assert(output[7] == winners && output[8] == first_winner);
+    }
+
     {
         using i4917_detail::CandidateEndpoint;
         assert(i4917_detail::candidate_range_valid(16, UINT64_MAX,

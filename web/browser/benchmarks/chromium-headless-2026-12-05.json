@@ -1,0 +1,20 @@
+{
+  "schema": "4917-browser-search-benchmark-v1",
+  "date": "2026-12-05",
+  "environment": {
+    "hardware": "Apple M4 Pro",
+    "backend": "WASM CPU packed aggregate evaluator",
+    "browser": "Playwright bundled Chromium, headless",
+    "node": "26.14.0",
+    "emscripten": "7.0.1"
+  },
+  "method": "Full exact search per length, excluding the zero-leading ID prefix as the native CLI does. Lengths 1-4 aggregate repeated runs for timing resolution; lengths 5-6 run once. Candidate IDs with no output or store opcode are statically pruned from execution and counted separately.",
+  "results": [
+    { "length": 1, "searchSpaceSize": "16", "candidateIdsVisited": "15", "candidateIdsEvaluated": "3", "staticallyPruned": "12", "skippedZeroLeadingIds": "1", "halted": "3", "cycled": "0", "errors": "0", "bestOutputCharacters": "1", "winnerCount": "1", "firstWinnerId": "8", "firstWinnerProgram": [8], "benchmarkRepeats": 50, "elapsedSeconds": 0.0093, "candidateIdsPerSecond": 80645, "candidateEvaluationsPerSecond": 16129 },
+    { "length": 2, "searchSpaceSize": "256", "candidateIdsVisited": "240", "candidateIdsEvaluated": "84", "staticallyPruned": "156", "skippedZeroLeadingIds": "16", "halted": "84", "cycled": "0", "errors": "0", "bestOutputCharacters": "2", "winnerCount": "6", "firstWinnerId": "138", "firstWinnerProgram": [8, 10], "benchmarkRepeats": 50, "elapsedSeconds": 0.0148, "candidateIdsPerSecond": 810811, "candidateEvaluationsPerSecond": 283784 },
+    { "length": 3, "searchSpaceSize": "4096", "candidateIdsVisited": "3840", "candidateIdsEvaluated": "1812", "staticallyPruned": "2028", "skippedZeroLeadingIds": "256", "halted": "1704", "cycled": "108", "errors": "0", "bestOutputCharacters": "3", "winnerCount": "6", "firstWinnerId": "2216", "firstWinnerProgram": [8, 10, 8], "benchmarkRepeats": 20, "elapsedSeconds": 0.0284, "candidateIdsPerSecond": 2704225, "candidateEvaluationsPerSecond": 1276056 },
+    { "length": 4, "searchSpaceSize": "65536", "candidateIdsVisited": "61440", "candidateIdsEvaluated": "35076", "staticallyPruned": "26364", "skippedZeroLeadingIds": "4096", "halted": "33328", "cycled": "1748", "errors": "0", "bestOutputCharacters": "32", "winnerCount": "24", "firstWinnerId": "14511", "firstWinnerProgram": [3, 8, 10, 15], "benchmarkRepeats": 3, "elapsedSeconds": 0.0651, "candidateIdsPerSecond": 2831336, "candidateEvaluationsPerSecond": 1616406 },
+    { "length": 5, "searchSpaceSize": "1048576", "candidateIdsVisited": "983040", "candidateIdsEvaluated": "640308", "staticallyPruned": "342732", "skippedZeroLeadingIds": "65536", "halted": "599247", "cycled": "41061", "errors": "0", "bestOutputCharacters": "62", "winnerCount": "72", "firstWinnerId": "268463", "firstWinnerProgram": [4, 1, 8, 10, 15], "benchmarkRepeats": 1, "elapsedSeconds": 0.7533, "candidateIdsPerSecond": 1304978, "candidateEvaluationsPerSecond": 850004 },
+    { "length": 6, "searchSpaceSize": "16777216", "candidateIdsVisited": "15728640", "candidateIdsEvaluated": "11273124", "staticallyPruned": "4455516", "skippedZeroLeadingIds": "1048576", "halted": "10466218", "cycled": "806906", "errors": "0", "bestOutputCharacters": "93", "winnerCount": "2", "firstWinnerId": "4754735", "firstWinnerProgram": [4, 8, 8, 13, 2, 15], "benchmarkRepeats": 1, "elapsedSeconds": 13.6475, "candidateIdsPerSecond": 1152492, "candidateEvaluationsPerSecond": 826021 }
+  ]
+}

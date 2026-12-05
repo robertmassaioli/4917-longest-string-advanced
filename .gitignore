@@ -20,6 +20,10 @@ formalisation/.lake/
 # Cache files
 program_cache.json
 *.cache
+web/browser/node_modules/
+web/browser/wasm/
+web/browser/test-results/
+web/browser/playwright-report/
 
 # Scratch files
 Scratch Prompts.md

@@ -65,6 +65,13 @@ i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer,
                                                  size_t buffer_size);
 void i4917_resume_destroy(i4917_resumable *evaluation);
 
+/* Search a bounded candidate-ID range (length 1-6) using the exact aggregate
+   search evaluator. output[0..9] are: IDs visited, statically pruned, halted,
+   cycled, errors, best score low/high words, winner count, first winner ID,
+   and a reserved zero word. */
+bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
+                       uint32_t output[10]);
+
 #ifdef __cplusplus
 }
 #endif

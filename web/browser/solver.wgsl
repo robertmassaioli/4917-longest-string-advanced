@@ -23,7 +23,7 @@ fn advance(s: ptr<function, State>) -> bool {
   let operand_pc = (pc + 1u) & 15u;
   let after_operand = (pc + 2u) & 15u;
   let operand = cell(*s, operand_pc);
-  let target = cell(*s, operand);
+  let loaded_value = cell(*s, operand);
   switch op {
     case 0u: { (*s).pc = operand_pc; return true; }
     case 1u: { (*s).r0 = ((*s).r0 + (*s).r1) & 15u; (*s).pc = operand_pc; }
@@ -43,8 +43,8 @@ fn advance(s: ptr<function, State>) -> bool {
       }
       (*s).pc = after_operand;
     }
-    case 9u: { (*s).r0 = target; (*s).pc = after_operand; }
-    case 10u: { (*s).r1 = target; (*s).pc = after_operand; }
+    case 9u: { (*s).r0 = loaded_value; (*s).pc = after_operand; }
+    case 10u: { (*s).r1 = loaded_value; (*s).pc = after_operand; }
     case 11u: { write_cell(s, operand, (*s).r0); (*s).pc = after_operand; }
     case 12u: { write_cell(s, operand, (*s).r1); (*s).pc = after_operand; }
     case 13u: { (*s).pc = operand; }

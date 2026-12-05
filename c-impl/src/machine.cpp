@@ -10,12 +10,12 @@
 using i4917_resume_key = std::array<uint8_t, I4917_MEMORY_SIZE + 3>;
 struct i4917_resume_key_hash {
     size_t operator()(const i4917_resume_key &key) const noexcept {
-        size_t hash = 1469598103934665603ULL;
+        uint64_t hash = 1469598103934665603ULL;
         for (uint8_t byte : key) {
             hash ^= byte;
             hash *= 1099511628211ULL;
         }
-        return hash;
+        return static_cast<size_t>(hash);
     }
 };
 
@@ -642,6 +642,66 @@ i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
 }
 
 void i4917_resume_destroy(i4917_resumable *evaluation) { delete evaluation; }
+
+bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
+                       uint32_t output[10]) {
+    if (output == nullptr || length == 0 || length > 6)
+        return false;
+    const uint32_t domain_size = uint32_t{1} << (4U * length);
+    const uint32_t first_nonzero = uint32_t{1} << (4U * (length - 1U));
+    if (start_id < first_nonzero || start_id > domain_size || count > domain_size - start_id)
+        return false;
+
+    uint32_t statically_pruned = 0;
+    uint32_t halted = 0;
+    uint32_t cycled = 0;
+    uint32_t errors = 0;
+    uint64_t best = 1;
+    uint32_t winners = 0;
+    uint32_t first_winner = 0;
+    for (uint32_t offset = 0; offset < count; ++offset) {
+        const uint32_t id = start_id + offset;
+        bool can_output = false;
+        for (uint32_t i = 0; i < length; ++i) {
+            const unsigned shift = 4U * (length - 1U - i);
+            const uint32_t op = (id >> shift) & 15U;
+            can_output = can_output || op == 8U || op == 11U || op == 12U;
+        }
+        if (!can_output) {
+            ++statically_pruned;
+            continue;
+        }
+
+        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, length);
+        if (result.termination == I4917_HALTED) {
+            ++halted;
+            if (result.output_characters > best) {
+                best = result.output_characters;
+                winners = 1;
+                first_winner = id;
+            } else if (result.output_characters == best) {
+                if (winners == 0)
+                    first_winner = id;
+                ++winners;
+            }
+        } else if (result.termination == I4917_CYCLE) {
+            ++cycled;
+        } else {
+            ++errors;
+        }
+    }
+    output[0] = count;
+    output[1] = statically_pruned;
+    output[2] = halted;
+    output[3] = cycled;
+    output[4] = errors;
+    output[5] = static_cast<uint32_t>(best);
+    output[6] = static_cast<uint32_t>(best >> 32U);
+    output[7] = winners;
+    output[8] = first_winner;
+    output[9] = 0;
+    return true;
+}
 
 void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
                               uint32_t output[6]) {

@@ -5,20 +5,34 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>4917 browser evaluator check</title>
     <style>
-      body { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
+      body { max-width: 56rem; margin: 3rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
+      section { border-top: 1px solid #ccd2da; margin-top: 2rem; padding-top: 1rem; }
       label { display: block; margin: 1rem 0; }
       input, select, button { font: inherit; padding: .4rem; }
       pre { white-space: pre-wrap; background: #f2f4f7; padding: 1rem; min-height: 5rem; }
     </style>
   </head>
   <body>
-    <h1>4917 evaluator baseline</h1>
+    <h1>4917 browser search lab</h1>
+    <section>
+    <h2>Evaluate one candidate</h2>
     <p>Runs one exact candidate in a dedicated worker. WebGPU is attempted when selected; pending GPU work continues on the resumable WASM CPU evaluator.</p>
     <label>Declared length (1–16) <input id="length" type="number" min="1" max="16" value="4"></label>
     <label>Candidate ID (decimal) <input id="id" inputmode="numeric" value="143"></label>
     <label>Backend <select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label>
     <button id="start">Evaluate</button> <button id="cancel" disabled>Cancel</button>
     <pre id="output" aria-live="polite">Ready. Build the WASM evaluator before running.</pre>
+    </section>
+    <section>
+    <h2>Search the full candidate space</h2>
+    <p>Exhaustively searches candidates with a nonzero first instruction. WebGPU runs candidates in parallel; any that exceed the shader's bounded instruction budget finish through the exact WASM evaluator. CPU-only range search supports lengths 1–6; WebGPU supports lengths 1–8.</p>
+    <label>Program length <select id="search-length">
+      <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option><option>7</option><option>8</option>
+    </select></label>
+    <label>Search backend <select id="search-backend"><option value="auto" selected>Automatic (WebGPU when available, CPU otherwise)</option><option value="webgpu">WebGPU, with exact CPU completion</option><option value="cpu">WASM CPU</option></select></label>
+    <button id="search">Search full space</button>
+    <pre id="search-output" aria-live="polite">Ready to search. Length 6 covers 16,777,216 candidate IDs.</pre>
+    </section>
     <script type="module" src="./ui.js"></script>
   </body>
 </html>

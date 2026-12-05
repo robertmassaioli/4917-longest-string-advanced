@@ -1,10 +1,14 @@
 # Browser evaluator baseline
 
-This directory contains a small, static correctness harness for one candidate.
-The CPU path runs the resumable C++ core compiled to WASM in one ordinary
-dedicated Web Worker. The automatic path attempts a real WebGPU adapter,
-compiles and runs `solver.wgsl`, and sends pending/error candidates to that same
-CPU evaluator. It has no site, coordinator, persistence, or campaign logic.
+This directory contains a static browser correctness and search harness. The
+single-candidate CPU path runs the resumable C++ core compiled to WASM in a
+dedicated Web Worker. The candidate evaluator can also try WebGPU with
+`solver.wgsl` and send pending/error candidates to the CPU evaluator. The
+full-space range search can use the parallel WGSL kernel in
+`solver-search.wgsl`; candidates exceeding its 256-instruction slice complete
+through the exact packed WASM aggregate evaluator. CPU-only search remains
+available for comparison. This is not the volunteer site or coordinator and
+has no persistence or campaign logic.
 
 ## Build and run
 
@@ -23,6 +27,49 @@ CLI11, tests, Objective-C++, Foundation, and Metal. It needs neither pthreads
 nor SharedArrayBuffer nor cross-origin isolation.
 
 ## Tests
+
+Install Node.js and the Playwright Chromium runtime once:
+
+```sh
+cd web/browser
+npm install
+npx playwright install chromium
+```
+
+Build the WASM target as above, then run browser functionality tests from
+`web/browser`:
+
+```sh
+npm test
+npm run test:gpu
+npm run test:headed
+npm run test:ui
+```
+
+Playwright starts a local static server automatically. The checks cover the
+WASM worker's halt and output result, cycle detection, invalid-ID validation,
+the length-one browser search result, and a visual snapshot. `test:gpu` runs
+the single-candidate and exhaustive length-three WebGPU parity checks. It
+launches Playwright Chromium with `--enable-unsafe-webgpu --use-angle=metal`,
+which exposes Chromium's Metal adapter in headless mode on macOS. The default
+`npm test` remains usable on hosts without a GPU and skips its optional
+WebGPU candidate check when no adapter is available. `test-results/` and
+`playwright-report/` are generated locally and ignored by git.
+
+Run the browser search benchmark (all six full spaces by default) from this
+directory after building WASM:
+
+```sh
+npm run benchmark
+npm run benchmark -- 4 5 6
+npm run benchmark:gpu
+```
+
+Each JSON line reports elapsed time, candidate IDs per second, evaluated and
+statically pruned counts, terminal classifications, and the best output found.
+The default command measures exhaustive packed-WASM CPU search. The GPU command
+uses the same browser flags as `test:gpu`; retain its results separately because
+GPU dispatch, readback, and bounded-slice completion have different costs.
 
 Native differential tests (including exhaustive candidate domains through
 length 4 and resumable comparisons through length 3):
@@ -43,13 +90,13 @@ decimal-string/BigInt behavior and exact low/high u32 conversion.
 
 ## Limits of this baseline
 
-The WGSL path directly evaluates one candidate with exact two-word memory, ID,
-and output counters and complete-state cycle comparison, up to a 256-instruction
-GPU slice. It is a correctness baseline, not a throughput implementation.
-Pending GPU candidates are evaluated from their canonical start on CPU; GPU
-partial state is not imported into the C++ continuation. The C++ continuation
-retains all visited states and exposes a versioned checkpoint byte format, but
-the browser harness does not persist those checkpoints across worker/browser
-restarts.
-The harness currently supports one candidate per run and does not aggregate
-winner counts or tied winners.
+Both WGSL paths directly evaluate candidates with exact machine memory,
+instruction pointers, registers, output counters, and complete-state cycle
+detection. Range search dispatches up to 8,192 candidates at a time and finishes
+candidates still running after 256 instructions from their canonical start
+using the exact WASM aggregate evaluator. GPU partial state is not imported
+into the C++ continuation. GPU range search supports lengths 1–8; CPU-only
+aggregate range search supports lengths 1–6. Length 8 contains 4,294,967,296
+IDs before the zero-leading prefix is skipped. Length 7 and 8 measurements and
+the comparison with native Metal are in
+[WEBGPU_LENGTH_7_8.md](benchmarks/WEBGPU_LENGTH_7_8.md).

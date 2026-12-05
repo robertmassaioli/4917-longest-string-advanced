@@ -78,24 +78,32 @@ unverified scores, or purchasing more resources. Obtain worker/queue limits
 from measurements before deployment. Q3's former US$100 pilot ceiling does
 not apply; Q5 supplies the selected base server price.
 
-**Status:** Step 1 baseline implemented; WASM and WebGPU runtime validation pending
+**Status:** Step 1 implemented and WebGPU-validated in Playwright Chromium
 
 **Created:** 2026-12-05
 
 **Updated:** 2026-12-05
 
 **Implementation status:** Step 1 has a shared exact candidate codec/range
-module, a resumable native evaluator, a single-worker WASM build target, a
-minimal browser harness, and direct WGSL candidate evaluation. Native and JS
-range differential tests pass. This is a partial implementation baseline:
-the WASM toolchain and browser runtime were unavailable in the implementation
-environment, so WASM execution and actual WebGPU shader execution remain
-unverified. The C++ continuation has a versioned checkpoint format, but the
-browser harness does not persist checkpoints; GPU pending work restarts from
-the canonical candidate on CPU, and browser aggregation/tied-winner reporting
-remain unimplemented. Later implementation steps and open decisions are
-unchanged. See [the browser evaluator README](../web/browser/README.md) for
-setup and reproducible commands.
+module, a resumable native evaluator, a single-worker WASM build target, direct
+WGSL candidate evaluation, and a browser search experience with winner
+aggregation. The browser range search uses a batched WebGPU kernel with exact
+WASM completion for candidates exceeding its 256-instruction GPU slice, plus a
+CPU-only comparison mode and automatic fallback when WebGPU is unavailable.
+GPU search supports lengths 1–8; CPU-only aggregate search supports lengths
+1–6. Native and JS range differential tests pass. Playwright verifies single
+candidate WebGPU execution and exhaustive length-three WebGPU parity. Searches
+for lengths 1–8 matched the native CPU/Metal results for best score, winner
+count, and first winner. On the M4 Pro, length six took about 0.70 seconds on
+WebGPU with WASM completion, versus 13.65 seconds for the initial CPU baseline;
+length eight took 325 seconds on the browser path. The C++ continuation has a versioned checkpoint format,
+but the browser harness does not persist checkpoints; pending GPU work restarts
+from the canonical candidate on CPU. Later implementation steps and open
+decisions are unchanged. See [the browser evaluator README](../web/browser/README.md),
+[the initial CPU performance baseline](../web/browser/benchmarks/INITIAL_BASELINE.md),
+and [the initial WebGPU measurements](../web/browser/benchmarks/WEBGPU_BASELINE.md),
+and [length 7–8 measurements](../web/browser/benchmarks/WEBGPU_LENGTH_7_8.md)
+for setup and results.
 
 ## Summary
 

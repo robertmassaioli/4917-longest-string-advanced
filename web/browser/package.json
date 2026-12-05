@@ -1,0 +1,23 @@
+{
+  "name": "browser",
+  "version": "1.0.0",
+  "description": "This directory contains a small, static correctness harness for one candidate. The CPU path runs the resumable C++ core compiled to WASM in one ordinary dedicated Web Worker. The automatic path attempts a real WebGPU adapter, compiles and runs `solver.wgsl`, and sends pending/error candidates to that same CPU evaluator. It has no site, coordinator, persistence, or campaign logic.",
+  "main": "candidate-range.js",
+  "scripts": {
+    "test": "playwright test",
+    "benchmark": "node benchmark-search.js",
+    "benchmark:gpu": "node benchmark-search.js --backend=webgpu",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:ui": "playwright test --ui",
+    "test:headed": "playwright test --headed",
+    "test:gpu": "playwright test --config=playwright.gpu.config.js --grep @webgpu"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}
