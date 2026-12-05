@@ -1,0 +1,255 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type AddressInfo } from "node:net";
+import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
+import { LocalDomainService } from "./local-service.ts";
+
+const SESSION_COOKIE = "p18_guest";
+
+export interface LocalApiOptions {
+  maxRequestBytes?: number;
+  maxCandidatesPerUnit?: string;
+  leaseDurationMs?: number;
+  idFactory?: () => string;
+  tokenFactory?: () => string;
+}
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function json(response: ServerResponse, status: number, value?: unknown): void {
+  response.statusCode = status;
+  if (value === undefined) {
+    response.end();
+    return;
+  }
+  const body = JSON.stringify(value);
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.setHeader("Content-Length", Buffer.byteLength(body));
+  response.end(body);
+}
+
+function setPrivateHeaders(response: ServerResponse): void {
+  response.setHeader("Cache-Control", "no-store, private");
+  response.setHeader("Pragma", "no-cache");
+  response.setHeader("Vary", "Cookie");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+}
+
+function parseObject(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "JSON body must be an object");
+  const object = value as Record<string, unknown>;
+  for (const key of Object.keys(object)) {
+    if (!required.includes(key) && !optional.includes(key)) throw new HttpError(400, `unexpected field: ${key}`);
+  }
+  for (const key of required) {
+    if (!(key in object)) throw new HttpError(400, `missing field: ${key}`);
+  }
+  return object;
+}
+
+async function readJson(request: IncomingMessage, limit: number): Promise<unknown> {
+  const contentLength = request.headers["content-length"];
+  if (contentLength !== undefined && (!/^\d+$/.test(contentLength) || Number(contentLength) > limit)) {
+    request.resume();
+    throw new HttpError(413, "request body too large");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) {
+      request.resume();
+      throw new HttpError(413, "request body too large");
+    }
+    chunks.push(buffer);
+  }
+  if (size === 0) throw new HttpError(400, "request body is required");
+  const contentType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") throw new HttpError(415, "Content-Type must be application/json");
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  } catch {
+    throw new HttpError(400, "malformed JSON body");
+  }
+}
+
+function requestHostUrl(request: IncomingMessage, listeningPort: number): URL {
+  const host = request.headers.host;
+  if (!host) throw new HttpError(400, "Host header is required");
+  let hostUrl: URL;
+  try { hostUrl = new URL(`http://${host}`); } catch { throw new HttpError(400, "invalid Host header"); }
+  const hostname = hostUrl.hostname.toLowerCase();
+  if (!new Set(["127.0.0.1", "localhost"]).has(hostname) || Number(hostUrl.port || "80") !== listeningPort) {
+    throw new HttpError(403, "local API accepts loopback Host headers only");
+  }
+  return hostUrl;
+}
+
+function enforceSameOrigin(request: IncomingMessage, listeningPort: number): void {
+  const hostUrl = requestHostUrl(request, listeningPort);
+  const origin = request.headers.origin;
+  if (!origin) throw new HttpError(403, "Origin header is required for writes");
+  let originUrl: URL;
+  try { originUrl = new URL(origin); } catch { throw new HttpError(403, "invalid Origin header"); }
+  if (originUrl.protocol !== "http:" || originUrl.origin !== hostUrl.origin) {
+    throw new HttpError(403, "cross-origin writes are not allowed");
+  }
+}
+
+function cookieToken(request: IncomingMessage): string | undefined {
+  const cookies = request.headers.cookie?.split(";") ?? [];
+  for (const cookie of cookies) {
+    const separator = cookie.indexOf("=");
+    if (separator < 0 || cookie.slice(0, separator).trim() !== SESSION_COOKIE) continue;
+    const token = cookie.slice(separator + 1).trim();
+    return token.length > 0 ? token : undefined;
+  }
+  return undefined;
+}
+
+function decodePathId(value: string): string {
+  try { return decodeURIComponent(value); } catch { throw new HttpError(400, "invalid path encoding"); }
+}
+
+/** Create the local HTTPS-terminator-ready API handler; callers bind loopback only. */
+export function createLocalApiServer(
+  service: LocalDomainService,
+  options: LocalApiOptions = {},
+): Server {
+  const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
+  const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? "10000", "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
+  if (maxUnitSize === 0n) throw new RangeError("maxCandidatesPerUnit must be positive");
+  const leaseDurationMs = options.leaseDurationMs ?? 120_000;
+  if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
+  if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be a positive safe integer");
+  const idFactory = options.idFactory ?? randomUUID;
+  const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
+
+  return createServer((request, response) => {
+    setPrivateHeaders(response);
+    void (async () => {
+      try {
+        const address = response.socket.address();
+        if (typeof address === "string" || !address) throw new HttpError(500, "server is not listening on TCP");
+        const port = (address as AddressInfo).port;
+        requestHostUrl(request, port);
+        const method = request.method ?? "";
+        const path = new URL(request.url ?? "/", `http://${request.headers.host}`).pathname;
+
+        if (method === "POST") enforceSameOrigin(request, port);
+
+        if (method === "POST" && path === "/api/guest-session") {
+          parseObject(await readJson(request, maxRequestBytes), []);
+          const token = tokenFactory();
+          if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) throw new Error("tokenFactory must return a base64url token of at least 32 characters");
+          const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+          const guest = service.createGuestSession(tokenHash, idFactory());
+          response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+          json(response, 201, { guestSession: { createdAt: guest.createdAt } });
+          return;
+        }
+
+        const token = cookieToken(request);
+        const guestId = token ? service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
+        if (!guestId) throw new HttpError(401, "guest session required");
+
+        if (method === "POST" && path === "/api/runs") {
+          const body = parseObject(await readJson(request, maxRequestBytes), ["campaignId", "candidateAllowance"]);
+          if (typeof body.campaignId !== "string" || typeof body.candidateAllowance !== "string") {
+            throw new HttpError(400, "campaignId and candidateAllowance must be strings");
+          }
+          const run = service.createRun({
+            runId: idFactory(), guestId, campaignId: body.campaignId, candidateAllowance: body.candidateAllowance,
+          });
+          json(response, 201, { run });
+          return;
+        }
+
+        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results))?$/.exec(path);
+        if (!runRoute) throw new HttpError(404, "route not found");
+        const runId = decodePathId(runRoute[1]!);
+        const run = service.getRun(runId);
+        if (!run) throw new HttpError(404, "run not found");
+        if (run.guestId !== guestId) throw new HttpError(404, "run not found");
+        const action = runRoute[2];
+
+        if (method === "GET" && !action) {
+          json(response, 200, { run, receipts: service.listRunReceipts(runId) });
+          return;
+        }
+
+        if (method === "POST" && action === "lease") {
+          const body = parseObject(await readJson(request, maxRequestBytes), ["requestId"], ["requestedCandidates"]);
+          if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
+          const requested = body.requestedCandidates === undefined ? maxUnitSize :
+            parseDecimalUint(body.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
+          if (requested === 0n) throw new HttpError(400, "requestedCandidates must be positive");
+          const assignment = service.lease({
+            runId,
+            requestId: body.requestId,
+            requestedCandidates: (requested < maxUnitSize ? requested : maxUnitSize).toString(),
+            leaseDurationMs,
+          });
+          if (!assignment) {
+            json(response, 204);
+            return;
+          }
+          json(response, 200, { assignment });
+          return;
+        }
+
+        if (method === "POST" && action === "results") {
+          const body = parseObject(await readJson(request, maxRequestBytes), ["submissionId", "assignment", "result", "contentHash"]);
+          if (typeof body.submissionId !== "string" || typeof body.contentHash !== "string") {
+            throw new HttpError(400, "submissionId and contentHash must be strings");
+          }
+          const assignment = parseAssignedInterval(body.assignment);
+          if (assignment.runId !== runId) throw new HttpError(409, "submission does not belong to this run");
+          const receipt = service.submit({
+            submissionId: body.submissionId,
+            assignment,
+            result: body.result,
+            contentHash: body.contentHash,
+          });
+          json(response, 202, { receipt });
+          return;
+        }
+
+        throw new HttpError(404, "route not found");
+      } catch (error) {
+        if (response.headersSent) {
+          response.destroy(error instanceof Error ? error : undefined);
+          return;
+        }
+        if (error instanceof HttpError) {
+          json(response, error.status, { error: error.message });
+        } else if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError) {
+          json(response, 400, { error: error.message });
+        } else {
+          json(response, 500, { error: "internal server error" });
+        }
+      }
+    })();
+  });
+}
+
+/** Bind the local service to IPv4 loopback only. */
+export function listenLocalApi(server: Server, port = 0): Promise<AddressInfo> {
+  return new Promise((resolve, reject) => {
+    const onError = (error: Error) => reject(error);
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", onError);
+      const address = server.address();
+      if (!address || typeof address === "string") reject(new Error("server did not bind a TCP address"));
+      else resolve(address as AddressInfo);
+    });
+  });
+}

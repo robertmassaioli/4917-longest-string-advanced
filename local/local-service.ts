@@ -147,6 +147,11 @@ export class LocalDomainService {
         guest_id TEXT PRIMARY KEY,
         created_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS guest_sessions (
+        token_hash TEXT PRIMARY KEY,
+        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
+        created_at_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS runs (
         run_id TEXT PRIMARY KEY,
         guest_id TEXT NOT NULL REFERENCES guests(guest_id),
@@ -221,6 +226,26 @@ export class LocalDomainService {
     const createdAt = isoTime(createdAtMs);
     this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
     return { guestId, createdAt };
+  }
+
+  /** Persist only a server-generated token hash, never the cookie token itself. */
+  createGuestSession(tokenHash: string, guestId = this.#idFactory()): GuestSession {
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) throw new TypeError("tokenHash must be lowercase SHA-256 hex");
+    requireText(guestId, "guestId");
+    const createdAtMs = this.#clock();
+    const createdAt = isoTime(createdAtMs);
+    this.#db.transaction(() => {
+      this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
+      this.#db.prepare("INSERT INTO guest_sessions (token_hash, guest_id, created_at_ms) VALUES (?, ?, ?)")
+        .run(tokenHash, guestId, createdAtMs);
+    }).immediate();
+    return { guestId, createdAt };
+  }
+
+  guestForTokenHash(tokenHash: string): string | undefined {
+    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return undefined;
+    const row = this.#db.prepare("SELECT guest_id FROM guest_sessions WHERE token_hash = ?").get(tokenHash) as { guest_id: string } | undefined;
+    return row?.guest_id;
   }
 
   /** Creating a run only records its allowance; no work is leased or started. */
@@ -413,6 +438,13 @@ export class LocalDomainService {
     const row = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
       .get(submissionId) as ReceiptRow | undefined;
     return row ? this.#receipt(row) : undefined;
+  }
+
+  listRunReceipts(runId: string): SubmissionReceipt[] {
+    const rows = this.#db.prepare(`SELECT r.* FROM submission_receipts r
+      JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
+      .all(runId) as ReceiptRow[];
+    return rows.map(row => this.#receipt(row));
   }
 
   pendingOutbox(): Array<{ outboxId: string; kind: string; payload: unknown }> {

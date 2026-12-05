@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { type AssignedInterval } from "../shared/domain.ts";
+import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
+
+interface Harness {
+  now: { value: number };
+  makeService(): LocalDomainService;
+  makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+}
+
+async function harness(context: TestContext): Promise<Harness> {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-http-"));
+  const databasePath = join(directory, "campaign.sqlite");
+  const now = { value: 1_800_000_000_000 };
+  const services: LocalDomainService[] = [];
+  const servers: Array<ReturnType<typeof createLocalApiServer>> = [];
+  let id = 0;
+  let session = 0;
+  const makeService = () => {
+    const service = new LocalDomainService(databasePath, { clock: () => now.value, idFactory: () => `api-id-${++id}` });
+    services.push(service);
+    return service;
+  };
+  const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number } = {}) => {
+    const server = createLocalApiServer(service, {
+      maxCandidatesPerUnit: "10",
+      leaseDurationMs: 30_000,
+      maxRequestBytes: options.maxRequestBytes,
+      idFactory: () => `api-id-${++id}`,
+      tokenFactory: () => `opaque_guest_token_${++session}_abcdefghijklmnopqrstuvwx`,
+    });
+    servers.push(server);
+    const address = await listenLocalApi(server);
+    return {
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())),
+    };
+  };
+  context.after(async () => {
+    for (const server of servers) {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    for (const service of services) {
+      try { service.close(); } catch { /* already closed while reopening the database */ }
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  return { now, makeService, makeApi };
+}
+
+function installCampaign(service: LocalDomainService, length = 2): void {
+  service.createCampaign({
+    campaignId: "campaign-1",
+    length,
+    evaluator: { semanticsRevision: "machine-1", buildId: "build-1" },
+  });
+}
+
+async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string): Promise<Response> {
+  return fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(cookie ? { Cookie: cookie } : {}),
+      Origin: origin ?? baseUrl,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function newGuest(baseUrl: string): Promise<{ cookie: string; token: string }> {
+  const response = await post(baseUrl, "/api/guest-session", {});
+  assert.equal(response.status, 201);
+  const setCookie = response.headers.get("set-cookie");
+  assert.ok(setCookie);
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /SameSite=Strict/);
+  const cookie = setCookie.split(";", 1)[0]!;
+  return { cookie, token: cookie.slice("p18_guest=".length) };
+}
+
+function cycleReport(assignment: AssignedInterval) {
+  const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+  return {
+    protocolVersion: 1,
+    kind: "unit-result",
+    jobId: assignment.jobId,
+    campaignId: assignment.campaignId,
+    runId: assignment.runId,
+    length: assignment.length,
+    interval: assignment.interval,
+    leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator,
+    outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
+    bestScore: null,
+    winners: [],
+  };
+}
+
+test("guest can create an inert run, receive a clamped lease, submit, and read pending status", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service);
+  const guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "25" }, guest.cookie);
+  assert.equal(created.status, 201);
+  const { run } = await created.json() as { run: { runId: string; state: string; allocatedCandidates: string } };
+  assert.equal(run.state, "created");
+  assert.equal(run.allocatedCandidates, "0");
+
+  const leaseResponse = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
+    requestId: "lease-stable-1", requestedCandidates: "20",
+  }, guest.cookie);
+  assert.equal(leaseResponse.status, 200);
+  const { assignment } = await leaseResponse.json() as { assignment: AssignedInterval };
+  assert.deepEqual(assignment.interval, { startId: "0", endId: "10" });
+  assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 30_000);
+  const duplicateLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
+    requestId: "lease-stable-1", requestedCandidates: "20",
+  }, guest.cookie);
+  assert.deepEqual((await duplicateLease.json() as { assignment: AssignedInterval }).assignment, assignment);
+
+  const result = cycleReport(assignment);
+  const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
+    submissionId: "http-submission-1", assignment, result, contentHash: hashUnitResult(result, assignment),
+  }, guest.cookie);
+  assert.equal(submitted.status, 202);
+  const { receipt } = await submitted.json() as { receipt: { state: string; validation: string } };
+  assert.equal(receipt.state, "received");
+  assert.equal(receipt.validation, "pending");
+  assert.equal(service.pendingOutbox().length, 1);
+  assert.match(submitted.headers.get("cache-control") ?? "", /no-store/);
+
+  const statusResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
+  assert.equal(statusResponse.status, 200);
+  const status = await statusResponse.json() as { run: { state: string }; receipts: Array<{ submissionId: string; validation: string }> };
+  assert.equal(status.run.state, "active");
+  assert.deepEqual(status.receipts.map(item => [item.submissionId, item.validation]), [["http-submission-1", "pending"]]);
+});
+
+test("missing cookies and foreign run owners cannot read or write run state", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service);
+  const owner = await newGuest(api.baseUrl);
+  const stranger = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "4" }, owner.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+
+  assert.equal((await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" })).status, 401);
+  assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`)).status, 401);
+  assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: stranger.cookie } })).status, 404);
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "foreign" }, stranger.cookie)).status, 404);
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/results`, {}, stranger.cookie)).status, 404);
+  assert.equal((await post(api.baseUrl, "/api/runs", {
+    campaignId: "campaign-1", candidateAllowance: "2", guestId: "owner-controlled-id",
+  }, stranger.cookie)).status, 400);
+});
+
+test("same-origin enforcement and request body cap reject unsafe writes", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service, { maxRequestBytes: 256 });
+  const wrongOrigin = await post(api.baseUrl, "/api/guest-session", {}, undefined, "http://attacker.example");
+  assert.equal(wrongOrigin.status, 403);
+  const large = await post(api.baseUrl, "/api/guest-session", { padding: "x".repeat(512) });
+  assert.equal(large.status, 413);
+  assert.match(large.headers.get("cache-control") ?? "", /no-store/);
+});
+
+test("server-issued guest cookie resolves after server and database reopen", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const firstApi = await h.makeApi(service);
+  const guest = await newGuest(firstApi.baseUrl);
+  const created = await post(firstApi.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "3" }, guest.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+  const tokenHash = createHash("sha256").update(guest.token).digest("hex");
+  assert.ok(service.guestForTokenHash(tokenHash));
+  await firstApi.close();
+  service.close();
+
+  const reopenedService = h.makeService();
+  assert.ok(reopenedService.guestForTokenHash(tokenHash));
+  const reopenedApi = await h.makeApi(reopenedService);
+  const status = await fetch(`${reopenedApi.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
+  assert.equal(status.status, 200);
+  assert.match(status.headers.get("cache-control") ?? "", /no-store/);
+});
+
+test("result acknowledgement is backed by durable receipt and ingestion outbox", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service, 1);
+  const api = await h.makeApi(service);
+  const guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "1" }, guest.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "durable-lease" }, guest.cookie);
+  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  const result = cycleReport(assignment);
+  const response = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
+    submissionId: "durable-http-result", assignment, result, contentHash: hashUnitResult(result, assignment),
+  }, guest.cookie);
+  assert.equal(response.status, 202);
+  assert.equal(service.getReceipt("durable-http-result")?.validation, "pending");
+  assert.deepEqual(service.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
+  await api.close();
+  service.close();
+
+  const reopened = h.makeService();
+  const reopenedApi = await h.makeApi(reopened);
+  const status = await fetch(`${reopenedApi.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
+  assert.equal(status.status, 200);
+  const statusBody = await status.json() as { receipts: Array<{ submissionId: string; validation: string }> };
+  assert.deepEqual(statusBody.receipts.map(item => [item.submissionId, item.validation]), [["durable-http-result", "pending"]]);
+  assert.deepEqual(reopened.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
+});

@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test local-service.test.ts"
+    "test": "node --experimental-strip-types --test local-service.test.ts http-api.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0"
