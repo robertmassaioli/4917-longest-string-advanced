@@ -574,7 +574,7 @@ i4917_run_result i4917_detail::run_search_aggregate_candidate_with_accesses(
 }
 
 i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length) {
-    if (length > I4917_MEMORY_SIZE || (length != 0 && program == nullptr))
+    if (length == 0 || length > I4917_MEMORY_SIZE || program == nullptr)
         return nullptr;
     auto *evaluation = new i4917_resumable{};
     i4917_init(&evaluation->state, program, length);

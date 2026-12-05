@@ -94,6 +94,8 @@ int main() {
         i4917_state invalid{};
         invalid.r0 = 16;
         assert(i4917_resume_create_from_state(&invalid) == nullptr);
+        const uint8_t halt_program[] = {0};
+        assert(i4917_resume_create(halt_program, 0) == nullptr);
         assert(i4917_resume_create(nullptr, 17) == nullptr);
 
         // Pending reports the actual partial score while remaining explicitly
