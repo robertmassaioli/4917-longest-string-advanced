@@ -55,11 +55,38 @@ are hypotheses, not measured results.
 | 4 | Split 64-bit mutable memory into two 32-bit words | Reduce variable 64-bit shifts in Metal instruction execution. | Address boundaries, nibble order, and exact mutable-state equality; extensive differential tests. |
 | 5 | Immutable-program CPU cycle table | Replace Brent walks for fallback candidates whose program has no STORE. | Preserve cycle termination and exact signature step count; memory/table setup may outweigh savings. |
 
-R1 screens rank 3 as the narrower implementation. If it fails the target,
-continue with rank 1. Prior rejected/accepted ideas are recorded in
+R1 screened rank 3 as the narrower implementation. It did not improve the
+length-9 runtime, so R2 proceeds with rank 1. Prior rejected/accepted ideas are recorded in
 `gpu-search-hill-climb-5-2026-11-25.md` and
 `metal-repeat-trigger-generalization-2026-12-04.md`.
 
 ## Candidate results
 
-Pending.
+### R1: compact generalized signatures
+
+Commit `dd654c948ba6d4c96cf0a4148ccc83e8e7a3489b` packs GPU status, step count,
+and output count into 32 bits for adaptive searches with a GPU budget up to
+256. Exact CPU fallbacks keep full-width signatures in a sparse per-worker
+side list, merged in slot order before the existing adjacent-signature scan.
+Release CTest passed 8/8, including the Metal differential test at budgets 1,
+2, 256, and 4096 for lengths 1–3.
+
+Three serialized length-9 runs passed exhaustive accounting and winner checks:
+
+| Run | Elapsed | Candidate count | Skipped | Best | Winners | First winner |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 56.6064 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+| 2 | 56.2999 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+| 3 | 56.3363 s | 50,869,816,524 | 17,849,660,212 | 678 | 1 | `[8,8,13,1,14,5,2,6,15]` |
+
+Median 56.3363 s, mean 56.4142 s, range 0.3065 s. This is 0.2544 s
+(0.45%) slower than the fresh baseline median of 56.0819 s, and does not meet
+the historical 52.318 s target. All category totals and the unique winner
+matched the baseline. **Reject for speed; retain the candidate branch as
+evidence.**
+
+### R2: resume exact CPU fallbacks
+
+In progress on `codex/metal-length9-r2-resume-fallback`, based on R1. The
+candidate will carry complete GPU interpreter and Brent cycle-detection state
+into exact CPU fallback to avoid replaying the already simulated prefix.
