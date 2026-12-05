@@ -26,8 +26,16 @@
     <section>
     <h2>Solve a campaign unit</h2>
     <p>Choose a bounded length-2 campaign. Each unit is evaluated in a worker and submitted only when its full assigned interval is complete.</p>
-    <label>Run mode <select id="solve-mode"><option value="count" selected>Count limit</option><option value="manual">Manual until stopped or exhausted</option></select></label>
+    <label>Run mode <select id="solve-mode"><option value="count" selected>Count</option><option value="duration">Duration</option><option value="deadline">Deadline</option><option value="manual">Manual</option></select></label>
     <label id="solve-count-label">Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" value="100"></label>
+    <label id="solve-duration-label" hidden>Elapsed time limit (whole minutes) <input id="solve-duration" type="number" min="1" step="1" value="10"></label>
+    <div id="solve-deadline-fields" hidden>
+      <label>Local date <input id="solve-deadline-date" type="date"></label>
+      <label>Local time (24-hour) <input id="solve-deadline-time" type="time" step="60"></label>
+      <label>IANA time zone <input id="solve-time-zone" type="text" autocomplete="off"></label>
+      <label id="solve-offset-label" hidden>Repeated-time offset <select id="solve-offset"></select></label>
+      <pre id="solve-deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre>
+    </div>
     <label>Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" value="10"></label>
     <button id="solve-unit">Start / Continue</button>
     <button id="pause-solve" disabled>Pause</button> <button id="resume-solve" disabled>Resume</button>

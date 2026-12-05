@@ -364,19 +364,24 @@ function runCpu(idText, length, budget) {
   }));
 }
 
-async function solveAssignedUnit(assignment) {
+async function solveAssignedUnit(assignment, remainingMs = null, deadlineEpochMs = null) {
   const length = assignment.length;
   if (!Number.isInteger(length) || length < 1 || length > 16) throw new RangeError("assignment length must be 1 through 16");
   const start = BigInt(assignment.interval.startId);
   const end = BigInt(assignment.interval.endId);
   if (start < 0n || end <= start || end > (1n << BigInt(4 * length))) throw new RangeError("invalid assigned interval");
+  const monotonicDeadline = Number.isFinite(remainingMs) ? performance.now() + Math.max(0, remainingMs) : Infinity;
+  const expired = () => performance.now() >= monotonicDeadline ||
+    (Number.isFinite(deadlineEpochMs) && Date.now() >= deadlineEpochMs);
   const Module = await machine();
+  if (expired()) return "expired";
   const outPtr = Module._malloc(24);
   const totals = { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, best: null, winners: [] };
   try {
     let id = start;
     while (id < end) {
       if (cancelled) return false;
+      if (expired()) return "expired";
       const program = decodeProgramId(id.toString(), length).slice(0, length);
       if (!program.some(op => op === 8 || op === 11 || op === 12)) {
         totals.pruned++;
@@ -390,6 +395,7 @@ async function solveAssignedUnit(assignment) {
         try {
           while (status === 2) {
             if (cancelled) return false;
+            if (expired()) return "expired";
             Module._i4917_resume_advance_flat(handle, 10_000, outPtr);
             status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
             if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
@@ -447,8 +453,10 @@ self.onmessage = async ({ data }) => {
       return;
     }
     if (data.type === "solve-unit") {
-      if (await solveAssignedUnit(data.assignment) === false)
+      const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs);
+      if (result === false)
         self.postMessage({ type: "solve-cancelled" });
+      else if (result === "expired") self.postMessage({ type: "solve-time-expired" });
       return;
     }
     let gpu = null;

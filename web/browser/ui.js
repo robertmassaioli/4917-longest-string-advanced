@@ -1,4 +1,5 @@
 import { decodeProgramId, parseExactDecimal } from "./candidate-range.js";
+import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLocalTime } from "./local-time-resolver.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -15,6 +16,12 @@ const solveOutput = document.querySelector("#solve-output");
 const solveMode = document.querySelector("#solve-mode");
 const solveCount = document.querySelector("#solve-count");
 const solveUnitSize = document.querySelector("#solve-unit-size");
+const solveDuration = document.querySelector("#solve-duration");
+const solveDeadlineDate = document.querySelector("#solve-deadline-date");
+const solveDeadlineTime = document.querySelector("#solve-deadline-time");
+const solveTimeZone = document.querySelector("#solve-time-zone");
+const solveOffset = document.querySelector("#solve-offset");
+const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
 const solveRunStorageKey = "p18-demo-length-2-run-v2";
 const solveGuestStorageKey = "p18-demo-length-2-guest-v1";
 let worker;
@@ -25,6 +32,7 @@ let solvePauseRequested = false;
 let solveStopRequested = false;
 let solveRunInfo;
 let solveCompletedLocal = 0n;
+let localTimeDeadlineMono = null;
 
 function readSavedSolveRun() {
   try { return JSON.parse(localStorage.getItem(solveRunStorageKey) ?? "null"); }
@@ -57,14 +65,125 @@ function validPositiveInput(input, maximum, name) {
 
 function updateSolveMode() {
   document.querySelector("#solve-count-label").hidden = solveMode.value !== "count";
+  document.querySelector("#solve-duration-label").hidden = solveMode.value !== "duration";
+  document.querySelector("#solve-deadline-fields").hidden = solveMode.value !== "deadline";
 }
 solveMode.addEventListener("change", updateSolveMode);
 updateSolveMode();
 
+function initializeDeadlineInputs() {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  solveTimeZone.value = timeZone;
+  const local = new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date(Date.now() + 30 * 60_000));
+  const parts = Object.fromEntries(local.filter(part => part.type !== "literal").map(part => [part.type, part.value]));
+  solveDeadlineDate.value = `${parts.year}-${parts.month}-${parts.day}`;
+  solveDeadlineTime.value = `${parts.hour}:${parts.minute}`;
+}
+
+function updateDeadlinePreview() {
+  const localDate = solveDeadlineDate.value;
+  const localTime = solveDeadlineTime.value;
+  const timeZone = solveTimeZone.value.trim();
+  if (!localDate || !localTime || !timeZone) {
+    solveDeadlinePreview.textContent = "Choose a local date, time, and IANA zone.";
+    document.querySelector("#solve-offset-label").hidden = true;
+    return;
+  }
+  try {
+    const candidates = findLocalTimeCandidates({ localDate, localTime, timeZone });
+    const previous = solveOffset.value;
+    solveOffset.replaceChildren();
+    if (candidates.length > 1) {
+      solveOffset.add(new Option("Choose an offset", ""));
+      for (const candidate of candidates) solveOffset.add(new Option(candidate.offset, String(candidate.offsetMinutes)));
+      if (candidates.some(candidate => String(candidate.offsetMinutes) === previous)) solveOffset.value = previous;
+      document.querySelector("#solve-offset-label").hidden = false;
+      if (!solveOffset.value) {
+        solveDeadlinePreview.textContent = `This local time occurs twice in ${timeZone}. Choose one of the listed UTC offsets.`;
+        return;
+      }
+    } else {
+      document.querySelector("#solve-offset-label").hidden = true;
+    }
+    const resolved = resolveFutureLocalTime({ localDate, localTime, timeZone,
+      ...(candidates.length > 1 ? { selectedOffset: solveOffset.value } : {}) });
+    const localLabel = new Intl.DateTimeFormat("en-AU", { timeZone, dateStyle: "full", timeStyle: "short" })
+      .format(new Date(resolved.chosen.epochMs));
+    solveDeadlinePreview.textContent = `Local: ${localLabel} ${timeZone} (${resolved.chosen.offset})\nUTC: ${resolved.utc}`;
+  } catch (error) {
+    document.querySelector("#solve-offset-label").hidden = true;
+    solveDeadlinePreview.textContent = error.message;
+  }
+}
+
+initializeDeadlineInputs();
+for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveOffset])
+  input.addEventListener("change", updateDeadlinePreview);
+solveTimeZone.addEventListener("input", updateDeadlinePreview);
+updateDeadlinePreview();
+
+function buildSolveConfig() {
+  const mode = solveMode.value;
+  const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
+  if (mode === "count") return { mode, allowance: validPositiveInput(solveCount, 65_536, "Candidate count").toString(), unitSize: unitSize.toString() };
+  if (mode === "duration") {
+    const { durationMs } = parsePositiveElapsedMinutes(solveDuration.value.trim());
+    return { mode, allowance: "256", unitSize: unitSize.toString(), durationMs,
+      clientDeadlineAt: new Date(Date.now() + durationMs).toISOString(),
+      localDeadlineMono: performance.now() + durationMs };
+  }
+  if (mode === "deadline") {
+    const resolved = resolveFutureLocalTime({ localDate: solveDeadlineDate.value, localTime: solveDeadlineTime.value,
+      timeZone: solveTimeZone.value.trim(), ...(solveOffset.value ? { selectedOffset: solveOffset.value } : {}) });
+    if (resolved.ambiguous) throw new RangeError("Choose an explicit UTC offset for the repeated local time");
+    if (!resolved.utc) throw new RangeError("Choose one of the valid UTC offsets");
+    const remaining = resolved.chosen.epochMs - Date.now();
+    return { mode, allowance: "256", unitSize: unitSize.toString(), deadlineAt: resolved.utc,
+      expiresAt: resolved.utc, clientDeadlineAt: resolved.utc,
+      deadlineLocalDate: solveDeadlineDate.value, deadlineLocalTime: solveDeadlineTime.value,
+      deadlineTimeZone: solveTimeZone.value.trim(), deadlineOffsetMinutes: resolved.chosen.offsetMinutes,
+      localDeadlineMono: performance.now() + remaining };
+  }
+  return { mode: "manual", allowance: "256", unitSize: unitSize.toString() };
+}
+
+function setLocalDeadlineFromExpiry(runInfo) {
+  if (!runInfo?.expiresAt) { localTimeDeadlineMono = null; return; }
+  const localDeadline = runInfo.clientDeadlineAt ? Date.parse(runInfo.clientDeadlineAt) : Date.parse(runInfo.expiresAt);
+  const remaining = Math.min(Date.parse(runInfo.expiresAt), localDeadline) - Date.now();
+  localTimeDeadlineMono = performance.now() + Math.max(0, remaining);
+}
+
+function remainingTimeBudgetMs(runInfo = solveRunInfo) {
+  if (!runInfo?.expiresAt) return Infinity;
+  const wallRemaining = Date.parse(runInfo.expiresAt) - Date.now();
+  const monotonicRemaining = localTimeDeadlineMono === null ? wallRemaining : localTimeDeadlineMono - performance.now();
+  return Math.floor(Math.min(wallRemaining, monotonicRemaining));
+}
+
+async function pauseForLocalExpiry() {
+  solvePauseRequested = true;
+  if (solveWorker) solveWorker.postMessage({ type: "cancel" });
+  if (solveRunInfo) {
+    try { await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {}); }
+    catch { /* The server may already have expired the run; refresh status in the controller finalizer. */ }
+  }
+  solveOutput.textContent = "Time limit reached. No further IDs will be evaluated; any incomplete unit remains unsubmitted.";
+}
+
+async function checkLocalDeadline() {
+  if (!solveRunInfo?.expiresAt) return true;
+  if (remainingTimeBudgetMs() > 0) return true;
+  await pauseForLocalExpiry();
+  return false;
+}
+
 function setSolveControls(state) {
   solveButton.disabled = solveRunning;
   pauseSolveButton.disabled = solvePauseRequested || solveStopRequested || !(solveRunning || state === "active");
-  resumeSolveButton.disabled = solveRunning || state !== "paused";
+  resumeSolveButton.disabled = solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
   stopSolveButton.disabled = !solveRunning && !["created", "active", "paused"].includes(state);
   newSolveRunButton.disabled = solveRunning;
 }
@@ -83,6 +202,7 @@ async function refreshSolveStatus() {
   const pendingValidation = (status.receipts ?? []).filter(receipt => receipt.validation === "pending").length;
   solveOutput.textContent = [
     `Run ${status.run.runId} — ${status.run.state}`,
+    status.run.expiresAt ? `Server expiry (UTC): ${status.run.expiresAt}` : null,
     `Assigned: ${status.run.allocatedCandidates} / ${status.run.candidateAllowance} candidates`,
     `Completed locally: ${solveCompletedLocal}`, `Received: ${received} (${pendingValidation} pending validation)`, `Reported: ${reported}`,
     `Outstanding leases: ${status.outstandingCandidates}`,
@@ -101,8 +221,17 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
     if (saved.mode) solveMode.value = saved.mode;
     if (saved.unitSize) solveUnitSize.value = saved.unitSize;
     if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
+    if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
+    if (saved.mode === "deadline") {
+      solveDeadlineDate.value = saved.deadlineLocalDate ?? solveDeadlineDate.value;
+      solveDeadlineTime.value = saved.deadlineLocalTime ?? solveDeadlineTime.value;
+      solveTimeZone.value = saved.deadlineTimeZone ?? solveTimeZone.value;
+      solveOffset.value = saved.deadlineOffsetMinutes === undefined ? "" : String(saved.deadlineOffsetMinutes);
+      updateDeadlinePreview();
+    }
     updateSolveMode();
     solveCompletedLocal = BigInt(saved.completedLocal ?? "0");
+    setLocalDeadlineFromExpiry(saved);
     await refreshSolveStatus();
     if (!quiet && status.run.state !== "completed") {
       solveOutput.textContent += "\nSaved run restored. No work starts on reload; choose Start / Continue or Resume to retry outstanding work.";
@@ -114,19 +243,30 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
   }
 }
 
-async function createSolveRun() {
+async function createSolveRun(config) {
   await ensureSolveGuest();
-  const mode = solveMode.value;
-  const allowance = mode === "count" ? validPositiveInput(solveCount, 65_536, "Candidate count") : 65_536n;
-  const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
+  if (config.expiresAt || config.localDeadlineMono !== undefined) {
+    const remaining = Math.floor(config.localDeadlineMono - performance.now());
+    if (remaining <= 0) throw new RangeError("Time limit elapsed before the run could be created");
+  }
+  const allowance = BigInt(config.allowance);
+  const stopCondition = config.mode === "duration"
+    ? { kind: "duration", durationMs: config.durationMs }
+    : config.mode === "deadline" ? { kind: "deadline", deadlineAt: config.deadlineAt } : { kind: config.mode };
+  if (stopCondition.kind === "duration" && stopCondition.durationMs <= 0)
+    throw new RangeError("Duration elapsed before the run could be created");
   const { run } = await solveRequest("/api/runs", {
     campaignId: "demo-length-2", candidateAllowance: allowance.toString(),
-    stopCondition: { kind: mode },
+    stopCondition,
   });
-  solveRunInfo = { runId: run.runId, mode, allowance: allowance.toString(), unitSize: unitSize.toString(), completedLocal: "0" };
-  solveMode.value = mode;
-  solveUnitSize.value = unitSize.toString();
-  if (mode === "count") solveCount.value = allowance.toString();
+  solveRunInfo = { runId: run.runId, ...config, expiresAt: run.expiresAt, completedLocal: "0" };
+  delete solveRunInfo.localDeadlineMono;
+  localTimeDeadlineMono = config.localDeadlineMono ?? null;
+  solveMode.value = config.mode;
+  solveUnitSize.value = config.unitSize;
+  if (config.mode === "count") solveCount.value = allowance.toString();
+  if (config.mode === "duration") solveDuration.value = String(Math.round(config.durationMs / 60_000));
+  if (config.mode === "deadline") updateDeadlinePreview();
   updateSolveMode();
   localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
   solveCompletedLocal = 0n;
@@ -134,7 +274,7 @@ async function createSolveRun() {
   return run;
 }
 
-async function runSolveWorker(assignment) {
+async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null) {
   solveWorker?.terminate();
   solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
   return new Promise((resolve, reject) => {
@@ -150,6 +290,10 @@ async function runSolveWorker(assignment) {
         solveWorker = undefined;
         current.terminate();
         resolve(null);
+      } else if (data.type === "solve-time-expired") {
+        solveWorker = undefined;
+        current.terminate();
+        resolve({ expired: true });
       } else if (data.type === "error") {
         solveWorker = undefined;
         current.terminate();
@@ -161,11 +305,11 @@ async function runSolveWorker(assignment) {
       current.terminate();
       reject(new Error(event.message));
     };
-    current.postMessage({ type: "solve-unit", assignment });
+    current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null, deadlineEpochMs });
   });
 }
 
-async function solveLoop() {
+async function solveLoop(config) {
   if (solveRunning) return;
   solveRunning = true;
   solvePauseRequested = false;
@@ -175,7 +319,7 @@ async function solveLoop() {
   try {
     let status = await refreshSolveStatus();
     if (!solveRunInfo) {
-      await createSolveRun();
+      await createSolveRun(config ?? buildSolveConfig());
       status = await refreshSolveStatus();
     }
     if (status?.run.state === "paused") throw new Error("This run is paused. Choose Resume to continue it.");
@@ -183,6 +327,7 @@ async function solveLoop() {
     if (solvePauseRequested && solveRunInfo) {
       await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     }
+    if (!await checkLocalDeadline()) return;
 
     const pending = solveRunInfo.pendingSubmission;
     if (pending) {
@@ -196,6 +341,7 @@ async function solveLoop() {
     }
 
     while (!solvePauseRequested && !solveStopRequested) {
+      if (!await checkLocalDeadline()) break;
       const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
       solveRunInfo.activeRequestId = requestId;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
@@ -227,10 +373,16 @@ async function solveLoop() {
       const assignment = lease.assignment;
       solveRunInfo.activeAssignment = assignment;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+      if (!await checkLocalDeadline()) break;
       const from = BigInt(assignment.interval.startId);
       const to = BigInt(assignment.interval.endId);
       solveOutput.textContent = `Assigned ${to - from} IDs (${from}–${to - 1n}); evaluating…`;
-      const evaluated = await runSolveWorker(assignment);
+      const remaining = remainingTimeBudgetMs();
+      const evaluated = await runSolveWorker(assignment, remaining, solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : null);
+      if (evaluated?.expired) {
+        await pauseForLocalExpiry();
+        break;
+      }
       if (!evaluated) {
         if (solveStopRequested || solvePauseRequested) break;
         throw new Error("Unit evaluation was interrupted. It remains assigned and can be retried after its lease expires.");
@@ -267,6 +419,7 @@ async function solveLoop() {
       solveOutput.textContent += solveRunInfo.activeRequestId && finalStatus.outstandingCandidates !== "0"
         ? "\nPaused. The incomplete lease is retained and Resume will re-evaluate that unit from its beginning."
         : "\nPaused. No additional units will be requested until Resume.";
+      if (remainingTimeBudgetMs() <= 0) solveOutput.textContent += "\nTime limit reached. No further IDs will be evaluated.";
     }
     if (solveStopRequested && finalStatus?.run.state === "stopped")
       solveOutput.textContent += "\nStopped. Any incomplete lease was returned; acknowledged receipts remain recorded.";
@@ -276,7 +429,13 @@ async function solveLoop() {
   }
 }
 
-solveButton.addEventListener("click", () => { void solveLoop(); });
+solveButton.addEventListener("click", () => {
+  try {
+    const config = solveRunInfo ? undefined : buildSolveConfig();
+    if (solveRunInfo && remainingTimeBudgetMs() <= 0) throw new RangeError("Run time limit has elapsed; no more work will be dispatched");
+    void solveLoop(config);
+  } catch (error) { solveOutput.textContent = `Cannot start run: ${error.message}`; }
+});
 
 pauseSolveButton.addEventListener("click", async () => {
   if (!solveRunInfo || solvePauseRequested) return;
@@ -293,6 +452,7 @@ pauseSolveButton.addEventListener("click", async () => {
 resumeSolveButton.addEventListener("click", async () => {
   if (!solveRunInfo || solveRunning) return;
   try {
+    if (!await checkLocalDeadline()) { await refreshSolveStatus(); return; }
     await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
     await solveLoop();
   } catch (error) { solveOutput.textContent = `Resume failed: ${error.message}`; }
@@ -315,8 +475,9 @@ stopSolveButton.addEventListener("click", () => {
 newSolveRunButton.addEventListener("click", async () => {
   if (solveRunning) return;
   try {
+    const config = buildSolveConfig();
     await ensureSolveGuest();
-    await createSolveRun();
+    await createSolveRun(config);
     solveOutput.textContent += "\nNew run created. No work starts until Start / Continue is clicked.";
   } catch (error) { solveOutput.textContent = `Could not create run: ${error.message}`; }
 });
@@ -334,9 +495,11 @@ document.addEventListener("visibilitychange", () => {
         .catch(error => { solveOutput.textContent = `Automatic hidden-tab pause failed: ${error.message}`; });
     }
   } else if (document.visibilityState === "visible" && solveRunInfo?.state === "paused") {
-    void refreshSolveStatus().then(() => {
+    void (async () => {
+      if (!await checkLocalDeadline()) { await refreshSolveStatus(); return; }
+      await refreshSolveStatus();
       solveOutput.textContent += "\nPage is visible. Choose Resume to continue; work does not restart automatically.";
-    });
+    })();
   }
 });
 

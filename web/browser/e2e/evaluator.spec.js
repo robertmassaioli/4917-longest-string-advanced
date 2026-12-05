@@ -296,6 +296,97 @@ test("hidden page pauses after the current unit and returning requires explicit 
   expect(leaseRequests[0].requestId).toBe(leaseRequests[1].requestId);
 });
 
+test("duration expiry resolves the worker and dispatches no later lease", async ({ page }) => {
+  await page.clock.install();
+  let leaseCount = 0;
+  let resultCount = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultCount++;
+  });
+  await page.route("**/evaluator-worker.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `self.onmessage = ({data}) => { if (data.type === "solve-unit") self.postMessage({type: "solve-time-expired"}); };`,
+  }));
+  await page.goto("/");
+  await page.locator("#solve-mode").selectOption("duration");
+  await page.locator("#solve-duration").fill("1");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
+  expect(leaseCount).toBe(1);
+  expect(resultCount).toBe(0);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(Date.parse(status.run.expiresAt) - Date.parse(status.run.createdAt)).toBe(60_000);
+});
+
+test("expired duration stays undispatched after pause and hidden-tab return", async ({ page }) => {
+  await page.clock.install();
+  let leaseCount = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+  });
+  await page.route("**/evaluator-worker.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `self.onmessage = ({data}) => {
+      if (data.type === "solve-unit") self.postMessage({type: "solve-progress", completed: "0", total: "1"});
+      if (data.type === "cancel") self.postMessage({type: "solve-cancelled"});
+    };`,
+  }));
+  await page.goto("/");
+  await page.locator("#solve-mode").selectOption("duration");
+  await page.locator("#solve-duration").fill("1");
+  await page.locator("#solve-unit-size").fill("1");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Evaluating 0 / 1");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
+  await page.clock.fastForward(60_001);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.locator("#resume-solve")).toBeDisabled();
+  await page.waitForTimeout(100);
+  expect(leaseCount).toBe(1);
+});
+
+test("deadline preview resolves an explicit IANA local time and fold offset", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#solve-mode").selectOption("deadline");
+  await page.locator("#solve-deadline-date").fill("2027-12-06");
+  await page.locator("#solve-deadline-time").fill("06:00");
+  await page.locator("#solve-time-zone").fill("Australia/Sydney");
+  await expect(page.locator("#solve-deadline-preview")).toContainText("UTC: 2027-12-05T19:00:00.000Z");
+  await page.locator("#solve-deadline-date").fill("2027-04-04");
+  await page.locator("#solve-deadline-time").fill("02:30");
+  await expect(page.locator("#solve-offset-label")).toBeVisible();
+  await page.locator("#solve-offset").selectOption("600");
+  await expect(page.locator("#solve-deadline-preview")).toContainText("UTC: 2027-04-03T16:30:00.000Z");
+});
+
+test("deadline run keeps its resolved UTC instant across timezone changes and reload", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#solve-mode").selectOption("deadline");
+  await page.locator("#solve-deadline-date").fill("2027-12-06");
+  await page.locator("#solve-deadline-time").fill("06:00");
+  await page.locator("#solve-time-zone").fill("Australia/Sydney");
+  await page.locator("#new-solve-run").click();
+  await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
+  const savedExpiry = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).expiresAt);
+  expect(savedExpiry).toBe("2027-12-05T19:00:00.000Z");
+  await page.locator("#solve-time-zone").fill("America/Los_Angeles");
+  await expect(page.locator("#solve-deadline-preview")).toContainText("America/Los_Angeles");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).expiresAt)).toBe(savedExpiry);
+  await page.reload();
+  await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
+  await expect(page.locator("#solve-time-zone")).toHaveValue("Australia/Sydney");
+});
+
 test("stopping before the worker finishes never submits a partial unit", async ({ page }) => {
   let resultSubmissions = 0;
   page.on("request", request => {
