@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  candidateSpaceSize,
+  parseAssignedInterval,
+  parseCanonicalUnitResult,
+  parseDecimalUint,
+  UINT64_EXCLUSIVE_END,
+  UINT64_MAX,
+} from "./domain.ts";
+
+const assignment = {
+  protocolVersion: 1,
+  kind: "assigned-interval",
+  jobId: "job-1",
+  campaignId: "campaign-1",
+  runId: "run-1",
+  length: 2,
+  interval: { startId: "14", endId: "16" },
+  lease: { generation: "3", token: "lease-secret", expiresAt: "2026-12-06T01:00:00Z" },
+  evaluator: { semanticsRevision: "semantics-1", buildId: "build-1" },
+};
+
+function result(overrides: Record<string, unknown> = {}) {
+  return {
+    protocolVersion: 1,
+    kind: "unit-result",
+    jobId: "job-1",
+    campaignId: "campaign-1",
+    runId: "run-1",
+    length: 2,
+    interval: { startId: "14", endId: "16" },
+    leaseGeneration: "3",
+    evaluator: { semanticsRevision: "semantics-1", buildId: "build-1" },
+    outcomes: { halted: "2", cycled: "0", pruned: "0", errors: "0" },
+    bestScore: "9",
+    winners: [
+      { id: "15", score: "9" },
+      { id: "14", score: "9" },
+    ],
+    ...overrides,
+  };
+}
+
+test("uint64 decimal parsing and length domains are exact", () => {
+  assert.equal(parseDecimalUint(UINT64_MAX.toString()), UINT64_MAX);
+  assert.equal(candidateSpaceSize(16), UINT64_EXCLUSIVE_END);
+  assert.equal(candidateSpaceSize(1), 16n);
+  assert.throws(() => parseDecimalUint("01"), /canonical unsigned decimal/);
+  assert.throws(() => parseDecimalUint("-1"), /canonical unsigned decimal/);
+  assert.throws(() => parseDecimalUint("18446744073709551616"), /maximum/);
+  assert.throws(() => candidateSpaceSize(0), /length/);
+  assert.throws(() => candidateSpaceSize(17), /length/);
+});
+
+test("assignment accepts exact length-16 half-open endpoint 2^64", () => {
+  const parsed = parseAssignedInterval({
+    ...assignment,
+    length: 16,
+    interval: {
+      startId: UINT64_MAX.toString(),
+      endId: UINT64_EXCLUSIVE_END.toString(),
+    },
+  });
+  assert.equal(parsed.interval.startId, "18446744073709551615");
+  assert.equal(parsed.interval.endId, "18446744073709551616");
+});
+
+test("unit result accounts exactly for a full 2^64-candidate domain", () => {
+  const fullAssignment = {
+    ...assignment,
+    length: 16,
+    interval: { startId: "0", endId: UINT64_EXCLUSIVE_END.toString() },
+  };
+  const fullResult = {
+    ...result(),
+    length: 16,
+    interval: { startId: "0", endId: UINT64_EXCLUSIVE_END.toString() },
+    outcomes: { halted: UINT64_EXCLUSIVE_END.toString(), cycled: "0", pruned: "0", errors: "0" },
+    bestScore: null,
+    winners: [],
+  };
+  assert.equal(parseCanonicalUnitResult(fullResult, fullAssignment).outcomes.halted, "18446744073709551616");
+});
+
+test("assignment rejects empty, reversed, out-of-domain and malformed wire data", () => {
+  assert.throws(() => parseAssignedInterval({ ...assignment, interval: { startId: "15", endId: "15" } }), /non-empty/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, interval: { startId: "15", endId: "14" } }), /non-empty/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, interval: { startId: "0", endId: "257" } }), /maximum/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, length: 0 }), /length/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, protocolVersion: 2 }), /protocolVersion/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, extra: true }), /unknown field/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, generation: "0" } }), /positive/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, expiresAt: "tomorrow" } }), /ISO-8601/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, expiresAt: "2026-02-31T01:00:00Z" } }), /ISO-8601/);
+});
+
+test("unit result canonicalizes all tied winners in deterministic ID order", () => {
+  const parsed = parseCanonicalUnitResult(result(), assignment);
+  assert.deepEqual(parsed.winners, [
+    { id: "14", score: "9" },
+    { id: "15", score: "9" },
+  ]);
+  assert.equal(parsed.validation.report, "reported");
+  assert.equal(parsed.validation.winnerReplay, "pending");
+  assert.equal(parsed.validation.assurance, "unselected");
+  assert.deepEqual(parsed.outcomes, { halted: "2", cycled: "0", pruned: "0", errors: "0" });
+});
+
+test("unit result rejects duplicate, out-of-range, and wrong-score winners", () => {
+  assert.throws(() => parseCanonicalUnitResult(result({ winners: [
+    { id: "14", score: "9" }, { id: "14", score: "9" },
+  ] }), assignment), /duplicate IDs/);
+  assert.throws(() => parseCanonicalUnitResult(result({ winners: [{ id: "16", score: "9" }] }), assignment), /outside/);
+  assert.throws(() => parseCanonicalUnitResult(result({ winners: [{ id: "14", score: "8" }] }), assignment), /bestScore/);
+  assert.throws(() => parseCanonicalUnitResult(result({ bestScore: null }), assignment), /exactly when/);
+});
+
+test("unit result requires exact terminal accounting and matching assignment identity", () => {
+  assert.throws(() => parseCanonicalUnitResult(result({
+    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
+  }), assignment), /exactly cover/);
+  assert.throws(() => parseCanonicalUnitResult(result({
+    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "1" },
+  }), assignment), /errors block exact completion/);
+  assert.throws(() => parseCanonicalUnitResult(result({ leaseGeneration: "4" }), assignment), /lease generation/);
+  assert.throws(() => parseCanonicalUnitResult(result({ runId: "other" }), assignment), /identity/);
+  assert.throws(() => parseCanonicalUnitResult(result({ evaluator: { semanticsRevision: "old", buildId: "build-1" } }), assignment), /evaluator/);
+  assert.throws(() => parseCanonicalUnitResult(result({ validation: { report: "reported", winnerReplay: "validated", assurance: "accepted" } }), assignment), /unknown field/);
+});

@@ -1,0 +1,11 @@
+{
+  "name": "proposal18-shared-domain",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test domain.test.ts"
+  }
+}
