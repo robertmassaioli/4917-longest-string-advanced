@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>4917 browser evaluator check</title>
+    <style>
+      body { max-width: 48rem; margin: 3rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
+      label { display: block; margin: 1rem 0; }
+      input, select, button { font: inherit; padding: .4rem; }
+      pre { white-space: pre-wrap; background: #f2f4f7; padding: 1rem; min-height: 5rem; }
+    </style>
+  </head>
+  <body>
+    <h1>4917 evaluator baseline</h1>
+    <p>Runs one exact candidate in a dedicated worker. WebGPU is attempted when selected; pending GPU work continues on the resumable WASM CPU evaluator.</p>
+    <label>Declared length (1–16) <input id="length" type="number" min="1" max="16" value="4"></label>
+    <label>Candidate ID (decimal) <input id="id" inputmode="numeric" value="143"></label>
+    <label>Backend <select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label>
+    <button id="start">Evaluate</button> <button id="cancel" disabled>Cancel</button>
+    <pre id="output" aria-live="polite">Ready. Build the WASM evaluator before running.</pre>
+    <script type="module" src="./ui.js"></script>
+  </body>
+</html>

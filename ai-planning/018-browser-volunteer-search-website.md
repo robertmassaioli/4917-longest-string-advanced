@@ -70,11 +70,23 @@ unverified scores, or purchasing more resources. Obtain worker/queue limits
 from measurements before deployment. Q3's former US$100 pilot ceiling does
 not apply; Q5 supplies the selected base server price.
 
-**Status:** Proposed
+**Status:** Step 1 baseline implemented; WASM and WebGPU runtime validation pending
 
 **Created:** 2026-12-05
 
 **Updated:** 2026-12-05
+
+**Implementation status:** Step 1 has a shared exact candidate codec/range
+module, a resumable native evaluator, a single-worker WASM build target, a
+minimal browser harness, and direct WGSL candidate evaluation. Native and JS
+range differential tests pass. This is a partial implementation baseline:
+the WASM toolchain and browser runtime were unavailable in the implementation
+environment, so WASM execution and actual WebGPU shader execution remain
+unverified. C++ continuation state is in-memory only, GPU pending work restarts
+from the canonical candidate on CPU, and browser aggregation/tied-winner
+reporting remain unimplemented. Later implementation steps and open decisions
+are unchanged. See [the browser evaluator README](../web/browser/README.md) for
+setup and reproducible commands.
 
 ## Summary
 
