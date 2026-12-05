@@ -21,6 +21,8 @@ formalisation/.lake/
 program_cache.json
 *.cache
 web/browser/node_modules/
+shared/node_modules/
+local/node_modules/
 web/browser/wasm/
 web/browser/test-results/
 web/browser/playwright-report/

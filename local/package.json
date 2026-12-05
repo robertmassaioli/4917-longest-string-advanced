@@ -1,0 +1,14 @@
+{
+  "name": "proposal18-local-service",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test local-service.test.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0"
+  }
+}

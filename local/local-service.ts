@@ -1,0 +1,454 @@
+import { createHash, randomUUID } from "node:crypto";
+import Database from "better-sqlite3";
+import {
+  candidateSpaceSize,
+  parseAssignedInterval,
+  parseCanonicalUnitResult,
+  parseDecimalUint,
+  UINT64_EXCLUSIVE_END,
+  type AssignedInterval,
+  type CanonicalUnitResult,
+  type DecimalUint,
+} from "../shared/domain.ts";
+
+export interface LocalServiceOptions {
+  clock?: () => number;
+  idFactory?: () => string;
+}
+
+export interface GuestSession {
+  guestId: string;
+  createdAt: string;
+}
+
+export interface Campaign {
+  campaignId: string;
+  length: number;
+  evaluator: { semanticsRevision: string; buildId: string };
+}
+
+export interface Run {
+  runId: string;
+  guestId: string;
+  campaignId: string;
+  candidateAllowance: DecimalUint;
+  allocatedCandidates: DecimalUint;
+  state: "created" | "active";
+  createdAt: string;
+}
+
+export interface LeaseRequest {
+  runId: string;
+  requestId: string;
+  requestedCandidates: DecimalUint;
+  leaseDurationMs: number;
+}
+
+export interface SubmissionReceipt {
+  submissionId: string;
+  jobId: string;
+  contentHash: string;
+  state: "received";
+  validation: "pending";
+  receivedAt: string;
+  result: CanonicalUnitResult;
+}
+
+interface CampaignRow {
+  campaign_id: string;
+  length: number;
+  next_id: string;
+  semantics_revision: string;
+  build_id: string;
+}
+
+interface RunRow {
+  run_id: string;
+  guest_id: string;
+  campaign_id: string;
+  candidate_allowance: string;
+  allocated_candidates: string;
+  state: "created" | "active";
+  created_at_ms: number;
+}
+
+interface JobRow {
+  job_id: string;
+  campaign_id: string;
+  run_id: string;
+  length: number;
+  start_id: string;
+  end_id: string;
+  generation: string;
+  lease_token: string;
+  lease_expires_at_ms: number;
+  state: "leased" | "submitted";
+  semantics_revision: string;
+  build_id: string;
+}
+
+interface LeaseRequestRow extends JobRow {
+  request_generation: string;
+  request_lease_token: string;
+  request_expires_at_ms: number;
+}
+
+interface ReceiptRow {
+  submission_id: string;
+  job_id: string;
+  generation: string;
+  content_hash: string;
+  result_json: string;
+  received_at_ms: number;
+}
+
+function requireText(value: unknown, label: string): string {
+  if (typeof value !== "string" || value.length === 0) throw new TypeError(`${label} must be a non-empty string`);
+  return value;
+}
+
+function isoTime(milliseconds: number): string {
+  if (!Number.isSafeInteger(milliseconds) || milliseconds < 0) throw new RangeError("clock must return non-negative safe integer milliseconds");
+  return new Date(milliseconds).toISOString();
+}
+
+/** Hash a normalized result manifest for stable submission idempotency. */
+export function hashUnitResult(value: unknown, assignment: unknown): string {
+  const canonical = parseCanonicalUnitResult(value, assignment);
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
+}
+
+/**
+ * Durable local domain service. It deliberately implements no auth, AWS
+ * adapter, final contribution credit, or assurance policy.
+ */
+export class LocalDomainService {
+  readonly #db: Database.Database;
+  readonly #clock: () => number;
+  readonly #idFactory: () => string;
+
+  constructor(path: string, options: LocalServiceOptions = {}) {
+    this.#clock = options.clock ?? Date.now;
+    this.#idFactory = options.idFactory ?? randomUUID;
+    this.#db = new Database(path);
+    this.#db.pragma("journal_mode = WAL");
+    this.#db.pragma("synchronous = FULL");
+    this.#db.pragma("foreign_keys = ON");
+    this.#db.pragma("busy_timeout = 5000");
+    this.#db.exec(`
+      CREATE TABLE IF NOT EXISTS campaigns (
+        campaign_id TEXT PRIMARY KEY,
+        length INTEGER NOT NULL,
+        next_id TEXT NOT NULL,
+        semantics_revision TEXT NOT NULL,
+        build_id TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS guests (
+        guest_id TEXT PRIMARY KEY,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS runs (
+        run_id TEXT PRIMARY KEY,
+        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        candidate_allowance TEXT NOT NULL,
+        allocated_candidates TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('created', 'active')),
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS jobs (
+        job_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        length INTEGER NOT NULL,
+        start_id TEXT NOT NULL,
+        end_id TEXT NOT NULL,
+        generation TEXT NOT NULL,
+        lease_token TEXT NOT NULL,
+        lease_expires_at_ms INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('leased', 'submitted')),
+        semantics_revision TEXT NOT NULL,
+        build_id TEXT NOT NULL,
+        CHECK (start_id <> end_id)
+      );
+      CREATE INDEX IF NOT EXISTS jobs_expired_by_run
+        ON jobs(run_id, state, lease_expires_at_ms);
+      CREATE TABLE IF NOT EXISTS lease_requests (
+        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        request_id TEXT NOT NULL,
+        job_id TEXT NOT NULL REFERENCES jobs(job_id),
+        generation TEXT NOT NULL,
+        lease_token TEXT NOT NULL,
+        lease_expires_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (run_id, request_id)
+      );
+      CREATE TABLE IF NOT EXISTS submission_receipts (
+        submission_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL UNIQUE REFERENCES jobs(job_id),
+        generation TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        received_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS outbox (
+        outbox_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        dispatched_at_ms INTEGER
+      );
+    `);
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  createCampaign(campaign: Campaign): Campaign {
+    const campaignId = requireText(campaign.campaignId, "campaignId");
+    candidateSpaceSize(campaign.length);
+    const semanticsRevision = requireText(campaign.evaluator?.semanticsRevision, "evaluator.semanticsRevision");
+    const buildId = requireText(campaign.evaluator?.buildId, "evaluator.buildId");
+    this.#db.prepare(`INSERT INTO campaigns
+      (campaign_id, length, next_id, semantics_revision, build_id) VALUES (?, ?, '0', ?, ?)`)
+      .run(campaignId, campaign.length, semanticsRevision, buildId);
+    return { campaignId, length: campaign.length, evaluator: { semanticsRevision, buildId } };
+  }
+
+  createGuest(guestId = this.#idFactory()): GuestSession {
+    requireText(guestId, "guestId");
+    const createdAtMs = this.#clock();
+    const createdAt = isoTime(createdAtMs);
+    this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
+    return { guestId, createdAt };
+  }
+
+  /** Creating a run only records its allowance; no work is leased or started. */
+  createRun(input: { runId: string; guestId: string; campaignId: string; candidateAllowance: DecimalUint }): Run {
+    const runId = requireText(input.runId, "runId");
+    const guestId = requireText(input.guestId, "guestId");
+    const campaignId = requireText(input.campaignId, "campaignId");
+    const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
+    if (!campaign) throw new RangeError("campaign does not exist");
+    const allowance = parseDecimalUint(input.candidateAllowance, "candidateAllowance", candidateSpaceSize(campaign.length));
+    if (allowance === 0n) throw new RangeError("candidateAllowance must be positive");
+    const createdAtMs = this.#clock();
+    const createdAt = isoTime(createdAtMs);
+    this.#db.prepare(`INSERT INTO runs
+      (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
+      VALUES (?, ?, ?, ?, '0', 'created', ?)`)
+      .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
+    return {
+      runId, guestId, campaignId, candidateAllowance: allowance.toString(), allocatedCandidates: "0",
+      state: "created", createdAt,
+    };
+  }
+
+  getRun(runId: string): Run | undefined {
+    const row = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+    if (!row) return undefined;
+    return {
+      runId: row.run_id,
+      guestId: row.guest_id,
+      campaignId: row.campaign_id,
+      candidateAllowance: row.candidate_allowance,
+      allocatedCandidates: row.allocated_candidates,
+      state: row.state,
+      createdAt: isoTime(row.created_at_ms),
+    };
+  }
+
+  lease(input: LeaseRequest): AssignedInterval | null {
+    const runId = requireText(input.runId, "runId");
+    const requestId = requireText(input.requestId, "requestId");
+    const requested = parseDecimalUint(input.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
+    if (requested === 0n) throw new RangeError("requestedCandidates must be positive");
+    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
+      throw new RangeError("leaseDurationMs must be a positive safe integer");
+    }
+    const now = this.#clock();
+    isoTime(now);
+    const expiresAtMs = now + input.leaseDurationMs;
+    isoTime(expiresAtMs);
+
+    return this.#db.transaction((): AssignedInterval | null => {
+      const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
+        r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
+        JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
+      if (priorRequest) {
+        const request = priorRequest as LeaseRequestRow;
+        // A retry returns the immutable assignment issued for this request,
+        // even after another request has reclaimed the expired job.
+        return this.#assignment({
+          ...request,
+          generation: request.request_generation,
+          lease_token: request.request_lease_token,
+          lease_expires_at_ms: request.request_expires_at_ms,
+        });
+      }
+
+      const run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+      if (!run) throw new RangeError("run does not exist");
+      const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
+      const expiredJob = this.#db.prepare(`SELECT * FROM jobs
+        WHERE run_id = ? AND state = 'leased' AND lease_expires_at_ms <= ?
+        ORDER BY rowid LIMIT 1`).get(runId, now) as JobRow | undefined;
+      if (expiredJob) {
+        const generation = (BigInt(expiredJob.generation) + 1n).toString();
+        const token = this.#idFactory();
+        this.#db.prepare(`UPDATE jobs SET generation = ?, lease_token = ?, lease_expires_at_ms = ?
+          WHERE job_id = ? AND generation = ? AND state = 'leased'`)
+          .run(generation, token, expiresAtMs, expiredJob.job_id, expiredJob.generation);
+        this.#db.prepare(`INSERT INTO lease_requests
+          (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(runId, requestId, expiredJob.job_id, generation, token, expiresAtMs);
+        const renewed = { ...expiredJob, generation, lease_token: token, lease_expires_at_ms: expiresAtMs };
+        return this.#assignment(renewed);
+      }
+
+      const allocated = BigInt(run.allocated_candidates);
+      const allowance = BigInt(run.candidate_allowance);
+      const remainingAllowance = allowance - allocated;
+      const campaignEnd = candidateSpaceSize(campaign.length);
+      const campaignCursor = BigInt(campaign.next_id);
+      const remainingCampaign = campaignEnd - campaignCursor;
+      if (remainingAllowance <= 0n || remainingCampaign <= 0n) return null;
+      const amount = [requested, remainingAllowance, remainingCampaign].reduce((a, b) => a < b ? a : b);
+      const end = campaignCursor + amount;
+      const job: JobRow = {
+        job_id: this.#idFactory(),
+        campaign_id: campaign.campaign_id,
+        run_id: run.run_id,
+        length: campaign.length,
+        start_id: campaignCursor.toString(),
+        end_id: end.toString(),
+        generation: "1",
+        lease_token: this.#idFactory(),
+        lease_expires_at_ms: expiresAtMs,
+        state: "leased",
+        semantics_revision: campaign.semantics_revision,
+        build_id: campaign.build_id,
+      };
+      this.#db.prepare(`INSERT INTO jobs
+        (job_id, campaign_id, run_id, length, start_id, end_id, generation, lease_token,
+         lease_expires_at_ms, state, semantics_revision, build_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?)`)
+        .run(job.job_id, job.campaign_id, job.run_id, job.length, job.start_id, job.end_id, job.generation,
+          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id);
+      this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
+        .run(end.toString(), campaign.campaign_id, campaign.next_id);
+      this.#db.prepare("UPDATE runs SET allocated_candidates = ?, state = 'active' WHERE run_id = ?")
+        .run((allocated + amount).toString(), run.run_id);
+      this.#db.prepare(`INSERT INTO lease_requests
+        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(runId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
+      return this.#assignment(job);
+    }).immediate();
+  }
+
+  submit(input: {
+    submissionId: string;
+    assignment: unknown;
+    result: unknown;
+    contentHash: string;
+  }): SubmissionReceipt {
+    const submissionId = requireText(input.submissionId, "submissionId");
+    if (!/^[a-f0-9]{64}$/.test(input.contentHash)) throw new TypeError("contentHash must be lowercase SHA-256 hex");
+    const assignment = parseAssignedInterval(input.assignment);
+    const result = parseCanonicalUnitResult(input.result, assignment);
+    const expectedHash = hashUnitResult(input.result, assignment);
+    if (input.contentHash !== expectedHash) throw new RangeError("contentHash does not match the canonical result manifest");
+    const resultJson = JSON.stringify(result);
+    const now = this.#clock();
+    const receivedAt = isoTime(now);
+
+    return this.#db.transaction((): SubmissionReceipt => {
+      const existing = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
+        .get(submissionId) as ReceiptRow | undefined;
+      if (existing) {
+        if (existing.content_hash !== input.contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
+          throw new RangeError("submissionId already exists with conflicting content or identity");
+        }
+        return this.#receipt(existing);
+      }
+
+      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
+        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
+        WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
+      if (!job || job.campaign_id !== assignment.campaignId || job.run_id !== assignment.runId ||
+          job.length !== assignment.length || job.start_id !== assignment.interval.startId || job.end_id !== assignment.interval.endId ||
+          job.generation !== assignment.lease.generation || job.lease_token !== assignment.lease.token ||
+          isoTime(job.lease_expires_at_ms) !== assignment.lease.expiresAt ||
+          job.semantics_revision !== assignment.evaluator.semanticsRevision || job.build_id !== assignment.evaluator.buildId) {
+        throw new RangeError("assignment is stale or does not match the leased job");
+      }
+      if (job.lease_expires_at_ms <= now) throw new RangeError("assignment lease has expired");
+      if (job.state !== "leased") throw new RangeError("job already has a submission receipt");
+
+      const receiptRow: ReceiptRow = {
+        submission_id: submissionId,
+        job_id: job.job_id,
+        generation: job.generation,
+        content_hash: input.contentHash,
+        result_json: resultJson,
+        received_at_ms: now,
+      };
+      this.#db.prepare(`INSERT INTO submission_receipts
+        (submission_id, job_id, generation, content_hash, result_json, received_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(receiptRow.submission_id, receiptRow.job_id, receiptRow.generation, receiptRow.content_hash,
+          receiptRow.result_json, receiptRow.received_at_ms);
+      this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
+        .run(job.job_id, job.generation);
+      const outboxId = `ingest:${submissionId}`;
+      const payload = JSON.stringify({ submissionId, jobId: job.job_id });
+      this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)
+        VALUES (?, 'ingest-submission', ?, ?)`)
+        .run(outboxId, payload, now);
+      return this.#receipt(receiptRow, receivedAt);
+    }).immediate();
+  }
+
+  getReceipt(submissionId: string): SubmissionReceipt | undefined {
+    const row = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
+      .get(submissionId) as ReceiptRow | undefined;
+    return row ? this.#receipt(row) : undefined;
+  }
+
+  pendingOutbox(): Array<{ outboxId: string; kind: string; payload: unknown }> {
+    const rows = this.#db.prepare(`SELECT outbox_id, kind, payload_json FROM outbox
+      WHERE dispatched_at_ms IS NULL ORDER BY rowid`).all() as Array<{ outbox_id: string; kind: string; payload_json: string }>;
+    return rows.map(row => ({ outboxId: row.outbox_id, kind: row.kind, payload: JSON.parse(row.payload_json) as unknown }));
+  }
+
+  #assignment(job: JobRow): AssignedInterval {
+    const assigned = {
+      protocolVersion: 1,
+      kind: "assigned-interval",
+      jobId: job.job_id,
+      campaignId: job.campaign_id,
+      runId: job.run_id,
+      length: job.length,
+      interval: { startId: job.start_id, endId: job.end_id },
+      lease: {
+        generation: job.generation,
+        token: job.lease_token,
+        expiresAt: isoTime(job.lease_expires_at_ms),
+      },
+      evaluator: { semanticsRevision: job.semantics_revision, buildId: job.build_id },
+    };
+    return parseAssignedInterval(assigned);
+  }
+
+  #receipt(row: ReceiptRow, receivedAt = isoTime(row.received_at_ms)): SubmissionReceipt {
+    return {
+      submissionId: row.submission_id,
+      jobId: row.job_id,
+      contentHash: row.content_hash,
+      state: "received",
+      validation: "pending",
+      receivedAt,
+      result: JSON.parse(row.result_json) as CanonicalUnitResult,
+    };
+  }
+}
