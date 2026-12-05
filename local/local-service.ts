@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import {
   candidateSpaceSize,
+  canonicalUnitResultBytes,
   parseAssignedInterval,
   parseCanonicalUnitResult,
   parseDecimalUint,
@@ -115,7 +116,7 @@ function isoTime(milliseconds: number): string {
 /** Hash a normalized result manifest for stable submission idempotency. */
 export function hashUnitResult(value: unknown, assignment: unknown): string {
   const canonical = parseCanonicalUnitResult(value, assignment);
-  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalUnitResultBytes(canonical), "utf8").digest("hex");
 }
 
 /**
@@ -218,6 +219,22 @@ export class LocalDomainService {
       (campaign_id, length, next_id, semantics_revision, build_id) VALUES (?, ?, '0', ?, ?)`)
       .run(campaignId, campaign.length, semanticsRevision, buildId);
     return { campaignId, length: campaign.length, evaluator: { semanticsRevision, buildId } };
+  }
+
+  ensureCampaign(campaign: Campaign): Campaign {
+    const campaignId = requireText(campaign.campaignId, "campaignId");
+    candidateSpaceSize(campaign.length);
+    const semanticsRevision = requireText(campaign.evaluator?.semanticsRevision, "evaluator.semanticsRevision");
+    const buildId = requireText(campaign.evaluator?.buildId, "evaluator.buildId");
+    this.#db.prepare(`INSERT INTO campaigns
+      (campaign_id, length, next_id, semantics_revision, build_id) VALUES (?, ?, '0', ?, ?)
+      ON CONFLICT(campaign_id) DO NOTHING`)
+      .run(campaignId, campaign.length, semanticsRevision, buildId);
+    const existing = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow;
+    if (existing.length !== campaign.length || existing.semantics_revision !== semanticsRevision || existing.build_id !== buildId) {
+      throw new RangeError("campaign already exists with different evaluator settings");
+    }
+    return { campaignId, length: existing.length, evaluator: { semanticsRevision: existing.semantics_revision, buildId: existing.build_id } };
   }
 
   createGuest(guestId = this.#idFactory()): GuestSession {
@@ -445,6 +462,15 @@ export class LocalDomainService {
       JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
       .all(runId) as ReceiptRow[];
     return rows.map(row => this.#receipt(row));
+  }
+
+  pendingIngestionCount(runId: string): number {
+    const row = this.#db.prepare(`SELECT COUNT(*) AS count FROM outbox o
+      JOIN submission_receipts r ON json_extract(o.payload_json, '$.submissionId') = r.submission_id
+      JOIN jobs j ON j.job_id = r.job_id
+      WHERE j.run_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
+      .get(runId) as { count: number };
+    return row.count;
   }
 
   pendingOutbox(): Array<{ outboxId: string; kind: string; payload: unknown }> {

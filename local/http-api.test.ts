@@ -4,9 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { type AssignedInterval } from "../shared/domain.ts";
+import { canonicalUnitResultBytes, type AssignedInterval } from "../shared/domain.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
 import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
+import { canonicalUnitResultBytes as browserCanonicalBytes } from "../web/browser/canonical-result.js";
 
 interface Harness {
   now: { value: number };
@@ -225,4 +226,21 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
   const statusBody = await status.json() as { receipts: Array<{ submissionId: string; validation: string }> };
   assert.deepEqual(statusBody.receipts.map(item => [item.submissionId, item.validation]), [["durable-http-result", "pending"]]);
   assert.deepEqual(reopened.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
+});
+
+test("browser and shared canonical result bytes have exact parity", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service, 1);
+  const api = await h.makeApi(service);
+  const guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "1" }, guest.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "canonical-parity" }, guest.cookie);
+  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  const result = cycleReport(assignment);
+  assert.equal(browserCanonicalBytes(result), canonicalUnitResultBytes({ ...result, validation: {
+    report: "reported", winnerReplay: "pending", assurance: "unselected",
+  } }));
+  await api.close();
 });

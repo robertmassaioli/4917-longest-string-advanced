@@ -153,6 +153,54 @@ test("bounded WASM completion pool merges unsigned ID batches exactly", async ({
     cancellationError: "test cancellation" });
 });
 
+test("guest solves exactly 100 assigned length-two IDs and receives a pending durable receipt", async ({ page }) => {
+  let submitted;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url()))
+      submitted = request.postDataJSON();
+  });
+  await page.goto("/");
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Received — pending validation", { timeout: 30_000 });
+  expect(submitted).toBeTruthy();
+  const assignment = submitted.assignment;
+  const result = submitted.result;
+  const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+  expect(width).toBe(100n);
+  expect(assignment.length).toBe(2);
+  expect(BigInt(result.outcomes.halted) + BigInt(result.outcomes.cycled) +
+    BigInt(result.outcomes.pruned) + BigInt(result.outcomes.errors)).toBe(100n);
+  expect(result.outcomes.errors).toBe("0");
+  expect(result.winners.every(winner => winner.score === result.bestScore)).toBe(true);
+  expect(new Set(result.winners.map(winner => winner.id)).size).toBe(result.winners.length);
+
+  const status = await page.evaluate(async runId => {
+    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`, { credentials: "same-origin" });
+    return { status: response.status, body: await response.json() };
+  }, assignment.runId);
+  expect(status.status).toBe(200);
+  expect(status.body.receipts).toHaveLength(1);
+  expect(status.body.receipts[0].validation).toBe("pending");
+  expect(status.body.pendingIngestionCount).toBe(1);
+});
+
+test("stopping before evaluation starts never submits a partial unit", async ({ page }) => {
+  let resultSubmissions = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
+  });
+  await page.route("**/api/guest-session", async route => {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await route.continue();
+  });
+  await page.goto("/");
+  await page.locator("#solve-unit").click();
+  await page.locator("#stop-solve").click();
+  await expect(page.locator("#solve-output")).toHaveText("Stopped. No partial unit was submitted.");
+  await page.waitForTimeout(350);
+  expect(resultSubmissions).toBe(0);
+});
+
 test("WebGPU shader executes when a usable adapter is exposed @webgpu", async ({ page }) => {
   const result = await evaluate(page, { length: 1, id: "0", backend: "gpu" });
   test.skip(result.backend !== "webgpu", `WebGPU unavailable: ${result.gpu?.reason ?? "adapter test did not execute"}`);

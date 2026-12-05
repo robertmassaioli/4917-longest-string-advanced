@@ -6,8 +6,13 @@ const cancel = document.querySelector("#cancel");
 const search = document.querySelector("#search");
 const searchOutput = document.querySelector("#search-output");
 const cpuSearchOption = document.querySelector('#search-backend option[value="cpu"]');
+const solveButton = document.querySelector("#solve-unit");
+const stopSolveButton = document.querySelector("#stop-solve");
+const solveOutput = document.querySelector("#solve-output");
 let worker;
 let workerMode;
+let solveWorker;
+let solveStopped = false;
 
 function updateSearchBackends() {
   const gpuRequired = Number(document.querySelector("#search-length").value) > 6;
@@ -18,6 +23,76 @@ function updateSearchBackends() {
 
 document.querySelector("#search-length").addEventListener("change", updateSearchBackends);
 updateSearchBackends();
+
+async function apiJson(path, body) {
+  const response = await fetch(path, {
+    method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(`Server returned ${response.status}: ${(await response.json()).error ?? "request failed"}`);
+  return response.status === 204 ? null : response.json();
+}
+
+solveButton.addEventListener("click", async () => {
+  solveStopped = false;
+  solveButton.disabled = true;
+  stopSolveButton.disabled = false;
+  solveOutput.textContent = "Preparing your guest session and creating a 100-candidate run…";
+  try {
+    await apiJson("/api/guest-session", {});
+    if (solveStopped) return;
+    const { run } = await apiJson("/api/runs", { campaignId: "demo-length-2", candidateAllowance: "100" });
+    if (solveStopped) return;
+    const { assignment } = await apiJson(`/api/runs/${encodeURIComponent(run.runId)}/lease`, {
+      requestId: crypto.randomUUID(), requestedCandidates: "100",
+    });
+    if (solveStopped) return;
+    if (!assignment) throw new Error("No candidate interval was available");
+    solveOutput.textContent = `Evaluating assigned IDs ${assignment.interval.startId}–${BigInt(assignment.interval.endId) - 1n}…`;
+    solveWorker?.terminate();
+    solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
+    solveWorker.onmessage = async ({ data }) => {
+      if (data.type === "solve-progress") {
+        solveOutput.textContent = `Evaluated ${data.completed} / ${data.total} assigned IDs…`;
+      } else if (data.type === "solve-result") {
+        stopSolveButton.disabled = true;
+        solveOutput.textContent = "All assigned IDs are complete. Submitting the complete result…";
+        try {
+          const response = await apiJson(`/api/runs/${encodeURIComponent(run.runId)}/results`, {
+            submissionId: crypto.randomUUID(), assignment, result: data.result, contentHash: data.contentHash,
+          });
+          if (!solveStopped) solveOutput.textContent = `Received — pending validation\n${JSON.stringify({
+            runId: run.runId, receipt: response.receipt.submissionId,
+            interval: assignment.interval, outcomes: data.result.outcomes,
+            bestScore: data.result.bestScore, winners: data.result.winners,
+          }, null, 2)}`;
+        } catch (error) {
+          if (!solveStopped) solveOutput.textContent = `Submission error: ${error.message}`;
+        } finally { finishSolve(); }
+      } else if (data.type === "error") {
+        solveOutput.textContent = `Evaluation error: ${data.message}`;
+        finishSolve();
+      }
+    };
+    solveWorker.onerror = event => { solveOutput.textContent = `Worker error: ${event.message}`; finishSolve(); };
+    solveWorker.postMessage({ type: "solve-unit", assignment });
+  } catch (error) {
+    if (!solveStopped) solveOutput.textContent = `Error: ${error.message}`;
+    finishSolve();
+  }
+});
+
+function finishSolve() {
+  solveWorker?.terminate(); solveWorker = undefined;
+  solveButton.disabled = false; stopSolveButton.disabled = true;
+}
+
+stopSolveButton.addEventListener("click", () => {
+  solveStopped = true;
+  solveWorker?.terminate(); solveWorker = undefined;
+  solveOutput.textContent = "Stopped. No partial unit was submitted.";
+  solveButton.disabled = false; stopSolveButton.disabled = true;
+});
 
 start.addEventListener("click", () => {
   try {

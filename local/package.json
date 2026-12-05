@@ -6,6 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "start": "node --experimental-strip-types start.ts",
     "test": "node --experimental-strip-types --test local-service.test.ts http-api.test.ts"
   },
   "dependencies": {

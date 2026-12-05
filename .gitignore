@@ -23,6 +23,7 @@ program_cache.json
 web/browser/node_modules/
 shared/node_modules/
 local/node_modules/
+local/data/
 web/browser/wasm/
 web/browser/test-results/
 web/browser/playwright-report/

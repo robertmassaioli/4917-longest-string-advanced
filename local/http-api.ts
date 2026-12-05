@@ -1,6 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
+import { extname, relative, resolve, sep } from "node:path";
 import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
 import { LocalDomainService } from "./local-service.ts";
 
@@ -12,6 +14,7 @@ export interface LocalApiOptions {
   leaseDurationMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
+  staticDirectory?: string;
 }
 
 class HttpError extends Error {
@@ -118,6 +121,41 @@ function decodePathId(value: string): string {
   try { return decodeURIComponent(value); } catch { throw new HttpError(400, "invalid path encoding"); }
 }
 
+async function serveStatic(directory: string, pathname: string, response: ServerResponse): Promise<boolean> {
+  let decoded: string;
+  try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, "invalid path encoding"); }
+  const normalized = decoded.replace(/^\/+/, "") || "index.html";
+  const publicAssets = new Set([
+    "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "evaluator-worker.js",
+    "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
+  ]);
+  if (normalized.startsWith("wasm/")) {
+    if (!/^wasm\/machine\.(?:js|wasm)$/.test(normalized)) throw new HttpError(404, "file not found");
+  } else if (!publicAssets.has(normalized)) throw new HttpError(404, "file not found");
+  const root = resolve(directory);
+  const target = resolve(root, normalized);
+  const pathFromRoot = relative(root, target);
+  if (pathFromRoot === ".." || pathFromRoot.startsWith(`..${sep}`) || resolve(root, pathFromRoot) !== target) {
+    throw new HttpError(404, "file not found");
+  }
+  let body: Buffer;
+  try { body = await readFile(target); } catch { return false; }
+  const contentTypes: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".wgsl": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml",
+  };
+  response.statusCode = 200;
+  response.setHeader("Content-Type", contentTypes[extname(target)] ?? "application/octet-stream");
+  response.setHeader("Content-Length", body.byteLength);
+  response.end(body);
+  return true;
+}
+
 /** Create the local HTTPS-terminator-ready API handler; callers bind loopback only. */
 export function createLocalApiServer(
   service: LocalDomainService,
@@ -156,6 +194,11 @@ export function createLocalApiServer(
           return;
         }
 
+        if (method === "GET" && options.staticDirectory && !path.startsWith("/api/")) {
+          if (await serveStatic(options.staticDirectory, path, response)) return;
+          throw new HttpError(404, "file not found");
+        }
+
         const token = cookieToken(request);
         const guestId = token ? service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
         if (!guestId) throw new HttpError(401, "guest session required");
@@ -181,7 +224,8 @@ export function createLocalApiServer(
         const action = runRoute[2];
 
         if (method === "GET" && !action) {
-          json(response, 200, { run, receipts: service.listRunReceipts(runId) });
+          json(response, 200, { run, receipts: service.listRunReceipts(runId),
+            pendingIngestionCount: service.pendingIngestionCount(runId) });
           return;
         }
 

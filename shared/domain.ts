@@ -45,6 +45,34 @@ export interface CanonicalUnitResult {
   };
 }
 
+/**
+ * Exact v1 content-hash bytes: UTF-8 JSON for this fixed-order array. The
+ * worker and coordinator implement the same array in plain browser JS. The
+ * coordinator-only validation state is deliberately excluded.
+ */
+export function canonicalUnitResultBytes(result: CanonicalUnitResult): string {
+  return JSON.stringify([
+    "proposal18-unit-result-v1",
+    result.protocolVersion,
+    result.kind,
+    result.jobId,
+    result.campaignId,
+    result.runId,
+    result.length,
+    result.interval.startId,
+    result.interval.endId,
+    result.leaseGeneration,
+    result.evaluator.semanticsRevision,
+    result.evaluator.buildId,
+    result.outcomes.halted,
+    result.outcomes.cycled,
+    result.outcomes.pruned,
+    result.outcomes.errors,
+    result.bestScore,
+    result.winners.map(winner => [winner.id, winner.score]),
+  ]);
+}
+
 const UINT_DECIMAL = /^(0|[1-9][0-9]*)$/;
 
 function object(value: unknown, label: string, keys: readonly string[]): Record<string, unknown> {

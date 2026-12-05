@@ -2,6 +2,7 @@ import createMachine from "./wasm/machine.js";
 import { decodeProgramId, splitU64 } from "./candidate-range.js";
 import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
   mergeWasmCompletion } from "./wasm-completion-pool.js";
+import { hashUnitResult } from "./canonical-result.js";
 
 let machinePromise;
 let cancelled = false;
@@ -363,6 +364,62 @@ function runCpu(idText, length, budget) {
   }));
 }
 
+async function solveAssignedUnit(assignment) {
+  const length = assignment.length;
+  if (!Number.isInteger(length) || length < 1 || length > 16) throw new RangeError("assignment length must be 1 through 16");
+  const start = BigInt(assignment.interval.startId);
+  const end = BigInt(assignment.interval.endId);
+  if (start < 0n || end <= start || end > (1n << BigInt(4 * length))) throw new RangeError("invalid assigned interval");
+  const Module = await machine();
+  const outPtr = Module._malloc(24);
+  const totals = { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, best: null, winners: [] };
+  try {
+    let id = start;
+    while (id < end) {
+      if (cancelled) return;
+      const program = decodeProgramId(id.toString(), length).slice(0, length);
+      if (!program.some(op => op === 8 || op === 11 || op === 12)) {
+        totals.pruned++;
+      } else {
+        const programPtr = Module._malloc(program.length);
+        Module.HEAPU8.set(program, programPtr);
+        const handle = Module._i4917_resume_create(programPtr, length);
+        Module._free(programPtr);
+        if (!handle) throw new Error(`WASM evaluator rejected candidate ${id}`);
+        let status = 2;
+        try {
+          while (status === 2) {
+            if (cancelled) return;
+            Module._i4917_resume_advance_flat(handle, 10_000, outPtr);
+            status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
+            if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
+          }
+          const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6);
+          const score = (BigInt(values[4]) << 32n) | BigInt(values[3]);
+          if (status === 0) {
+            totals.halted++;
+            if (totals.best === null || score > totals.best) { totals.best = score; totals.winners = [{ id: id.toString(), score: score.toString() }]; }
+            else if (score === totals.best) totals.winners.push({ id: id.toString(), score: score.toString() });
+          } else if (status === 1) totals.cycled++;
+          else totals.errors++;
+        } finally { Module._i4917_resume_destroy(handle); }
+      }
+      id++;
+      if ((id - start) % 10n === 0n || id === end) self.postMessage({ type: "solve-progress", completed: (id - start).toString(), total: (end - start).toString() });
+    }
+    if (cancelled) return;
+    const result = {
+      protocolVersion: assignment.protocolVersion, kind: "unit-result",
+      jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
+      length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+      evaluator: assignment.evaluator,
+      outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },
+      bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
+    };
+    self.postMessage({ type: "solve-result", result, contentHash: await hashUnitResult(result) });
+  } finally { Module._free(outPtr); }
+}
+
 self.onmessage = async ({ data }) => {
   if (data.type === "cancel") {
     cancelled = true;
@@ -383,6 +440,10 @@ self.onmessage = async ({ data }) => {
           await searchRangeCpu(data.length, chunkSize, { gpuFallbackReason: error.message });
         }
       }
+      return;
+    }
+    if (data.type === "solve-unit") {
+      await solveAssignedUnit(data.assignment);
       return;
     }
     let gpu = null;

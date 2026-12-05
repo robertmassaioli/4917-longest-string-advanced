@@ -1,4 +1,10 @@
 import { defineConfig } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+
+const databasePath = resolve("../../local/data", `e2e-gpu-${randomUUID()}.sqlite`);
+mkdirSync(resolve("../../local/data"), { recursive: true });
 
 export default defineConfig({
   testDir: "./e2e",
@@ -13,9 +19,10 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "python3 -m http.server 8000 --bind 127.0.0.1",
+    command: "node --experimental-strip-types ../../local/start.ts",
     url: "http://127.0.0.1:8000/index.html",
-    reuseExistingServer: !process.env.CI,
-    timeout: 10_000,
+    reuseExistingServer: false,
+    timeout: 30_000,
+    env: { P18_DATABASE_PATH: databasePath, P18_PORT: "8000" },
   },
 });

@@ -24,6 +24,12 @@
     <pre id="output" aria-live="polite">Ready. Build the WASM evaluator before running.</pre>
     </section>
     <section>
+    <h2>Solve a campaign unit</h2>
+    <p>Start an explicit 100-candidate length-2 unit. Your browser evaluates the assigned IDs and submits a receipt for replay validation.</p>
+    <button id="solve-unit">Solve 100 length-2 candidates</button> <button id="stop-solve" disabled>Stop</button>
+    <pre id="solve-output" aria-live="polite">Ready. Nothing runs until you start a unit.</pre>
+    </section>
+    <section>
     <h2>Search the full candidate space</h2>
     <p>Exhaustively searches candidates with a nonzero first instruction. WebGPU runs candidates in parallel; any that exceed the shader's bounded instruction budget finish through the exact WASM evaluator. CPU-only range search supports lengths 1–6; WebGPU supports lengths 1–8.</p>
     <label>Program length <select id="search-length">
