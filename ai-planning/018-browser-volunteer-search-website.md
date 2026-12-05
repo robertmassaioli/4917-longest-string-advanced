@@ -41,10 +41,10 @@ scheme; see “Detecting omitted winners” below.
 
 ### Q4. What should happen when verification demand exceeds its operating budget?
 
-**Why it matters:** The selected launch target is 5,000 concurrent sessions
-(Q3 option B, resolved below). Browser computation is donated, but independent
-CPU audits can consume substantial Lambda time. The budget response must be
-explicit without weakening the selected verification policy.
+**Why it matters:** Q3 retains the 5,000-session capacity target, while accepted
+Q5 fixes the initial public host to a US$4/month Basic Droplet. Browser
+computation is donated, but trusted replay/audits consume the host's limited
+CPU, memory, and storage. The overload response must preserve validation.
 
 **Worked example:** At 1,000 completion units per second, a 5% audit sample
 creates 50 audit units per second. If native CPU recomputation averages 20
@@ -59,50 +59,16 @@ illustration, not measured performance.
   queue-age limits from load tests and the approved service budget. Keep
   acknowledged work durable; slow new assignments when verification cannot
   keep up. Existing visitors retain Pause and Stop access.
-- **B — Scale verification to match arrivals:** Raise concurrency and capacity
-  to sustain the target arrival rate, within reviewed account quotas and a
-  correspondingly larger operating budget. This reduces waiting but requires
-  accepting the measured cost of full-rate verification.
+- **B — Scale verification to match arrivals after an explicit host decision:**
+  Change the selected hosting/capacity budget before adding resources. This
+  can reduce waiting but is not authorized by choosing the smallest Droplet.
 
-**Recommendation: A — Bounded verification with backpressure.** Provision and
-load-test the normal path for 5,000 sessions, while retaining an explicit
-overload response. Obtain the actual dollar budget and concurrency settings
-from the capacity measurements before deployment; do not silently reduce
-audits or claim unverified results as checked. Q3's former US$100 pilot ceiling
-does not apply.
-
-### Q5. Where should sustained public verification workers run?
-
-**Why it matters:** Complete local operation and a complete Lambda deployment
-are required capabilities. The economical public deployment can still use
-different worker hosts without changing the protocol or assurance policy.
-
-**Worked example:** At the illustrative 5,000-visitor workload, a 5% audit
-sample with 20-second, 2 GB executions costs approximately US$120/hour for
-Lambda audit compute alone. A single inexpensive VM cannot handle the same
-1,000 simultaneous CPU-worker demand, but a benchmarked VM fleet may provide
-the necessary continuous CPU capacity at a lower price per completed audit.
-
-**Options:**
-
-- **A — All AWS backend compute on Lambda:** Retain the complete serverless
-  profile, especially useful for intermittent traffic and elastic demand.
-  Measure database, queue, API, and verification costs together.
-- **B — AWS control plane with portable VM verification workers:** Keep the
-  Lambda API and AWS queues/state, but run persistent CPU workers on EC2.
-  Avoid per-invocation scheduling for steady compute; add instance operations
-  and right-sizing. The Lambda worker adapter remains supported and tested.
-- **C — Self-host the complete service:** Run the required local runtime's
-  server/worker containers and PostgreSQL on a suitably sized external host,
-  such as DigitalOcean or a dedicated-server provider. Accept responsibility
-  for backups, availability, TLS, upgrades, and scaling.
-
-**Recommendation: B — Hybrid for sustained heavy verification, after measured
-comparison.** Start by benchmarking the required local runtime, retain A for
-spiky/light operation, and move continuous trusted CPU work to B only when its
-measured cost per accepted audit is lower. C is a viable cost-conscious option
-when operating the whole service is acceptable. Provider list prices alone
-do not establish capacity for 5,000 sessions; see the cost model below.
+**Recommendation: A — Bounded verification with backpressure.** Respect Q5's
+fixed initial host and measure its gap, if any, against Q3. Keep excess work
+waiting and results pending rather than silently reducing checks, accepting
+unverified scores, or purchasing more resources. Obtain worker/queue limits
+from measurements before deployment. Q3's former US$100 pilot ceiling does
+not apply; Q5 supplies the selected base server price.
 
 **Status:** Proposed
 
@@ -143,11 +109,25 @@ Confirm each winner's canonical execution and exact output score before
 publishing it as validated. Q2 remains open for the separate omitted-winner
 and completeness policy; no replication or sampling option has been accepted.
 
-**Q3 is resolved: option B, public scale from launch.** Design and load-test
-for **5,000 simultaneously solving browser sessions**. This replaces the
-100-session pilot recommendation and its provisional US$100 monthly budget.
-The normal operating target remains 5,000 sessions even when Q4's overload
-controls are enabled; a smaller pilot is not the default product requirement.
+**Q3 option B remains the capacity target: 5,000 simultaneously solving
+browser sessions.** The selected smallest Droplet below is now the fixed
+initial hosting constraint. Its ability to meet that target is unproven.
+Load-test it, publish measured sustainable capacity, and wait-list excess
+work. Do not claim the target is met, silently replace the target with a
+smaller one, or provision a larger machine automatically. If the selected
+host cannot meet the target, record the conflict for an explicit capacity
+or hardware decision before claiming a 5,000-session launch.
+
+**Q5 is accepted: option C, self-host on the smallest DigitalOcean Basic
+Droplet.** The selected Regular Basic plan is **512 MiB RAM, one shared vCPU,
+10 GiB SSD, and 500 GiB included transfer**, listed at **US$0.00595/hour with
+a US$4 monthly cap**, checked on 5 December 2026. Source:
+[DigitalOcean Basic Droplet pricing](https://www.digitalocean.com/pricing/droplets#basic-droplets).
+This is the default public server for the website, API, durable queues/state,
+and bounded winner verification. The base price excludes optional backups,
+additional storage/transfer, domain costs, and applicable tax. No larger VM,
+managed database, external paid queue, or AWS runtime is part of the default
+operating cost. Selecting this plan authorizes the design, not provisioning.
 
 **Two complete deployment profiles are required.** The local profile runs the
 API, allocator, queues, persistent state, verification, audits, aggregation,
@@ -161,8 +141,10 @@ The AWS profile can run all custom backend compute on Lambda, using API
 Gateway, SQS, DynamoDB, S3, CloudFront, and EventBridge Scheduler. This complete
 Lambda profile remains a required supported deployment. The browser performs
 volunteer GPU/CPU search in both modes. The same portable worker runtime can
-also run on EC2 or another host if Q5 selects that operating model; no domain
-logic fork or mandatory EC2 dependency is introduced.
+run on the selected DigitalOcean host using the local/self-hosted adapter.
+The complete Lambda profile remains supported for portability, but it is not
+the selected default hosting model and must not incur runtime charges unless
+explicitly deployed.
 
 For the AWS profile, use one AWS Region for authoritative campaign state and
 queues at launch, with global static delivery through CloudFront. Durable work records
@@ -171,6 +153,66 @@ does not pre-enqueue the `2^64` candidate space or keep a Lambda invocation
 alive for the duration of a visitor's session.
 
 ## Required local runtime and deployment portability
+
+### Default public deployment on the smallest Basic Droplet
+
+Use the local/self-hosted adapter as the default DigitalOcean runtime:
+
+```mermaid
+flowchart LR
+    Browser[Volunteer browser WebGPU or WASM] <-->|HTTPS short requests| TLS[TLS and static files]
+    subgraph Droplet[One Basic Droplet: 512 MiB and one shared vCPU]
+        TLS --> API[API and scheduler process]
+        API <--> Store[(SQLite state and durable job queues)]
+        Store --> Replay[One bounded native verification worker]
+        Replay --> Store
+        API --> Objects[Local manifests and checkpoints]
+    end
+```
+
+Serve the built site and HTTPS API from this host with a small reverse proxy
+or equivalent TLS termination. Use short requests and cached/versioned static
+assets rather than keeping a WebSocket or long-poll connection open for each
+visitor. The SQLite queue tables implement the same allocation, ready-range,
+result, winner-replay, audit, and aggregation stages as the AWS queues. Keep
+the application outbox atomic with state changes; one supervised process can
+dispatch those logical queues without a fleet of resident role processes.
+
+Build frontend assets, dependencies, and the Linux server/evaluator package
+off-host, then deploy artifacts. Running a compiler or container-image build
+on the 512 MiB production machine is not the deployment requirement. Support
+native supervised processes on the Droplet; Docker Compose remains a local
+convenience, not an extra daemon required on the smallest public host.
+
+Keep database page/cache sizes, Node heap/RSS, request bodies, upload buffers,
+open connections, logs, and in-flight jobs bounded. Stream larger manifests
+to disk rather than loading them all into memory. Measure total system memory
+under load; the release test must demonstrate headroom below 512 MiB with TLS,
+API, SQLite, and verification active. No component may assume the larger
+Lambda examples' 2 GB memory allocation is available on this machine.
+
+Run at most one native verifier at a time initially, at lower scheduling
+priority with a configured CPU duty budget and short cooperative slices.
+Prioritize winner replay over optional bulk audits. Pause trusted job dispatch
+when interactive latency or memory pressure crosses the measured threshold;
+retain jobs durably and show pending verification. User-required winner replay
+is never bypassed. Q2 still determines which completeness checks are required;
+this host choice does not select or weaken that policy.
+
+Maintain limits on pending receipts, due jobs, retained manifests, WAL growth,
+and log rotation within the 10 GiB disk. Stop accepting new work before durable
+storage is exhausted. A 202 receipt still requires durable storage first.
+Preserve acknowledged campaign evidence; do not delete it to make room for
+unacknowledged new work. Provide consistent backup/export and restore to an
+operator-selected off-host destination, with its storage cost stated separately.
+
+Use a waiting state and retry delays when the host cannot accept more work.
+Pause/Stop and access to existing run status must stay responsive under that
+load. Do not automatically spill verification into Lambda, add Droplets,
+upgrade the plan, or buy managed services. The selected base cost is US$4/month,
+not a promise that all optional services and internet traffic remain free.
+
+### Shared adapters and local operation
 
 Separate evaluator semantics, candidate codecs, scheduling policy, run limits,
 lease transitions, receipt validation, assurance rules, and aggregation into
@@ -189,8 +231,8 @@ queue publish form one transaction.
 | Capability | Local and self-hosted profile | AWS Lambda profile |
 | --- | --- | --- |
 | Website and HTTP API | Node.js server serving the built site and shared API handlers | S3/CloudFront plus API Gateway and Lambda handlers |
-| Transactional records | PostgreSQL with exact numeric/text IDs, unique keys, and transactions | DynamoDB conditional transactions and exact encodings |
-| Durable queues | PostgreSQL job/outbox tables with atomic claiming and visibility leases | SQS Standard queues with the same logical job envelopes |
+| Transactional records | SQLite WAL with exact text IDs, unique keys, and transactions | DynamoDB conditional transactions and exact encodings |
+| Durable queues | SQLite job/outbox tables with atomic claiming and visibility leases | SQS Standard queues with the same logical job envelopes |
 | Objects and checkpoints | Persistent local filesystem, immutable IDs/hashes, atomic writes | Versioned S3 objects with hashes and immutable references |
 | Worker execution | Supervised Node processes plus the native resumable C++ evaluator | SQS-triggered Lambda adapters plus the same evaluator |
 | Scheduled recovery | Supervised periodic process using durable due-job records | EventBridge Scheduler and recovery/dispatch Lambda |
@@ -204,14 +246,28 @@ inside the selected host/container architecture. Shutdown/restart preserves
 accepted work, receipts, jobs, and checkpoints. The normal stop command must
 not delete volumes or reset campaign state.
 
-Use PostgreSQL queue-table claiming with `FOR UPDATE SKIP LOCKED`, explicit
-job generations and visibility deadlines, retry counts, and failed-job tables.
-This is a durable queue implementation, not an in-memory array. PostgreSQL
-documents [SKIP LOCKED for queue-like workloads](https://www.postgresql.org/docs/current/sql-select.html).
-Notifications may reduce polling latency, but durable rows remain the source
-of truth. Use the same 60-second/45-second compute slices and checkpoint schema
-for portability even though a local process could run longer. Isolate CPU
-workers from the HTTP event loop and configure their concurrency independently.
+Use SQLite WAL for the local and single-Droplet state/queue adapter, avoiding
+an additional database daemon on the 512 MiB server. Persist state transitions,
+credit/coverage records, and outbox rows in the same database transaction.
+Claim work using short `BEGIN IMMEDIATE` transactions and conditional
+`UPDATE ... RETURNING`, with job generations, visibility deadlines, retries,
+and failed-job tables. Handle `SQLITE_BUSY` with bounded retry/backoff; never
+hold a write transaction while computing, uploading, or contacting a provider.
+
+[SQLite allows only one simultaneous writer](https://sqlite.org/lang_transaction.html),
+and [WAL permits concurrent readers](https://sqlite.org/wal.html). Keep the
+WAL/checkpoint policy bounded and load-test write contention. Files live on
+the same host; a shared network-mounted SQLite database is not a scaling
+mechanism. Queue notifications are optional accelerators; committed rows are
+the source of truth. Store length-16 IDs and wide counters as canonical decimal
+text, with exact application arithmetic and revision checks, rather than
+SQLite's signed 64-bit INTEGER or floating-point coercion.
+
+Use the same checkpoint schemas and logical transitions across local and AWS
+workers, with host-specific execution slice and polling settings. Isolate
+native CPU evaluation from the HTTP event loop, and preserve accepted work
+through process crashes and restart. PostgreSQL is a possible future adapter,
+not a default dependency or operating expense.
 
 Guest solving, CPU/GPU fallback, time/count limits, result ingestion, trusted
 verification, audits, and history must work locally without external services.
@@ -855,7 +911,7 @@ resolved. Never count a whole reservation because a completed prefix arrived.
 Results use stable submission IDs and content hashes. Accept a matching retry
 idempotently; reject a conflicting retry and preserve evidence. A late result
 from an expired generation cannot overwrite an accepted replacement result.
-An atomic state transaction (DynamoDB on AWS, PostgreSQL locally) records a completion unit's reported coverage,
+An atomic state transaction (DynamoDB on AWS, SQLite locally) records a completion unit's reported coverage,
 result summary, contribution credit ledger event, and downstream outbox events.
 Verification later publishes independently checked best programs; aggregation
 materializes progress independently. Overlapping or duplicate intervals never
@@ -895,12 +951,12 @@ Illustrative endpoints:
 Persist campaigns, contributor identities, account links, runs, reservations,
 completion units, leases, submission receipts, verified winners, audit jobs,
 checkpoint pointers, outbox records, and credit ledger events through the
-shared state interface. Use DynamoDB in the AWS profile and PostgreSQL in the
-local profile. Immutable large manifests/checkpoints use S3 or the local object
+shared state interface. Use DynamoDB in the AWS profile and SQLite in the
+local/self-hosted profile. Immutable large manifests/checkpoints use S3 or the local object
 directory respectively, with hashes and immutable version references. Never
 put a large tie set in one state record. The following DynamoDB constraints
 apply to the AWS adapter; local SQL transactions implement the same domain
-invariants with unique keys, row locks, and exact arithmetic.
+invariants with unique keys, short write transactions, and exact arithmetic.
 
 Use exact decimal strings for IDs/endpoints on the wire and in authoritative
 records; use a fixed-width sortable encoding in keys where range ordering is
@@ -945,10 +1001,11 @@ Enqueue winner replay and audit execution outside request handlers. Bound
 their concurrency, instruction slices, payloads, and queue size. A claimed
 winner that has not finished verification is pending, not publicly validated.
 Backpressure admission and new leases when validation falls behind; never
-drop an unresolved verification job and declare success. Provision normal
-throughput for Q3's selected 5,000-session launch target and apply Q4's budget
-response to exceptional overload. Preserve independent concurrency for the
-interactive API, ingestion, winner verification, and audits.
+drop an unresolved verification job and declare success. On the selected
+Droplet, preserve the API through bounded worker scheduling and backpressure;
+report the measured gap against Q3 instead of assuming capacity or adding
+resources. On AWS, reserve separate execution concurrency for interactive
+API/ingestion, winner verification, and audits.
 
 Use the assurance policy from Q2. Label these quantities separately:
 
@@ -1159,7 +1216,8 @@ Even lightweight control-plane traffic is not free. At the same 1,000 reports/s:
 | HTTP API result requests | 3.6 million requests/hour, first-tier rate | US$3.60 |
 | DynamoDB writes | Six transactional items, each at most 1 KB, per report: 12 WRUs/report | US$27 |
 
-This is a **partial component model**, not a complete hosting quote. The write
+This is a **partial component model for the optional AWS deployment**, not the
+bill for the selected DigitalOcean server or a complete hosting quote. The write
 count is illustrative; receipt, outbox, ingestion, indexes, aggregation, lease,
 and verification transitions may require more writes. SQS, relay/ingestion
 functions, reads, storage, object requests, CDN/egress, authentication, logs,
@@ -1176,6 +1234,7 @@ quotes for a 5,000-session deployment or a 1,000-worker verification fleet.
 
 | Host example | CPU/RAM | Listed compute price | Persistent-operation reference |
 | --- | --- | ---: | ---: |
+| **Selected DigitalOcean Regular Basic** | **1 shared vCPU, 512 MiB** | **US$0.00595/hour** | **US$4 monthly cap; 10 GiB SSD and 500 GiB transfer included** |
 | EC2 `c7g.xlarge` | 4 ARM vCPUs, 8 GiB | US$0.145/hour | US$105.85 at 730 hours |
 | EC2 `c7g.4xlarge` | 16 ARM vCPUs, 32 GiB | US$0.58/hour | US$423.40 at 730 hours |
 | DigitalOcean CPU-Optimized | 4 dedicated vCPUs, 8 GiB | US$0.125/hour | US$84 monthly cap |
@@ -1216,8 +1275,12 @@ can change those costs too, at the cost of database/queue/storage operations
 and availability work. Local hosting avoids a cloud rental charge but still
 uses the owner's electricity, hardware, storage, uplink, and operating time.
 
-Before choosing Q5, benchmark identical known intervals and winner jobs on
-the local computer, Lambda, and the candidate VM. Record results/second,
+Q5 selects the smallest Basic Droplet; the larger-host prices above remain
+comparison references, not current recommendations to purchase them. The
+trusted audit examples are workload warnings, not charges added automatically
+to this host: unsupported load waits rather than creating paid cloud workers.
+Benchmark identical known intervals and winner jobs on the local computer and selected
+Droplet, with Lambda as a portability/cost comparison. Record results/second,
 CPU-seconds, configured memory, end-to-end cost per accepted interval,
 checkpoint overhead, idle utilization, and retained data size. Compare both
 steady-state and bursty load, with the same Q2 assurance level. Select hosting
@@ -1234,7 +1297,7 @@ from those measurements; reducing validation silently is not a hosting saving.
    clock/deadline handling, and recoverable local submission storage. Exercise
    100-candidate runs on CPU and GPU, including deliberately tiny batches.
 3. **Implement the complete local server.** Add the shared domain handlers,
-   PostgreSQL state/queue/outbox adapters, local object store, supervised API
+   SQLite state/queue/outbox adapters, local object store, supervised API
    and worker processes, recovery scheduler, and one-command startup. Prove
    offline guest solving and persistence without AWS credentials.
 4. **Implement the Lambda queue adapters.** Add the infrastructure as code,
@@ -1246,12 +1309,13 @@ from those measurements; reducing validation silently is not a hosting saving.
    providers (Q1 option A), transactional
    guest-history claiming, saved preferences, cross-device history, logout,
    account deletion, and opt-in public attribution.
-6. **Validate public-scale launch.** Apply Q2/Q4/Q5 and Q3's accepted option B;
-   prove the 5,000-session target, API rate targets, queue recovery, and quota
-   headroom through load tests. Measure active compute-hours, unique coverage,
-   unresolved tails, CPU audit service time, request load, and regional service
-   cost before opening recruitment. A smaller pilot is optional engineering
-   preparation, not the default launch capacity.
+6. **Validate the selected Basic Droplet.** Apply accepted Q5 and the
+   low-memory deployment requirements. Measure peak RSS, disk/WAL growth,
+   sustainable sessions, verification service time, and queue recovery. Exercise
+   Q3's 5,000-session target and the reference API rates as stress tests; publish
+   any capacity gap instead of claiming the US$4 machine is sufficient. Q2/Q4
+   remain decisions about assurance and overload; no automatic host upgrade or
+   unbudgeted cloud spillover is allowed.
 7. **Optimize from evidence.** Add validated GPU reductions, multiworker CPU
    mode, and access-based generalization after correctness and cancellation
    remain stable. Keep the direct evaluators as differential references.
@@ -1269,10 +1333,12 @@ demonstrated:
 
 | Area | Required evidence |
 | --- | --- |
+| Selected Basic Droplet | Deploy prebuilt Linux artifacts to the 512 MiB/one-shared-vCPU/10 GiB host; measure memory headroom and disk/WAL growth with TLS, API, durable queues, and one bounded replay worker active. No AWS credentials or runtime bills are required for this deployment. |
+| Fixed-host overload | Saturate CPU, memory, queues, and low-disk thresholds; preserve acknowledged work, show waiting/pending results, keep Stop responsive, and create no automatic paid spillover or host upgrade. |
 | Complete local deployment | One documented command starts the actual site, API, durable queues/state, evaluator, verification/audits, and recovery on Apple silicon; guest solving works with outbound network disabled and no AWS credentials after build/bootstrap. |
 | Deployment parity | Identical fixed campaigns on local and Lambda profiles produce equal canonical outcomes, ties, coverage, and contribution accounting under the same assurance policy. |
 | Local durability and migration | Stop/restart the local stack without deleting volumes, then migrate a quiesced campaign to AWS and back; receipts, checkpoints, exact IDs, and coverage survive with epoch fencing and no double allocation. |
-| Portable worker hosting | The same logical verification job and checkpoint resume under a supervised process and Lambda wrapper; benchmark cost/throughput before selecting EC2 or another provider. |
+| Portable worker hosting | The same logical verification job/checkpoint resumes locally, on the selected Basic Droplet, and under the Lambda wrapper. |
 | Guest participation | A fresh browser starts a 100-candidate run without login or installation; provider failure does not block guests. |
 | Optional login | Guest work attaches exactly once after login; sign-in does not start computation, reset limits, or duplicate credit. |
 | Count limit | On CPU and GPU, 100 distinct IDs are assigned and assessed with no batch overrun; retries, audits, and clipped generalized families do not exceed the allowance. |
@@ -1291,7 +1357,7 @@ demonstrated:
 | Browser support | Test supported current Safari and Chrome on Apple silicon plus a CPU-only browser path; add Windows GPU coverage before advertising Windows support. |
 | Multiple tabs | A second tab cannot silently start another run or exceed a shared run allowance; explicit takeover preserves expiry and releases old leases. |
 | Accessibility | Solve, configuration, Pause, Stop, progress, errors, and sign-in work with keyboard and screen readers without relying on color alone. |
-| Operations | Sustain 5,000 mixed CPU/GPU sessions and 5,000 API requests/s; test a 10,000/s burst, cold starts, AWS throttles, and verifier backpressure with reviewed quotas and Q4 controls. |
+| Operations | Stress the selected Droplet against 5,000 sessions, 5,000 API requests/s, and the reference 10,000/s burst; report actual sustainable capacity and any Q3 gap. Demonstrate waiting/backpressure, responsive Stop, bounded memory/disk, and pending verification without auto-upgrading the host. Separately test AWS quotas/throttles for that adapter. |
 | Outbox and delivery | Crash before/after database commit, queue publish, and acknowledgment; duplicate, reordered, delayed, stream-expired, and DLQ-redriven events never lose work or double credit. |
 | Lambda continuation | Force timeouts during compute, S3 checkpoint upload, and conditional checkpoint commit; the next invocation resumes the last trusted revision, and a healthy many-slice job never becomes a false cycle or poison message. |
 | Queued acknowledgment | A 202 response displays pending validation; browser restart can recover the receipt; only ingestion and independent replay advance their respective reported/validated states. |
