@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { ReplayPort } from "./replay-port.ts";
 import type { ReplayWorkItem, ReplayResultSlice } from "./local-service.ts";
 import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
+import type { WinnerReplayExecutor } from "../coordinator/core/winner-replay.ts";
 
 const HEADER_BYTES = 32;
 const MAX_STDERR_BYTES = 64 * 1024;
@@ -35,7 +36,7 @@ function signalWithEscalation(child: ChildProcessWithoutNullStreams, graceMs: nu
   });
 }
 
-function invoke(executablePath: string, work: ReplayWorkItem, options: {
+function invoke(executablePath: string, work: { length: number; candidateId: string; checkpoint?: Uint8Array | null }, options: {
   timeoutMs: number; killGraceMs: number; instructionBudget: number;
   onChild: (child: ChildProcessWithoutNullStreams | undefined) => void;
 }): Promise<ReplayResultSlice> {
@@ -101,6 +102,28 @@ function invoke(executablePath: string, work: ReplayWorkItem, options: {
     if (work.checkpoint) child.stdin.end(work.checkpoint);
     else child.stdin.end();
   });
+}
+
+/** Reuses the exact bounded P18R native framing used by the local scheduler. */
+export class NativeReplayExecutor implements WinnerReplayExecutor {
+  readonly buildId: string;
+  readonly semanticsRevision: string;
+  readonly #executablePath: string;
+  readonly #timeoutMs: number;
+  readonly #killGraceMs: number;
+  readonly #instructionBudget: number;
+  constructor(options: { executablePath: string; buildId: string; semanticsRevision: string; timeoutMs?: number; killGraceMs?: number; instructionBudget?: number }) {
+    if (!options.executablePath || !options.buildId || !options.semanticsRevision) throw new TypeError("native replay executor path and trusted evaluator identity are required");
+    this.#executablePath = options.executablePath; this.buildId = options.buildId; this.semanticsRevision = options.semanticsRevision;
+    this.#timeoutMs = options.timeoutMs ?? 20_000; this.#killGraceMs = options.killGraceMs ?? 500; this.#instructionBudget = options.instructionBudget ?? 100_000;
+    for (const [name, value] of [["timeoutMs", this.#timeoutMs], ["killGraceMs", this.#killGraceMs], ["instructionBudget", this.#instructionBudget]] as const)
+      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${name} must be a positive safe integer`);
+    if (this.#instructionBudget > 0xffff_ffff) throw new RangeError("instructionBudget must fit uint32");
+  }
+  runSlice(input: { length: number; candidateId: string; checkpoint: Uint8Array | null }) {
+    return invoke(this.#executablePath, input, { timeoutMs: this.#timeoutMs, killGraceMs: this.#killGraceMs,
+      instructionBudget: this.#instructionBudget, onChild: () => undefined });
+  }
 }
 
 export interface ReplaySupervisorOptions {

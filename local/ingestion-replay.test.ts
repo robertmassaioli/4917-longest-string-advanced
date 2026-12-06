@@ -8,10 +8,19 @@ import test from "node:test";
 import { type AssignedInterval } from "../shared/domain.ts";
 import type { ObjectStore } from "../coordinator/core/object-store.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
-import { ReplaySupervisor } from "./replay-supervisor.ts";
+import { NativeReplayExecutor, ReplaySupervisor } from "./replay-supervisor.ts";
 import { FileObjectStore } from "./file-object-store.ts";
 
 const replayExecutable = resolve(dirname(fileURLToPath(import.meta.url)), "../build/native-proposal18/4917-replay-worker");
+
+test("portable winner executor uses the same bounded native P18R framing as the local scheduler", async () => {
+  const executor = new NativeReplayExecutor({ executablePath: replayExecutable, semanticsRevision: "sem-v1", buildId: "native-build-test", instructionBudget: 100_000 });
+  const result = await executor.runSlice({ length: 1, candidateId: "8", checkpoint: null });
+  assert.equal(result.status, "halted");
+  assert.equal(result.actualScore, "1");
+  assert.match(result.steps, /^(0|[1-9][0-9]*)$/);
+  assert.equal(result.checkpoint, undefined);
+});
 
 async function fixture(context: test.TestContext, length = 1, allowance = "9", objectStore?: ObjectStore) {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-replay-"));

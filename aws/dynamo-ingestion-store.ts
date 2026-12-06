@@ -192,11 +192,11 @@ export class DynamoIngestionStore implements IngestionStore {
       ConditionExpression: "attribute_not_exists(claimId)",
       } });
       if (!exists) {
-        const replayEventId = `replay:${replayId}`;
-        const replayItem = { replayId: s(replayId), semanticsRevision: s(verified.assignment.evaluator.semanticsRevision), length: n(verified.assignment.length),
+        const replayEventId = `replay:${replayId}:0`;
+        const replayItem = { replayId: s(replayId), semanticsRevision: s(verified.assignment.evaluator.semanticsRevision), sourceEvaluatorBuildId: s(verified.assignment.evaluator.buildId), length: n(verified.assignment.length),
           candidateId: s(winner.id), claimedScore: s(winner.score), state: s("QUEUED"), generation: s("0"), revision: s("0"),
           dueAtMs: n(updatedAt), pendingShard: s(shardFor(replayId)), pendingDueAtMs: n(updatedAt),
-          checkpointPointer: s(""), checkpointRevision: s("0"), createdAtMs: n(updatedAt), updatedAtMs: n(updatedAt) };
+          checkpointPointer: s(""), checkpointRevision: s("0"), failureCount: n(0), createdAtMs: n(updatedAt), updatedAtMs: n(updatedAt) };
         const envelope = { version: 1, eventId: replayEventId, kind: "RUN_WINNER_REPLAY", replayId };
         transactItems.push({ Put: { TableName: this.#tables.replayJobs, Item: replayItem, ConditionExpression: "attribute_not_exists(replayId)" } });
         transactItems.push({ Put: { TableName: this.#tables.outbox, Item: this.#outboxItem(replayEventId, "RUN_WINNER_REPLAY", envelope, updatedAt), ConditionExpression: "attribute_not_exists(outboxId)" } });
