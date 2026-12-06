@@ -107,7 +107,26 @@ test("renewal persists an immutable outcome and synchronizes the original lease 
   assert.equal(db.read(tables.jobs, { jobId: "job" })?.leaseDueAtMs?.N, String(now.value + 2_000));
   assert.equal([...db.items.keys()].filter(key => key.startsWith(`${tables.leaseRenewals}\0`)).length, 1);
   now.value += 2_000;
-  assert.deepEqual(await store.renewLease(request, "guest"), { status: "expired" }, "expired retries do not replay a cached renewal");
+  assert.deepEqual(await store.renewLease(request, "guest"), first, "persisted renewals replay after the lease deadline");
+});
+
+test("renewal retries replay their original outcomes after later renewals and stop", async () => {
+  const { db, now, store, assignment } = fixture();
+  const firstRequest = { runId: "run", requestId: "renew-first", assignment, leaseDurationMs: 2_000 };
+  const first = await store.renewLease(firstRequest, "guest");
+  assert.equal(first.status, "renewed");
+  if (first.status !== "renewed") return;
+
+  now.value += 100;
+  const secondRequest = { runId: "run", requestId: "renew-second", assignment: first.assignment, leaseDurationMs: 3_000 };
+  const second = await store.renewLease(secondRequest, "guest");
+  assert.equal(second.status, "renewed");
+  assert.notDeepEqual(second, first);
+
+  await store.stopRun("run", "guest", 4);
+  assert.equal(db.read(tables.runs, { runId: "run" })?.state?.S, "STOPPED");
+  assert.deepEqual(await store.renewLease(firstRequest, "guest"), first);
+  assert.deepEqual(await store.renewLease(secondRequest, "guest"), second);
 });
 
 test("ambiguous renewal commit resolves from immutable request outcome", async () => {

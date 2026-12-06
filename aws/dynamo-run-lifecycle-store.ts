@@ -131,19 +131,32 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
   }
 
   async renewLease(input: LeaseRenewalRequest, ownerId: string): Promise<LeaseRenewalOutcome> {
-    const now = this.#clock(), run = await this.#get(this.#tables.runs, { runId: s(input.runId) });
+    if (typeof input.runId !== "string" || !input.runId || typeof input.requestId !== "string" || !input.requestId)
+      throw new TypeError("runId and requestId are required");
+    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be positive");
+    const key = `renew:${hash([input.runId, input.requestId])}`;
+    const assignment = parseAssignedInterval(input.assignment);
+    if (assignment.runId !== input.runId) throw new RangeError("renewal assignment does not match the run");
+    // Preserve the established signature format for already-persisted renewal keys.
+    const signature = hash([input.runId, input.requestId, input.assignment, input.leaseDurationMs]);
+    const run = await this.#get(this.#tables.runs, { runId: s(input.runId) });
     if (!run || str(run, "ownerId") !== ownerId) throw new RangeError("run does not exist");
+
+    // A persisted request outcome is immutable. Authenticate ownership and validate the
+    // canonical request first, then replay before current state/expiry/job gates.
+    const prior = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
+    if (prior) {
+      if (str(prior, "signature") !== signature) throw new RangeError("renewal request ID conflicts with another request");
+      return JSON.parse(get(prior, "outcomeJson")) as LeaseRenewalOutcome;
+    }
+
+    const now = this.#clock();
     const state = get(run, "state");
     if (state === "PAUSED") return { status: "paused" };
     if (state === "STOPPED") return { status: "stopped" };
     if (state === "EXPIRED") return { status: "expired" };
     if (state !== "CREATED" && state !== "ACTIVE") return { status: "stale" };
     if (run.expiresAtMs?.N !== undefined && num(run, "expiresAtMs") <= now) return { status: "expired" };
-    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be positive");
-    const key = `renew:${hash([input.runId, input.requestId])}`;
-    const signature = hash([input.runId, input.requestId, input.assignment, input.leaseDurationMs]);
-    const assignment = parseAssignedInterval(input.assignment);
-    if (assignment.runId !== input.runId) throw new RangeError("renewal assignment does not match the run");
     const job = await this.#get(this.#tables.jobs, { jobId: s(assignment.jobId) });
     if (!job || get(job, "state") !== "LEASED" || get(job, "generation") !== assignment.lease.generation ||
         get(job, "leaseToken") !== assignment.lease.token ||
@@ -151,11 +164,6 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
         get(job, "campaignId") !== assignment.campaignId || get(job, "semanticsRevision") !== assignment.evaluator.semanticsRevision ||
         get(job, "buildId") !== assignment.evaluator.buildId) return { status: "stale" };
     if (num(job, "leaseExpiresAtMs") <= now) return { status: "expired" };
-    const prior = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
-    if (prior) {
-      if (str(prior, "signature") !== signature) throw new RangeError("renewal request ID conflicts with another request");
-      return JSON.parse(get(prior, "outcomeJson")) as LeaseRenewalOutcome;
-    }
     const deadline = run.expiresAtMs?.N === undefined ? Number.MAX_SAFE_INTEGER : num(run, "expiresAtMs");
     const expiresAtMs = Math.min(now + input.leaseDurationMs, deadline);
     if (expiresAtMs <= now) return { status: "expired" };
