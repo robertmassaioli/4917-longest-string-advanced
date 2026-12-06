@@ -15,7 +15,10 @@ function App() {
     void controller.initialize();
     // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
     // It binds only after React has committed the matching controls to the document.
-    void import(/* @vite-ignore */ "/ui.js");
+    // This module is served by the local service (and proxied by Vite during
+    // development), not bundled from the React app's source tree.
+    const legacyUiModuleUrl = "/ui.js";
+    void import(/* @vite-ignore */ legacyUiModuleUrl);
     return () => controller.dispose();
   }, [controller]);
   return <VolunteerPage
