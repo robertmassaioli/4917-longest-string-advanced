@@ -114,6 +114,20 @@ test("confirmed lease loss stops renewal and invokes cancellation without comple
   assert.equal(controller.active, false);
 });
 
+test("server terminal outcomes are not treated as successful lease renewals", async () => {
+  for (const status of ["paused", "stopped", "expired", "stale"]) {
+    let cancellations = 0;
+    const h = harness({ fetchImpl: async () => ({ status }) });
+    const controller = createBrowserLeaseRenewalController({ ...h.options, onLeaseLost: () => cancellations++ });
+    controller.start();
+    await h.advance(0);
+    await h.advance(1000);
+    assert.equal(cancellations, 1, status);
+    assert.equal(h.calls.length, 1, status);
+    assert.equal(controller.active, false, status);
+  }
+});
+
 test("an in-flight renewal that resolves after pause does not schedule another timer", async () => {
   let resolveFetch;
   const h = harness({ fetchImpl: () => new Promise(resolve => { resolveFetch = resolve; }) });

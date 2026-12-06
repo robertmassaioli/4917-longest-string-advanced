@@ -21,7 +21,7 @@ export function createBrowserLeaseRenewalController({
   identity,
   renew,
   onLeaseLost = () => {},
-  isLeaseLost = response => response?.status === "lease_lost" || response?.status === "lost",
+  isLeaseLost = response => response?.status !== "renewed",
   intervalMs = DEFAULT_INTERVAL_MS,
   deadlineEpochMs = Infinity,
   storage = globalThis.localStorage,
