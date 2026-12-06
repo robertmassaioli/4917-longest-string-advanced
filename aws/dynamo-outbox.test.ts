@@ -192,8 +192,13 @@ test("SQS sender uses configured trusted queue URL and versioned stable event bo
   const multi = new SqsOutboxSender({ async send(c) { assert.ok(c instanceof SendMessageCommand); routed.push(c); } }, {
     INGEST_SUBMISSION: "https://sqs.example.test/ingest", EXPAND_VERIFICATION_PLAN: "https://sqs.example.test/plans",
     RUN_WINNER_REPLAY: "https://sqs.example.test/replays",
+    READY_INTERVAL: "https://sqs.example.test/ready",
   });
   await multi.send({ version: 1, eventId: "plan:verify:a", kind: "EXPAND_VERIFICATION_PLAN", planId: "verify:a" });
   await multi.send({ version: 1, eventId: "replay:hash", kind: "RUN_WINNER_REPLAY", replayId: "hash" });
-  assert.deepEqual(routed.map(command => command.input.QueueUrl), ["https://sqs.example.test/plans", "https://sqs.example.test/replays"]);
+  const ready = { version: 1 as const, eventId: "ready:campaign#00:0:0", kind: "READY_INTERVAL" as const, readyId: "campaign#00:0:0",
+    revision: "0", campaignShard: "campaign#00", readyKey: "00000000000000000000" };
+  await multi.send(ready);
+  assert.deepEqual(routed.map(command => command.input.QueueUrl), ["https://sqs.example.test/plans", "https://sqs.example.test/replays", "https://sqs.example.test/ready"]);
+  assert.deepEqual(JSON.parse(routed[2].input.MessageBody!), ready);
 });

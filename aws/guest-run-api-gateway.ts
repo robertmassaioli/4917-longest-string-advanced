@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { candidateSpaceSize, parseDecimalUint } from "../shared/domain.ts";
 import type { CreateRunInput, RunStopCondition } from "../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
+import type { LeaseRequest } from "../coordinator/core/contracts.ts";
+import type { GuestLeasePort } from "../coordinator/core/guest-lease-port.ts";
 
 export interface GuestRunGatewayEvent {
   body?: string | null;
@@ -14,6 +16,7 @@ export interface GuestRunGatewayEvent {
 }
 export interface GuestRunGatewayOptions {
   port: GuestRunPort;
+  leasePort?: GuestLeasePort;
   cookieName?: string;
   maxBodyBytes?: number;
   tokenFactory?: () => string;
@@ -66,6 +69,23 @@ function parseRunBody(event: GuestRunGatewayEvent, maxBodyBytes: number): Pick<C
   }
   return { campaignId: body.campaignId, candidateAllowance: body.candidateAllowance as string | undefined, stopCondition };
 }
+function parseLeaseBody(event: GuestRunGatewayEvent, maxBodyBytes: number, runId: string): LeaseRequest {
+  const body = parseObject(event, maxBodyBytes);
+  const allowed = new Set(["requestId", "requestedCandidates", "leaseDurationMs", "maxOutstandingUnits", "maxOutstandingCandidates"]);
+  for (const key of Object.keys(body)) if (!allowed.has(key)) throw new TypeError(`request body has unknown field ${key}`);
+  if (typeof body.requestId !== "string" || body.requestId.length === 0) throw new TypeError("requestId must be a non-empty string");
+  if (typeof body.requestedCandidates !== "string") throw new TypeError("requestedCandidates must be a decimal string");
+  if (typeof body.leaseDurationMs !== "number" || !Number.isSafeInteger(body.leaseDurationMs) || body.leaseDurationMs <= 0)
+    throw new RangeError("leaseDurationMs must be a positive safe integer");
+  if (body.maxOutstandingUnits !== undefined && (typeof body.maxOutstandingUnits !== "number" || !Number.isSafeInteger(body.maxOutstandingUnits) || body.maxOutstandingUnits < 1))
+    throw new RangeError("maxOutstandingUnits must be a positive safe integer");
+  if (body.maxOutstandingCandidates !== undefined && typeof body.maxOutstandingCandidates !== "string")
+    throw new TypeError("maxOutstandingCandidates must be a decimal string");
+  const request: LeaseRequest = { runId, requestId: body.requestId, requestedCandidates: body.requestedCandidates, leaseDurationMs: body.leaseDurationMs };
+  if (body.maxOutstandingUnits !== undefined) request.maxOutstandingUnits = body.maxOutstandingUnits as number;
+  if (body.maxOutstandingCandidates !== undefined) request.maxOutstandingCandidates = body.maxOutstandingCandidates as string;
+  return request;
+}
 type CookieAuthEvent = Pick<GuestRunGatewayEvent, "headers">;
 function cookieToken(event: CookieAuthEvent, cookieName: string): string | undefined {
   const raw = headers(event).cookie;
@@ -112,7 +132,7 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   const authorize = createGuestCookieAuthorizer(options.port, cookieName);
   return async (event: GuestRunGatewayEvent) => {
     const method = methodOf(event), path = pathOf(event);
-    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs")) {
+    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/lease$/.test(path))) {
       if (!sameOrigin(event)) return reply(403, { error: "same-origin request required" });
     }
     if (method === "POST" && path === "/api/guest-session") {
@@ -147,6 +167,28 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       } catch (error) {
         if (error instanceof TypeError || error instanceof RangeError) return reply(400, { error: error.message });
         return reply(503, { error: "run storage temporarily unavailable" });
+      }
+    }
+    const leaseMatch = /^\/api\/runs\/([^/]+)\/lease$/.exec(path);
+    if (method === "POST" && leaseMatch) {
+      if (!options.leasePort) return reply(404, { error: "route not available" });
+      let runId: string;
+      try { runId = decodeURIComponent(leaseMatch[1]); } catch { return reply(400, { error: "invalid run ID encoding" }); }
+      if (!runId) return reply(404, { error: "run not found" });
+      const principal = await authorize(event).catch(() => null);
+      if (!principal) return reply(401, { error: "unauthorized" });
+      let request: LeaseRequest;
+      try { request = parseLeaseBody(event, maxBodyBytes, runId); }
+      catch (error) {
+        const status = error instanceof RangeError && /too large/.test(error.message) ? 413 : 400;
+        return reply(status, { error: error instanceof Error ? error.message : String(error) });
+      }
+      try {
+        const outcome = await options.leasePort.leaseOutcome(request, principal.ownerId);
+        return reply(200, { outcome });
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) return reply(/another guest|does not exist/i.test(error.message) ? 404 : 400, { error: error.message });
+        return reply(503, { error: "lease storage temporarily unavailable" });
       }
     }
     const match = /^\/api\/runs\/([^/]+)$/.exec(path);

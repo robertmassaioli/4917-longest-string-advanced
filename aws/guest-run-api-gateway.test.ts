@@ -72,3 +72,21 @@ test("run endpoint rejects malformed fields, zero allowance, invalid stop condit
   assert.equal((await handler(event("POST", "/api/runs", { headers: auth, body: JSON.stringify({ campaignId: "c", candidateAllowance: "0" }) }))).statusCode, 400);
   assert.equal((await handler(event("POST", "/api/runs", { headers: auth, body: JSON.stringify({ campaignId: "c", stopCondition: { kind: "duration", durationMs: 1, ignored: true } }) }))).statusCode, 400);
 });
+
+test("lease route authenticates by cookie, enforces same-origin, and ignores body ownership fields", async () => {
+  const token = "z".repeat(43); let received: any;
+  const port: GuestRunPort = { createGuestSession: () => ({ guestId: "unused", createdAt: "2026-01-01T00:00:00.000Z" }),
+    guestForTokenHash: hash => hash === createHash("sha256").update(token).digest("hex") ? "guest-owner" : undefined,
+    createRun: () => { throw new Error("unused"); }, getRun: () => undefined };
+  const handler = createGuestRunApiGatewayHandler({ port, leasePort: { leaseOutcome(request, ownerId) {
+    received = { request, ownerId }; return { status: "waiting" };
+  } } });
+  const path = "/api/runs/run-1/lease", auth = { ...originHeaders, cookie: `p18_guest=${token}` };
+  const response = await handler(event("POST", path, { headers: auth,
+    body: JSON.stringify({ requestId: "request-1", requestedCandidates: "20", leaseDurationMs: 5000 }) }));
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(received, { request: { runId: "run-1", requestId: "request-1", requestedCandidates: "20", leaseDurationMs: 5000 }, ownerId: "guest-owner" });
+  assert.equal((await handler(event("POST", path, { headers: { ...auth, origin: "https://attacker.test" }, body: "{}" }))).statusCode, 403);
+  assert.equal((await handler(event("POST", path, { headers: auth, body: JSON.stringify({ runId: "other", requestId: "r", requestedCandidates: "1", leaseDurationMs: 1 }) }))).statusCode, 400);
+  assert.equal((await handler(event("POST", path, { headers: originHeaders, body: "{}" }))).statusCode, 401);
+});

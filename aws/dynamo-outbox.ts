@@ -11,7 +11,10 @@ export interface IngestJobEnvelope {
 }
 export interface ExpandVerificationPlanEnvelope { version: 1; eventId: string; kind: "EXPAND_VERIFICATION_PLAN"; planId: string; }
 export interface RunWinnerReplayEnvelope { version: 1; eventId: string; kind: "RUN_WINNER_REPLAY"; replayId: string; }
-export type DurableOutboxEnvelope = IngestJobEnvelope | ExpandVerificationPlanEnvelope | RunWinnerReplayEnvelope;
+export interface ReadyIntervalEnvelope {
+  version: 1; eventId: string; kind: "READY_INTERVAL"; readyId: string; revision: string; campaignShard: string; readyKey: string;
+}
+export type DurableOutboxEnvelope = IngestJobEnvelope | ExpandVerificationPlanEnvelope | RunWinnerReplayEnvelope | ReadyIntervalEnvelope;
 
 export interface OutboxClaim {
   eventId: string;
@@ -166,8 +169,16 @@ export function isRunWinnerReplayEnvelope(value: unknown): value is RunWinnerRep
   return e.version === 1 && e.kind === "RUN_WINNER_REPLAY" && typeof e.eventId === "string" && !!e.eventId && typeof e.replayId === "string" && !!e.replayId;
 }
 
+export function isReadyIntervalEnvelope(value: unknown): value is ReadyIntervalEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const e = value as Record<string, unknown>;
+  return e.version === 1 && e.kind === "READY_INTERVAL" && typeof e.eventId === "string" && !!e.eventId &&
+    typeof e.readyId === "string" && !!e.readyId && typeof e.revision === "string" && /^(0|[1-9][0-9]*)$/.test(e.revision) &&
+    typeof e.campaignShard === "string" && !!e.campaignShard && typeof e.readyKey === "string" && /^\d{20}$/.test(e.readyKey);
+}
+
 function isDurableEnvelope(value: unknown): value is DurableOutboxEnvelope {
-  return isIngestJobEnvelope(value) || isExpandVerificationPlanEnvelope(value) || isRunWinnerReplayEnvelope(value);
+  return isIngestJobEnvelope(value) || isExpandVerificationPlanEnvelope(value) || isRunWinnerReplayEnvelope(value) || isReadyIntervalEnvelope(value);
 }
 
 export interface SqsSender { send(envelope: DurableOutboxEnvelope): Promise<void>; }
