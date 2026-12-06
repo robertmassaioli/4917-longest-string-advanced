@@ -20,7 +20,7 @@ test("guest API SAM template routes HTTP API v2 to the composition Lambda", () =
 
 test("all composition tables and GSI key schemas are provisioned at bounded pilot capacity", () => {
   const tables = Object.entries(template.Resources).filter(([, value]: [string, any]) => value.Type === "AWS::DynamoDB::Table");
-  assert.equal(tables.length, 21);
+  assert.equal(tables.length, 26);
   for (const [name, value] of tables as [string, any][]) {
     const properties = value.Properties;
     assert.equal(value.DeletionPolicy, "Retain", name);
@@ -71,14 +71,18 @@ test("campaign bootstrap and API config use the bounded digest-checked packaged 
 
 test("API IAM only grants required DynamoDB operations against provisioned table and index ARNs", () => {
   const statements = template.Resources.GuestApiRole.Properties.Policies[0].PolicyDocument.Statement;
-  assert.equal(statements.length, 1);
+  assert.equal(statements.length, 2);
   const statement = statements[0];
   assert.equal(statement.Effect, "Allow");
-  assert.equal(statement.Resource.length, 27);
+  assert.equal(statement.Resource.length, 32);
   assert.ok(statement.Action.includes("dynamodb:TransactWriteItems"));
   assert.ok(statement.Action.every((action: string) => action.startsWith("dynamodb:")));
   assert.ok(statement.Resource.every((resource: unknown) => typeof resource === "object"));
-  for (const [name, key] of [["AccountsTable", "providerKey"], ["AccountSessionsTable", "tokenHash"], ["OAuthLoginAttemptsTable", "stateHash"], ["GuestAccountClaimsTable", "claimKey"]]) {
+  assert.deepEqual(statements[1].Action, ["dynamodb:Scan"]);
+  assert.deepEqual(statements[1].Resource.map((resource: any) => resource["Fn::GetAtt"][0]), ["ContributionLedgerTable", "ContributionSnapshotBuildTable"]);
+  for (const [name, key] of [["AccountsTable", "providerKey"], ["AccountSessionsTable", "tokenHash"], ["OAuthLoginAttemptsTable", "stateHash"], ["GuestAccountClaimsTable", "claimKey"],
+    ["ContributionLedgerTable", "eventKey"], ["ContributionAliasesTable", "accountId"], ["ContributionIdentityLinksTable", "identityKey"],
+    ["ContributionSuppressedTable", "identityKey"], ["ContributionSnapshotsTable", "snapshotKey"], ["ContributionSnapshotBuildTable", "buildKey"]]) {
     const table = template.Resources[name];
     assert.equal(table.DeletionPolicy, "Retain");
     assert.deepEqual(table.Properties.KeySchema, [{ AttributeName: key, KeyType: "HASH" }]);

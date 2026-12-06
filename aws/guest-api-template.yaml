@@ -143,6 +143,37 @@
         }]
       }
     },
+    "ContributionLedgerTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "eventKey", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "eventKey", "KeyType": "HASH" }] }
+    },
+    "ContributionAliasesTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "accountId", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "accountId", "KeyType": "HASH" }] }
+    },
+    "ContributionIdentityLinksTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "identityKey", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "identityKey", "KeyType": "HASH" }] }
+    },
+    "ContributionSuppressedTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "identityKey", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "identityKey", "KeyType": "HASH" }] }
+    },
+    "ContributionSnapshotsTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "snapshotKey", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "snapshotKey", "KeyType": "HASH" }] }
+    },
+    "ContributionSnapshotBuildTable": {
+      "Type": "AWS::DynamoDB::Table", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain",
+      "Properties": { "BillingMode": "PROVISIONED", "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "buildKey", "AttributeType": "S" }], "KeySchema": [{ "AttributeName": "buildKey", "KeyType": "HASH" }],
+        "TimeToLiveSpecification": { "AttributeName": "expiresAt", "Enabled": true } }
+    },
     "CampaignsTable": {
       "Type": "AWS::DynamoDB::Table",
       "DeletionPolicy": "Retain",
@@ -845,6 +876,12 @@
                     {
                       "Fn::GetAtt": ["GuestAccountClaimsTable", "Arn"]
                     },
+                    { "Fn::GetAtt": ["ContributionLedgerTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionAliasesTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionIdentityLinksTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionSuppressedTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionSnapshotsTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionSnapshotBuildTable", "Arn"] },
                     {
                       "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${GuestAccountClaimsTable}/index/by-account"
                     },
@@ -951,6 +988,14 @@
                       "Fn::Sub": "${VerificationClaimsTable}/index/*"
                     }
                   ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["dynamodb:Scan"],
+                  "Resource": [
+                    { "Fn::GetAtt": ["ContributionLedgerTable", "Arn"] },
+                    { "Fn::GetAtt": ["ContributionSnapshotBuildTable", "Arn"] }
+                  ]
                 }
               ]
             }
@@ -1023,6 +1068,8 @@
             "ACCOUNT_SESSIONS_TABLE": { "Ref": "AccountSessionsTable" },
             "GUEST_ACCOUNT_CLAIMS_TABLE": { "Ref": "GuestAccountClaimsTable" },
             "OAUTH_LOGIN_ATTEMPTS_TABLE": { "Ref": "OAuthLoginAttemptsTable" },
+            "CONTRIBUTION_IDENTITY_LINKS_TABLE": { "Ref": "ContributionIdentityLinksTable" },
+            "CONTRIBUTION_SNAPSHOTS_TABLE": { "Ref": "ContributionSnapshotsTable" },
             "CAMPAIGNS_TABLE": {
               "Ref": "CampaignsTable"
             },

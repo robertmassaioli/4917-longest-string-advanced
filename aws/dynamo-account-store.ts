@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { GetItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { GetItemCommand, PutItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
-export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; oauthLoginAttempts?: string; }
+export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; oauthLoginAttempts?: string; contributionIdentityLinks: string; contributionSnapshots: string; }
 export interface DynamoAccountStoreOptions { client: { send(command: unknown): Promise<any> }; tables: DynamoAccountTables; clock?: () => number; }
 type Item = Record<string, { S?: string; N?: string }>;
 const s = (S: string) => ({ S });
@@ -19,7 +19,7 @@ export class DynamoAccountStore implements AccountStore {
   readonly #clock: () => number;
   constructor(options: DynamoAccountStoreOptions) {
     const tableNames = Object.values(options.tables).filter((value): value is string => typeof value === "string");
-    if (new Set(tableNames).size !== tableNames.length || tableNames.length < 4) throw new RangeError("account, session, claim, guest, and configured OAuth tables must be distinct");
+    if (new Set(tableNames).size !== tableNames.length || ![6, 7].includes(tableNames.length)) throw new RangeError("account, session, claim, guest, contribution projection, and optional OAuth tables must be distinct");
     this.#client = options.client; this.#tables = options.tables; this.#clock = options.clock ?? Date.now;
   }
 
@@ -108,11 +108,32 @@ export class DynamoAccountStore implements AccountStore {
           ConditionExpression: "accountId = :accountId", ExpressionAttributeValues: { ":accountId": s(accountId) } } },
         { Put: { TableName: this.#tables.guestAccountClaims, Item: { claimKey: s(`guest:${guestId}`), guestId: s(guestId), accountId: s(accountId), claimedAtMs: n(now) },
           ConditionExpression: "attribute_not_exists(claimKey)" } },
+        { Put: { TableName: this.#tables.contributionIdentityLinks,
+          Item: { identityKey: s(`guest:${guestId}`), identityKind: s("guest"), accountId: s(accountId) },
+          ConditionExpression: "attribute_not_exists(identityKey)" } },
+        { Update: { TableName: this.#tables.contributionSnapshots, Key: { snapshotKey: s("version") },
+          UpdateExpression: "ADD version :one", ExpressionAttributeValues: { ":one": n(1) } } },
+        { Delete: { TableName: this.#tables.contributionSnapshots, Key: { snapshotKey: s("public") } } },
       ] }));
       return "claimed";
     } catch (error) {
       const prior = await this.#claim(guestId);
-      if (prior?.accountId === accountId) return "already-linked";
+      if (prior?.accountId === accountId) {
+        const identityKey = `guest:${guestId}`;
+        const linked = (await this.#client.send(new GetItemCommand({ TableName: this.#tables.contributionIdentityLinks,
+          Key: { identityKey: s(identityKey) }, ConsistentRead: true }))).Item as Item | undefined;
+        if (string(linked, "accountId") === accountId) return "already-linked";
+        if (linked) throw new RangeError("guest contribution identity points at a different account");
+        try { await this.#client.send(new PutItemCommand({ TableName: this.#tables.contributionIdentityLinks,
+          Item: { identityKey: s(identityKey), identityKind: s("guest"), accountId: s(accountId) }, ConditionExpression: "attribute_not_exists(identityKey)" })); }
+        catch (repairError) {
+          if (!conflict(repairError)) throw repairError;
+          const raced = (await this.#client.send(new GetItemCommand({ TableName: this.#tables.contributionIdentityLinks,
+            Key: { identityKey: s(identityKey) }, ConsistentRead: true }))).Item as Item | undefined;
+          if (string(raced, "accountId") !== accountId) throw new RangeError("guest contribution identity points at a different account", { cause: repairError });
+        }
+        return "already-linked";
+      }
       if (conflict(error)) throw new RangeError("guest or account does not exist or is already linked", { cause: error });
       throw error;
     }

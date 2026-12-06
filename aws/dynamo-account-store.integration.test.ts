@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, PutItemCommand, waitUntilTableExists } from "@aws-sdk/client-dynamodb";
+import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, GetItemCommand, PutItemCommand, waitUntilTableExists } from "@aws-sdk/client-dynamodb";
 import { AccountService } from "../shared/account.ts";
 import { DynamoAccountStore, type DynamoAccountTables } from "./dynamo-account-store.ts";
 
@@ -13,10 +13,13 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
   const client = new DynamoDBClient({ endpoint, region: "us-east-1", credentials: { accessKeyId: "local", secretAccessKey: "local" } });
   const suffix = `account-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const tables: DynamoAccountTables = { accounts: `${suffix}-accounts`, accountSessions: `${suffix}-sessions`,
-    guestAccountClaims: `${suffix}-claims`, guests: `${suffix}-guests`, oauthLoginAttempts: `${suffix}-oauth-attempts` };
+    guestAccountClaims: `${suffix}-claims`, guests: `${suffix}-guests`, oauthLoginAttempts: `${suffix}-oauth-attempts`,
+    contributionIdentityLinks: `${suffix}-contribution-links`, contributionSnapshots: `${suffix}-snapshots` };
   const schemas = [
     { TableName: tables.accounts, key: "providerKey" }, { TableName: tables.accountSessions, key: "tokenHash" },
     { TableName: tables.guests, key: "guestId" }, { TableName: tables.oauthLoginAttempts, key: "stateHash" },
+    { TableName: tables.contributionIdentityLinks, key: "identityKey" },
+    { TableName: tables.contributionSnapshots, key: "snapshotKey" },
   ] as const;
   try {
     await Promise.all(schemas.map(({ TableName, key }) => client.send(new CreateTableCommand({ TableName,
@@ -44,6 +47,9 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
     assert.equal(await service.accountForSession(tokenHash), undefined);
     const linked = await service.signIn({ ...identity, subject: "linked-subject" });
     assert.equal(await service.claimCurrentGuest("guest-a", linked.accountId), "claimed");
+    const contributionLink = await client.send(new GetItemCommand({ TableName: tables.contributionIdentityLinks,
+      Key: { identityKey: { S: "guest:guest-a" } }, ConsistentRead: true }));
+    assert.equal(contributionLink.Item?.accountId?.S, linked.accountId, "claim and contribution ownership projection are atomic");
     assert.equal(await service.claimCurrentGuest("guest-a", linked.accountId), "already-linked", "lost response retry is idempotent");
     assert.equal(await service.canReadGuestHistory({ kind: "account", accountId: linked.accountId }, "guest-a"), true);
     assert.equal(await service.canReadGuestHistory({ kind: "account", accountId: linked.accountId }, "guest-b"), false);

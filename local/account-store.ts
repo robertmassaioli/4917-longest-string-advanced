@@ -55,10 +55,15 @@ export class SqliteAccountStore implements AccountStore {
         CHECK ((guest_id IS NULL) = (guest_session_token_hash IS NULL))
       );
       CREATE INDEX IF NOT EXISTS oauth_login_attempts_by_expiry ON oauth_login_attempts(expires_at_ms);
+      CREATE TABLE IF NOT EXISTS contribution_identity_links (
+        identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL CHECK(identity_kind = 'guest'), account_id TEXT NOT NULL
+      );
     `);
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
       SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
+    this.#db.exec(`INSERT OR IGNORE INTO contribution_identity_links(identity_key,identity_kind,account_id)
+      SELECT 'guest:' || guest_id, 'guest', account_id FROM guest_account_memberships`);
   }
 
   close(): void { this.#db.close(); }
@@ -127,11 +132,21 @@ export class SqliteAccountStore implements AccountStore {
       const prior = this.#db.prepare("SELECT account_id FROM guest_account_memberships WHERE guest_id = ?")
         .get(guestId) as { account_id: string } | undefined;
       if (prior) {
-        if (prior.account_id === accountId) return "already-linked";
+        if (prior.account_id === accountId) {
+          const projection = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key=?").get(`guest:${guestId}`) as {account_id:string}|undefined;
+          if (projection && projection.account_id !== accountId) throw new RangeError("guest contribution identity points at a different account");
+          this.#db.prepare("INSERT OR IGNORE INTO contribution_identity_links(identity_key,identity_kind,account_id) VALUES (?, 'guest', ?)")
+            .run(`guest:${guestId}`, accountId);
+          this.#invalidateContributionProjection();
+          return "already-linked";
+        }
         throw new RangeError("guest is already linked to another account");
       }
       this.#db.prepare("INSERT INTO guest_account_memberships (guest_id, account_id, claimed_at_ms) VALUES (?, ?, ?)")
         .run(guestId, accountId, now);
+      this.#db.prepare("INSERT INTO contribution_identity_links(identity_key,identity_kind,account_id) VALUES (?, 'guest', ?)")
+        .run(`guest:${guestId}`, accountId);
+      this.#invalidateContributionProjection();
       return "claimed";
     }).immediate();
   }
@@ -179,6 +194,16 @@ export class SqliteAccountStore implements AccountStore {
       return oauthAttempt({ ...row, consumed_at_ms: binding.nowMs });
     });
     return consume.immediate();
+  }
+
+  #invalidateContributionProjection(): void {
+    const exists = this.#db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type='table' AND name='contribution_snapshot_meta'").get();
+    if (!exists) return;
+    this.#db.prepare("UPDATE contribution_snapshot_meta SET revision=revision+1 WHERE meta_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshots WHERE snapshot_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build WHERE build_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build_totals").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build_accounts").run();
   }
 }
 

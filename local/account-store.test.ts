@@ -64,6 +64,10 @@ test("SQLite account identity and claim mutations roll back on invalid reference
   assert.equal(await store.claimGuest("guest-rollback", "account-r"), "claimed", "failed insert left no partial guest reservation");
   assert.deepEqual((await store.guestIdsForAccount("account-r", 10)).guestIds, ["guest-rollback"]);
   assert.equal(await store.accountForGuest("guest-rollback"), "account-r");
+  const projection = new Database(path, { readonly: true });
+  try { assert.deepEqual(projection.prepare("SELECT identity_key,account_id FROM contribution_identity_links WHERE identity_key='guest:guest-rollback'").get(),
+    { identity_key: "guest:guest-rollback", account_id: "account-r" }, "guest claim and contribution projection commit together"); }
+  finally { projection.close(); }
   await assert.rejects(store.claimGuest("missing-guest", "account-r"), /guest/i);
 });
 
@@ -92,6 +96,8 @@ test("SQLite upgrade additively backfills first-generation one-to-one claims and
   try {
     assert.equal((inspect.prepare("SELECT COUNT(*) AS count FROM guest_account_claims").get() as { count: number }).count, 1,
       "legacy source row remains intact after additive migration");
+    assert.equal((inspect.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key='guest:legacy-guest'").get() as {account_id:string}).account_id,
+      "legacy-account", "existing guest memberships are projected into contribution ownership");
   } finally { inspect.close(); }
 });
 

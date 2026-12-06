@@ -14,6 +14,7 @@ import { DynamoAccountStore } from "./dynamo-account-store.ts";
 
 export interface GuestApiTables {
   accounts: string; accountSessions: string; guestAccountClaims: string; oauthLoginAttempts: string;
+  contributionIdentityLinks: string; contributionSnapshots: string;
   guests: string; guestSessions: string; campaigns: string; runs: string; allocationShards: string; readyIntervals: string;
   jobs: string; leaseRequests: string; outbox: string; leaseRenewals: string; returnedJobs: string; receipts: string;
   reportedCoverage: string; verificationPlans: string; verificationClaims: string; replayJobs: string;
@@ -48,7 +49,8 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
   const guests = new DynamoGuestRunStore({ client, tables: { guests: config.tables.guests, guestSessions: config.tables.guestSessions,
     campaigns: config.tables.campaigns, runs: config.tables.runs }, clock: options.clock });
   const accountStore = new DynamoAccountStore({ client, tables: { accounts: config.tables.accounts, accountSessions: config.tables.accountSessions,
-    guestAccountClaims: config.tables.guestAccountClaims, guests: config.tables.guests, oauthLoginAttempts: config.tables.oauthLoginAttempts }, clock: options.clock });
+    guestAccountClaims: config.tables.guestAccountClaims, guests: config.tables.guests, oauthLoginAttempts: config.tables.oauthLoginAttempts,
+    contributionIdentityLinks: config.tables.contributionIdentityLinks, contributionSnapshots: config.tables.contributionSnapshots }, clock: options.clock });
   const accounts = new AccountService(accountStore, { idFactory: options.idFactory, clock: options.clock });
   const accountLogin = new AccountLoginService({ store: accountStore, accounts,
     config: { publicOrigin: config.publicOrigin, ...config.providers }, clock: options.clock });

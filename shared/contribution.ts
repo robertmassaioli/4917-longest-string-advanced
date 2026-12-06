@@ -5,6 +5,8 @@ export type ContributionIdentity = { kind: "guest"; guestId: string } | { kind: 
 
 export interface ContributionEvidence {
   eventId: string;
+  /** Stable awardable work unit, shared by retries and any split child jobs. */
+  creditUnitId: string;
   jobId: string;
   executionId: string;
   contributor: ContributionIdentity;
@@ -38,6 +40,7 @@ export interface PublicContributionRow {
 }
 export interface ContributionSnapshot { refreshedAtMs: number; rows: PublicContributionRow[]; }
 export interface SnapshotOptions { limit?: number; nowMs: number; }
+export const CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS = 10_000;
 
 /** Stores immutable evidence, pending work and append-only awards/adjustments separately. */
 export interface ContributionStore {
@@ -94,18 +97,20 @@ export class ContributionService {
 }
 
 export function validateEvidence(e: ContributionEvidence): void {
-  required(e.eventId, "eventId"); required(e.jobId, "jobId"); required(e.executionId, "executionId"); validateIdentity(e.contributor);
+  required(e.eventId, "eventId"); required(e.creditUnitId, "creditUnitId"); required(e.jobId, "jobId"); required(e.executionId, "executionId"); validateIdentity(e.contributor);
   if (e.category !== "search" && e.category !== "validation") throw new TypeError("invalid contribution category");
   checkedNow(e.occurredAtMs);
   if (e.assignedWeightVersion !== null) required(e.assignedWeightVersion, "assignedWeightVersion");
-  if (e.assignedAmount !== null) integerAmount(e.assignedAmount, true);
+  if (e.assignedAmount !== null && integerAmount(e.assignedAmount, true) < 0n) throw new RangeError("assigned amount must not be negative");
   if (e.assurancePolicyVersion !== null) required(e.assurancePolicyVersion, "assurancePolicyVersion");
   if (!Array.isArray(e.assuranceEvidenceRefs) || e.assuranceEvidenceRefs.length > 100) throw new TypeError("invalid assurance evidence refs");
   e.assuranceEvidenceRefs.forEach(ref => required(ref, "assuranceEvidenceRef"));
 }
 export function validateIdentity(identity: ContributionIdentity): void {
   if (!identity || (identity.kind !== "guest" && identity.kind !== "account")) throw new TypeError("invalid contributor identity");
-  required(identity.kind === "guest" ? identity.guestId : identity.accountId, "contributorId");
+  const value = identity.kind === "guest" ? identity.guestId : identity.accountId;
+  required(value, "contributorId");
+  if (value.length > 1800) throw new RangeError("contributor identity is too long for portable ledger keys");
 }
 export function integerAmount(value: string, allowZero = false): bigint {
   if (typeof value !== "string" || !/^-?(0|[1-9][0-9]*)$/.test(value)) throw new TypeError("amount must be an exact integer decimal string");

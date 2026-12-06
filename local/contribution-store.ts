@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import type { ContributionAlias, ContributionEvidence, ContributionIdentity, ContributionLedgerEvent, ContributionSnapshot,
   ContributionStore, PublicContributionRow, SnapshotOptions } from "../shared/contribution.ts";
-import { integerAmount, validateEvidence, validateIdentity } from "../shared/contribution.ts";
+import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, integerAmount, validateEvidence, validateIdentity } from "../shared/contribution.ts";
 
 /** Append-only contribution ledger and bounded public snapshot projection on the local SQLite database. */
 export class SqliteContributionStore implements ContributionStore {
@@ -12,13 +12,13 @@ export class SqliteContributionStore implements ContributionStore {
       CREATE TABLE IF NOT EXISTS contribution_pending (
         event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, execution_id TEXT NOT NULL, identity_key TEXT NOT NULL,
         identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')), category TEXT NOT NULL CHECK(category IN ('search','validation')),
-        occurred_at_ms INTEGER NOT NULL, weight_version TEXT, assigned_amount TEXT, policy_version TEXT, evidence_refs_json TEXT NOT NULL
+        occurred_at_ms INTEGER NOT NULL, weight_version TEXT, assigned_amount TEXT, policy_version TEXT, evidence_refs_json TEXT NOT NULL, credit_unit_id TEXT
       );
       CREATE TABLE IF NOT EXISTS contribution_ledger (
         ledger_event_id TEXT PRIMARY KEY, source_event_id TEXT NOT NULL UNIQUE, adjustment_of TEXT,
         identity_key TEXT NOT NULL, identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')),
-        category TEXT NOT NULL CHECK(category IN ('search','validation')), amount TEXT NOT NULL,
-        occurred_at_ms INTEGER NOT NULL, weight_version TEXT, policy_version TEXT NOT NULL, evidence_refs_json TEXT NOT NULL
+        category TEXT NOT NULL CHECK(category IN ('search','validation')), amount TEXT NOT NULL, job_id TEXT, execution_id TEXT,
+        occurred_at_ms INTEGER NOT NULL, weight_version TEXT, policy_version TEXT NOT NULL, evidence_refs_json TEXT NOT NULL, credit_unit_id TEXT
       );
       CREATE INDEX IF NOT EXISTS contribution_ledger_by_time ON contribution_ledger(occurred_at_ms);
       CREATE TABLE IF NOT EXISTS contribution_aliases (
@@ -33,7 +33,30 @@ export class SqliteContributionStore implements ContributionStore {
       CREATE TABLE IF NOT EXISTS contribution_snapshots (
         snapshot_key TEXT PRIMARY KEY CHECK(snapshot_key = 'public'), refreshed_at_ms INTEGER NOT NULL, rows_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS contribution_snapshot_build (
+        build_key TEXT PRIMARY KEY CHECK(build_key='public'), phase TEXT NOT NULL, last_rowid INTEGER NOT NULL,
+        max_rowid INTEGER NOT NULL, cursor TEXT NOT NULL, top_rows_json TEXT NOT NULL, now_ms INTEGER NOT NULL, limit_rows INTEGER NOT NULL, revision INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS contribution_snapshot_meta (
+        meta_key TEXT PRIMARY KEY CHECK(meta_key='public'), revision INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS contribution_snapshot_build_totals (
+        identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL, search TEXT NOT NULL, validation TEXT NOT NULL,
+        recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS contribution_snapshot_build_accounts (
+        account_id TEXT PRIMARY KEY, alias TEXT NOT NULL, search TEXT NOT NULL, validation TEXT NOT NULL,
+        recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
+      );
+      INSERT OR IGNORE INTO contribution_snapshot_meta(meta_key,revision) VALUES('public',0);
     `);
+    const ledgerColumns = new Set((this.#db.pragma("table_info(contribution_ledger)") as Array<{name:string}>).map(column => column.name));
+    if (!ledgerColumns.has("job_id")) this.#db.exec("ALTER TABLE contribution_ledger ADD COLUMN job_id TEXT");
+    if (!ledgerColumns.has("execution_id")) this.#db.exec("ALTER TABLE contribution_ledger ADD COLUMN execution_id TEXT");
+    if (!ledgerColumns.has("credit_unit_id")) this.#db.exec("ALTER TABLE contribution_ledger ADD COLUMN credit_unit_id TEXT");
+    const pendingColumns = new Set((this.#db.pragma("table_info(contribution_pending)") as Array<{name:string}>).map(column => column.name));
+    if (!pendingColumns.has("credit_unit_id")) this.#db.exec("ALTER TABLE contribution_pending ADD COLUMN credit_unit_id TEXT");
+    this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS contribution_ledger_credit_unit ON contribution_ledger(credit_unit_id) WHERE adjustment_of IS NULL AND credit_unit_id IS NOT NULL");
   }
   close(): void { this.#db.close(); }
 
@@ -41,10 +64,16 @@ export class SqliteContributionStore implements ContributionStore {
     validateEvidence(e);
     const key = identityKey(e.contributor); const prior = this.#db.prepare("SELECT * FROM contribution_pending WHERE event_id = ?").get(e.eventId) as any;
     if (prior) { if (!samePending(prior, e, key)) throw new RangeError("pending contribution event ID conflicts with prior evidence"); return "already-recorded"; }
-    if (this.#db.prepare("SELECT 1 FROM contribution_ledger WHERE source_event_id = ?").get(e.eventId)) return "already-recorded";
-    this.#db.prepare(`INSERT INTO contribution_pending VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    const award = this.#db.prepare("SELECT * FROM contribution_ledger WHERE source_event_id = ?").get(e.eventId) as any;
+      if (award) {
+      if (award.credit_unit_id === e.creditUnitId && award.job_id === e.jobId && award.execution_id === e.executionId && award.identity_key === key && award.category === e.category &&
+          award.occurred_at_ms === e.occurredAtMs && award.weight_version === e.assignedWeightVersion && award.amount === e.assignedAmount &&
+          award.policy_version === e.assurancePolicyVersion && award.evidence_refs_json === JSON.stringify(e.assuranceEvidenceRefs)) return "already-recorded";
+      throw new RangeError("contribution event ID conflicts with prior immutable evidence");
+    }
+    this.#db.prepare(`INSERT INTO contribution_pending (event_id,job_id,execution_id,identity_key,identity_kind,category,occurred_at_ms,weight_version,assigned_amount,policy_version,evidence_refs_json,credit_unit_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(e.eventId, e.jobId, e.executionId, key, e.contributor.kind, e.category, e.occurredAtMs,
-        e.assignedWeightVersion, e.assignedAmount, e.assurancePolicyVersion, JSON.stringify(e.assuranceEvidenceRefs));
+        e.assignedWeightVersion, e.assignedAmount, e.assurancePolicyVersion, JSON.stringify(e.assuranceEvidenceRefs), e.creditUnitId);
     return "recorded";
   }
 
@@ -55,16 +84,19 @@ export class SqliteContributionStore implements ContributionStore {
     integerAmount(e.assignedAmount, true);
     const key = identityKey(e.contributor); const amount = e.assignedAmount; const refs = JSON.stringify(e.assuranceEvidenceRefs);
     return this.#db.transaction(() => {
-      const prior = this.#db.prepare("SELECT * FROM contribution_ledger WHERE source_event_id = ? OR ledger_event_id = ?").get(e.eventId, ledgerEventId) as any;
+      const pending = this.#db.prepare("SELECT * FROM contribution_pending WHERE event_id = ?").get(e.eventId) as any;
+      if (pending && !samePending(pending, e, key)) throw new RangeError("award evidence conflicts with previously recorded pending work");
+      const prior = this.#db.prepare("SELECT * FROM contribution_ledger WHERE source_event_id = ? OR ledger_event_id = ? OR (credit_unit_id = ? AND adjustment_of IS NULL)").get(e.eventId, ledgerEventId, e.creditUnitId) as any;
       if (prior) {
         if (prior.source_event_id === e.eventId && prior.ledger_event_id === ledgerEventId && prior.identity_key === key &&
-            prior.category === e.category && prior.amount === amount && prior.policy_version === acceptedPolicyVersion && prior.weight_version === e.assignedWeightVersion)
+            prior.category === e.category && prior.amount === amount && prior.policy_version === acceptedPolicyVersion && prior.weight_version === e.assignedWeightVersion &&
+            prior.job_id === e.jobId && prior.execution_id === e.executionId && prior.credit_unit_id === e.creditUnitId && prior.occurred_at_ms === e.occurredAtMs && prior.evidence_refs_json === refs)
           return "already-awarded";
         throw new RangeError("ledger event ID or source event ID conflicts with prior award");
       }
-      this.#db.prepare(`INSERT INTO contribution_ledger (ledger_event_id,source_event_id,adjustment_of,identity_key,identity_kind,category,amount,occurred_at_ms,weight_version,policy_version,evidence_refs_json)
-        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(ledgerEventId, e.eventId, key, e.contributor.kind, e.category, amount, e.occurredAtMs, e.assignedWeightVersion, acceptedPolicyVersion, refs);
+      this.#db.prepare(`INSERT INTO contribution_ledger (ledger_event_id,source_event_id,adjustment_of,identity_key,identity_kind,category,amount,job_id,execution_id,occurred_at_ms,weight_version,policy_version,evidence_refs_json,credit_unit_id)
+        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(ledgerEventId, e.eventId, key, e.contributor.kind, e.category, amount, e.jobId, e.executionId, e.occurredAtMs, e.assignedWeightVersion, acceptedPolicyVersion, refs, e.creditUnitId);
       this.#db.prepare("DELETE FROM contribution_pending WHERE event_id = ?").run(e.eventId);
       return "awarded";
     }).immediate();
@@ -80,11 +112,13 @@ export class SqliteContributionStore implements ContributionStore {
       if (base.identity_key !== key || base.category !== input.category) throw new RangeError("adjustment must preserve contributor and category");
       const existing = this.#db.prepare("SELECT * FROM contribution_ledger WHERE source_event_id = ? OR ledger_event_id = ?").get(input.sourceEventId, input.ledgerEventId) as any;
       if (existing) {
-        if (existing.source_event_id === input.sourceEventId && existing.ledger_event_id === input.ledgerEventId && existing.adjustment_of === input.adjustmentOf && existing.amount === input.amount) return "already-recorded";
+        if (existing.source_event_id === input.sourceEventId && existing.ledger_event_id === input.ledgerEventId && existing.adjustment_of === input.adjustmentOf &&
+            existing.identity_key === key && existing.category === input.category && existing.amount === input.amount && existing.occurred_at_ms === input.occurredAtMs &&
+            existing.evidence_refs_json === refs) return "already-recorded";
         throw new RangeError("adjustment event ID conflicts with prior ledger event");
       }
-      this.#db.prepare(`INSERT INTO contribution_ledger (ledger_event_id,source_event_id,adjustment_of,identity_key,identity_kind,category,amount,occurred_at_ms,weight_version,policy_version,evidence_refs_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      this.#db.prepare(`INSERT INTO contribution_ledger (ledger_event_id,source_event_id,adjustment_of,identity_key,identity_kind,category,amount,job_id,execution_id,occurred_at_ms,weight_version,policy_version,evidence_refs_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`)
         .run(input.ledgerEventId, input.sourceEventId, input.adjustmentOf, key, input.contributor.kind, input.category, input.amount,
           input.occurredAtMs, base.weight_version, base.policy_version, refs);
       return "recorded";
@@ -94,52 +128,75 @@ export class SqliteContributionStore implements ContributionStore {
   /** Call transactionally with account guest claiming; projection resolves linked guest events without copying ledger rows. */
   async linkGuestToAccount(guestId: string, accountId: string): Promise<void> {
     const key = identityKey({ kind: "guest", guestId });
-    const prior = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key = ?").get(key) as { account_id: string } | undefined;
-    if (prior && prior.account_id !== accountId) throw new RangeError("guest contribution identity is already linked");
-    this.#db.prepare("INSERT OR IGNORE INTO contribution_identity_links VALUES (?, 'guest', ?)").run(key, accountId);
+    this.#db.transaction(() => {
+      const prior = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key = ?").get(key) as { account_id: string } | undefined;
+      if (prior && prior.account_id !== accountId) throw new RangeError("guest contribution identity is already linked");
+      this.#db.prepare("INSERT OR IGNORE INTO contribution_identity_links VALUES (?, 'guest', ?)").run(key, accountId);
+      this.#invalidateSnapshot();
+    }).immediate();
   }
   async setAlias(accountId: string, alias: string | null, optedIn: boolean): Promise<void> {
-    this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,opted_in,deleted) VALUES(?,?,?,0)
-      ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,opted_in=excluded.opted_in`).run(accountId, alias, optedIn ? 1 : 0);
+    this.#db.transaction(() => {
+      this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,opted_in,deleted) VALUES(?,?,?,0)
+        ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,opted_in=excluded.opted_in`).run(accountId, alias, optedIn ? 1 : 0);
+      this.#invalidateSnapshot();
+    }).immediate();
   }
   async suppressContributor(identity: ContributionIdentity): Promise<void> {
     validateIdentity(identity); const key = identityKey(identity);
     this.#db.transaction(() => {
       this.#db.prepare("INSERT OR IGNORE INTO contribution_suppressed VALUES (?, ?)").run(key, identity.kind);
       if (identity.kind === "account") this.#db.prepare("UPDATE contribution_aliases SET deleted=1,opted_in=0,alias=NULL WHERE account_id=?").run(identity.accountId);
+      this.#invalidateSnapshot();
     }).immediate();
   }
 
   async refreshSnapshot(options: SnapshotOptions): Promise<ContributionSnapshot> {
-    const accountAliases = new Map((this.#db.prepare("SELECT account_id,alias FROM contribution_aliases WHERE opted_in=1 AND deleted=0")
-      .all() as Array<{account_id:string;alias:string}>).map(row => [row.account_id, row.alias]));
-    const links = new Map((this.#db.prepare("SELECT identity_key,account_id FROM contribution_identity_links").all() as Array<{identity_key:string;account_id:string}>)
-      .map(row => [row.identity_key, row.account_id]));
-    const suppressed = new Set((this.#db.prepare("SELECT identity_key FROM contribution_suppressed").all() as Array<{identity_key:string}>).map(row => row.identity_key));
-    const aggregates = new Map<string, { alias:string; search:bigint; validation:bigint; recentSearch:bigint; recentValidation:bigint }>();
-    const recentCutoff = options.nowMs - 30 * 24 * 60 * 60 * 1000;
-    const events = this.#db.prepare("SELECT identity_key,identity_kind,category,amount,occurred_at_ms FROM contribution_ledger ORDER BY occurred_at_ms")
-      .all() as Array<{identity_key:string;identity_kind:string;category:string;amount:string;occurred_at_ms:number}>;
-    for (const event of events) {
-      if (suppressed.has(event.identity_key)) continue;
-      const accountId = links.get(event.identity_key) ?? (event.identity_kind === "account" ? event.identity_key.slice("account:".length) : undefined);
-      if (!accountId) continue;
-      const alias = accountAliases.get(accountId); if (!alias) continue;
-      const total = aggregates.get(accountId) ?? { alias, search:0n, validation:0n, recentSearch:0n, recentValidation:0n };
-      const amount = BigInt(event.amount);
-      if (event.category === "search") { total.search += amount; if (event.occurred_at_ms >= recentCutoff) total.recentSearch += amount; }
-      else { total.validation += amount; if (event.occurred_at_ms >= recentCutoff) total.recentValidation += amount; }
-      aggregates.set(accountId, total);
+    const begin = this.#db.prepare(`INSERT OR IGNORE INTO contribution_snapshot_build(build_key,phase,last_rowid,max_rowid,cursor,top_rows_json,now_ms,limit_rows,revision)
+      SELECT 'public','events',0,COALESCE(MAX(contribution_ledger.rowid),0),'','[]',?,?,revision FROM contribution_ledger CROSS JOIN contribution_snapshot_meta WHERE meta_key='public'`);
+    begin.run(options.nowMs, options.limit ?? 100);
+    let build = this.#buildState(); let budget = CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS;
+    while (build && budget > 0) {
+      if (build.phase === "events") {
+        const rows = this.#db.prepare("SELECT rowid,identity_key,identity_kind,category,amount,occurred_at_ms FROM contribution_ledger WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?")
+          .all(build.last_rowid, build.max_rowid, Math.min(budget, 1000)) as Array<any>;
+        if (!rows.length) { this.#db.prepare("UPDATE contribution_snapshot_build SET phase='owners',cursor='' WHERE build_key='public'").run(); build = this.#buildState(); continue; }
+        const cutoff = build.now_ms - 30 * 86400000;
+        const save = this.#db.transaction(() => {
+          for (const event of rows) this.#addBuildTotal(event.identity_key, event.identity_kind, event.category, BigInt(event.amount), event.occurred_at_ms >= cutoff);
+          this.#db.prepare("UPDATE contribution_snapshot_build SET last_rowid=? WHERE build_key='public'").run(rows.at(-1)!.rowid);
+        }); save(); budget -= rows.length; build = this.#buildState(); continue;
+      }
+      if (build.phase === "owners") {
+        const rows = this.#db.prepare("SELECT * FROM contribution_snapshot_build_totals WHERE identity_key>? ORDER BY identity_key LIMIT ?")
+          .all(build.cursor, Math.min(budget, 1000)) as Array<any>;
+        if (!rows.length) { this.#db.prepare("UPDATE contribution_snapshot_build SET phase='rank',cursor='' WHERE build_key='public'").run(); build = this.#buildState(); continue; }
+        const save = this.#db.transaction(() => {
+          for (const source of rows) {
+            if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(source.identity_key)) continue;
+            const link = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key=?").get(source.identity_key) as {account_id:string}|undefined;
+            const owner = link?.account_id ?? (source.identity_kind === "account" ? source.identity_key.slice("account:".length) : undefined);
+            if (!owner) continue;
+            if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${owner}`)) continue;
+            const alias = this.#db.prepare("SELECT alias FROM contribution_aliases WHERE account_id=? AND opted_in=1 AND deleted=0 AND alias IS NOT NULL").get(owner) as {alias:string}|undefined;
+            if (!alias) continue;
+            this.#addAccountBuildTotal(owner, alias.alias, source);
+          }
+          this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=? WHERE build_key='public'").run(rows.at(-1)!.identity_key);
+        }); save(); budget -= rows.length; build = this.#buildState(); continue;
+      }
+      const rows = this.#db.prepare("SELECT * FROM contribution_snapshot_build_accounts WHERE account_id>? ORDER BY account_id LIMIT ?")
+        .all(build.cursor, Math.min(budget, 1000)) as Array<any>;
+      if (!rows.length) { this.#publishBuild(build); build = undefined; break; }
+      const top = JSON.parse(build.top_rows_json) as any[];
+      for (const row of rows) {
+        top.push({ alias:row.alias, search:row.search, validation:row.validation, recentSearch:row.recent_search, recentValidation:row.recent_validation });
+        top.sort((a,b) => compareTotals(a,b)); if (top.length > build.limit_rows) top.pop();
+      }
+      this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=?,top_rows_json=? WHERE build_key='public'").run(rows.at(-1)!.account_id, JSON.stringify(top));
+      budget -= rows.length; build = this.#buildState();
     }
-    const rows = [...aggregates.values()].sort((a,b) => (b.search+b.validation > a.search+a.validation ? 1 : b.search+b.validation < a.search+a.validation ? -1 : a.alias.localeCompare(b.alias, "en", { sensitivity:"base" })))
-      .slice(0, options.limit ?? 100);
-    const publicRows: PublicContributionRow[] = rows.map((row, index) => ({ rank: index + 1, alias: row.alias,
-      lifetime: values(row.search, row.validation), last30Days: values(row.recentSearch, row.recentValidation) }));
-    const snapshot = { refreshedAtMs: options.nowMs, rows: publicRows };
-    this.#db.prepare(`INSERT INTO contribution_snapshots(snapshot_key,refreshed_at_ms,rows_json) VALUES('public',?,?)
-      ON CONFLICT(snapshot_key) DO UPDATE SET refreshed_at_ms=excluded.refreshed_at_ms,rows_json=excluded.rows_json`)
-      .run(snapshot.refreshedAtMs, JSON.stringify(snapshot.rows));
-    return snapshot;
+    return await this.readSnapshot(options.limit ?? 100) ?? { refreshedAtMs: 0, rows: [] };
   }
   async readSnapshot(limit = 100): Promise<ContributionSnapshot | undefined> {
     const row = this.#db.prepare("SELECT refreshed_at_ms,rows_json FROM contribution_snapshots WHERE snapshot_key='public'").get() as any;
@@ -147,12 +204,50 @@ export class SqliteContributionStore implements ContributionStore {
     const rows = (JSON.parse(row.rows_json) as PublicContributionRow[]).slice(0, limit).map((r, i) => ({ ...r, rank: i + 1 }));
     return { refreshedAtMs: row.refreshed_at_ms, rows };
   }
+
+  #buildState():any { return this.#db.prepare("SELECT * FROM contribution_snapshot_build WHERE build_key='public'").get(); }
+  #invalidateSnapshot():void {
+    this.#db.prepare("UPDATE contribution_snapshot_meta SET revision=revision+1 WHERE meta_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshots WHERE snapshot_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build WHERE build_key='public'").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build_totals").run();
+    this.#db.prepare("DELETE FROM contribution_snapshot_build_accounts").run();
+  }
+  #addBuildTotal(key:string,kind:string,category:string,amount:bigint,recent:boolean):void {
+    const row=this.#db.prepare("SELECT * FROM contribution_snapshot_build_totals WHERE identity_key=?").get(key) as any;
+    const values={search:BigInt(row?.search??0),validation:BigInt(row?.validation??0),recent_search:BigInt(row?.recent_search??0),recent_validation:BigInt(row?.recent_validation??0)};
+    if(category==="search"){values.search+=amount;if(recent)values.recent_search+=amount;}else{values.validation+=amount;if(recent)values.recent_validation+=amount;}
+    this.#db.prepare(`INSERT INTO contribution_snapshot_build_totals VALUES(?,?,?,?,?,?) ON CONFLICT(identity_key) DO UPDATE SET
+      identity_kind=excluded.identity_kind,search=excluded.search,validation=excluded.validation,recent_search=excluded.recent_search,recent_validation=excluded.recent_validation`)
+      .run(key,kind,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
+  }
+  #addAccountBuildTotal(accountId:string,alias:string,source:any):void {
+    const row=this.#db.prepare("SELECT * FROM contribution_snapshot_build_accounts WHERE account_id=?").get(accountId) as any;
+    const values={search:BigInt(row?.search??0)+BigInt(source.search),validation:BigInt(row?.validation??0)+BigInt(source.validation),
+      recent_search:BigInt(row?.recent_search??0)+BigInt(source.recent_search),recent_validation:BigInt(row?.recent_validation??0)+BigInt(source.recent_validation)};
+    this.#db.prepare(`INSERT INTO contribution_snapshot_build_accounts VALUES(?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,
+      search=excluded.search,validation=excluded.validation,recent_search=excluded.recent_search,recent_validation=excluded.recent_validation`)
+      .run(accountId,alias,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
+  }
+  #publishBuild(build:any):void {
+    const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,lifetime:values(BigInt(r.search),BigInt(r.validation)),
+      last30Days:values(BigInt(r.recentSearch),BigInt(r.recentValidation))}));
+    this.#db.transaction(()=>{
+      const revision=(this.#db.prepare("SELECT revision FROM contribution_snapshot_meta WHERE meta_key='public'").get() as {revision:number}).revision;
+      if(revision!==build.revision)return;
+      this.#db.prepare(`INSERT INTO contribution_snapshots(snapshot_key,refreshed_at_ms,rows_json) VALUES('public',?,?) ON CONFLICT(snapshot_key) DO UPDATE SET refreshed_at_ms=excluded.refreshed_at_ms,rows_json=excluded.rows_json`)
+        .run(build.now_ms,JSON.stringify(rows));
+      this.#db.prepare("DELETE FROM contribution_snapshot_build_totals").run(); this.#db.prepare("DELETE FROM contribution_snapshot_build_accounts").run();
+      this.#db.prepare("DELETE FROM contribution_snapshot_build WHERE build_key='public'").run();
+    }).immediate();
+  }
 }
 
 function values(search: bigint, validation: bigint) { const s = search.toString(), v = validation.toString(); return { search: s, validation: v, total: (search + validation).toString() }; }
+function compareTotals(a:any,b:any):number { const aa=BigInt(a.search)+BigInt(a.validation),bb=BigInt(b.search)+BigInt(b.validation); return aa>bb?-1:aa<bb?1:a.alias.localeCompare(b.alias,"en",{sensitivity:"base"}); }
 function identityKey(i: ContributionIdentity): string { return `${i.kind}:${i.kind === "guest" ? i.guestId : i.accountId}`; }
 function samePending(row: any, e: ContributionEvidence, key: string): boolean {
-  return row.job_id === e.jobId && row.execution_id === e.executionId && row.identity_key === key && row.category === e.category &&
+  return row.credit_unit_id === e.creditUnitId && row.job_id === e.jobId && row.execution_id === e.executionId && row.identity_key === key && row.category === e.category &&
     row.occurred_at_ms === e.occurredAtMs && row.weight_version === e.assignedWeightVersion && row.assigned_amount === e.assignedAmount &&
     row.policy_version === e.assurancePolicyVersion && row.evidence_refs_json === JSON.stringify(e.assuranceEvidenceRefs);
 }
