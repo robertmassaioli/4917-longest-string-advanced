@@ -1,7 +1,8 @@
 # Proposal 018 SQLite storage growth audit
 
 **Date:** 2026-12-06  
-**Reviewed implementation:** `1327be6`  
+**Reviewed implementation:** `1327be6`, with contribution runtime wiring checked at `e016430`
+
 **Scope:** Local SQLite runtime, account and contribution stores, replay checkpoint files, and backup behavior. This is a source review; no storage benchmark or live database measurement was performed.
 
 ## Finding
@@ -26,7 +27,7 @@ The code bounds individual requests, outstanding leases, replay slices, and snap
 | Account memberships/provider identities | Durable rows; no account deletion workflow is present | `local/account-store.ts:17,38,145` |
 | Contribution pending evidence and ledger | Pending row is removed on award; awarded ledger is append-only | `local/contribution-store.ts:63,97,100,120` |
 
-At the reviewed commit, the local runtime does not construct the contribution store or automatically write contribution events (`local/runtime.ts:215`). Contribution-ledger growth is therefore a risk for the adapter when used, rather than an active stream from the normal runtime at that commit.
+The initial audit commit did not construct the contribution store. The current runtime now constructs it and refreshes the public projection (`local/runtime.ts:217,258`), but accepted search results are not yet wired to automatically record contribution evidence. The ledger has no cumulative retention policy if/when those writes are connected.
 
 For a successful unit with no winners, the normal path retains at least a job row, lease-request row, receipt with result JSON, dispatched ingestion outbox row, and reported-interval row, plus indexes. Winner reports add replay claims and may add replay jobs, replay outbox records, and witnesses. Idempotency prevents duplicate writes for the same identifiers; it does not cap legitimate unique work.
 

@@ -84,26 +84,29 @@ not apply; Q5 supplies the selected base server price.
 
 **Updated:** 2026-12-05
 
-**Implementation status:** Step 1 has a shared exact candidate codec/range
-module, a resumable native evaluator, a single-worker WASM build target, direct
-WGSL candidate evaluation, and a browser search experience with winner
-aggregation. The browser range search uses a batched WebGPU kernel with exact
-WASM completion for candidates exceeding its 256-instruction GPU slice, plus a
-CPU-only comparison mode and automatic fallback when WebGPU is unavailable.
-GPU search supports lengths 1–8; CPU-only aggregate search supports lengths
-1–6. Native and JS range differential tests pass. Playwright verifies single
-candidate WebGPU execution and exhaustive length-three WebGPU parity. Searches
-for lengths 1–8 matched the native CPU/Metal results for best score, winner
-count, and first winner. On the M4 Pro, length six took about 0.70 seconds on
-WebGPU with WASM completion, versus 13.65 seconds for the initial CPU baseline;
-length eight took 325 seconds on the browser path. The C++ continuation has a versioned checkpoint format,
-but the browser harness does not persist checkpoints; pending GPU work restarts
-from the canonical candidate on CPU. Later implementation steps and open
-decisions are unchanged. See [the browser evaluator README](../web/browser/README.md),
-[the initial CPU performance baseline](../web/browser/benchmarks/INITIAL_BASELINE.md),
-and [the initial WebGPU measurements](../web/browser/benchmarks/WEBGPU_BASELINE.md),
-and [length 7–8 measurements](../web/browser/benchmarks/WEBGPU_LENGTH_7_8.md)
-for setup and results.
+**Implementation status:** Step 1's exact candidate codec/range module,
+resumable native evaluator, single-worker WASM build, WGSL evaluator, browser
+search, and WebGPU correctness checks are implemented. The local service now
+has SQLite state, durable run/lease/receipt handling, native replay, OAuth
+login plumbing, and a browser UI. The AWS profile has Lambda/DynamoDB adapters
+for guest runs, result ingestion/replay, accounts, and contribution storage.
+This checkpoint adds public contribution snapshot reads and bounded snapshot
+refresh in both profiles: local refresh is guarded on a 60-second timer, and
+AWS uses a separate one-minute scheduled Lambda. Credit awards remain disabled
+pending the open policy decisions.
+
+Proposal 018 is **not complete**. The full local/Droplet operational profile,
+retention and disk controls, saved account preferences/history/deletion and
+public alias management, complete campaign/account UI, deployment parity, and
+capacity validation remain unfinished or unproven. No 5,000-session capacity
+claim or Droplet deployment has been made. Q2 and Q4 remain open. See the
+[SQLite storage growth audit](018-sqlite-storage-growth-audit.md) for the
+current unbounded-retention finding. See [the browser evaluator
+README](../web/browser/README.md), [the initial CPU performance
+baseline](../web/browser/benchmarks/INITIAL_BASELINE.md), [the initial WebGPU
+measurements](../web/browser/benchmarks/WEBGPU_BASELINE.md), and [length 7–8
+measurements](../web/browser/benchmarks/WEBGPU_LENGTH_7_8.md) for browser setup
+and performance results.
 
 ## Summary
 
