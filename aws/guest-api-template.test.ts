@@ -40,6 +40,25 @@ test("all composition tables and GSI key schemas are provisioned at bounded pilo
   assert.equal(template.Resources.OutboxTable.Properties.StreamSpecification.StreamViewType, "NEW_IMAGE");
 });
 
+test("result pipeline routes only supported outbox kinds and bounds every queue consumer", () => {
+  const stream = template.Resources.OutboxStreamFunction.Properties.Events.OutboxInsert.Properties;
+  const filter = JSON.parse(stream.FilterCriteria.Filters[0].Pattern);
+  assert.deepEqual(filter.eventName, ["INSERT"]);
+  assert.deepEqual(filter.dynamodb.NewImage.kind.S, ["INGEST_SUBMISSION", "EXPAND_VERIFICATION_PLAN", "RUN_WINNER_REPLAY"]);
+  assert.equal(template.Resources.ResultsQueue.Properties.RedrivePolicy.deadLetterTargetArn["Fn::GetAtt"][0], "ResultsDlq");
+  assert.equal(template.Resources.PlannerQueue.Properties.RedrivePolicy.deadLetterTargetArn["Fn::GetAtt"][0], "PlannerDlq");
+  assert.equal(template.Resources.ReplayQueue.Properties.RedrivePolicy.deadLetterTargetArn["Fn::GetAtt"][0], "ReplayDlq");
+  assert.equal(template.Resources.IngestionFunction.Properties.Events.Results.Properties.BatchSize, 10);
+  assert.equal(template.Resources.PlannerFunction.Properties.Events.Planner.Properties.BatchSize, 5);
+  assert.equal(template.Resources.ReplayFunction.Properties.Events.Replay.Properties.BatchSize, 1);
+  for (const id of ["IngestionFunction", "PlannerFunction", "ReplayFunction", "OutboxStreamFunction", "OutboxRepairFunction", "IngestionRepairFunction", "PlannerRepairFunction", "ReplayRepairFunction"]) {
+    assert.ok(template.Resources[id].Properties.ReservedConcurrentExecutions > 0, id);
+    assert.equal(template.Resources[`${id}LogGroup`].Properties.RetentionInDays, 30, id);
+  }
+  assert.equal(template.Resources.CheckpointBucket.DeletionPolicy, "Retain");
+  assert.equal(template.Resources.CheckpointBucket.Properties.PublicAccessBlockConfiguration.BlockPublicPolicy, true);
+});
+
 test("campaign bootstrap and API config use the bounded digest-checked packaged asset", () => {
   const asset = readFileSync(new URL("./guest-campaigns.json", import.meta.url));
   const digest = createHash("sha256").update(asset).digest("hex");

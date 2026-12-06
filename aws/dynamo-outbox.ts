@@ -135,7 +135,7 @@ export class DynamoOutboxStore implements OutboxPort {
       ExpressionAttributeNames: { "#state": "dispatchState", "#failureCount": "failureCount", "#lastFailure": "lastFailure",
         "#dueAtMs": "dueAtMs", "#pendingShard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs", "#leaseToken": "leaseToken",
         "#leaseUntilMs": "leaseUntilMs", "#generation": "generation" },
-      ExpressionAttributeValues: { ":pending": s("PENDING"), ":failed": s("FAILED"), ":dispatching": s("DISPATCHING"),
+      ExpressionAttributeValues: { ":pending": s("PENDING"), ...(retryable ? {} : { ":failed": s("FAILED") }), ":dispatching": s("DISPATCHING"),
         ":failures": n(failures), ":failure": s(failure.message.slice(0, 1000)), ":due": n(now + delay), ":shard": s(shard),
         ":generation": s(claim.generation), ":token": s(claim.token), ":now": n(now) } }));
   }
@@ -271,17 +271,20 @@ export async function createOutboxStreamHandler(options: { store: OutboxPort; se
 }
 
 export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsSender; shardCount: number; pageSize: number;
-  maxPagesPerShard: number; cursors?: Record<string, OutboxCursor | undefined>; leaseMs: number; kind?: DurableOutboxEnvelope["kind"] }) {
+  maxPagesPerShard: number; cursors?: Record<string, OutboxCursor | undefined>; leaseMs: number; kind?: DurableOutboxEnvelope["kind"]; startingShard?: number }) {
   if (!Number.isSafeInteger(options.shardCount) || options.shardCount < 1 || options.shardCount > 256 ||
       !Number.isSafeInteger(options.maxPagesPerShard) || options.maxPagesPerShard < 1)
     throw new RangeError("shardCount and maxPagesPerShard must be positive bounded integers");
   const cursors = { ...(options.cursors ?? {}) };
+  const start = options.startingShard ?? 0;
+  if (!Number.isSafeInteger(start) || start < 0 || start >= options.shardCount) throw new RangeError("startingShard must be within shardCount");
   let examined = 0, dispatched = 0, failed = 0;
   const kinds = options.kind ? [options.kind] : [...DISPATCHABLE_KINDS];
   if (kinds.some(kind => !DISPATCHABLE_KINDS.includes(kind as typeof DISPATCHABLE_KINDS[number])))
     throw new RangeError("READY_INTERVAL is not dispatched by this result pipeline");
   for (const kind of kinds) {
-  for (let shardNo = 0; shardNo < options.shardCount; shardNo++) {
+  for (let offset = 0; offset < options.shardCount; offset++) {
+    const shardNo = (start + offset) % options.shardCount;
     const shard = String(shardNo).padStart(2, "0");
     let cursor = cursors[`${kind}:${shard}`];
     for (let pageNo = 0; pageNo < options.maxPagesPerShard; pageNo++) {
@@ -298,7 +301,7 @@ export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsS
     cursors[`${kind}:${shard}`] = cursor;
   }
   }
-  return { examined, dispatched, failed, cursors };
+  return { examined, dispatched, failed, cursors, nextStartingShard: (start + 1) % options.shardCount };
 }
 
 export function shardFor(eventId: string): string {

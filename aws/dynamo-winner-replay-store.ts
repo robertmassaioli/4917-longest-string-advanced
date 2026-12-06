@@ -101,17 +101,21 @@ export class DynamoWinnerReplayStore implements WinnerReplayStore {
     const update = retryable
       ? "SET #state = :state, #revision = :nextRevision, #checkpointRevision = :nextCheckpointRevision, #checkpointPointer = :pointer, #due = :due, #readyAt = :due, #pendingDue = :due, #pendingShard = :shard, #updated = :now, #steps = :steps, #lastExecutorBuild = :executorBuild, #failureCount = :failures REMOVE #token, #lease"
       : "SET #state = :state, #revision = :nextRevision, #checkpointRevision = :nextCheckpointRevision, #actual = :actual, #steps = :steps, #termination = :termination, #updated = :now, #executorBuild = :executorBuild REMOVE #token, #lease, #pendingDue, #pendingShard, #checkpointPointer";
-    const names = { "#state": "state", "#revision": "revision", "#checkpointRevision": "checkpointRevision", "#checkpointPointer": "checkpointPointer",
-      "#due": "dueAtMs", "#pendingDue": "pendingDueAtMs", "#pendingShard": "pendingShard", "#updated": "updatedAtMs", "#steps": "steps",
-      "#actual": "actualScore", "#termination": "termination", "#token": "executionToken", "#lease": "executionLeaseUntilMs", "#readyAt": "readyAtMs", "#failureCount": "failureCount",
-      "#lastExecutorBuild": "lastExecutorBuildId", "#executorBuild": "executorBuildId" };
+    const names: Record<string, string> = { "#state": "state", "#revision": "revision", "#checkpointRevision": "checkpointRevision",
+      "#updated": "updatedAtMs", "#steps": "steps", "#token": "executionToken", "#lease": "executionLeaseUntilMs" };
+    if (retryable) Object.assign(names, { "#checkpointPointer": "checkpointPointer", "#due": "dueAtMs", "#pendingDue": "pendingDueAtMs",
+      "#pendingShard": "pendingShard", "#readyAt": "readyAtMs", "#failureCount": "failureCount", "#lastExecutorBuild": "lastExecutorBuildId" });
+    else Object.assign(names, { "#checkpointPointer": "checkpointPointer", "#pendingShard": "pendingShard", "#pendingDue": "pendingDueAtMs",
+      "#actual": "actualScore", "#termination": "termination", "#executorBuild": "executorBuildId" });
     const failures = retryable ? (slice.status === "error" ? failureCount((await this.#get(claim.replayId)).Item as Item) + 1 : 0) : 0;
     const delay = slice.status === "error" ? Math.min(this.#max, this.#base * 2 ** Math.min(failures - 1, 30)) : this.#continuationDelay;
     const due = now + delay;
     if (!Number.isSafeInteger(due)) throw new RangeError("replay continuation due time exceeds safe integer range");
     const values: Record<string, any> = { ":state": s(nextState), ":nextRevision": s(nextRevision), ":nextCheckpointRevision": s(nextCheckpointRevision),
-      ":now": n(now), ":steps": s(steps), ":actual": s(actualScore), ":termination": s(slice.status), ":due": n(due), ":shard": s(shardFor(claim.replayId)), ":executorBuild": s(slice.executorBuildId), ":failures": n(failures) };
-    if (retryable) values[":pointer"] = s(slice.status === "pending" ? JSON.stringify(validateObjectRef(checkpoint)) : claim.checkpointPointer ? JSON.stringify(claim.checkpointPointer) : "");
+      ":now": n(now), ":steps": s(steps) };
+    if (retryable) Object.assign(values, { ":pointer": s(slice.status === "pending" ? JSON.stringify(validateObjectRef(checkpoint)) : claim.checkpointPointer ? JSON.stringify(claim.checkpointPointer) : ""),
+      ":due": n(due), ":shard": s(shardFor(claim.replayId)), ":failures": n(failures), ":executorBuild": s(slice.executorBuildId) });
+    else Object.assign(values, { ":actual": s(actualScore), ":termination": s(slice.status), ":executorBuild": s(slice.executorBuildId) });
     const sourceBuildCondition = claim.sourceEvaluatorBuildId === "legacy-unrecorded" ? "attribute_not_exists(#sourceBuild)" : "#sourceBuild = :sourceBuild";
     const commitValues: Record<string, any> = { ...values, ":running": s("RUNNING"), ":generation": s(claim.generation), ":revision": s(claim.revision), ":checkpointRevision": s(claim.checkpointRevision),
       ":token": s(claim.token), ":semantics": s(claim.semanticsRevision), ":length": n(claim.length), ":candidate": s(claim.candidateId), ":claimed": s(claim.claimedScore) };
@@ -169,20 +173,22 @@ export class DynamoWinnerReplayStore implements WinnerReplayStore {
     const envelope = { version: 1, eventId, kind: "RUN_WINNER_REPLAY", replayId };
     const running = priorState === "RUNNING";
     const updateNames: Record<string, string> = { "#state": "state", "#revision": "revision", "#updated": "updatedAtMs", "#due": "dueAtMs" };
-    const updateValues: Record<string, any> = { ":queued": s("QUEUED"), ":running": s("RUNNING"), ":continuation": s("PENDING_CONTINUATION"),
-      ":revision": s(revision), ":nextRevision": s(nextRevision), ":now": n(now), ":nextNotifyAt": n(nextNotifyAt), ":shard": s(shardFor(replayId)) };
+    const updateValues: Record<string, any> = { ":revision": s(revision), ":now": n(now), ":nextNotifyAt": n(nextNotifyAt), ":shard": s(shardFor(replayId)) };
     let updateExpression: string, conditionExpression: string;
     if (running) {
       Object.assign(updateNames, { "#token": "executionToken", "#lease": "executionLeaseUntilMs", "#pendingDue": "pendingDueAtMs", "#pendingShard": "pendingShard", "#generation": "generation" });
-      Object.assign(updateValues, { ":generation": s(required(item, "generation")), ":token": s(required(item, "executionToken")) });
+      Object.assign(updateValues, { ":queued": s("QUEUED"), ":running": s("RUNNING"), ":nextRevision": s(nextRevision),
+        ":generation": s(required(item, "generation")), ":token": s(required(item, "executionToken")) });
       updateExpression = "SET #state = :queued, #revision = :nextRevision, #updated = :now, #pendingDue = :nextNotifyAt, #pendingShard = :shard REMOVE #token, #lease";
       conditionExpression = "#state = :running AND #generation = :generation AND #revision = :revision AND #token = :token AND #lease <= :now AND #pendingDue <= :now";
     } else if (priorState === "PENDING_CONTINUATION") {
       Object.assign(updateNames, { "#pendingDue": "pendingDueAtMs", "#pendingShard": "pendingShard", "#readyAt": "readyAtMs" });
+      Object.assign(updateValues, { ":queued": s("QUEUED"), ":continuation": s("PENDING_CONTINUATION") });
       updateExpression = "SET #state = :queued, #updated = :now, #pendingDue = :nextNotifyAt, #pendingShard = :shard REMOVE #readyAt";
       conditionExpression = "#state = :continuation AND #revision = :revision AND #due <= :now AND #pendingDue <= :now";
     } else {
       Object.assign(updateNames, { "#pendingDue": "pendingDueAtMs", "#pendingShard": "pendingShard" });
+      Object.assign(updateValues, { ":queued": s("QUEUED"), ":nextRevision": s(nextRevision) });
       updateExpression = "SET #revision = :nextRevision, #updated = :now, #pendingDue = :nextNotifyAt";
       conditionExpression = "#state = :queued AND #revision = :revision AND #due <= :now AND #pendingDue <= :now";
     }

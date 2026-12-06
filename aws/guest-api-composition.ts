@@ -26,6 +26,8 @@ export interface GuestApiConfig {
   leasePolicy: { leaseDurationMs: number; leaseRenewalIntervalMs: number; maxCandidatesPerUnit: string;
     maxOutstandingUnits: number; maxOutstandingCandidates: string };
   allocationChunkCandidates?: string;
+  /** Test/deployment override; production defaults to the fixed sixteen-shard layout. */
+  allocationShardCount?: number;
 }
 export interface GuestApiCompositionOptions {
   client: { send(command: unknown): Promise<any> };
@@ -43,7 +45,7 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
   const leases = new DynamoRangeLeaseStore({ client, tables: { campaigns: config.tables.campaigns, runs: config.tables.runs,
     allocationShards: config.tables.allocationShards, readyIntervals: config.tables.readyIntervals, jobs: config.tables.jobs,
     leaseRequests: config.tables.leaseRequests, outbox: config.tables.outbox }, clock: options.clock,
-    allocationChunkCandidates: config.allocationChunkCandidates, idFactory: options.idFactory });
+    allocationChunkCandidates: config.allocationChunkCandidates, shardCount: config.allocationShardCount, idFactory: options.idFactory });
   const lifecycle = new DynamoRunLifecycleStore({ client, tables: { runs: config.tables.runs, jobs: config.tables.jobs,
     leaseRequests: config.tables.leaseRequests, leaseRenewals: config.tables.leaseRenewals, returnedJobs: config.tables.returnedJobs,
     readyIntervals: config.tables.readyIntervals, outbox: config.tables.outbox }, runPort: guests,

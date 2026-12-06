@@ -683,9 +683,22 @@
       "UpdateReplacePolicy": "Retain",
       "Properties": {
         "BillingMode": "PROVISIONED",
-        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
-        "AttributeDefinitions": [{ "AttributeName": "stateId", "AttributeType": "S" }],
-        "KeySchema": [{ "AttributeName": "stateId", "KeyType": "HASH" }]
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "stateId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "stateId",
+            "KeyType": "HASH"
+          }
+        ]
       }
     },
     "GuestApiRole": {
@@ -1086,6 +1099,1464 @@
         "CampaignTable": {
           "Ref": "CampaignsTable"
         }
+      }
+    },
+    "ResultsDlq": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "ResultsQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": [
+              "ResultsDlq",
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "PlannerDlq": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "PlannerQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": [
+              "PlannerDlq",
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "ReplayDlq": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "ReplayQueue": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": [
+              "ReplayDlq",
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "OutboxStreamDlq": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600
+      }
+    },
+    "CheckpointBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "PipelineWorkerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "PipelineWorkerScopedAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Query",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:TransactWriteItems",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "RunsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "JobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReceiptsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReportedCoverageTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationPlansTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationClaimsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReplayJobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "OutboxTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "RepairStateTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::Sub": "${OutboxTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${VerificationPlansTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReplayJobsTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReceiptsTable}/index/*"
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sqs:ReceiveMessage",
+                    "sqs:DeleteMessage",
+                    "sqs:GetQueueAttributes"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ResultsQueue",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "PlannerQueue",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "OutboxRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "OutboxScopedAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Query",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:TransactWriteItems",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "OutboxTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReceiptsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "RepairStateTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::Sub": "${OutboxTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReceiptsTable}/index/*"
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sqs:SendMessage"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ResultsQueue",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "PlannerQueue",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReplayQueue",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:DescribeStream",
+                    "dynamodb:GetRecords",
+                    "dynamodb:GetShardIterator",
+                    "dynamodb:ListStreams"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "OutboxTable",
+                      "StreamArn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ReplayRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ReplayScopedAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Query",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:TransactWriteItems",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "RunsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "JobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReceiptsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReportedCoverageTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationPlansTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationClaimsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReplayJobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "OutboxTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "RepairStateTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::Sub": "${OutboxTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${VerificationPlansTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReplayJobsTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReceiptsTable}/index/*"
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sqs:ReceiveMessage",
+                    "sqs:DeleteMessage",
+                    "sqs:GetQueueAttributes"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ReplayQueue",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "${CheckpointBucket.Arn}/winner-replay/sha256/*"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "IngestionFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.ingestionHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 25,
+        "ReservedConcurrentExecutions": 3,
+        "Role": {
+          "Fn::GetAtt": [
+            "PipelineWorkerRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index"
+          }
+        },
+        "Events": {
+          "Results": {
+            "Type": "SQS",
+            "Properties": {
+              "Queue": {
+                "Fn::GetAtt": [
+                  "ResultsQueue",
+                  "Arn"
+                ]
+              },
+              "BatchSize": 10,
+              "FunctionResponseTypes": [
+                "ReportBatchItemFailures"
+              ],
+              "MaximumBatchingWindowInSeconds": 1
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "IngestionFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "PlannerFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.plannerHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 25,
+        "ReservedConcurrentExecutions": 2,
+        "Role": {
+          "Fn::GetAtt": [
+            "PipelineWorkerRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index"
+          }
+        },
+        "Events": {
+          "Planner": {
+            "Type": "SQS",
+            "Properties": {
+              "Queue": {
+                "Fn::GetAtt": [
+                  "PlannerQueue",
+                  "Arn"
+                ]
+              },
+              "BatchSize": 5,
+              "FunctionResponseTypes": [
+                "ReportBatchItemFailures"
+              ],
+              "MaximumBatchingWindowInSeconds": 1
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "PlannerFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "ReplayFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": ".",
+        "Handler": "lambda-entry.replayHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 1024,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "ReplayRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "PENDING_INDEX": "pending-index",
+            "REPLAY_LEASE_MS": "28000",
+            "CHECKPOINT_MAX_BYTES": "33554432"
+          }
+        },
+        "Events": {
+          "Replay": {
+            "Type": "SQS",
+            "Properties": {
+              "Queue": {
+                "Fn::GetAtt": [
+                  "ReplayQueue",
+                  "Arn"
+                ]
+              },
+              "BatchSize": 1,
+              "FunctionResponseTypes": [
+                "ReportBatchItemFailures"
+              ]
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "ReplayFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "OutboxStreamFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.outboxStreamHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 256,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 2,
+        "Role": {
+          "Fn::GetAtt": [
+            "OutboxRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "OUTBOX_LEASE_MS": "25000"
+          }
+        },
+        "Events": {
+          "OutboxInsert": {
+            "Type": "DynamoDB",
+            "Properties": {
+              "Stream": {
+                "Ref": "OutboxTable"
+              },
+              "StartingPosition": "LATEST",
+              "BatchSize": 25,
+              "MaximumRetryAttempts": 5,
+              "MaximumRecordAgeInSeconds": 86400,
+              "FunctionResponseTypes": [
+                "ReportBatchItemFailures"
+              ],
+              "FilterCriteria": {
+                "Filters": [
+                  {
+                    "Pattern": "{\"eventName\":[\"INSERT\"],\"dynamodb\":{\"NewImage\":{\"kind\":{\"S\":[\"INGEST_SUBMISSION\",\"EXPAND_VERIFICATION_PLAN\",\"RUN_WINNER_REPLAY\"]}}}}"
+                  }
+                ]
+              },
+              "DestinationConfig": {
+                "OnFailure": {
+                  "Destination": {
+                    "Fn::GetAtt": [
+                      "OutboxStreamDlq",
+                      "Arn"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "OutboxStreamFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "OutboxRepairFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.outboxRepairHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "OutboxRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "OUTBOX_REPAIR_PAGE_SIZE": "50",
+            "OUTBOX_REPAIR_MAX_PAGES_PER_SHARD": "2",
+            "OUTBOX_LEASE_MS": "25000"
+          }
+        },
+        "Events": {
+          "Schedule": {
+            "Type": "Schedule",
+            "Properties": {
+              "Schedule": "rate(1 minute)",
+              "Enabled": true
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "OutboxRepairFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "IngestionRepairFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.ingestionRepairHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "OutboxRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "INGESTION_REPAIR_PAGE_SIZE": "50",
+            "INGESTION_REPAIR_MAX_PAGES_PER_SHARD": "2",
+            "INGESTION_REPAIR_MAX_RECEIPTS": "500"
+          }
+        },
+        "Events": {
+          "Schedule": {
+            "Type": "Schedule",
+            "Properties": {
+              "Schedule": "rate(5 minutes)",
+              "Enabled": true
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "IngestionRepairFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "PlannerRepairFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "result-pipeline-lambda.plannerRepairHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "PipelineWorkerRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "PLANNER_REPAIR_PAGE_SIZE": "50",
+            "PLANNER_REPAIR_MAX_PAGES_PER_SHARD": "2",
+            "PLANNER_REPAIR_MAX_PLANS_PER_PAGE": "50",
+            "PLANNER_REPAIR_MAX_PLANS": "500",
+            "PLANNER_LEASE_MS": "25000"
+          }
+        },
+        "Events": {
+          "Schedule": {
+            "Type": "Schedule",
+            "Properties": {
+              "Schedule": "rate(1 minute)",
+              "Enabled": true
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "PlannerRepairFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "ReplayRepairFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": ".",
+        "Handler": "lambda-entry.replayRepairHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "ReplayRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "REPAIR_STATE_TABLE": {
+              "Ref": "RepairStateTable"
+            },
+            "OUTBOX_PENDING_INDEX": "pending-index",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "RECEIPTS_PENDING_INGESTION_INDEX": "pending-ingestion-index",
+            "RESULTS_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueUrl"
+              ]
+            },
+            "PLANNER_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueUrl"
+              ]
+            },
+            "REPLAY_QUEUE_URL": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueUrl"
+              ]
+            },
+            "CHECKPOINT_BUCKET": {
+              "Ref": "CheckpointBucket"
+            },
+            "REPLAY_REPAIR_PAGE_SIZE": "50",
+            "REPLAY_REPAIR_MAX_PAGES_PER_SHARD": "2",
+            "REPLAY_REPAIR_MAX_JOBS": "500"
+          }
+        },
+        "Events": {
+          "Schedule": {
+            "Type": "Schedule",
+            "Properties": {
+              "Schedule": "rate(1 minute)",
+              "Enabled": true
+            }
+          }
+        },
+        "LoggingConfig": {
+          "LogFormat": "JSON",
+          "LogGroup": {
+            "Ref": "ReplayRepairFunctionLogGroup"
+          }
+        }
+      }
+    },
+    "IngestionFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-IngestionFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "PlannerFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-PlannerFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "ReplayFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-ReplayFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "OutboxStreamFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-OutboxStreamFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "OutboxRepairFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-OutboxRepairFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "IngestionRepairFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-IngestionRepairFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "PlannerRepairFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-PlannerRepairFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "ReplayRepairFunctionLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-ReplayRepairFunction"
+        },
+        "RetentionInDays": 30
+      }
+    },
+    "ResultsQueueAgeAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateAgeOfOldestMessage",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "ResultsQueue",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 5,
+        "Threshold": 300,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
+      }
+    },
+    "ResultsDlqAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateNumberOfMessagesVisible",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "ResultsDlq",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
+      }
+    },
+    "PlannerQueueAgeAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateAgeOfOldestMessage",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "PlannerQueue",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 5,
+        "Threshold": 300,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
+      }
+    },
+    "PlannerDlqAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateNumberOfMessagesVisible",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "PlannerDlq",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
+      }
+    },
+    "ReplayQueueAgeAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateAgeOfOldestMessage",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "ReplayQueue",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 5,
+        "Threshold": 300,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
+      }
+    },
+    "ReplayDlqAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/SQS",
+        "MetricName": "ApproximateNumberOfMessagesVisible",
+        "Dimensions": [
+          {
+            "Name": "QueueName",
+            "Value": {
+              "Fn::GetAtt": [
+                "ReplayDlq",
+                "QueueName"
+              ]
+            }
+          }
+        ],
+        "Statistic": "Maximum",
+        "Period": 60,
+        "EvaluationPeriods": 1,
+        "Threshold": 0,
+        "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching"
       }
     }
   },

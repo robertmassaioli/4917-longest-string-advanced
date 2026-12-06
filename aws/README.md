@@ -10,7 +10,7 @@ Configure four distinct tables with these partition keys:
 | --- | --- | --- |
 | `runs` | `runId` | `ownerId`, `state`, optional `expiresAtMs` (epoch milliseconds, DynamoDB `N`), `outstandingUnits`, `outstandingCandidates`, `submittedCandidates`, `pendingIngestionCount` (DynamoDB `N`), `revision` |
 | `jobs` | `jobId` | `runId`, `campaignId`, `length`, `startId`, `endId`, `state` (`LEASED`), `generation`, `leaseToken`, `leaseExpiresAtMs` (epoch milliseconds, `N`), `semanticsRevision`, `buildId`, `revision` |
-| `receipts` | `submissionId` | Written by this adapter: `ownerId`, `runId`, `receiptRunId`, `receiptSortKey`, `jobId`, `generation`, `leaseTokenHash`, `contentHash`, `resultJson`, `receivedAt`, `state`, `validation` |
+| `receipts` | `submissionId` | Written by this adapter: `ownerId`, `runId`, `receiptRunId`, `receiptSortKey`, `jobId`, `generation`, `leaseTokenHash`, `contentHash`, `resultJson`, `receivedAt`, `state`, `validation`; `RECEIVED` items also carry sparse `ingestPendingShard`/`ingestPendingDueAtMs` recovery keys, removed atomically by ingestion |
 | `outbox` | `outboxId` | Receipt acceptance writes a deterministic `EXPAND_VERIFICATION_PLAN` event; page transactions write deterministic `RUN_WINNER_REPLAY` events for new jobs. Rows carry `eventId`, `kind`, `payloadJson`, `createdAtMs`, dispatch state/generation/due/failure fields, and sharded pending index fields; delivery adds lease/failure/dispatched fields |
 
 `DynamoIngestionStore` additionally requires these distinct tables (the receipt and ingestion adapters may share the `jobs` and `receipts` tables):
@@ -40,7 +40,7 @@ Install `pendingShard` as the partition key and `pendingDueAtMs` as the sort key
 
 Install pending GSIs on `verificationPlans` and `replayJobs`, keyed by `pendingShard` and `pendingDueAtMs`; pass their names as `verificationPlanPendingIndex` and `pendingIndex`. Plan/replay claims move the pending sort key to the execution lease deadline; a crash leaves the item discoverable after expiry. Persist the cursor maps returned by `runVerificationPlanRepair` and `runWinnerReplayRepair` between scheduled invocations. Replay repair has hard per-invocation job and per-shard page bounds. A successful continuation is first `PENDING_CONTINUATION`; the scheduled repair transaction creates the next durable outbox notification only after `readyAtMs` is due. QUEUED jobs stay indexed at `queueRetryMs` until claimed to recover messages lost to poison handling or delivery configuration errors. A normal compute continuation defaults to a one-minute ready delay; infrastructure retry delays use exponential backoff.
 
-`createOutboxStreamHandler` handles only DynamoDB Stream `INSERT` hints and returns Lambda partial-batch failures by sequence number. `runOutboxRepair` pages due work with caller supplied page and per-shard bounds and returns cursors for the next scheduled invocation. The stream and repair paths both claim from the durable item before sending. Configure the Lambda event source for partial batch responses. The guest SAM template provisions the guest outbox table and stream but does not attach this dispatcher, create ingestion/planner queues, or schedule their recovery. The replay-only SAM template provisions its own independent outbox and replay consumers. Neither template proves deployed AWS integration behavior.
+`createOutboxStreamHandler` handles only DynamoDB Stream `INSERT` hints for `INGEST_SUBMISSION`, `EXPAND_VERIFICATION_PLAN`, and `RUN_WINNER_REPLAY`, returning Lambda partial-batch failures by sequence number. `READY_INTERVAL` is deliberately left pending and untouched; consumption by the allocator ready-notification path remains open. `runOutboxRepair` pages due work with caller supplied page and per-shard bounds and returns cursors for the next scheduled invocation. The guest SAM template wires the results, planner, and replay queues, bounded consumers, stream dispatcher, and scheduled repairs. A receipt due-index repair can rearm the original deterministic `ingest:${submissionId}` event even after its prior SQS copy aged out or reached a DLQ. The replay-only SAM template remains an independent replay deployment. Neither template proves deployed AWS integration behavior.
 
 ### Legacy outbox rows
 
@@ -99,11 +99,11 @@ sam deploy --template-file packaged.yaml --stack-name proposal18-guest-api --cap
 
 The campaign digest default matches the committed asset. If changing `guest-campaigns.json`, update `CampaignConfigSha256` to its lowercase SHA-256 before packaging. Do not deploy until `sam validate`, `sam build`, and the target account's API Gateway/CloudFormation behavior have been checked. The deployment template is not evidence of a live AWS deployment.
 
-The public API is not yet a complete end-to-end campaign runtime. It durably writes ingestion and planner events to the outbox, but this slice does not provision the SQS queues, stream dispatcher, ingestion consumer, verification planner, replay queue wiring, or scheduled outbox/plan recovery. Consequently receipts remain pending ingestion in this deployment until those durable consumers and retry paths are added in a follow-on infrastructure slice. The separately documented replay-only template does not close that gap or attach its worker to this API's outbox.
+The guest SAM template now connects receipt acceptance through ingestion, paged winner planning, replay, and scheduled recovery. Allocator `READY_INTERVAL` notification consumption remains unimplemented, so planned work that depends on ready-interval publication still needs that separate consumer. The separately documented replay-only template remains independent and does not attach its worker to this API's outbox.
 
 ### Optional DynamoDB Local integration
 
-With Docker available, start DynamoDB Local in one terminal and run the real-SDK integration from `aws/`:
+With Docker available, start DynamoDB Local in one terminal and run the real-SDK acceptance flow from `aws/`. It creates unique tables from the guest SAM schemas and exercises receipt ingestion recovery, paged planning, replay checkpoint and terminal commits, stale claim fencing, stream/outbox repair, and the untouched READY interval event:
 
 ```sh
 docker run --rm --platform linux/arm64 --name proposal18-dynamodb-local -p 8000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb
