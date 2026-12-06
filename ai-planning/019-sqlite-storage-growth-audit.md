@@ -1,4 +1,4 @@
-# Proposal 018 SQLite storage growth audit
+# Proposal 019 SQLite storage growth audit
 
 **Date:** 2026-12-06  
 **Reviewed implementation:** `1327be6`, with contribution runtime wiring checked at `e016430`

@@ -100,7 +100,7 @@ retention and disk controls, saved account preferences/history/deletion and
 public alias management, complete campaign/account UI, deployment parity, and
 capacity validation remain unfinished or unproven. No 5,000-session capacity
 claim or Droplet deployment has been made. Q2 and Q4 remain open. See the
-[SQLite storage growth audit](018-sqlite-storage-growth-audit.md) for the
+[SQLite storage growth audit](019-sqlite-storage-growth-audit.md) for the
 current unbounded-retention finding. See [the browser evaluator
 README](../web/browser/README.md), [the initial CPU performance
 baseline](../web/browser/benchmarks/INITIAL_BASELINE.md), [the initial WebGPU
