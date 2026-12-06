@@ -258,7 +258,10 @@ export class LocalDomainService implements ApplicationPort {
         kind TEXT NOT NULL,
         payload_json TEXT NOT NULL,
         created_at_ms INTEGER NOT NULL,
-        dispatched_at_ms INTEGER
+        dispatched_at_ms INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at_ms INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT
       );
       CREATE TABLE IF NOT EXISTS reported_intervals (
         job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
@@ -280,6 +283,7 @@ export class LocalDomainService implements ApplicationPort {
         generation INTEGER NOT NULL,
         attempts INTEGER NOT NULL,
         failure_count INTEGER NOT NULL DEFAULT 0,
+        ready_order INTEGER NOT NULL DEFAULT 0,
         checkpoint BLOB,
         checkpoint_ref_json TEXT,
         checkpoint_revision INTEGER NOT NULL DEFAULT 0,
@@ -332,6 +336,22 @@ export class LocalDomainService implements ApplicationPort {
     if (!replayColumns.some(column => column.name === "checkpoint_revision")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN checkpoint_revision INTEGER NOT NULL DEFAULT 0");
     }
+    if (!replayColumns.some(column => column.name === "ready_order")) {
+      this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN ready_order INTEGER NOT NULL DEFAULT 0");
+      this.#db.exec("UPDATE replay_jobs SET ready_order = rowid WHERE ready_order = 0");
+    }
+    const outboxColumns = this.#db.prepare("PRAGMA table_info(outbox)").all() as Array<{ name: string }>;
+    if (!outboxColumns.some(column => column.name === "attempts")) this.#db.exec("ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+    if (!outboxColumns.some(column => column.name === "next_attempt_at_ms")) this.#db.exec("ALTER TABLE outbox ADD COLUMN next_attempt_at_ms INTEGER NOT NULL DEFAULT 0");
+    if (!outboxColumns.some(column => column.name === "last_error")) this.#db.exec("ALTER TABLE outbox ADD COLUMN last_error TEXT");
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS replay_schedule (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), next_order INTEGER NOT NULL
+    )`);
+    this.#db.prepare("INSERT OR IGNORE INTO replay_schedule (singleton, next_order) VALUES (1, 1)").run();
+    const maxReadyOrder = this.#db.prepare("SELECT COALESCE(MAX(ready_order), 0) AS value FROM replay_jobs").get() as { value: number };
+    this.#db.prepare("UPDATE replay_schedule SET next_order = MAX(next_order, ?) WHERE singleton = 1").run(maxReadyOrder.value + 1);
+    this.#db.exec("CREATE INDEX IF NOT EXISTS replay_jobs_fair_ready ON replay_jobs(state, next_attempt_at_ms, ready_order, replay_id)");
+    this.#db.exec("CREATE INDEX IF NOT EXISTS outbox_ingestion_due ON outbox(kind, dispatched_at_ms, next_attempt_at_ms, created_at_ms)");
     const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
     if (!lifecycleColumns.some(column => column.name === "expires_at_ms")) {
       this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN expires_at_ms INTEGER");
@@ -795,12 +815,13 @@ export class LocalDomainService implements ApplicationPort {
       }
 
       for (const winner of canonical.winners) {
+        const readyOrder = this.#nextReplayOrder();
         this.#db.prepare(`INSERT OR IGNORE INTO replay_jobs
           (replay_id, semantics_revision, length, candidate_id, claimed_score, state, generation,
-           attempts, checkpoint, next_attempt_at_ms, created_at_ms, updated_at_ms)
-          VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?, ?, ?)`)
+           attempts, checkpoint, next_attempt_at_ms, ready_order, created_at_ms, updated_at_ms)
+          VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?, ?, ?, ?)`)
           .run(this.#idFactory(), job.semantics_revision, job.length, winner.id, winner.score,
-            recordedAt, recordedAt, recordedAt);
+            recordedAt, readyOrder, recordedAt, recordedAt);
         const replay = this.#db.prepare(`SELECT replay_id, state FROM replay_jobs
           WHERE semantics_revision = ? AND length = ? AND candidate_id = ? AND claimed_score = ?`)
           .get(job.semantics_revision, job.length, winner.id, winner.score) as { replay_id: string; state: string };
@@ -866,6 +887,32 @@ export class LocalDomainService implements ApplicationPort {
     return rows.map(row => ({ outboxId: row.outbox_id, kind: row.kind, payload: JSON.parse(row.payload_json) as unknown }));
   }
 
+  nextPendingIngestion(): { outboxId: string; submissionId: string } | undefined {
+    const now = this.#clock();
+    const row = this.#db.prepare(`SELECT outbox_id, payload_json FROM outbox
+      WHERE kind = 'ingest-submission' AND dispatched_at_ms IS NULL AND next_attempt_at_ms <= ?
+      ORDER BY next_attempt_at_ms, created_at_ms, rowid LIMIT 1`).get(now) as
+      { outbox_id: string; payload_json: string } | undefined;
+    if (!row) return undefined;
+    const payload = JSON.parse(row.payload_json) as { submissionId?: unknown };
+    if (typeof payload.submissionId !== "string") throw new Error("ingestion outbox payload lacks submissionId");
+    return { outboxId: row.outbox_id, submissionId: payload.submissionId };
+  }
+
+  retryIngestion(outboxIdValue: string, error: string): boolean {
+    const outboxId = requireText(outboxIdValue, "outboxId");
+    const now = this.#clock();
+    return this.#db.transaction(() => {
+      const row = this.#db.prepare(`SELECT attempts FROM outbox WHERE outbox_id = ? AND kind = 'ingest-submission'
+        AND dispatched_at_ms IS NULL`).get(outboxId) as { attempts: number } | undefined;
+      if (!row) return false;
+      const delay = Math.min(60_000, 250 * (2 ** Math.min(row.attempts, 8)));
+      return this.#db.prepare(`UPDATE outbox SET attempts = attempts + 1, next_attempt_at_ms = ?, last_error = ?
+        WHERE outbox_id = ? AND kind = 'ingest-submission' AND dispatched_at_ms IS NULL`)
+        .run(now + delay, error.slice(0, 1024), outboxId).changes === 1;
+    }).immediate();
+  }
+
   recoverInterruptedReplays(limit = 32): number {
     const now = this.#clock();
     if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("recovery limit must be from 1 to 1024");
@@ -874,9 +921,9 @@ export class LocalDomainService implements ApplicationPort {
         AND execution_lease_expires_at_ms <= ? ORDER BY execution_lease_expires_at_ms, replay_id LIMIT ?`).all(now, limit) as Array<{ replay_id: string }>;
       const update = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', generation = generation + 1,
         execution_lease_token = NULL, execution_lease_expires_at_ms = NULL,
-        next_attempt_at_ms = ?, updated_at_ms = ? WHERE replay_id = ? AND state = 'running'
+        next_attempt_at_ms = ?, ready_order = ?, updated_at_ms = ? WHERE replay_id = ? AND state = 'running'
         AND execution_lease_expires_at_ms <= ?`);
-      for (const row of rows) update.run(now, now, row.replay_id, now);
+      for (const row of rows) update.run(now, this.#nextReplayOrder(), now, row.replay_id, now);
       return rows.length;
     }).immediate();
   }
@@ -888,10 +935,10 @@ export class LocalDomainService implements ApplicationPort {
     const now = this.#clock();
     return this.#db.transaction((): ReplayWorkItem | undefined => {
       const row = this.#db.prepare(`SELECT * FROM replay_jobs WHERE state = 'queued' AND next_attempt_at_ms <= ?
-        ORDER BY created_at_ms, replay_id LIMIT 1`).get(now) as {
+        ORDER BY ready_order, replay_id LIMIT 1`).get(now) as {
           replay_id: string; semantics_revision: string; length: number; candidate_id: string;
           claimed_score: string; generation: number; attempts: number; failure_count: number; checkpoint: Buffer | null;
-          checkpoint_ref_json: string | null; checkpoint_revision: number;
+          checkpoint_ref_json: string | null; checkpoint_revision: number; ready_order: number;
         } | undefined;
       if (!row) return undefined;
       const generation = row.generation + 1;
@@ -950,20 +997,22 @@ export class LocalDomainService implements ApplicationPort {
       if (status === "pending") {
         if (!slice.checkpoint || slice.checkpoint.length === 0) throw new RangeError("pending replay requires a versioned checkpoint");
         const refJson = checkpointRef === undefined ? null : JSON.stringify(validateObjectRef(checkpointRef));
+        const readyOrder = this.#nextReplayOrder();
         this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', checkpoint = ?, checkpoint_ref_json = ?,
-          checkpoint_revision = checkpoint_revision + 1, failure_count = 0, execution_lease_token = NULL,
+          checkpoint_revision = checkpoint_revision + 1, ready_order = ?, failure_count = 0, execution_lease_token = NULL,
           execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
           WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
           AND execution_lease_expires_at_ms > ? AND checkpoint_revision = ?`)
-          .run(checkpointRef === undefined ? slice.checkpoint : null, refJson, now, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
+          .run(checkpointRef === undefined ? slice.checkpoint : null, refJson, readyOrder, now, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
         return "pending";
       }
       if (status === "error") {
-        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', execution_lease_token = NULL,
+        const readyOrder = this.#nextReplayOrder();
+        this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', ready_order = ?, execution_lease_token = NULL,
           execution_lease_expires_at_ms = NULL, next_attempt_at_ms = ?, updated_at_ms = ?
           WHERE replay_id = ? AND generation = ? AND state = 'running' AND execution_lease_token = ?
           AND execution_lease_expires_at_ms > ? AND checkpoint_revision = ?`)
-          .run(now + 1_000, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
+          .run(readyOrder, now + 1_000, now, work.replayId, work.generation, work.leaseToken, now, work.checkpointRevision);
         return "pending";
       }
 
@@ -1003,11 +1052,12 @@ export class LocalDomainService implements ApplicationPort {
         .get(work.replayId, work.generation, work.leaseToken, now) as { failure_count: number } | undefined;
       if (!current) return false;
       const delay = Math.min(60_000, 250 * (2 ** Math.min(current.failure_count, 8)));
+      const readyOrder = this.#nextReplayOrder();
       const changed = this.#db.prepare(`UPDATE replay_jobs SET state = 'queued', execution_lease_token = NULL,
-        execution_lease_expires_at_ms = NULL, failure_count = failure_count + 1,
+        execution_lease_expires_at_ms = NULL, failure_count = failure_count + 1, ready_order = ?,
         next_attempt_at_ms = ?, updated_at_ms = ? WHERE replay_id = ? AND state = 'running' AND generation = ?
         AND execution_lease_token = ? AND execution_lease_expires_at_ms > ?`)
-        .run(now + delay, now, work.replayId, work.generation, work.leaseToken, now).changes;
+        .run(readyOrder, now + delay, now, work.replayId, work.generation, work.leaseToken, now).changes;
       return changed === 1;
     }).immediate();
   }
@@ -1016,6 +1066,13 @@ export class LocalDomainService implements ApplicationPort {
     const row = this.#db.prepare(`SELECT candidate_id, score FROM verified_bests WHERE semantics_revision = ? AND length = ?`)
       .get(semanticsRevision, length) as { candidate_id: string; score: string } | undefined;
     return row ? { candidateId: row.candidate_id, score: row.score } : undefined;
+  }
+
+  #nextReplayOrder(): number {
+    const row = this.#db.prepare("SELECT next_order FROM replay_schedule WHERE singleton = 1").get() as { next_order: number };
+    if (!Number.isSafeInteger(row.next_order) || row.next_order >= Number.MAX_SAFE_INTEGER) throw new RangeError("replay queue sequence exhausted safe integer range");
+    this.#db.prepare("UPDATE replay_schedule SET next_order = next_order + 1 WHERE singleton = 1").run();
+    return row.next_order;
   }
 
   #refreshRunLifecycle(runId: string, now: number): void {

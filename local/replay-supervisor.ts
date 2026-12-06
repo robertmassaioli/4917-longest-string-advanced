@@ -106,6 +106,9 @@ function invoke(executablePath: string, work: ReplayWorkItem, options: {
 export interface ReplaySupervisorOptions {
   executablePath: string;
   pollIntervalMs?: number;
+  maintenanceIntervalMs?: number;
+  maintenancePageSize?: number;
+  ingestionBurst?: number;
   executionLeaseMs?: number;
   timeoutMs?: number;
   killGraceMs?: number;
@@ -119,16 +122,22 @@ export class ReplaySupervisor {
   readonly #service: ReplayPort;
   readonly #options: Required<ReplaySupervisorOptions>;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
   #activeChild: ChildProcessWithoutNullStreams | undefined;
   #tickPromise: Promise<void> | undefined;
+  #maintenancePromise: Promise<void> | undefined;
   #started = false;
   #busy = false;
+  #ingestionsSinceReplay = 0;
 
   constructor(service: ReplayPort, options: ReplaySupervisorOptions) {
     this.#service = service;
     this.#options = {
       executablePath: options.executablePath,
       pollIntervalMs: options.pollIntervalMs ?? 250,
+      maintenanceIntervalMs: options.maintenanceIntervalMs ?? 1_000,
+      maintenancePageSize: options.maintenancePageSize ?? 32,
+      ingestionBurst: options.ingestionBurst ?? 4,
       executionLeaseMs: options.executionLeaseMs ?? 30_000,
       timeoutMs: options.timeoutMs ?? 20_000,
       killGraceMs: options.killGraceMs ?? 500,
@@ -136,7 +145,7 @@ export class ReplaySupervisor {
       recoveryPageSize: options.recoveryPageSize ?? 32,
       onError: options.onError ?? (error => process.stderr.write(`Proposal 18 replay worker: ${String(error)}\n`)),
     };
-    for (const name of ["pollIntervalMs", "executionLeaseMs", "timeoutMs", "killGraceMs", "instructionBudget", "recoveryPageSize"] as const) {
+    for (const name of ["pollIntervalMs", "maintenanceIntervalMs", "maintenancePageSize", "ingestionBurst", "executionLeaseMs", "timeoutMs", "killGraceMs", "instructionBudget", "recoveryPageSize"] as const) {
       if (!Number.isSafeInteger(this.#options[name]) || this.#options[name] <= 0) throw new RangeError(`${name} must be a positive safe integer`);
     }
     if (this.#options.executionLeaseMs < this.#options.timeoutMs + this.#options.killGraceMs) {
@@ -144,26 +153,35 @@ export class ReplaySupervisor {
     }
     if (this.#options.instructionBudget > 0xffff_ffff) throw new RangeError("instructionBudget must fit uint32");
     if (this.#options.recoveryPageSize > 1024) throw new RangeError("recoveryPageSize must not exceed 1024");
+    if (this.#options.maintenancePageSize > 1024) throw new RangeError("maintenancePageSize must not exceed 1024");
+    if (this.#options.ingestionBurst > 1024) throw new RangeError("ingestionBurst must not exceed 1024");
   }
 
   start(): void {
     if (this.#started) return;
     this.#started = true;
     this.#schedule(0);
+    this.#scheduleMaintenance(0);
   }
 
   async runOne(): Promise<"idle" | "ingested" | "pending" | "replayed" | "rejected"> {
-    this.#service.sweepExpiredRuns();
-    this.#service.recoverInterruptedReplays(this.#options.recoveryPageSize);
-    const ingestion = this.#service.pendingOutbox().find(item => item.kind === "ingest-submission");
-    if (ingestion) {
-      const payload = ingestion.payload as { submissionId?: unknown };
-      if (typeof payload.submissionId !== "string") throw new Error("ingestion outbox payload lacks submissionId");
-      this.#service.ingestOne(payload.submissionId);
+    await this.#runMaintenancePage();
+    const ingestion = this.#service.nextPendingIngestion();
+    if (ingestion && this.#ingestionsSinceReplay < this.#options.ingestionBurst) {
+      this.#ingestionsSinceReplay++;
+      this.#ingest(ingestion);
       return "ingested";
     }
     const work = this.#service.claimReplayOne(this.#options.executionLeaseMs);
-    if (!work) return "idle";
+    if (!work) {
+      if (ingestion) {
+        this.#ingestionsSinceReplay++;
+        this.#ingest(ingestion);
+        return "ingested";
+      }
+      return "idle";
+    }
+    this.#ingestionsSinceReplay = 0;
     try {
       const executableWork = { ...work, checkpoint: await this.#service.readReplayCheckpoint(work) };
       const slice = await invoke(this.#options.executablePath, executableWork, {
@@ -182,9 +200,11 @@ export class ReplaySupervisor {
     this.#started = false;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = undefined;
+    if (this.#maintenanceTimer !== undefined) clearTimeout(this.#maintenanceTimer);
+    this.#maintenanceTimer = undefined;
     const child = this.#activeChild;
     if (child) await signalWithEscalation(child, this.#options.killGraceMs);
-    await this.#tickPromise;
+    await Promise.all([this.#tickPromise, this.#maintenancePromise].filter((promise): promise is Promise<void> => promise !== undefined));
     this.#activeChild = undefined;
   }
 
@@ -195,6 +215,31 @@ export class ReplaySupervisor {
       this.#tickPromise = tick;
       void tick.finally(() => { if (this.#tickPromise === tick) this.#tickPromise = undefined; });
     }, delay);
+  }
+
+  #scheduleMaintenance(delay: number): void {
+    if (!this.#started) return;
+    this.#maintenanceTimer = setTimeout(() => {
+      const maintenance = this.#runMaintenancePage();
+      this.#maintenancePromise = maintenance;
+      void maintenance.catch(error => this.#options.onError(error)).finally(() => {
+        if (this.#maintenancePromise === maintenance) this.#maintenancePromise = undefined;
+        this.#scheduleMaintenance(this.#options.maintenanceIntervalMs);
+      });
+    }, delay);
+  }
+
+  async #runMaintenancePage(): Promise<void> {
+    this.#service.sweepExpiredRuns(this.#options.maintenancePageSize);
+    this.#service.recoverInterruptedReplays(this.#options.recoveryPageSize);
+  }
+
+  #ingest(ingestion: { outboxId: string; submissionId: string }): void {
+    try { this.#service.ingestOne(ingestion.submissionId); }
+    catch (error) {
+      this.#service.retryIngestion(ingestion.outboxId, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
   }
 
   async #tick(): Promise<void> {

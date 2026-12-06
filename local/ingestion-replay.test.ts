@@ -28,9 +28,10 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9", o
   const guest = service.createGuest("guest-1");
   const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
   const supervisors: ReplaySupervisor[] = [];
-  const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number } = {}) => {
+  const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number; maintenanceIntervalMs?: number; ingestionBurst?: number; onError?: (error: unknown) => void } = {}) => {
     const supervisor = new ReplaySupervisor(target, { executablePath: options.executablePath ?? replayExecutable,
-      timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs, executionLeaseMs: options.executionLeaseMs });
+      timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs, executionLeaseMs: options.executionLeaseMs,
+      maintenanceIntervalMs: options.maintenanceIntervalMs, ingestionBurst: options.ingestionBurst, onError: options.onError });
     supervisors.push(supervisor);
     return supervisor;
   };
@@ -283,6 +284,110 @@ test("healthy continuation slices do not increase infrastructure retry backoff",
   assert.equal(f.service().claimReplayOne(), undefined);
   f.advance(1);
   assert.ok(f.service().claimReplayOne());
+});
+
+test("ingestion retry is durable and respects exponential not-before time", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const item = f.service().nextPendingIngestion();
+  assert.ok(item);
+  assert.equal(f.service().retryIngestion(item.outboxId, "temporary storage failure"), true);
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.replaceService();
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.advance(249);
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.advance(1);
+  assert.deepEqual(f.service().nextPendingIngestion(), item);
+});
+
+test("replay claims follow durable ready order and a failed job yields to later work", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const service = f.service();
+  service.createCampaign({ campaignId: "campaign-length-2", length: 2,
+    evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  const guest = service.createGuest("guest-length-2");
+  service.createRun({ runId: "run-length-2", guestId: guest.guestId,
+    campaignId: "campaign-length-2", candidateAllowance: "1" });
+  const assignment = service.lease({ runId: "run-length-2", requestId: "length-2-zero",
+    requestedCandidates: "1", leaseDurationMs: 60_000 });
+  assert.ok(assignment);
+  const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+    campaignId: assignment.campaignId, runId: assignment.runId, length: 2, interval: assignment.interval,
+    leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
+    winners: [{ id: "0", score: "1" }] };
+  service.submit({ submissionId: "submission-length-2", assignment, result,
+    contentHash: hashUnitResult(result, assignment) });
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(await f.supervisor.runOne(), "ingested");
+
+  const first = service.claimReplayOne();
+  assert.ok(first);
+  assert.equal(first.length, 1);
+  assert.equal(first.candidateId, "8");
+  assert.equal(service.retryReplay(first), true);
+  const second = service.claimReplayOne();
+  assert.ok(second);
+  assert.equal(second.length, 2);
+  assert.equal(second.candidateId, "0");
+});
+
+test("ingestion bursts yield to ready replay work", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const service = f.service();
+  for (let index = 0; index < 2; index++) {
+    const guestId = `empty-guest-${index}`;
+    const runId = `empty-run-${index}`;
+    const guest = service.createGuest(guestId);
+    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "1" });
+    const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
+      requestedCandidates: "1", leaseDurationMs: 60_000 });
+    assert.ok(assignment);
+    const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+      campaignId: assignment.campaignId, runId, length: 1, interval: assignment.interval,
+      leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+      outcomes: { halted: "0", cycled: "0", pruned: "1", errors: "0" }, bestScore: null, winners: [] };
+    service.submit({ submissionId: `empty-submission-${index}`, assignment, result,
+      contentHash: hashUnitResult(result, assignment) });
+  }
+  const scheduler = f.makeSupervisor(service, { ingestionBurst: 2 });
+  assert.equal(await scheduler.runOne(), "ingested");
+  assert.equal(await scheduler.runOne(), "ingested");
+  assert.equal(await scheduler.runOne(), "replayed");
+  assert.equal(service.pendingIngestionCount("empty-run-1"), 1);
+  assert.equal(service.reportEvidence("submission-8").winners[0]?.replayState, "replayed");
+});
+
+test("maintenance timer progresses while a native replay child is awaiting output", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  const service = f.service();
+  const originalSweep = service.sweepExpiredRuns.bind(service);
+  let sweeps = 0;
+  service.sweepExpiredRuns = limit => { sweeps++; return originalSweep(limit); };
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-maintenance-worker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const markerPath = join(directory, "child-started");
+  const workerPath = join(directory, "hanging-worker");
+  await writeFile(workerPath, `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "started"); setInterval(() => {}, 1000);\n`);
+  await chmod(workerPath, 0o755);
+  const scheduler = f.makeSupervisor(service, { executablePath: workerPath, timeoutMs: 5_000,
+    killGraceMs: 100, executionLeaseMs: 6_000, maintenanceIntervalMs: 10, onError: () => {} });
+  scheduler.start();
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      await import("node:fs/promises").then(fs => fs.access(markerPath));
+      if (sweeps > 1) break;
+    } catch { /* child has not started yet */ }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(sweeps > 1, "periodic maintenance ran while the child was still alive");
+  await scheduler.stop();
 });
 
 test("native instruction budget is bounded and validated", () => {

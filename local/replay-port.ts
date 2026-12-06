@@ -2,9 +2,10 @@ import type { ReplayResultSlice, ReplayWorkItem } from "./local-service.ts";
 
 /** Internal supervisor boundary. This intentionally stays separate from the public ApplicationPort. */
 export interface ReplayPort {
-  pendingOutbox(): Array<{ outboxId: string; kind: string; payload: unknown }>;
+  nextPendingIngestion(): { outboxId: string; submissionId: string } | undefined;
+  retryIngestion(outboxId: string, error: string): boolean;
   ingestOne(submissionId: string): unknown;
-  sweepExpiredRuns(): number;
+  sweepExpiredRuns(limit?: number): number;
   recoverInterruptedReplays(limit?: number): number;
   claimReplayOne(leaseDurationMs?: number): ReplayWorkItem | undefined;
   readReplayCheckpoint(work: ReplayWorkItem): Promise<Buffer | null>;
