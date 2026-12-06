@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
+import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./http-api.ts";
 import { FileObjectStore } from "./file-object-store.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervisor.ts";
@@ -51,6 +51,8 @@ export interface LocalRuntimeOptions {
   evaluatorManifestPath?: string;
   port?: number;
   shutdownDeadlineMs?: number;
+  apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
+    "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
   installSignalHandlers?: boolean;
   replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath">>;
   /** Test seam; production startup uses ReplaySupervisor directly. */
@@ -197,7 +199,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   try {
     service.ensureCampaign({ campaignId: manifest.campaignId, length: manifest.length,
       evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } });
-    server = createLocalApiServer(service, { staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100", leaseDurationMs: 120_000 });
+    server = createLocalApiServer(service, { staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
+      leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
     for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
@@ -271,6 +274,12 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     ...(process.env.P18_EVALUATOR_MANIFEST ? { evaluatorManifestPath: process.env.P18_EVALUATOR_MANIFEST } : {}),
     port: Number(process.env.P18_PORT ?? "8000"),
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
+    apiOptions: {
+      ...(process.env.P18_LEASE_DURATION_MS ? { leaseDurationMs: Number(process.env.P18_LEASE_DURATION_MS) } : {}),
+      ...(process.env.P18_LEASE_RENEWAL_INTERVAL_MS ? { leaseRenewalIntervalMs: Number(process.env.P18_LEASE_RENEWAL_INTERVAL_MS) } : {}),
+      ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerRun: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
+      ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerRun: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
+    },
     installSignalHandlers: true,
   };
 }

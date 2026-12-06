@@ -42,13 +42,34 @@ export interface CreateRunInput {
 
 export type LeaseOutcome =
   | { status: "leased"; assignment: AssignedInterval }
-  | { status: "waiting" | "exhausted" | "paused" | "stopped" | "expired" };
+  | { status: "waiting"; reason?: "reservation-limit" }
+  | { status: "exhausted" | "paused" | "stopped" | "expired" };
 
 export interface LeaseRequest {
   runId: string;
   requestId: string;
   requestedCandidates: DecimalUint;
   leaseDurationMs: number;
+  /** Adapter-enforced per-run cap for newly issued concurrent units. */
+  maxOutstandingUnits?: number;
+  /** Adapter-enforced per-run cap for newly issued concurrent candidate IDs. */
+  maxOutstandingCandidates?: DecimalUint;
+}
+
+export interface LeaseRenewalRequest {
+  runId: string;
+  requestId: string;
+  assignment: AssignedInterval;
+  leaseDurationMs: number;
+}
+
+export type LeaseRenewalOutcome =
+  | { status: "renewed"; assignment: AssignedInterval }
+  | { status: "waiting" | "paused" | "stopped" | "expired" | "stale" };
+
+export interface ReservationLimits {
+  maxOutstandingUnits: number;
+  maxOutstandingCandidates: DecimalUint;
 }
 
 export interface RunStatus {
@@ -59,6 +80,7 @@ export interface RunStatus {
     expiresAt: string;
   }>;
   outstandingCandidates: string;
+  outstandingUnits: number;
   submittedCandidates: string;
 }
 
@@ -106,6 +128,7 @@ export interface ApplicationPort {
   resumeRun(runId: string): Awaitable<Run>;
   stopRun(runId: string): Awaitable<Run>;
   leaseOutcome(input: LeaseRequest): Awaitable<LeaseOutcome>;
+  renewLease(input: LeaseRenewalRequest): Awaitable<LeaseRenewalOutcome>;
   submit(input: SubmitUnitResultInput): Awaitable<SubmissionReceipt>;
   listRunReceipts(runId: string): Awaitable<SubmissionReceipt[]>;
   listRunEvidence(runId: string): Awaitable<ReportEvidenceStatus[]>;

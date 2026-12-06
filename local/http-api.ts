@@ -11,7 +11,10 @@ const SESSION_COOKIE = "p18_guest";
 export interface LocalApiOptions {
   maxRequestBytes?: number;
   maxCandidatesPerUnit?: string;
+  maxOutstandingUnitsPerRun?: number;
+  maxOutstandingCandidatesPerRun?: string;
   leaseDurationMs?: number;
+  leaseRenewalIntervalMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
@@ -165,8 +168,17 @@ export function createLocalApiServer(
   const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? "10000", "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
   if (maxUnitSize === 0n) throw new RangeError("maxCandidatesPerUnit must be positive");
   const leaseDurationMs = options.leaseDurationMs ?? 120_000;
+  const maxOutstandingUnits = options.maxOutstandingUnitsPerRun ?? 2;
+  const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "20000",
+    "maxOutstandingCandidatesPerRun", UINT64_EXCLUSIVE_END);
+  const leaseRenewalIntervalMs = options.leaseRenewalIntervalMs ?? Math.max(100, Math.floor(leaseDurationMs / 3));
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
   if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be a positive safe integer");
+  if (!Number.isSafeInteger(maxOutstandingUnits) || maxOutstandingUnits <= 0) throw new RangeError("maxOutstandingUnitsPerRun must be a positive safe integer");
+  if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidatesPerRun must be positive");
+  if (!Number.isSafeInteger(leaseRenewalIntervalMs) || leaseRenewalIntervalMs <= 0 || leaseRenewalIntervalMs >= leaseDurationMs) {
+    throw new RangeError("leaseRenewalIntervalMs must be positive and shorter than leaseDurationMs");
+  }
   const idFactory = options.idFactory ?? randomUUID;
   const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
 
@@ -191,6 +203,12 @@ export function createLocalApiServer(
           const guest = await service.createGuestSession(tokenHash, idFactory());
           response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
           json(response, 201, { guestSession: { createdAt: guest.createdAt } });
+          return;
+        }
+
+        if (method === "GET" && path === "/api/config") {
+          json(response, 200, { leaseDurationMs, leaseRenewalIntervalMs, maxOutstandingUnits,
+            maxOutstandingCandidates: maxOutstandingCandidates.toString() });
           return;
         }
 
@@ -236,7 +254,7 @@ export function createLocalApiServer(
           return;
         }
 
-        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results|pause|resume|stop))?$/.exec(path);
+        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|renew|results|pause|resume|stop))?$/.exec(path);
         if (!runRoute) throw new HttpError(404, "route not found");
         const runId = decodePathId(runRoute[1]!);
         const run = await service.getRun(runId);
@@ -272,8 +290,19 @@ export function createLocalApiServer(
             requestId: body.requestId,
             requestedCandidates: (requested < maxUnitSize ? requested : maxUnitSize).toString(),
             leaseDurationMs,
+            maxOutstandingUnits,
+            maxOutstandingCandidates: maxOutstandingCandidates.toString(),
           });
           json(response, 200, outcome);
+          return;
+        }
+
+        if (method === "POST" && action === "renew") {
+          const body = parseObject(await readJson(request, maxRequestBytes), ["requestId", "assignment"]);
+          if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
+          const assignment = parseAssignedInterval(body.assignment);
+          if (assignment.runId !== runId) throw new HttpError(409, "renewal does not belong to this run");
+          json(response, 200, await service.renewLease({ runId, requestId: body.requestId, assignment, leaseDurationMs }));
           return;
         }
 

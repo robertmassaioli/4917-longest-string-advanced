@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import Database from "better-sqlite3";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -246,6 +247,8 @@ test("stop returns unsubmitted leases to ready inventory with a new fenced assig
   assert.deepEqual(service.submit({ submissionId: "received-before-stop", assignment: alreadyCompleted,
     result: receivedResult, contentHash: receivedReceipt.contentHash }), receivedReceipt);
   assert.equal(service.runStatus("run-1").submittedCandidates, "2");
+  assert.deepEqual({ units: service.runStatus("run-1").outstandingUnits,
+    candidates: service.runStatus("run-1").outstandingCandidates }, { units: 0, candidates: "0" });
   assert.equal(service.ingestOne("received-before-stop").intervalReported, true);
   assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "another", requestedCandidates: "1", leaseDurationMs: 60_000 }),
     { status: "stopped" });
@@ -362,4 +365,27 @@ test("length-16 leases preserve 2^64 as the exclusive end and clip exactly", asy
   assert.ok(last);
   assert.deepEqual(last.interval, { startId: "18446744073709551615", endId: "18446744073709551616" });
   assert.equal(service.getRun("run-1")?.allocatedCandidates, UINT64_EXCLUSIVE_END.toString());
+});
+
+test("counter migration backfills existing reservations without revoking their leases", async context => {
+  const f = await harness(context);
+  const service = f.makeService();
+  service.createCampaign({ campaignId: "campaign-1", length: 2, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
+  const guest = service.createGuest("guest-migration");
+  service.createRun({ runId: "run-migration", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "4" });
+  const request = { runId: "run-migration", requestId: "pre-migration-lease", requestedCandidates: "2", leaseDurationMs: 60_000 };
+  const original = service.lease(request);
+  assert.ok(original);
+  assert.deepEqual(service.runStatus("run-migration").outstandingCandidates, "2");
+  service.close();
+
+  const legacyDatabase = new Database(f.databasePath);
+  legacyDatabase.exec("ALTER TABLE run_lifecycle DROP COLUMN outstanding_candidates; ALTER TABLE run_lifecycle DROP COLUMN outstanding_units;");
+  legacyDatabase.close();
+
+  const migrated = f.makeService();
+  assert.deepEqual(migrated.runStatus("run-migration").outstandingLeases.map(item => item.jobId), [original.jobId]);
+  assert.equal(migrated.runStatus("run-migration").outstandingUnits, 1);
+  assert.equal(migrated.runStatus("run-migration").outstandingCandidates, "2");
+  assert.deepEqual(migrated.lease(request), original);
 });

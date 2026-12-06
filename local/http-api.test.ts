@@ -12,7 +12,8 @@ import { canonicalUnitResultBytes as browserCanonicalBytes } from "../web/browse
 interface Harness {
   now: { value: number };
   makeService(): LocalDomainService;
-  makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+  makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
+    maxOutstandingCandidatesPerRun?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -28,11 +29,12 @@ async function harness(context: TestContext): Promise<Harness> {
     services.push(service);
     return service;
   };
-  const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number } = {}) => {
+  const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
+    maxOutstandingCandidatesPerRun?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number } = {}) => {
     const server = createLocalApiServer(service, {
       maxCandidatesPerUnit: "10",
       leaseDurationMs: 30_000,
-      maxRequestBytes: options.maxRequestBytes,
+      ...options,
       idFactory: () => `api-id-${++id}`,
       tokenFactory: () => `opaque_guest_token_${++session}_abcdefghijklmnopqrstuvwx`,
     });
@@ -281,4 +283,64 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
   assert.equal((await expiredStatus.json() as { run: { state: string } }).run.state, "expired");
   const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestId: "after-deadline" }, guest.cookie);
   assert.deepEqual(await expiredLease.json(), { status: "expired" });
+});
+
+test("server caps new reservations and renews a current lease without invalidating its original assignment", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service, { maxOutstandingUnitsPerRun: 1, maxOutstandingCandidatesPerRun: "2" });
+  const apiConfig = await (await fetch(`${api.baseUrl}/api/config`)).json() as
+    { leaseDurationMs: number; leaseRenewalIntervalMs: number; maxOutstandingUnits: number; maxOutstandingCandidates: string };
+  assert.deepEqual(apiConfig, { leaseDurationMs: 30_000, leaseRenewalIntervalMs: 10_000,
+    maxOutstandingUnits: 1, maxOutstandingCandidates: "2" });
+  const guest = await newGuest(api.baseUrl);
+  const run = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "4" }, guest.cookie)).json() as { run: { runId: string } };
+  const request = { requestId: "one-reservation", requestedCandidates: "3" };
+  const firstResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie);
+  const first = await firstResponse.json() as { status: string; assignment: AssignedInterval };
+  assert.equal(first.status, "leased");
+  assert.deepEqual(first.assignment.interval, { startId: "0", endId: "2" });
+  const repeated = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie);
+  assert.deepEqual(await repeated.json(), first);
+  const capped = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`,
+    { requestId: "blocked-reservation", requestedCandidates: "1" }, guest.cookie);
+  assert.deepEqual(await capped.json(), { status: "waiting", reason: "reservation-limit" });
+  const held = await (await fetch(`${api.baseUrl}/api/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie } })).json() as
+    { outstandingUnits: number; outstandingCandidates: string };
+  assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
+    { outstandingUnits: 1, outstandingCandidates: "2" });
+
+  h.now.value += 500;
+  const renewalRequest = { requestId: "renew-once", assignment: first.assignment };
+  const renewedResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie);
+  const renewed = await renewedResponse.json() as { status: string; assignment: AssignedInterval };
+  assert.equal(renewed.status, "renewed");
+  assert.ok(Date.parse(renewed.assignment.lease.expiresAt) > Date.parse(first.assignment.lease.expiresAt));
+  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewed);
+
+  const receiptResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
+    submissionId: "renewal-original-assignment", assignment: first.assignment,
+    result: cycleReport(first.assignment), contentHash: hashUnitResult(cycleReport(first.assignment), first.assignment),
+  }, guest.cookie);
+  assert.equal(receiptResponse.status, 202, "the current server expiry governs the original identity snapshot");
+  const afterSubmit = await (await fetch(`${api.baseUrl}/api/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie } })).json() as
+    { outstandingUnits: number; outstandingCandidates: string };
+  assert.deepEqual({ outstandingUnits: afterSubmit.outstandingUnits, outstandingCandidates: afterSubmit.outstandingCandidates },
+    { outstandingUnits: 0, outstandingCandidates: "0" });
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json() as { status: string }).status, "stale");
+
+  const nextRun = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" }, guest.cookie)).json() as { run: { runId: string } };
+  const shortLease = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
+    { requestId: "short", requestedCandidates: "1" }, guest.cookie)).json() as { status: string; assignment: AssignedInterval };
+  assert.equal(shortLease.status, "leased");
+  h.now.value += 30_001;
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
+    { requestId: "expired-renewal", assignment: shortLease.assignment }, guest.cookie)).json() as { status: string }).status, "stale");
+  const replacement = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
+    { requestId: "replacement", requestedCandidates: "1" }, guest.cookie)).json() as { status: string; assignment: AssignedInterval };
+  assert.equal(replacement.status, "leased");
+  assert.ok(BigInt(replacement.assignment.lease.generation) > BigInt(shortLease.assignment.lease.generation));
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
+    { requestId: "stale-renewal", assignment: shortLease.assignment }, guest.cookie)).json() as { status: string }).status, "stale");
 });

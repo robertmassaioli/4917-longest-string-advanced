@@ -20,6 +20,8 @@ import type {
   CreateRunInput,
   GuestSession,
   LeaseOutcome,
+  LeaseRenewalOutcome,
+  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   Run,
@@ -34,6 +36,8 @@ export type {
   CreateRunInput,
   GuestSession,
   LeaseOutcome,
+  LeaseRenewalOutcome,
+  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   Run,
@@ -217,7 +221,9 @@ export class LocalDomainService implements ApplicationPort {
         stop_condition TEXT NOT NULL CHECK (stop_condition IN ('manual', 'count', 'duration', 'deadline')),
         duration_ms INTEGER,
         deadline_at_ms INTEGER,
-        expires_at_ms INTEGER
+        expires_at_ms INTEGER,
+        outstanding_units INTEGER NOT NULL DEFAULT 0,
+        outstanding_candidates TEXT NOT NULL DEFAULT '0'
       );
       CREATE INDEX IF NOT EXISTS jobs_expired_global
         ON jobs(state, lease_expires_at_ms, job_id);
@@ -353,6 +359,31 @@ export class LocalDomainService implements ApplicationPort {
     this.#db.exec("CREATE INDEX IF NOT EXISTS replay_jobs_fair_ready ON replay_jobs(state, next_attempt_at_ms, ready_order, replay_id)");
     this.#db.exec("CREATE INDEX IF NOT EXISTS outbox_ingestion_due ON outbox(kind, dispatched_at_ms, next_attempt_at_ms, created_at_ms)");
     const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
+    let outstandingCountersAdded = false;
+    if (!lifecycleColumns.some(column => column.name === "outstanding_units")) {
+      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN outstanding_units INTEGER NOT NULL DEFAULT 0");
+      outstandingCountersAdded = true;
+    }
+    if (!lifecycleColumns.some(column => column.name === "outstanding_candidates")) {
+      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN outstanding_candidates TEXT NOT NULL DEFAULT '0'");
+      outstandingCountersAdded = true;
+    }
+    if (outstandingCountersAdded) {
+      const activeLeases = this.#db.prepare(`SELECT j.run_id, j.start_id, j.end_id FROM jobs j
+        LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+        WHERE j.state = 'leased' AND r.job_id IS NULL ORDER BY j.run_id, j.rowid`).all() as
+        Array<{ run_id: string; start_id: string; end_id: string }>;
+      const counters = new Map<string, { units: number; candidates: bigint }>();
+      for (const lease of activeLeases) {
+        const current = counters.get(lease.run_id) ?? { units: 0, candidates: 0n };
+        current.units++;
+        current.candidates += BigInt(lease.end_id) - BigInt(lease.start_id);
+        counters.set(lease.run_id, current);
+      }
+      const updateCounters = this.#db.prepare(`UPDATE run_lifecycle SET outstanding_units = ?, outstanding_candidates = ?
+        WHERE run_id = ?`);
+      for (const [runId, counts] of counters) updateCounters.run(counts.units, counts.candidates.toString(), runId);
+    }
     if (!lifecycleColumns.some(column => column.name === "expires_at_ms")) {
       this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN expires_at_ms INTEGER");
       this.#db.exec(`UPDATE run_lifecycle SET expires_at_ms = CASE
@@ -361,6 +392,15 @@ export class LocalDomainService implements ApplicationPort {
         ELSE NULL END`);
     }
     this.#db.exec("CREATE INDEX IF NOT EXISTS run_lifecycle_by_expiry ON run_lifecycle(state, expires_at_ms, run_id)");
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS lease_renewals (
+      run_id TEXT NOT NULL REFERENCES runs(run_id), request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(job_id),
+      generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (run_id, request_id)
+    )`);
+    const renewalColumns = this.#db.prepare("PRAGMA table_info(lease_renewals)").all() as Array<{ name: string }>;
+    if (!renewalColumns.some(column => column.name === "lease_expires_at_ms")) {
+      this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0");
+    }
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
@@ -513,6 +553,8 @@ export class LocalDomainService implements ApplicationPort {
   runStatus(runId: string): RunStatus {
     const run = this.getRun(runId);
     if (!run) throw new RangeError("run does not exist");
+    const counters = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
+      .get(runId) as { outstanding_units: number; outstanding_candidates: string };
     const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
       WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.rowid`).all(runId) as
@@ -522,7 +564,8 @@ export class LocalDomainService implements ApplicationPort {
     return {
       outstandingLeases: rows.map(row => ({ jobId: row.job_id, interval: { startId: row.start_id, endId: row.end_id },
         generation: row.generation, expiresAt: isoTime(row.lease_expires_at_ms) })),
-      outstandingCandidates: rows.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n).toString(),
+      outstandingCandidates: counters.outstanding_candidates,
+      outstandingUnits: counters.outstanding_units,
       submittedCandidates: submitted.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n).toString(),
     };
   }
@@ -598,6 +641,13 @@ export class LocalDomainService implements ApplicationPort {
     if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
       throw new RangeError("leaseDurationMs must be a positive safe integer");
     }
+    if (input.maxOutstandingUnits !== undefined &&
+        (!Number.isSafeInteger(input.maxOutstandingUnits) || input.maxOutstandingUnits <= 0)) {
+      throw new RangeError("maxOutstandingUnits must be a positive safe integer");
+    }
+    const maxOutstandingCandidates = input.maxOutstandingCandidates === undefined ? undefined :
+      parseDecimalUint(input.maxOutstandingCandidates, "maxOutstandingCandidates", UINT64_EXCLUSIVE_END);
+    if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidates must be positive");
     const now = this.#clock();
     isoTime(now);
     const expiresAtMs = now + input.leaseDurationMs;
@@ -619,7 +669,7 @@ export class LocalDomainService implements ApplicationPort {
         JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
       if (priorRequest) {
         const request = priorRequest as LeaseRequestRow;
-        if (Number(request.request_expires_at_ms) <= now || request.generation !== request.request_generation ||
+        if (request.state !== "leased" || Number(request.request_expires_at_ms) <= now || request.generation !== request.request_generation ||
             this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(request.job_id)) {
           return { status: "waiting" };
         }
@@ -659,7 +709,17 @@ export class LocalDomainService implements ApplicationPort {
         this.#db.prepare("UPDATE run_lifecycle SET state = 'completed' WHERE run_id = ?").run(runId);
         return { status: "exhausted" };
       }
-      const amount = [requested, remainingAllowance, available].reduce((a, b) => a < b ? a : b);
+      const reservation = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
+        .get(runId) as { outstanding_units: number; outstanding_candidates: string };
+      if (input.maxOutstandingUnits !== undefined && reservation.outstanding_units >= input.maxOutstandingUnits) {
+        return { status: "waiting", reason: "reservation-limit" };
+      }
+      let reservationCapacity = UINT64_EXCLUSIVE_END;
+      if (maxOutstandingCandidates !== undefined) {
+        reservationCapacity = maxOutstandingCandidates - BigInt(reservation.outstanding_candidates);
+        if (reservationCapacity <= 0n) return { status: "waiting", reason: "reservation-limit" };
+      }
+      const amount = [requested, remainingAllowance, available, reservationCapacity].reduce((a, b) => a < b ? a : b);
       const end = intervalStart + amount;
       const job: JobRow = {
         job_id: this.#idFactory(),
@@ -698,7 +758,70 @@ export class LocalDomainService implements ApplicationPort {
       this.#db.prepare(`INSERT INTO lease_requests
         (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(runId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
+      this.#adjustOutstanding(runId, 1, amount);
       return { status: "leased", assignment: this.#assignment(job) };
+    }).immediate();
+  }
+
+  renewLease(input: LeaseRenewalRequest): LeaseRenewalOutcome {
+    const runId = requireText(input.runId, "runId");
+    const requestId = requireText(input.requestId, "requestId");
+    const assignment = parseAssignedInterval(input.assignment);
+    if (assignment.runId !== runId) throw new RangeError("renewal assignment belongs to a different run");
+    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
+      throw new RangeError("leaseDurationMs must be a positive safe integer");
+    }
+    const now = this.#clock();
+    isoTime(now);
+    const proposedExpiry = now + input.leaseDurationMs;
+    isoTime(proposedExpiry);
+
+    return this.#db.transaction((): LeaseRenewalOutcome => {
+      this.#refreshRunLifecycle(runId, now);
+      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
+        .get(runId) as RunLifecycleRow | undefined;
+      if (!lifecycle) throw new RangeError("run does not exist");
+      if (lifecycle.state === "paused" || lifecycle.state === "stopped" ||
+          lifecycle.state === "expired" || lifecycle.state === "completed") {
+        return { status: lifecycle.state === "completed" ? "expired" : lifecycle.state };
+      }
+      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
+        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
+        WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
+      if (!job || job.run_id !== runId || job.campaign_id !== assignment.campaignId ||
+          job.length !== assignment.length || job.start_id !== assignment.interval.startId ||
+          job.end_id !== assignment.interval.endId || job.generation !== assignment.lease.generation ||
+          job.lease_token !== assignment.lease.token || job.semantics_revision !== assignment.evaluator.semanticsRevision ||
+          job.build_id !== assignment.evaluator.buildId || job.state !== "leased" ||
+          this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(assignment.jobId)) {
+        return { status: "stale" };
+      }
+      if (job.lease_expires_at_ms <= now) return { status: "expired" };
+
+      const prior = this.#db.prepare(`SELECT job_id, generation, lease_token, lease_expires_at_ms FROM lease_renewals
+        WHERE run_id = ? AND request_id = ?`).get(runId, requestId) as
+        { job_id: string; generation: string; lease_token: string; lease_expires_at_ms: number } | undefined;
+      if (prior) {
+        if (prior.job_id !== job.job_id || prior.generation !== job.generation || prior.lease_token !== job.lease_token) {
+          throw new RangeError("renewal requestId was already used for a different lease identity");
+        }
+        return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: prior.lease_expires_at_ms }) };
+      }
+
+      const runExpiry = lifecycle.expires_at_ms;
+      const renewedExpiry = runExpiry === null ? proposedExpiry : Math.min(proposedExpiry, runExpiry);
+      if (renewedExpiry <= now) return { status: "expired" };
+      const changed = this.#db.prepare(`UPDATE jobs SET lease_expires_at_ms = ?
+        WHERE job_id = ? AND state = 'leased' AND generation = ? AND lease_token = ? AND lease_expires_at_ms > ?`)
+        .run(renewedExpiry, job.job_id, job.generation, job.lease_token, now).changes;
+      if (changed !== 1) return { status: "waiting" };
+      this.#db.prepare(`UPDATE lease_requests SET lease_expires_at_ms = ?
+        WHERE run_id = ? AND job_id = ? AND generation = ? AND lease_token = ?`)
+        .run(renewedExpiry, runId, job.job_id, job.generation, job.lease_token);
+      this.#db.prepare(`INSERT INTO lease_renewals
+        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(runId, requestId, job.job_id, job.generation, job.lease_token, renewedExpiry, now);
+      return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: renewedExpiry }) };
     }).immediate();
   }
 
@@ -736,7 +859,6 @@ export class LocalDomainService implements ApplicationPort {
       if (!job || job.campaign_id !== assignment.campaignId || job.run_id !== assignment.runId ||
           job.length !== assignment.length || job.start_id !== assignment.interval.startId || job.end_id !== assignment.interval.endId ||
           job.generation !== assignment.lease.generation || job.lease_token !== assignment.lease.token ||
-          isoTime(job.lease_expires_at_ms) !== assignment.lease.expiresAt ||
           job.semantics_revision !== assignment.evaluator.semanticsRevision || job.build_id !== assignment.evaluator.buildId) {
         throw new RangeError("assignment is stale or does not match the leased job");
       }
@@ -759,6 +881,7 @@ export class LocalDomainService implements ApplicationPort {
       const changed = this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
         .run(job.job_id, job.generation).changes;
       if (changed !== 1) throw new RangeError("assignment is no longer an outstanding lease");
+      this.#adjustOutstanding(job.run_id, -1, -(BigInt(job.end_id) - BigInt(job.start_id)));
       const outboxId = `ingest:${submissionId}`;
       const payload = JSON.stringify({ submissionId, jobId: job.job_id });
       this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)
@@ -1134,6 +1257,7 @@ export class LocalDomainService implements ApplicationPort {
     this.#db.prepare(`INSERT INTO ready_intervals
       (ready_id, campaign_id, start_id, end_id, generation, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
+    this.#adjustOutstanding(job.run_id, -1, -(BigInt(job.end_id) - BigInt(job.start_id)));
   }
 
   #returnExpiredLeases(now: number, limit = 32, runId?: string): number {
@@ -1159,9 +1283,22 @@ export class LocalDomainService implements ApplicationPort {
   }
 
   #outstandingCount(runId: string): number {
-    const row = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL`).get(runId) as { count: number };
-    return row.count;
+    const row = this.#db.prepare("SELECT outstanding_units AS count FROM run_lifecycle WHERE run_id = ?")
+      .get(runId) as { count: number } | undefined;
+    return row?.count ?? 0;
+  }
+
+  #adjustOutstanding(runId: string, unitsDelta: number, candidatesDelta: bigint): void {
+    const row = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
+      .get(runId) as { outstanding_units: number; outstanding_candidates: string } | undefined;
+    if (!row) throw new Error("run lifecycle record is missing while updating reservation counters");
+    const units = row.outstanding_units + unitsDelta;
+    const candidates = BigInt(row.outstanding_candidates) + candidatesDelta;
+    if (!Number.isSafeInteger(units) || units < 0 || candidates < 0n || candidates > UINT64_EXCLUSIVE_END) {
+      throw new Error("outstanding reservation counters would leave their valid range");
+    }
+    this.#db.prepare(`UPDATE run_lifecycle SET outstanding_units = ?, outstanding_candidates = ? WHERE run_id = ?`)
+      .run(units, candidates.toString(), runId);
   }
 
   #refreshCompletion(runId: string): void {
