@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { parseEvaluatorManifest, startLocalRuntime } from "./runtime.ts";
 import { writeEvaluatorManifest } from "./write-evaluator-manifest.ts";
 import { connect, createServer } from "node:net";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { SqliteContributionStore } from "./contribution-store.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -20,6 +21,27 @@ async function fixture(context: { after(callback: () => void): void }, campaigns
   const manifestPath = join(directory, "evaluator-manifest.json");
   await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath, campaigns });
   return { directory, manifestPath };
+}
+
+async function contributionRuntimeFixture(context: { after(callback: () => void): void }) {
+  const directory = await mkdtemp(join(tmpdir(), "p18-contribution-runtime-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const staticDirectory = join(directory, "static");
+  const wasmDirectory = join(staticDirectory, "wasm");
+  await mkdir(wasmDirectory, { recursive: true });
+  for (const asset of ["index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js",
+    "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js",
+    "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl"]) {
+    await copyFile(join(ROOT, "web/browser", asset), join(staticDirectory, asset));
+  }
+  await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
+  await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
+  const nativeWorkerPath = join(directory, "fixture-worker");
+  await writeFile(nativeWorkerPath, "#!/bin/sh\nexit 0\n");
+  await chmod(nativeWorkerPath, 0o755);
+  const manifestPath = join(directory, "evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory, nativeWorkerPath, outputPath: manifestPath });
+  return { directory, staticDirectory, nativeWorkerPath, manifestPath };
 }
 
 function bareManifest(extra: Record<string, unknown> = {}) {
@@ -82,6 +104,51 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
     body: JSON.stringify({ campaignId: "stale-unclaimed-length-7", candidateAllowance: "1" }),
   });
   assert.equal(unsupportedRun.status, 400);
+});
+
+test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {
+  const f = await contributionRuntimeFixture(context);
+  let releaseRefresh!: () => void;
+  let markRefreshStarted!: () => void;
+  const refreshStarted = new Promise<void>(resolveStarted => { markRefreshStarted = resolveStarted; });
+  let refreshCalls = 0;
+  let contributionStoreClosed = false;
+  const originalRefresh = SqliteContributionStore.prototype.refreshSnapshot;
+  const originalClose = SqliteContributionStore.prototype.close;
+  SqliteContributionStore.prototype.refreshSnapshot = function () {
+    refreshCalls++;
+    markRefreshStarted();
+    return new Promise(resolveRefresh => { releaseRefresh = () => resolveRefresh({ refreshedAtMs: 1, rows: [] }); });
+  };
+  SqliteContributionStore.prototype.close = function () {
+    contributionStoreClosed = true;
+    originalClose.call(this);
+  };
+  let runtime: Awaited<ReturnType<typeof startLocalRuntime>> | undefined;
+  try {
+    runtime = await startLocalRuntime({
+      databasePath: join(f.directory, "contributions.sqlite"),
+      objectDirectory: join(f.directory, "objects"),
+      staticDirectory: f.staticDirectory,
+      evaluatorManifestPath: f.manifestPath,
+      nativeWorkerPath: f.nativeWorkerPath,
+      port: 0,
+      replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }),
+    });
+    await refreshStarted;
+    assert.equal(refreshCalls, 1, "startup starts one immediate refresh");
+    const closing = runtime.close();
+    await new Promise<void>(resolveTurn => setImmediate(resolveTurn));
+    assert.equal(contributionStoreClosed, false, "SQLite stays open while refresh is active");
+    releaseRefresh();
+    assert.equal(await closing, 0);
+    assert.equal(contributionStoreClosed, true, "contribution store closes after refresh finishes");
+  } finally {
+    releaseRefresh?.();
+    if (runtime) await runtime.close();
+    SqliteContributionStore.prototype.refreshSnapshot = originalRefresh;
+    SqliteContributionStore.prototype.close = originalClose;
+  }
 });
 
 test("runtime preflight refuses missing build artifacts without invoking a build", async context => {
