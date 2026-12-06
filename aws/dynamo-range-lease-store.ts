@@ -74,7 +74,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
   readonly #maxProbes: number;
   readonly #maxRefills: number;
   readonly #maxRetries: number;
-  readonly #recoverDue?: DynamoRangeLeaseOptions["recoverDueLeases"];
+  #recoverDue?: DynamoRangeLeaseOptions["recoverDueLeases"];
   constructor(options: DynamoRangeLeaseOptions) {
     for (const [name, table] of Object.entries(options.tables)) if (typeof table !== "string" || !table.trim()) throw new TypeError(`${name} table name is required`);
     if (new Set(Object.values(options.tables)).size !== Object.values(options.tables).length) throw new RangeError("range lease tables must be distinct");
@@ -92,6 +92,11 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
         !Number.isSafeInteger(this.#maxRefills) || this.#maxRefills < 0 || this.#maxRefills > 8 ||
         !Number.isSafeInteger(this.#maxRetries) || this.#maxRetries < 1 || this.#maxRetries > 8)
       throw new RangeError("probe, refill, and contention retry bounds are invalid");
+  }
+
+  /** Wire lifecycle recovery after constructing the mutually dependent AWS composition. */
+  setDueLeaseRecovery(recover: NonNullable<DynamoRangeLeaseOptions["recoverDueLeases"]>): void {
+    this.#recoverDue = recover;
   }
 
   async leaseOutcome(input: LeaseRequest, ownerId: string): Promise<LeaseOutcome> {

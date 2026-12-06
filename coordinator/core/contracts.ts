@@ -112,13 +112,20 @@ export interface ReportEvidenceStatus {
   submissionId: string;
   intervalReported: boolean;
   assurance: "unselected";
+  winnerCount: number;
   winners: Array<{
     candidateId: string;
     claimedScore: string;
     replayState: "queued" | "running" | "replayed" | "rejected";
     actualScore: string | null;
   }>;
+  winnersNextCursor: string | null;
 }
+export interface EvidenceWinnerPage { items: ReportEvidenceStatus["winners"]; nextCursor: string | null; }
+
+export interface RunListOptions { limit?: number; cursor?: string; }
+export interface RunReceiptPage { items: SubmissionReceipt[]; nextCursor: string | null; }
+export interface RunEvidencePage { items: ReportEvidenceStatus[]; nextCursor: string | null; }
 
 /**
  * Public application boundary used by the HTTP adapter. It intentionally
@@ -137,7 +144,8 @@ export interface ApplicationPort {
   leaseOutcome(input: LeaseRequest): Awaitable<LeaseOutcome>;
   renewLease(input: LeaseRenewalRequest): Awaitable<LeaseRenewalOutcome>;
   submit(input: SubmitUnitResultInput): Awaitable<SubmissionReceipt>;
-  listRunReceipts(runId: string): Awaitable<SubmissionReceipt[]>;
-  listRunEvidence(runId: string): Awaitable<ReportEvidenceStatus[]>;
+  listRunReceipts(runId: string, options?: RunListOptions): Awaitable<RunReceiptPage>;
+  listRunEvidence(runId: string, options?: RunListOptions): Awaitable<RunEvidencePage>;
+  listEvidenceWinners(runId: string, submissionId: string, options?: RunListOptions): Awaitable<EvidenceWinnerPage>;
   pendingIngestionCount(runId: string): Awaitable<number>;
 }

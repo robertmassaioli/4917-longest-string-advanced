@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
 import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
-import type { ApplicationPort, RunStopCondition } from "../coordinator/core/contracts.ts";
+import type { ApplicationPort, Campaign, RunStopCondition } from "../coordinator/core/contracts.ts";
 
 const SESSION_COOKIE = "p18_guest";
 
@@ -161,7 +161,7 @@ async function serveStatic(directory: string, pathname: string, response: Server
 
 /** Create the local HTTPS-terminator-ready API handler; callers bind loopback only. */
 export function createLocalApiServer(
-  service: ApplicationPort,
+  service: ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> },
   options: LocalApiOptions = {},
 ): Server {
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
@@ -213,6 +213,11 @@ export function createLocalApiServer(
           return;
         }
 
+        if (method === "GET" && path === "/api/campaigns") {
+          json(response, 200, { items: service.listCampaigns ? await service.listCampaigns() : [] });
+          return;
+        }
+
         if (method === "GET" && options.staticDirectory && !path.startsWith("/api/")) {
           if (await serveStatic(options.staticDirectory, path, response)) return;
           throw new HttpError(404, "file not found");
@@ -255,6 +260,16 @@ export function createLocalApiServer(
           return;
         }
 
+        const winnerRoute = /^\/api\/runs\/([^/]+)\/evidence\/([^/]+)\/winners$/.exec(path);
+        if (method === "GET" && winnerRoute) {
+          const runId = decodePathId(winnerRoute[1]!), submissionId = decodePathId(winnerRoute[2]!);
+          const run = await service.getRun(runId);
+          if (!run || run.guestId !== guestId) throw new HttpError(404, "run not found");
+          const rawLimit = requestUrl.searchParams.get("limit");
+          const limit = rawLimit === null ? undefined : Number(rawLimit);
+          json(response, 200, await service.listEvidenceWinners(runId, submissionId, { limit, cursor: requestUrl.searchParams.get("cursor") ?? undefined }));
+          return;
+        }
         const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|renew|results|pause|resume|stop))?$/.exec(path);
         if (!runRoute) throw new HttpError(404, "route not found");
         const runId = decodePathId(runRoute[1]!);
@@ -266,7 +281,11 @@ export function createLocalApiServer(
         if (method === "GET" && !action) {
           const [status, receipts, evidence, pendingIngestionCount] = await Promise.all([
             service.runStatus(runId, { limit: requestUrl.searchParams.has("limit") ? Number(requestUrl.searchParams.get("limit")) : undefined,
-              cursor: requestUrl.searchParams.get("cursor") ?? undefined }), service.listRunReceipts(runId), service.listRunEvidence(runId),
+              cursor: requestUrl.searchParams.get("cursor") ?? undefined }),
+            service.listRunReceipts(runId, { limit: requestUrl.searchParams.has("receiptLimit") ? Number(requestUrl.searchParams.get("receiptLimit")) : undefined,
+              cursor: requestUrl.searchParams.get("receiptCursor") ?? undefined }),
+            service.listRunEvidence(runId, { limit: requestUrl.searchParams.has("evidenceLimit") ? Number(requestUrl.searchParams.get("evidenceLimit")) : undefined,
+              cursor: requestUrl.searchParams.get("evidenceCursor") ?? undefined }),
             service.pendingIngestionCount(runId),
           ]);
           json(response, 200, { run, ...status, receipts, evidence, pendingIngestionCount });

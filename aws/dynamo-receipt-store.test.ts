@@ -32,7 +32,7 @@ function command(ownerId = "guest-one", resultValue: unknown = rawResult): Recei
 }
 const avs = (entry: Record<string, string>) => Object.fromEntries(Object.entries(entry).map(([key, value]) => [key, { S: value }]));
 const runItem = () => ({ runId: { S: "run-one" }, ownerId: { S: "guest-one" }, state: { S: "ACTIVE" },
-  outstandingUnits: { S: "1" }, outstandingCandidates: { S: "2" }, submittedCandidates: { S: "0" }, revision: { S: "0" } });
+  outstandingUnits: { S: "1" }, outstandingCandidates: { S: "2" }, submittedCandidates: { S: "0" }, pendingIngestionCount: { N: "0" }, revision: { S: "0" } });
 const jobItem = () => ({ jobId: { S: "job-one" }, runId: { S: "run-one" }, campaignId: { S: "campaign-one" }, length: { S: "16" },
   startId: { S: startId }, endId: { S: endId }, state: { S: "LEASED" }, generation: { S: "7" }, leaseToken: { S: "opaque-lease-token" },
   leaseExpiresAtMs: { N: "20000" }, semanticsRevision: { S: "machine-v1" }, buildId: { S: "build-a" }, revision: { S: "0" } });
@@ -71,6 +71,7 @@ class FakeDynamo {
           item.outstandingUnits = values[":nextUnits"];
           item.outstandingCandidates = values[":nextOutstanding"];
           item.submittedCandidates = values[":nextSubmitted"];
+          item.pendingIngestionCount = values[":nextPendingIngestion"];
         }
         this.items.set(key, item);
       } else if ("Put" in action) {
@@ -120,6 +121,7 @@ test("Dynamo transaction atomically submits the lease, decrements exact counters
   assert.equal(runUpdate.ExpressionAttributeValues![":nextSubmitted"].S, "2");
   assert.equal(client.items.get(`${tables.runs}\0runId\0run-one`)!.outstandingCandidates.S, "0");
   assert.equal(client.items.get(`${tables.runs}\0runId\0run-one`)!.submittedCandidates.S, "2");
+  assert.equal(client.items.get(`${tables.runs}\0runId\0run-one`)!.pendingIngestionCount.N, "1");
   const outbox = client.items.get(`${tables.outbox}\0outboxId\0ingest:submission-one`)!;
   assert.equal(outbox.kind.S, "INGEST_SUBMISSION");
   const envelope = JSON.parse(outbox.payloadJson.S);

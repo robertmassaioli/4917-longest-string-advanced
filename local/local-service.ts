@@ -18,13 +18,17 @@ import type {
   ApplicationPort,
   Campaign,
   CreateRunInput,
+  EvidenceWinnerPage,
   GuestSession,
   LeaseOutcome,
   LeaseRenewalOutcome,
   LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
+  RunEvidencePage,
+  RunListOptions,
   Run,
+  RunReceiptPage,
   RunStatus,
   RunStatusOptions,
   RunStopCondition,
@@ -167,6 +171,35 @@ function decodeRunStatusCursor(runId: string, cursor: string): string {
   }
 }
 
+function runListLimit(value: number | undefined): number {
+  if (value === undefined) return 100;
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("run list page size must be a positive safe integer");
+  return Math.min(value, 100);
+}
+function encodeRunListCursor(runId: string, kind: "receipts" | "evidence", receivedAtMs: number, submissionId: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, runId, kind, receivedAtMs, submissionId }), "utf8").toString("base64url");
+}
+function decodeRunListCursor(runId: string, kind: "receipts" | "evidence", cursor?: string): { receivedAtMs: number; submissionId: string } | undefined {
+  if (cursor === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (parsed.v !== 1 || parsed.runId !== runId || parsed.kind !== kind || !Number.isSafeInteger(parsed.receivedAtMs) ||
+        typeof parsed.submissionId !== "string" || !parsed.submissionId) throw new Error();
+    return { receivedAtMs: parsed.receivedAtMs as number, submissionId: parsed.submissionId };
+  } catch { throw new RangeError("run list cursor is invalid or belongs to another run/list"); }
+}
+function encodeEvidenceWinnersCursor(submissionId: string, candidateId: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, submissionId, candidateId }), "utf8").toString("base64url");
+}
+function decodeEvidenceWinnersCursor(submissionId: string, cursor?: string): string | undefined {
+  if (cursor === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (parsed.v !== 1 || parsed.submissionId !== submissionId || typeof parsed.candidateId !== "string" || !parsed.candidateId) throw new Error();
+    return parsed.candidateId;
+  } catch { throw new RangeError("evidence winner cursor is invalid or belongs to another submission"); }
+}
+
 /** Hash a normalized result manifest for stable submission idempotency. */
 export function hashUnitResult(value: unknown, assignment: unknown): string {
   const canonical = parseCanonicalUnitResult(value, assignment);
@@ -283,6 +316,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         result_json TEXT NOT NULL,
         received_at_ms INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS submission_receipts_by_job_received
+        ON submission_receipts(job_id, received_at_ms, submission_id);
       CREATE TABLE IF NOT EXISTS outbox (
         outbox_id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
@@ -434,6 +469,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     if (!renewalColumns.some(column => column.name === "lease_expires_at_ms")) {
       this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0");
     }
+    if (!renewalColumns.some(column => column.name === "request_signature")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN request_signature TEXT");
+    if (!renewalColumns.some(column => column.name === "lease_duration_ms")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_duration_ms INTEGER");
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
@@ -471,6 +508,13 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       throw new RangeError("campaign already exists with different evaluator settings");
     }
     return { campaignId, length: existing.length, evaluator: { semanticsRevision: existing.semantics_revision, buildId: existing.build_id } };
+  }
+
+  listCampaigns(): Campaign[] {
+    const rows = this.#db.prepare("SELECT campaign_id, length, semantics_revision, build_id FROM campaigns ORDER BY campaign_id")
+      .all() as Array<Pick<CampaignRow, "campaign_id" | "length" | "semantics_revision" | "build_id">>;
+    return rows.map(row => ({ campaignId: row.campaign_id, length: row.length,
+      evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
   }
 
   createGuest(guestId = this.#idFactory()): GuestSession {
@@ -793,8 +837,20 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     isoTime(now);
     const proposedExpiry = now + input.leaseDurationMs;
     isoTime(proposedExpiry);
+    const requestSignature = JSON.stringify([runId, requestId, assignment, input.leaseDurationMs]);
 
     return this.#db.transaction((): LeaseRenewalOutcome => {
+      if (!this.#db.prepare("SELECT 1 FROM runs WHERE run_id = ?").get(runId)) throw new RangeError("run does not exist");
+      const prior = this.#db.prepare(`SELECT job_id, generation, lease_token, lease_expires_at_ms, request_signature, lease_duration_ms
+        FROM lease_renewals WHERE run_id = ? AND request_id = ?`).get(runId, requestId) as
+        { job_id: string; generation: string; lease_token: string; lease_expires_at_ms: number; request_signature: string | null; lease_duration_ms: number | null } | undefined;
+      if (prior) {
+        if (prior.request_signature === null || prior.request_signature !== requestSignature || prior.lease_duration_ms !== input.leaseDurationMs ||
+            prior.job_id !== assignment.jobId || prior.generation !== assignment.lease.generation || prior.lease_token !== assignment.lease.token)
+          throw new RangeError("renewal requestId was already used for different or legacy request content");
+        return { status: "renewed", assignment: parseAssignedInterval({ ...assignment,
+          lease: { ...assignment.lease, expiresAt: isoTime(prior.lease_expires_at_ms) } }) };
+      }
       this.#refreshRunLifecycle(runId, now);
       const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
         .get(runId) as RunLifecycleRow | undefined;
@@ -816,16 +872,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }
       if (job.lease_expires_at_ms <= now) return { status: "expired" };
 
-      const prior = this.#db.prepare(`SELECT job_id, generation, lease_token, lease_expires_at_ms FROM lease_renewals
-        WHERE run_id = ? AND request_id = ?`).get(runId, requestId) as
-        { job_id: string; generation: string; lease_token: string; lease_expires_at_ms: number } | undefined;
-      if (prior) {
-        if (prior.job_id !== job.job_id || prior.generation !== job.generation || prior.lease_token !== job.lease_token) {
-          throw new RangeError("renewal requestId was already used for a different lease identity");
-        }
-        return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: prior.lease_expires_at_ms }) };
-      }
-
       const runExpiry = lifecycle.expires_at_ms;
       const renewedExpiry = runExpiry === null ? proposedExpiry : Math.min(proposedExpiry, runExpiry);
       if (renewedExpiry <= now) return { status: "expired" };
@@ -837,8 +883,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         WHERE run_id = ? AND job_id = ? AND generation = ? AND lease_token = ?`)
         .run(renewedExpiry, runId, job.job_id, job.generation, job.lease_token);
       this.#db.prepare(`INSERT INTO lease_renewals
-        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(runId, requestId, job.job_id, job.generation, job.lease_token, renewedExpiry, now);
+        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms, created_at_ms, request_signature, lease_duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(runId, requestId, job.job_id, job.generation, job.lease_token, renewedExpiry, now, requestSignature, input.leaseDurationMs);
       return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: renewedExpiry }) };
     }).immediate();
   }
@@ -1013,33 +1060,71 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return this.#reportEvidence(requireText(submissionId, "submissionId"));
   }
 
-  listRunEvidence(runId: string): ReportEvidenceStatus[] {
-    const rows = this.#db.prepare(`SELECT submission_id FROM submission_receipts r
-      JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
-      .all(requireText(runId, "runId")) as Array<{ submission_id: string }>;
-    return rows.map(row => this.#reportEvidence(row.submission_id));
+  listRunEvidence(runIdValue: string, options: RunListOptions = {}): RunEvidencePage {
+    const runId = requireText(runIdValue, "runId"), limit = runListLimit(options.limit);
+    const after = decodeRunListCursor(runId, "evidence", options.cursor);
+    const rows = this.#runReceiptRefs(runId, limit + 1, after);
+    const hasMore = rows.length > limit, page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return { items: page.map(row => this.#reportEvidence(row.submission_id)),
+      nextCursor: hasMore && last ? encodeRunListCursor(runId, "evidence", last.received_at_ms, last.submission_id) : null };
   }
 
   #reportEvidence(submissionId: string): ReportEvidenceStatus {
-    const report = this.#db.prepare(`SELECT 1 FROM reported_intervals WHERE submission_id = ?`).get(submissionId);
-    const winners = this.#db.prepare(`SELECT c.candidate_id, c.claimed_score, r.state, r.actual_score
-      FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id = c.replay_id
-      WHERE c.submission_id = ? ORDER BY length(c.candidate_id), c.candidate_id`)
-      .all(submissionId) as Array<{ candidate_id: string; claimed_score: string; state: "queued" | "running" | "replayed" | "rejected"; actual_score: string | null }>;
+    const report = this.#db.prepare(`SELECT winner_count FROM reported_intervals WHERE submission_id = ?`).get(submissionId) as { winner_count: number } | undefined;
+    const winners = this.#evidenceWinnerPage(submissionId, { limit: 100 });
     return {
       submissionId,
       intervalReported: report !== undefined,
       assurance: "unselected",
-      winners: winners.map(winner => ({ candidateId: winner.candidate_id, claimedScore: winner.claimed_score,
-        replayState: winner.state, actualScore: winner.actual_score })),
+      winnerCount: report?.winner_count ?? 0,
+      winners: winners.items,
+      winnersNextCursor: winners.nextCursor,
     };
   }
 
-  listRunReceipts(runId: string): SubmissionReceipt[] {
-    const rows = this.#db.prepare(`SELECT r.* FROM submission_receipts r
-      JOIN jobs j ON j.job_id = r.job_id WHERE j.run_id = ? ORDER BY r.received_at_ms, r.rowid`)
-      .all(runId) as ReceiptRow[];
-    return rows.map(row => this.#receipt(row));
+  listEvidenceWinners(runId: string, submissionId: string, options: RunListOptions = {}): EvidenceWinnerPage {
+    const run = this.#db.prepare(`SELECT 1 FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
+      JOIN reported_intervals i ON i.submission_id = r.submission_id WHERE j.run_id = ? AND r.submission_id = ?`)
+      .get(requireText(runId, "runId"), requireText(submissionId, "submissionId"));
+    if (!run) throw new RangeError("submission evidence does not exist for this run");
+    return this.#evidenceWinnerPage(submissionId, options);
+  }
+
+  #evidenceWinnerPage(submissionId: string, options: RunListOptions): EvidenceWinnerPage {
+    const limit = runListLimit(options.limit), after = decodeEvidenceWinnersCursor(submissionId, options.cursor);
+    const rows = this.#db.prepare(`SELECT c.candidate_id, c.claimed_score, r.state, r.actual_score
+      FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id = c.replay_id
+      WHERE c.submission_id = ? AND (? IS NULL OR length(c.candidate_id) > length(?) OR
+        (length(c.candidate_id) = length(?) AND c.candidate_id > ?))
+      ORDER BY length(c.candidate_id), c.candidate_id LIMIT ?`)
+      .all(submissionId, after ?? null, after ?? null, after ?? null, after ?? null, limit + 1) as
+      Array<{ candidate_id: string; claimed_score: string; state: "queued" | "running" | "replayed" | "rejected"; actual_score: string | null }>;
+    const hasMore = rows.length > limit, page = rows.slice(0, limit), last = page.at(-1);
+    return { items: page.map(winner => ({ candidateId: winner.candidate_id, claimedScore: winner.claimed_score,
+      replayState: winner.state, actualScore: winner.actual_score })),
+    nextCursor: hasMore && last ? encodeEvidenceWinnersCursor(submissionId, last.candidate_id) : null };
+  }
+
+  listRunReceipts(runIdValue: string, options: RunListOptions = {}): RunReceiptPage {
+    const runId = requireText(runIdValue, "runId"), limit = runListLimit(options.limit);
+    const after = decodeRunListCursor(runId, "receipts", options.cursor);
+    const rows = this.#db.prepare(`SELECT r.* FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
+      WHERE j.run_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
+      ORDER BY r.received_at_ms, r.submission_id LIMIT ?`)
+      .all(runId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
+        after?.submissionId ?? null, limit + 1) as ReceiptRow[];
+    const hasMore = rows.length > limit, page = rows.slice(0, limit), last = page.at(-1);
+    return { items: page.map(row => this.#receipt(row)),
+      nextCursor: hasMore && last ? encodeRunListCursor(runId, "receipts", last.received_at_ms, last.submission_id) : null };
+  }
+
+  #runReceiptRefs(runId: string, limit: number, after?: { receivedAtMs: number; submissionId: string }): Array<{ submission_id: string; received_at_ms: number }> {
+    return this.#db.prepare(`SELECT r.submission_id, r.received_at_ms FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
+      WHERE j.run_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
+      ORDER BY r.received_at_ms, r.submission_id LIMIT ?`)
+      .all(runId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
+        after?.submissionId ?? null, limit) as Array<{ submission_id: string; received_at_ms: number }>;
   }
 
   pendingIngestionCount(runId: string): number {

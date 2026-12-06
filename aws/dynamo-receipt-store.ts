@@ -36,6 +36,11 @@ function decimal(item: Item | undefined, key: string, fallback = "0"): bigint {
   if (!/^(0|[1-9][0-9]*)$/.test(raw)) throw new RangeError(`DynamoDB ${key} must be a canonical decimal string`);
   return BigInt(raw);
 }
+function pendingCount(item: Item): number {
+  const raw = item.pendingIngestionCount?.N ?? "0";
+  if (!/^(0|[1-9][0-9]*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new RangeError("DynamoDB pendingIngestionCount must be a non-negative safe integer number");
+  return Number(raw);
+}
 function isoTime(milliseconds: number): string {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0) throw new RangeError("clock must return non-negative safe integer milliseconds");
   return new Date(milliseconds).toISOString();
@@ -148,10 +153,12 @@ export class DynamoReceiptStore implements ReceiptStore {
     const outstandingUnits = decimal(run, "outstandingUnits");
     const outstandingCandidates = decimal(run, "outstandingCandidates");
     const submittedCandidates = decimal(run, "submittedCandidates");
+    const currentPendingIngestionCount = pendingCount(run);
+    if (currentPendingIngestionCount === Number.MAX_SAFE_INTEGER) throw new RangeError("pendingIngestionCount exceeds safe integer range");
     const intervalWidth = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
     if (outstandingUnits < 1n || outstandingCandidates < intervalWidth)
       throw new RangeError("run reservation counters do not cover the assigned interval");
-    return { job, run, jobRevision, runRevision, outstandingUnits, outstandingCandidates, submittedCandidates };
+    return { job, run, jobRevision, runRevision, outstandingUnits, outstandingCandidates, submittedCandidates, currentPendingIngestionCount };
   }
 
   #assertJob(command: ReceiptCommand, job: Item, now: number): void {
@@ -181,6 +188,7 @@ export class DynamoReceiptStore implements ReceiptStore {
     const nextUnits = (state.outstandingUnits as bigint) - 1n;
     const nextOutstanding = (state.outstandingCandidates as bigint) - intervalWidth;
     const nextSubmitted = (state.submittedCandidates as bigint) + intervalWidth;
+    const nextPendingIngestion = (state.currentPendingIngestionCount as number) + 1;
     const allocated = decimal(state.run as Item, "allocatedCandidates");
     const allowance = decimal(state.run as Item, "candidateAllowance");
     const nextRunState = allocated >= allowance && nextUnits === 0n ? "COMPLETED" : value(state.run as Item, "state")!;
@@ -205,14 +213,15 @@ export class DynamoReceiptStore implements ReceiptStore {
       Update: {
         TableName: this.#tables.runs,
         Key: { runId: s(a.runId) },
-        UpdateExpression: "SET #state = :nextState, #outstandingUnits = :nextUnits, #outstandingCandidates = :nextOutstanding, #submittedCandidates = :nextSubmitted, #revision = :nextRevision",
-        ConditionExpression: "#ownerId = :ownerId AND (#state = :active OR #state = :paused) AND (attribute_not_exists(#expiresAtMs) OR #expiresAtMs > :now) AND #outstandingUnits = :oldUnits AND #outstandingCandidates = :oldOutstanding AND #submittedCandidates = :oldSubmitted AND #revision = :revision",
+        UpdateExpression: "SET #state = :nextState, #outstandingUnits = :nextUnits, #outstandingCandidates = :nextOutstanding, #submittedCandidates = :nextSubmitted, #pendingIngestion = :nextPendingIngestion, #revision = :nextRevision",
+        ConditionExpression: "#ownerId = :ownerId AND (#state = :active OR #state = :paused) AND (attribute_not_exists(#expiresAtMs) OR #expiresAtMs > :now) AND #outstandingUnits = :oldUnits AND #outstandingCandidates = :oldOutstanding AND #submittedCandidates = :oldSubmitted AND #pendingIngestion = :oldPendingIngestion AND #revision = :revision",
         ExpressionAttributeNames: { "#ownerId": "ownerId", "#state": "state", "#expiresAtMs": "expiresAtMs", "#outstandingUnits": "outstandingUnits",
-          "#outstandingCandidates": "outstandingCandidates", "#submittedCandidates": "submittedCandidates", "#revision": "revision" },
+          "#outstandingCandidates": "outstandingCandidates", "#submittedCandidates": "submittedCandidates", "#pendingIngestion": "pendingIngestionCount", "#revision": "revision" },
         ExpressionAttributeValues: { ":ownerId": s(command.ownerId), ":active": s("ACTIVE"), ":paused": s("PAUSED"), ":now": n(now), ":nextState": s(nextRunState),
           ":oldUnits": s((state.outstandingUnits as bigint).toString()), ":nextUnits": s(nextUnits.toString()),
           ":oldOutstanding": s((state.outstandingCandidates as bigint).toString()), ":nextOutstanding": s(nextOutstanding.toString()),
           ":oldSubmitted": s((state.submittedCandidates as bigint).toString()), ":nextSubmitted": s(nextSubmitted.toString()),
+        ":oldPendingIngestion": n(state.currentPendingIngestionCount as number), ":nextPendingIngestion": n(nextPendingIngestion),
           ":revision": s((state.runRevision as bigint).toString()), ":nextRevision": s(nextRunRevision.toString()) },
       },
     };
@@ -220,6 +229,7 @@ export class DynamoReceiptStore implements ReceiptStore {
     const receiptPut: NonNullable<ConstructorParameters<typeof TransactWriteItemsCommand>[0]["TransactItems"]>[number] = {
       Put: { TableName: this.#tables.receipts,
         Item: { submissionId: s(command.submissionId), ownerId: s(command.ownerId), runId: s(a.runId), jobId: s(a.jobId),
+          receiptRunId: s(a.runId), receiptSortKey: s(`${receipt.receivedAt}#${command.submissionId}`),
           generation: s(a.lease.generation), leaseTokenHash: s(createHash("sha256").update(a.lease.token, "utf8").digest("hex")),
           contentHash: s(command.contentHash), resultJson: s(resultJson), receivedAt: s(receipt.receivedAt),
           state: s("RECEIVED"), validation: s("PENDING") },
@@ -231,7 +241,7 @@ export class DynamoReceiptStore implements ReceiptStore {
     const pendingShard = String(createHash("sha256").update(eventId, "utf8").digest()[0] % 16).padStart(2, "0");
     const outboxPut: NonNullable<ConstructorParameters<typeof TransactWriteItemsCommand>[0]["TransactItems"]>[number] = {
       Put: { TableName: this.#tables.outbox,
-        Item: { outboxId: s(outboxId), kind: s("INGEST_SUBMISSION"), submissionId: s(command.submissionId), jobId: s(a.jobId),
+        Item: { outboxId: s(outboxId), kind: s("INGEST_SUBMISSION"), submissionId: s(command.submissionId), jobId: s(a.jobId), runId: s(a.runId),
           eventId: s(eventId), payloadJson: s(payloadJson), createdAtMs: n(now), dispatchState: s("PENDING"), generation: s("0"),
           dueAtMs: n(now), failureCount: n(0), pendingShard: s(pendingShard), pendingDueAtMs: n(now) },
         ConditionExpression: "attribute_not_exists(outboxId)" },

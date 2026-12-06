@@ -150,12 +150,42 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       const duplicate = await fixture.port.submit(payload);
       assert.deepEqual(duplicate, received);
       assert.equal(received.validation, "pending");
-      assert.equal((await fixture.port.listRunReceipts("run-fence")).length, 1);
-      assert.equal((await fixture.port.listRunEvidence("run-fence"))[0]?.assurance, "unselected");
+      assert.equal(await fixture.port.pendingIngestionCount("run-fence"), 1);
+      assert.equal((await fixture.port.listRunReceipts("run-fence")).items.length, 1);
+      assert.equal((await fixture.port.listRunEvidence("run-fence")).items[0]?.assurance, "unselected");
 
       const conflictingResult = resultFor(reassigned.assignment, "halted");
       await rejects(() => fixture.port.submit({ ...payload, result: conflictingResult,
         contentHash: contentHash(conflictingResult, reassigned.assignment) }), /conflict/i);
+    }));
+
+    it("pages receipts and evidence with independent run-bound cursors", async () => withFixture(factory, async fixture => {
+      await newRun(fixture, "campaign-read-pages", "run-read-pages", "4");
+      for (let index = 0; index < 3; index++) {
+        const lease = await fixture.port.leaseOutcome({ runId: "run-read-pages", requestId: `read-${index}`,
+          requestedCandidates: "1", leaseDurationMs: 60_000 });
+        assert.equal(lease.status, "leased");
+        if (lease.status !== "leased") return;
+        const result = resultFor(lease.assignment);
+        await fixture.port.submit({ submissionId: `read-receipt-${index}`, assignment: lease.assignment, result,
+          contentHash: contentHash(result, lease.assignment) });
+      }
+      const receipts1 = await fixture.port.listRunReceipts("run-read-pages", { limit: 2 });
+      assert.equal(receipts1.items.length, 2);
+      assert.ok(receipts1.nextCursor);
+      await rejects(() => fixture.port.listRunReceipts("another-run", { cursor: receipts1.nextCursor! }), /cursor|run/i);
+      const receipts2 = await fixture.port.listRunReceipts("run-read-pages", { limit: 2, cursor: receipts1.nextCursor! });
+      assert.equal(receipts2.items.length, 1);
+      assert.equal(receipts2.nextCursor, null);
+      assert.equal(new Set([...receipts1.items, ...receipts2.items].map(item => item.submissionId)).size, 3);
+
+      const evidence1 = await fixture.port.listRunEvidence("run-read-pages", { limit: 1 });
+      assert.equal(evidence1.items.length, 1);
+      assert.ok(evidence1.nextCursor);
+      const evidence2 = await fixture.port.listRunEvidence("run-read-pages", { limit: 2, cursor: evidence1.nextCursor! });
+      assert.equal(evidence2.items.length, 2);
+      assert.equal(evidence2.nextCursor, null);
+      assert.equal(new Set([...evidence1.items, ...evidence2.items].map(item => item.submissionId)).size, 3);
     }));
 
     it("bounds only new reservations and renews current assignment identity idempotently", async () => withFixture(factory, async fixture => {
@@ -195,7 +225,9 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       const released = await fixture.port.runStatus("run-renew");
       assert.deepEqual({ outstandingUnits: released.outstandingUnits, outstandingCandidates: released.outstandingCandidates },
         { outstandingUnits: 0, outstandingCandidates: "0" });
-      assert.equal((await fixture.port.renewLease(renewalRequest)).status, "stale");
+      assert.deepEqual(await fixture.port.renewLease(renewalRequest), renewed,
+        "a committed renewal is replayed exactly after submit");
+      assert.equal((await fixture.port.renewLease({ ...renewalRequest, requestId: "renew-after-submit" })).status, "stale");
       assert.equal((await fixture.port.leaseOutcome(request)).status, "waiting");
     }));
 

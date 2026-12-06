@@ -6,7 +6,7 @@ import { canonicalUnitResultBytes, type AssignedInterval, type CanonicalUnitResu
 import { DynamoIngestionStore, type DynamoIngestionTables } from "./dynamo-ingestion-store.ts";
 import { createSqsIngestionHandler, createSqsVerificationPlanHandler } from "./sqs-ingestion-handler.ts";
 
-const tables: DynamoIngestionTables = { jobs: "jobs", receipts: "receipts", reportedCoverage: "coverage", verificationPlans: "plans", verificationClaims: "claims", replayJobs: "replays", outbox: "outbox" };
+const tables: DynamoIngestionTables = { runs: "runs", jobs: "jobs", receipts: "receipts", reportedCoverage: "coverage", verificationPlans: "plans", verificationClaims: "claims", replayJobs: "replays", outbox: "outbox" };
 const startId = "18446744073709551613", endId = "18446744073709551616";
 const assignment: AssignedInterval = { protocolVersion: 1, kind: "assigned-interval", jobId: "job-a", campaignId: "campaign-a", runId: "run-a", length: 16,
   interval: { startId, endId }, lease: { generation: "7", token: "secret-token", expiresAt: "2027-01-01T00:00:20.000Z" },
@@ -69,6 +69,11 @@ class FakeDynamo {
         assert.ok(item, `expected existing item ${k}`);
         const values = spec.ExpressionAttributeValues as any;
         const names = spec.ExpressionAttributeNames as any;
+        if (spec.UpdateExpression?.startsWith("ADD #pendingIngestion")) {
+          assert.ok(Number(item.pendingIngestionCount.N) > 0, "only a pending receipt decrements the counter");
+          item.pendingIngestionCount = { N: String(Number(item.pendingIngestionCount.N) + Number(values[":minusOne"].N)) };
+          continue;
+        }
         const condition = spec.ConditionExpression ?? "";
         if (condition.includes("#state = :submitted")) {
           assert.equal(item.state.S, values[":submitted"].S); assert.equal(item.runId.S, values[":runId"].S);
@@ -108,6 +113,7 @@ class FakeDynamo {
 }
 function fixture() {
   const client = new FakeDynamo();
+  client.seed(tables.runs, { runId: { S: "run-a" }, pendingIngestionCount: { N: "1" } });
   client.seed(tables.jobs, { jobId: { S: "job-a" }, runId: { S: "run-a" }, campaignId: { S: "campaign-a" }, length: { S: "16" },
     startId: { S: startId }, endId: { S: endId }, state: { S: "SUBMITTED" }, generation: { S: "7" }, leaseToken: { S: "secret-token" },
     leaseExpiresAtMs: { N: String(Date.parse(assignment.lease.expiresAt)) }, semanticsRevision: { S: "machine-v1" }, buildId: { S: "build-a" }, revision: { S: "4" } });
@@ -121,7 +127,7 @@ test("acceptance records reported coverage and one pending plan in a constant-si
   const accepted = await f.store.accept(f.command);
   assert.deepEqual(accepted, { submissionId: "sub-a", jobId: "job-a", reported: true, assurance: "unselected", verificationPlanId: "verify:sub-a", winnerCount: 3 });
   const tx = f.client.transactions[0].input.TransactItems!;
-  assert.equal(tx.length, 5);
+  assert.equal(tx.length, 6);
   assert.equal(f.client.items.get("jobs\0jobId\0job-a")!.state.S, "REPORTED");
   assert.equal(f.client.items.get("receipts\0submissionId\0sub-a")!.state.S, "REPORTED");
   assert.equal(f.client.items.get("coverage\0jobId\0job-a")!.startId.S, startId);
@@ -129,6 +135,7 @@ test("acceptance records reported coverage and one pending plan in a constant-si
   assert.equal(f.client.items.get("coverage\0jobId\0job-a")!.assurance.S, "unselected");
   assert.equal(f.client.items.get("plans\0planId\0verify:sub-a")!.nextWinnerIndex.N, "0");
   assert.equal(f.client.items.get("outbox\0outboxId\0plan:verify:sub-a")!.kind.S, "EXPAND_VERIFICATION_PLAN");
+  assert.equal(f.client.items.get("runs\0runId\0run-a")!.pendingIngestionCount.N, "0");
   assert.equal(f.client.items.get("claims\0claimId\0sub-a:0"), undefined);
 });
 
@@ -137,7 +144,7 @@ test("ambiguous acceptance response and competing consumer resolve idempotently"
   assert.equal((await f.store.accept(f.command)).reported, true);
   assert.equal((await f.store.accept(f.command)).winnerCount, 3);
   assert.equal(f.client.transactions.length, 1);
-  assert.equal(f.client.items.size, 5);
+  assert.equal(f.client.items.get("runs\0runId\0run-a")!.pendingIngestionCount.N, "0", "duplicate acceptance does not decrement again");
 });
 
 test("acceptance cancellation leaves receipt state, coverage, plan, and planning event unchanged", async () => {
@@ -169,7 +176,7 @@ test("winner expansion advances a durable cursor in bounded slices and preserves
   assert.deepEqual(first, { planId: "verify:sub-a", fromIndex: 0, nextIndex: 2, totalWinners: 3, complete: false });
   assert.equal(f.client.transactions[1].input.TransactItems?.length, 7, "two claims, two replay jobs, two ready events, and one cursor update");
   assert.equal(f.client.items.get("claims\0claimId\0sub-a:0")!.candidateId.S, startId);
-  assert.equal(f.client.items.size, 5 + 6);
+  assert.equal(f.client.items.size, 5 + 7);
   assert.equal([...f.client.items.keys()].filter(k => k.startsWith("replays\0replayId\0")).length, 2);
   const nextClaim = await f.store.claimVerificationPlan("verify:sub-a", 10_000);
   assert.ok(nextClaim);
@@ -207,6 +214,7 @@ test("separate reports share one deterministic replay job without overwriting te
   f.client.seed(tables.jobs, { jobId: { S: "job-b" }, runId: { S: "run-b" }, campaignId: { S: "campaign-a" }, length: { S: "16" },
     startId: { S: startId }, endId: { S: endId }, state: { S: "SUBMITTED" }, generation: { S: "7" }, leaseToken: { S: "secret-token" },
     leaseExpiresAtMs: { N: String(Date.parse(assignment.lease.expiresAt)) }, semanticsRevision: { S: "machine-v1" }, buildId: { S: "build-a" }, revision: { S: "0" } });
+  f.client.seed(tables.runs, { runId: { S: "run-b" }, pendingIngestionCount: { N: "1" } });
   f.client.seed(tables.receipts, { submissionId: { S: "sub-b" }, jobId: { S: "job-b" }, generation: { S: "7" }, state: { S: "RECEIVED" },
     contentHash: { S: secondHash }, resultJson: { S: JSON.stringify(secondResult) } });
   const secondCommand = { eventId: "ingest:sub-b", submissionId: "sub-b", jobId: "job-b" };

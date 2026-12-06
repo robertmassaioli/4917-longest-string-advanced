@@ -152,7 +152,7 @@ test("semantic replay identity deduplicates the same claimed candidate across re
   assert.equal(service.pendingOutbox().filter(item => item.kind === "replay-winner").length, 1);
   assert.equal(await f.supervisor.runOne(), "rejected");
   for (const runId of ["run-1", "run-2"]) {
-    const [submission] = service.listRunReceipts(runId);
+    const [submission] = service.listRunReceipts(runId).items;
     assert.ok(submission);
     assert.equal(service.reportEvidence(submission.submissionId).winners.length, 1);
     assert.equal(service.reportEvidence(submission.submissionId).winners[0]?.replayState, "rejected");
@@ -173,7 +173,7 @@ test("an empty claimed winner set records the interval but leaves assurance unse
     contentHash: hashUnitResult(result, assignment) });
   await f.supervisor.runOne();
   assert.deepEqual(f.service().reportEvidence("empty-report"), {
-    submissionId: "empty-report", intervalReported: true, assurance: "unselected", winners: [],
+    submissionId: "empty-report", intervalReported: true, assurance: "unselected", winnerCount: 0, winners: [], winnersNextCursor: null,
   });
   assert.equal(await f.supervisor.runOne(), "idle");
 });

@@ -5,6 +5,7 @@ import type { IngestionAcceptance, IngestionStore, IngestSubmissionCommand } fro
 import type { VerificationPlanClaim, VerificationPlanDuePage, VerificationPlanPage } from "../coordinator/core/verification-plan.ts";
 
 export interface DynamoIngestionTables {
+  runs: string;
   jobs: string;
   receipts: string;
   reportedCoverage: string;
@@ -92,7 +93,9 @@ export class DynamoIngestionStore implements IngestionStore {
       generation: s("0"), revision: s("0"), dueAtMs: n(now), pendingShard: s(shardFor(planId)), pendingDueAtMs: n(now),
       createdAtMs: n(now), updatedAtMs: n(now) };
     const planningOutbox = this.#outboxItem(planningEventId, "EXPAND_VERIFICATION_PLAN", planningEnvelope, now);
-    const coverageItem = { jobId: s(command.jobId), submissionId: s(command.submissionId), startId: s(verified.result.interval.startId),
+    const coverageItem = { jobId: s(command.jobId), submissionId: s(command.submissionId), runId: s(verified.assignment.runId),
+      evidenceRunId: s(verified.assignment.runId), evidenceSortKey: s(`${iso(now)}#${command.submissionId}`),
+      startId: s(verified.result.interval.startId),
       endId: s(verified.result.interval.endId), outcomesJson: s(JSON.stringify(verified.result.outcomes)),
       bestScore: verified.result.bestScore === null ? { NULL: true } : s(verified.result.bestScore),
       winnerCount: n(verified.winners.length), recordedAtMs: n(now), assurance: s("unselected") };
@@ -110,6 +113,11 @@ export class DynamoIngestionStore implements IngestionStore {
           ExpressionAttributeNames: { "#state": "state", "#jobId": "jobId", "#generation": "generation", "#contentHash": "contentHash", "#ingestedAtMs": "ingestedAtMs" },
           ExpressionAttributeValues: { ":reported": s("REPORTED"), ":received": s("RECEIVED"), ":jobId": s(command.jobId),
             ":generation": s(verified.assignment.lease.generation), ":contentHash": s(verified.contentHash), ":now": n(now) } } },
+        { Update: { TableName: this.#tables.runs, Key: { runId: s(verified.assignment.runId) },
+          UpdateExpression: "ADD #pendingIngestion :minusOne",
+          ConditionExpression: "#pendingIngestion > :zero",
+          ExpressionAttributeNames: { "#pendingIngestion": "pendingIngestionCount" },
+          ExpressionAttributeValues: { ":minusOne": n(-1), ":zero": n(0) } } },
         { Put: { TableName: this.#tables.reportedCoverage, Item: coverageItem, ConditionExpression: "attribute_not_exists(jobId)" } },
         { Put: { TableName: this.#tables.verificationPlans, Item: planItem, ConditionExpression: "attribute_not_exists(planId)" } },
         { Put: { TableName: this.#tables.outbox, Item: planningOutbox, ConditionExpression: "attribute_not_exists(outboxId)" } },
@@ -188,7 +196,7 @@ export class DynamoIngestionStore implements IngestionStore {
       transactItems.push({ Put: {
       TableName: this.#tables.verificationClaims,
       Item: { claimId: s(`${submissionId}:${index}`), submissionId: s(submissionId), jobId: s(jobId), replayId: s(replayId),
-        winnerIndex: n(index), candidateId: s(winner.id), claimedScore: s(winner.score), replayState: s("PENDING") },
+        winnerIndex: n(index), winnerSortKey: s(String(index).padStart(10, "0")), candidateId: s(winner.id), claimedScore: s(winner.score), replayState: s("PENDING") },
       ConditionExpression: "attribute_not_exists(claimId)",
       } });
       if (!exists) {

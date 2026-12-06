@@ -41,6 +41,7 @@ function attrs(value: Run): Record<string, any> {
     runId: s(value.runId), guestId: s(value.guestId), ownerId: s(value.guestId), campaignId: s(value.campaignId),
     candidateAllowance: s(value.candidateAllowance), allocatedCandidates: s("0"), state: s("CREATED"), revision: s("0"),
     outstandingUnits: s("0"), outstandingCandidates: s("0"), submittedCandidates: s("0"),
+    pendingIngestionCount: n(0),
     createdAtMs: n(Date.parse(value.createdAt)), campaignLength: n(0), stopConditionKind: s(value.stopCondition.kind),
   };
   if (value.stopCondition.kind === "duration") item.durationMs = n(value.stopCondition.durationMs);

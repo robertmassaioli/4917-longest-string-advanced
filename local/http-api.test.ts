@@ -65,6 +65,16 @@ function installCampaign(service: LocalDomainService, length = 2): void {
   });
 }
 
+test("campaign listing exposes only provisioned campaign evaluator metadata", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service, 6);
+  const api = await h.makeApi(service);
+  const response = await fetch(`${api.baseUrl}/api/campaigns`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [{ campaignId: "campaign-1", length: 6,
+    evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } }] });
+});
+
 async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string): Promise<Response> {
   return fetch(`${baseUrl}${path}`, {
     method: "POST",
@@ -143,9 +153,9 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
 
   const statusResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
   assert.equal(statusResponse.status, 200);
-  const status = await statusResponse.json() as { run: { state: string }; receipts: Array<{ submissionId: string; validation: string }> };
+  const status = await statusResponse.json() as { run: { state: string }; receipts: { items: Array<{ submissionId: string; validation: string }>; nextCursor: string | null } };
   assert.equal(status.run.state, "active");
-  assert.deepEqual(status.receipts.map(item => [item.submissionId, item.validation]), [["http-submission-1", "pending"]]);
+  assert.deepEqual(status.receipts.items.map(item => [item.submissionId, item.validation]), [["http-submission-1", "pending"]]);
 });
 
 test("missing cookies and foreign run owners cannot read or write run state", async context => {
@@ -161,6 +171,7 @@ test("missing cookies and foreign run owners cannot read or write run state", as
   assert.equal((await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" })).status, 401);
   assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`)).status, 401);
   assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: stranger.cookie } })).status, 404);
+  assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/hidden/winners`, { headers: { Cookie: stranger.cookie } })).status, 404);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "foreign" }, stranger.cookie)).status, 404);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/results`, {}, stranger.cookie)).status, 404);
   assert.equal((await post(api.baseUrl, "/api/runs", {
@@ -225,8 +236,8 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
   const reopenedApi = await h.makeApi(reopened);
   const status = await fetch(`${reopenedApi.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
   assert.equal(status.status, 200);
-  const statusBody = await status.json() as { receipts: Array<{ submissionId: string; validation: string }> };
-  assert.deepEqual(statusBody.receipts.map(item => [item.submissionId, item.validation]), [["durable-http-result", "pending"]]);
+  const statusBody = await status.json() as { receipts: { items: Array<{ submissionId: string; validation: string }>; nextCursor: string | null } };
+  assert.deepEqual(statusBody.receipts.items.map(item => [item.submissionId, item.validation]), [["durable-http-result", "pending"]]);
   assert.deepEqual(reopened.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
 });
 
@@ -328,7 +339,10 @@ test("server caps new reservations and renews a current lease without invalidati
     { outstandingUnits: number; outstandingCandidates: string };
   assert.deepEqual({ outstandingUnits: afterSubmit.outstandingUnits, outstandingCandidates: afterSubmit.outstandingCandidates },
     { outstandingUnits: 0, outstandingCandidates: "0" });
-  assert.equal((await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json() as { status: string }).status, "stale");
+  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewed,
+    "a committed renewal outcome remains replayable after submission");
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`,
+    { ...renewalRequest, requestId: "new-renewal-after-submit" }, guest.cookie)).json() as { status: string }).status, "stale");
 
   const nextRun = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" }, guest.cookie)).json() as { run: { runId: string } };
   const shortLease = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,

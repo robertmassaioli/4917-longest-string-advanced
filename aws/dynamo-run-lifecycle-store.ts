@@ -137,8 +137,8 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
     const key = `renew:${hash([input.runId, input.requestId])}`;
     const assignment = parseAssignedInterval(input.assignment);
     if (assignment.runId !== input.runId) throw new RangeError("renewal assignment does not match the run");
-    // Preserve the established signature format for already-persisted renewal keys.
     const signature = hash([input.runId, input.requestId, input.assignment, input.leaseDurationMs]);
+    const canonicalSignature = hash([input.runId, input.requestId, assignment, input.leaseDurationMs]);
     const run = await this.#get(this.#tables.runs, { runId: s(input.runId) });
     if (!run || str(run, "ownerId") !== ownerId) throw new RangeError("run does not exist");
 
@@ -146,7 +146,11 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
     // canonical request first, then replay before current state/expiry/job gates.
     const prior = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
     if (prior) {
-      if (str(prior, "signature") !== signature) throw new RangeError("renewal request ID conflicts with another request");
+      const storedCanonical = str(prior, "canonicalSignature");
+      if (storedCanonical !== undefined
+        ? storedCanonical !== canonicalSignature || get(prior, "leaseDurationMs") !== String(input.leaseDurationMs)
+        : str(prior, "signature") !== signature)
+        throw new RangeError("renewal request ID conflicts with another request");
       return JSON.parse(get(prior, "outcomeJson")) as LeaseRenewalOutcome;
     }
 
@@ -182,8 +186,9 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
           UpdateExpression: "SET #expiry = :expiry, #assignment = :assignment",
           ExpressionAttributeNames: { "#expiry": "expiresAtMs", "#assignment": "assignmentJson" },
           ExpressionAttributeValues: { ":expiry": n(expiresAtMs), ":assignment": s(JSON.stringify(renewed)) } } },
-        { Put: { TableName: this.#tables.leaseRenewals, Item: { renewalKey: s(key), signature: s(signature), outcomeJson: s(JSON.stringify(outcome)),
-          createdAtMs: n(now) }, ConditionExpression: "attribute_not_exists(renewalKey)" } },
+        { Put: { TableName: this.#tables.leaseRenewals, Item: { renewalKey: s(key), signature: s(signature), canonicalSignature: s(canonicalSignature),
+          leaseDurationMs: n(input.leaseDurationMs), outcomeJson: s(JSON.stringify(outcome)), createdAtMs: n(now) },
+          ConditionExpression: "attribute_not_exists(renewalKey)" } },
         { ConditionCheck: { TableName: this.#tables.runs, Key: { runId: s(input.runId) },
           ConditionExpression: "#owner = :owner AND (#state = :created OR #state = :active) AND #revision = :revision AND (attribute_not_exists(#deadline) OR #deadline > :now)",
           ExpressionAttributeNames: { "#owner": "ownerId", "#state": "state", "#revision": "revision", "#deadline": "expiresAtMs" },
@@ -193,7 +198,11 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
     } catch (error) {
       const resolved = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
       if (resolved) {
-        if (str(resolved, "signature") !== signature) throw new RangeError("renewal request ID conflicts with another request");
+        const storedCanonical = str(resolved, "canonicalSignature");
+        if (storedCanonical !== undefined
+          ? storedCanonical !== canonicalSignature || get(resolved, "leaseDurationMs") !== String(input.leaseDurationMs)
+          : str(resolved, "signature") !== signature)
+          throw new RangeError("renewal request ID conflicts with another request");
         return JSON.parse(get(resolved, "outcomeJson")) as LeaseRenewalOutcome;
       }
       if (isConflict(error)) return { status: "stale" };
