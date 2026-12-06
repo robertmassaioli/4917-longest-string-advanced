@@ -4,7 +4,8 @@ function stableKey(identity) {
   const { runId, jobId, generation, token } = identity ?? {};
   if (![runId, jobId, generation, token].every(value => typeof value === "string" && value.length > 0))
     throw new TypeError("Lease identity requires runId, jobId, generation, and token strings");
-  return `lease-renewal:${JSON.stringify([runId, jobId, generation, token])}`;
+  // The token authenticates renewal requests, so never copy it into localStorage keys.
+  return `lease-renewal:${JSON.stringify([runId, jobId, generation])}`;
 }
 
 function createRequestId() {

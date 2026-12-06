@@ -12,6 +12,7 @@ import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervi
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "upload-queue.js",
+  "lease-renewal-controller.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
   "solver.wgsl", "solver-search.wgsl",
 ];

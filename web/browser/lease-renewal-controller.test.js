@@ -54,6 +54,7 @@ test("does not renew until explicitly started and reuses a request ID after a lo
   assert.equal(h.calls.length, 0);
   controller.start();
   await h.advance(0);
+  assert.ok([...h.values.keys()].every(key => !key.includes(identity.token)));
   await h.advance(100);
   assert.equal(h.calls.length, 2);
   assert.equal(h.calls[0].requestId, h.calls[1].requestId);
