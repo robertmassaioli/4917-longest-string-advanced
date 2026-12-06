@@ -929,3 +929,58 @@ test("WebGPU range search matches the exact length-three CPU totals @webgpu", as
   });
   expect(result.gpuCandidates + result.gpuFallbackCandidates).toBe(3840);
 });
+
+test("optional account controls show signed-out state and provider form routes", async ({ page }) => {
+  await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
+  await page.goto("/");
+  await expect(page.locator("#account-status")).toHaveText("Not signed in. You can solve as a guest.");
+  await expect(page.locator("#account-sign-in")).toBeVisible();
+  await expect(page.locator("#account-logout")).toBeHidden();
+  await expect(page.locator('#account-sign-in form[action="/api/account/google/start"]')).toHaveAttribute("method", "post");
+  await expect(page.locator('#account-sign-in form[action="/api/account/github/start"]')).toHaveAttribute("method", "post");
+});
+
+test("optional account controls show authenticated state and post logout", async ({ page }) => {
+  let authenticated = true;
+  let logoutRequest;
+  await page.route("**/api/account/session", route => route.fulfill(authenticated
+    ? { status: 200, json: { authenticated: true } }
+    : { status: 401, json: { authenticated: false } }));
+  await page.route("**/api/account/logout", async route => {
+    logoutRequest = { method: route.request().method(), body: route.request().postDataJSON() };
+    authenticated = false;
+    await route.fulfill({ status: 204, body: "" });
+  });
+  await page.goto("/");
+  await expect(page.locator("#account-status")).toHaveText("Signed in. Your guest work can be linked to your account.");
+  await expect(page.locator("#account-sign-in")).toBeHidden();
+  await page.locator('#account-logout button').click();
+  await expect(page.locator("#account-status")).toHaveText("Not signed in. You can solve as a guest.");
+  expect(logoutRequest).toEqual({ method: "POST", body: {} });
+});
+
+test("public contribution snapshot renders exact ledger units and aliases as text", async ({ page }) => {
+  await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ json: {
+    refreshedAtMs: 1_800_000_000_000,
+    rows: [{ rank: 1, alias: "<volunteer>", lifetime: { search: "9007199254740993", validation: "2", total: "9007199254740995" },
+      last30Days: { search: "8", validation: "1", total: "9" } }],
+  } }));
+  await page.goto("/");
+  await expect(page.locator("#credits-status")).toHaveText("Current public contribution snapshot.");
+  await expect(page.locator("#credits-table tbody td")).toHaveText([
+    "1", "<volunteer>", "9007199254740993", "2", "9007199254740995", "9",
+  ]);
+  await expect(page.locator("#credits-table tbody td").nth(1)).toHaveText("<volunteer>");
+  await expect(page.locator("#credits-table tbody td").nth(2)).toHaveText("9007199254740993");
+  await expect(page.locator("#credits-heading")).toHaveText("Contribution Credits");
+});
+
+test("public contribution snapshot shows a clear empty state before first refresh", async ({ page }) => {
+  await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 503, json: { error: "snapshot unavailable" } }));
+  await page.goto("/");
+  await expect(page.locator("#credits-status")).toHaveText("No public contribution snapshot is available yet.");
+  await expect(page.locator("#credits-table")).toBeHidden();
+  await expect(page.locator("#credits-section")).toContainText("not payments or a claim of exhaustive verification");
+});
