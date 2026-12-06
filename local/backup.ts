@@ -9,6 +9,7 @@ import { validateObjectRef, type ObjectRef } from "../coordinator/core/object-st
 const FORMAT_VERSION = 1;
 const SCHEMA_VERSION = 1;
 const PAGE_SIZE = 128;
+const MAX_OBJECT_INDEX_LINE_BYTES = 4096;
 const HASH = /^[a-f0-9]{64}$/;
 
 type EvaluatorIdentity = { semanticsRevision: string; buildId: string };
@@ -89,6 +90,8 @@ async function makeBackupContents(databasePath: string, objectDirectory: string,
     checkIntegrity(source);
     const databaseFile = join(root, "database.sqlite");
     await source.backup(databaseFile);
+    const databaseHandle = await open(databaseFile, "r+");
+    try { await databaseHandle.sync(); } finally { await databaseHandle.close(); }
     snapshot = openKnownSchema(databaseFile);
     checkIntegrity(snapshot);
     const objectRoot = join(root, "objects");
@@ -198,6 +201,7 @@ async function verifyContents(directory: string): Promise<BackupManifest> {
       while ((newline = pending.indexOf("\n")) >= 0) {
         const line = pending.slice(0, newline); pending = pending.slice(newline + 1);
         if (!line) continue;
+        if (Buffer.byteLength(line, "utf8") > MAX_OBJECT_INDEX_LINE_BYTES) throw new Error("object index line exceeds maximum length");
         let item: ObjectRef & { path?: string };
         try { item = JSON.parse(line) as ObjectRef & { path?: string }; } catch { throw new Error("invalid object index entry"); }
         const ref = validateObjectRef(item);
@@ -207,6 +211,7 @@ async function verifyContents(directory: string): Promise<BackupManifest> {
         await objectStore.read(ref);
         indexCount++;
       }
+      if (Buffer.byteLength(pending, "utf8") > MAX_OBJECT_INDEX_LINE_BYTES) throw new Error("object index line exceeds maximum length");
     }
     if (pending.length !== 0) throw new Error("truncated object index");
     if (!expectedRow.done || indexCount !== manifest.objectIndex.count) throw new Error("object index does not cover database references");
@@ -247,6 +252,7 @@ export async function restoreLocalBackup(options: { directory: string; destinati
       while ((newline = pending.indexOf("\n")) >= 0) {
         const line = pending.slice(0, newline); pending = pending.slice(newline + 1);
         if (!line) continue;
+        if (Buffer.byteLength(line, "utf8") > MAX_OBJECT_INDEX_LINE_BYTES) throw new Error("object index line exceeds maximum length");
         const item = JSON.parse(line) as ObjectRef;
         const ref = validateObjectRef(item);
         const bytes = await new FileObjectStore(join(backup, "objects")).read(ref);
@@ -256,6 +262,7 @@ export async function restoreLocalBackup(options: { directory: string; destinati
         await syncDirectory(dirname(target));
         await syncDirectory(stageObjects);
       }
+      if (Buffer.byteLength(pending, "utf8") > MAX_OBJECT_INDEX_LINE_BYTES) throw new Error("object index line exceeds maximum length");
     }
     if (pending) throw new Error("truncated object index");
     const restored = openKnownSchema(stageDatabase);

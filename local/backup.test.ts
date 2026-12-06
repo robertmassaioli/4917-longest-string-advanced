@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import Database from "better-sqlite3";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -143,4 +144,20 @@ test("object references are enumerated in bounded pages", async context => {
   const backup = join(f.root, "paged-backup");
   await createLocalBackup({ databasePath: f.databasePath, objectDirectory: f.objectDirectory, destination: backup });
   assert.equal((await verifyLocalBackup({ directory: backup })).objectCount, 130);
+});
+
+test("oversized unterminated object index lines reject in verify and restore", async context => {
+  const f = await fixture(context);
+  seed(f.service);
+  const backup = join(f.root, "oversized-index-backup");
+  await createLocalBackup({ databasePath: f.databasePath, objectDirectory: f.objectDirectory, destination: backup });
+  const oversizedIndex = Buffer.from("x".repeat(20_000));
+  await writeFile(join(backup, "objects.ndjson"), oversizedIndex);
+  const manifestPath = join(backup, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.objectIndex.sha256 = createHash("sha256").update(oversizedIndex).digest("hex");
+  manifest.objectIndex.size = oversizedIndex.length;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await assert.rejects(verifyLocalBackup({ directory: backup }), /object index line exceeds maximum length/);
+  await assert.rejects(restoreLocalBackup({ directory: backup, destination: join(f.root, "oversized-restore") }), /object index line exceeds maximum length/);
 });
