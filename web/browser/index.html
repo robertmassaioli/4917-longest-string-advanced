@@ -8,6 +8,7 @@
       body { max-width: 56rem; margin: 3rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; }
       section { border-top: 1px solid #ccd2da; margin-top: 2rem; padding-top: 1rem; }
       label { display: block; margin: 1rem 0; }
+      [hidden] { display: none !important; }
       input, select, button { font: inherit; padding: .4rem; }
       pre { white-space: pre-wrap; background: #f2f4f7; padding: 1rem; min-height: 5rem; }
     </style>
@@ -25,9 +26,12 @@
     </section>
     <section>
     <h2>Solve a campaign unit</h2>
-    <p>Choose a bounded length-2 campaign. Each unit is evaluated in a worker and submitted only when its full assigned interval is complete.</p>
+    <p>Each unit is evaluated in a worker and submitted only when its full assigned interval is complete.</p>
+    <label id="solve-length-label" hidden>Program length <select id="solve-length" aria-describedby="solve-length-help"></select></label>
+    <p id="solve-length-help" hidden>Choose a campaign enabled by this server. Existing campaigns keep their declared length.</p>
     <label>Run mode <select id="solve-mode"><option value="count" selected>Count</option><option value="duration">Duration</option><option value="deadline">Deadline</option><option value="manual">Manual</option></select></label>
     <label id="solve-count-label">Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" value="100"></label>
+    <label id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputmode="numeric" autocomplete="off" value="256"></label>
     <label id="solve-duration-label" hidden>Elapsed time limit (whole minutes) <input id="solve-duration" type="number" min="1" step="1" value="10"></label>
     <div id="solve-deadline-fields" hidden>
       <label>Local date <input id="solve-deadline-date" type="date"></label>

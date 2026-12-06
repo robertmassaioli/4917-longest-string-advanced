@@ -1,4 +1,4 @@
-import { decodeProgramId, parseExactDecimal } from "./candidate-range.js";
+import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
 import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLocalTime } from "./local-time-resolver.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 import { createBrowserLeaseRenewalController } from "./lease-renewal-controller.js";
@@ -17,7 +17,9 @@ const newSolveRunButton = document.querySelector("#new-solve-run");
 const switchSolveCpuButton = document.querySelector("#solve-switch-cpu");
 const solveOutput = document.querySelector("#solve-output");
 const solveMode = document.querySelector("#solve-mode");
+const solveLength = document.querySelector("#solve-length");
 const solveCount = document.querySelector("#solve-count");
+const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
 const solveBackend = document.querySelector("#solve-backend");
 const solveIntensity = document.querySelector("#solve-intensity");
@@ -29,8 +31,11 @@ const solveOffset = document.querySelector("#solve-offset");
 const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
 const solveUploadStatus = document.querySelector("#solve-upload-status");
 const solveBackendStatus = document.querySelector("#solve-backend-status");
-const solveRunStorageKey = "p18-demo-length-2-run-v2";
-const solveGuestStorageKey = "p18-demo-length-2-guest-v1";
+const solveRunStorageKey = "p18-browser-solve-run-v3";
+const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
+const solveGuestStorageKey = "p18-browser-guest-v2";
+const legacySolveGuestStorageKeys = ["p18-demo-length-2-guest-v1"];
+let solveCampaigns = [];
 let worker;
 let workerMode;
 let solveWorker;
@@ -87,7 +92,18 @@ async function startLeaseRenewal(assignment) {
 }
 
 function readSavedSolveRun() {
-  try { return JSON.parse(localStorage.getItem(solveRunStorageKey) ?? "null"); }
+  try {
+    const current = localStorage.getItem(solveRunStorageKey);
+    if (current !== null) return JSON.parse(current);
+    for (const key of legacySolveRunStorageKeys) {
+      const legacy = localStorage.getItem(key);
+      if (legacy === null) continue;
+      const saved = JSON.parse(legacy);
+      localStorage.setItem(solveRunStorageKey, JSON.stringify(saved));
+      return saved;
+    }
+    return null;
+  }
   catch { return null; }
 }
 
@@ -174,7 +190,11 @@ function deliverPendingUpload() {
 }
 
 async function ensureSolveGuest() {
-  if (localStorage.getItem(solveGuestStorageKey) === "ready") return;
+  if (localStorage.getItem(solveGuestStorageKey) === "ready" ||
+      legacySolveGuestStorageKeys.some(key => localStorage.getItem(key) === "ready")) {
+    localStorage.setItem(solveGuestStorageKey, "ready");
+    return;
+  }
   await solveRequest("/api/guest-session", {});
   localStorage.setItem(solveGuestStorageKey, "ready");
 }
@@ -189,6 +209,7 @@ function validPositiveInput(input, maximum, name) {
 
 function updateSolveMode() {
   document.querySelector("#solve-count-label").hidden = solveMode.value !== "count";
+  document.querySelector("#solve-allowance-label").hidden = solveMode.value === "count";
   document.querySelector("#solve-duration-label").hidden = solveMode.value !== "duration";
   document.querySelector("#solve-deadline-fields").hidden = solveMode.value !== "deadline";
 }
@@ -250,12 +271,18 @@ updateDeadlinePreview();
 
 function buildSolveConfig() {
   const mode = solveMode.value;
+  const campaign = solveCampaigns.find(item => item.campaignId === solveLength.value);
+  if (!campaign) throw new RangeError("Choose a campaign enabled by this server");
   const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
-  const execution = { backend: solveBackend.value, intensity: solveIntensity.value };
-  if (mode === "count") return { ...execution, mode, allowance: validPositiveInput(solveCount, 65_536, "Candidate count").toString(), unitSize: unitSize.toString() };
+  const execution = { campaignId: campaign.campaignId, length: campaign.length,
+    backend: solveBackend.value, intensity: solveIntensity.value };
+  if (mode === "count") return { ...execution, mode,
+    allowance: validPositiveInput(solveCount, domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n,
+      "Candidate count").toString(), unitSize: unitSize.toString() };
+  const allowance = validPositiveInput(solveAllowance, domainSize(campaign.length), "Candidate allowance").toString();
   if (mode === "duration") {
     const { durationMs } = parsePositiveElapsedMinutes(solveDuration.value.trim());
-    return { ...execution, mode, allowance: "256", unitSize: unitSize.toString(), durationMs,
+    return { ...execution, mode, allowance, unitSize: unitSize.toString(), durationMs,
       clientDeadlineAt: new Date(Date.now() + durationMs).toISOString(),
       localDeadlineMono: performance.now() + durationMs };
   }
@@ -265,13 +292,13 @@ function buildSolveConfig() {
     if (resolved.ambiguous) throw new RangeError("Choose an explicit UTC offset for the repeated local time");
     if (!resolved.utc) throw new RangeError("Choose one of the valid UTC offsets");
     const remaining = resolved.chosen.epochMs - Date.now();
-    return { ...execution, mode, allowance: "256", unitSize: unitSize.toString(), deadlineAt: resolved.utc,
+    return { ...execution, mode, allowance, unitSize: unitSize.toString(), deadlineAt: resolved.utc,
       expiresAt: resolved.utc, clientDeadlineAt: resolved.utc,
       deadlineLocalDate: solveDeadlineDate.value, deadlineLocalTime: solveDeadlineTime.value,
       deadlineTimeZone: solveTimeZone.value.trim(), deadlineOffsetMinutes: resolved.chosen.offsetMinutes,
       localDeadlineMono: performance.now() + remaining };
   }
-  return { ...execution, mode: "manual", allowance: "256", unitSize: unitSize.toString() };
+  return { ...execution, mode: "manual", allowance, unitSize: unitSize.toString() };
 }
 
 function setLocalDeadlineFromExpiry(runInfo) {
@@ -310,6 +337,7 @@ function setSolveControls(state) {
   solveButton.disabled = solveRunning;
   solveBackend.disabled = solveRunning;
   solveIntensity.disabled = solveRunning;
+  solveLength.disabled = solveRunning || solveCampaigns.length < 2;
   pauseSolveButton.disabled = solvePauseRequested || solveStopRequested || !(solveRunning || state === "active");
   resumeSolveButton.disabled = solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
   stopSolveButton.disabled = !solveRunning && !["created", "active", "paused"].includes(state);
@@ -346,11 +374,14 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
   try {
     const status = await solveRequest(`/api/runs/${encodeURIComponent(saved.runId)}`, undefined, "GET");
     solveRunInfo = saved;
+    if (saved.campaignId && solveCampaigns.some(campaign => campaign.campaignId === saved.campaignId))
+      solveLength.value = saved.campaignId;
     if (saved.mode) solveMode.value = saved.mode;
     if (saved.unitSize) solveUnitSize.value = saved.unitSize;
     solveBackend.value = saved.backend ?? "auto";
     solveIntensity.value = saved.intensity ?? "balanced";
     if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
+    if (saved.mode && saved.mode !== "count" && saved.allowance) solveAllowance.value = saved.allowance;
     if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
     if (saved.mode === "deadline") {
       solveDeadlineDate.value = saved.deadlineLocalDate ?? solveDeadlineDate.value;
@@ -386,7 +417,7 @@ async function createSolveRun(config) {
   if (stopCondition.kind === "duration" && stopCondition.durationMs <= 0)
     throw new RangeError("Duration elapsed before the run could be created");
   const { run } = await solveRequest("/api/runs", {
-    campaignId: "demo-length-2", candidateAllowance: allowance.toString(),
+    campaignId: config.campaignId, candidateAllowance: allowance.toString(),
     stopCondition,
   });
   solveRunInfo = { runId: run.runId, ...config, backend: config.backend ?? solveBackend.value,
@@ -394,10 +425,12 @@ async function createSolveRun(config) {
   delete solveRunInfo.localDeadlineMono;
   localTimeDeadlineMono = config.localDeadlineMono ?? null;
   solveMode.value = config.mode;
+  solveLength.value = config.campaignId;
   solveUnitSize.value = config.unitSize;
   solveBackend.value = solveRunInfo.backend;
   solveIntensity.value = solveRunInfo.intensity;
   if (config.mode === "count") solveCount.value = allowance.toString();
+  else solveAllowance.value = allowance.toString();
   if (config.mode === "duration") solveDuration.value = String(Math.round(config.durationMs / 60_000));
   if (config.mode === "deadline") updateDeadlinePreview();
   updateSolveMode();
@@ -406,6 +439,47 @@ async function createSolveRun(config) {
   await refreshSolveStatus();
   return run;
 }
+
+async function loadSolveCampaigns() {
+  const response = await fetch("/api/campaigns", { credentials: "same-origin", cache: "no-store" });
+  if (!response.ok) throw new Error(`Server returned ${response.status} while loading campaigns`);
+  const value = await response.json();
+  if (!Array.isArray(value?.items)) throw new TypeError("Server returned an invalid campaign list");
+  solveCampaigns = value.items.filter(item => typeof item?.campaignId === "string" &&
+    Number.isInteger(item.length) && item.length >= 1 && item.length <= 16);
+  solveLength.replaceChildren();
+  for (const campaign of solveCampaigns) solveLength.add(new Option(`Length ${campaign.length}`, campaign.campaignId));
+  const saved = readSavedSolveRun();
+  if (saved?.campaignId && !solveCampaigns.some(item => item.campaignId === saved.campaignId) &&
+      Number.isInteger(saved.length) && saved.length >= 1 && saved.length <= 16) {
+    solveLength.add(new Option(`Saved length ${saved.length} (unavailable for new runs)`, saved.campaignId));
+  }
+  if (saved?.campaignId && [...solveLength.options].some(option => option.value === saved.campaignId))
+    solveLength.value = saved.campaignId;
+  else if (solveCampaigns.length) solveLength.value = solveCampaigns[0].campaignId;
+  const hasLengthChoice = solveCampaigns.length > 1;
+  document.querySelector("#solve-length-label").hidden = !hasLengthChoice;
+  document.querySelector("#solve-length-help").hidden = !hasLengthChoice;
+  solveLength.disabled = solveCampaigns.length < 2;
+  solveButton.disabled = solveCampaigns.length === 0;
+  newSolveRunButton.disabled = solveCampaigns.length === 0;
+  updateSolveAllowanceLimit();
+}
+
+function updateSolveAllowanceLimit() {
+  const campaign = solveCampaigns.find(item => item.campaignId === solveLength.value);
+  if (!campaign) return;
+  const maximum = domainSize(campaign.length).toString();
+  solveAllowance.max = maximum;
+  const countMaximum = domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n;
+  solveCount.max = countMaximum.toString();
+  if (!/^[0-9]+$/.test(solveCount.value) || BigInt(solveCount.value) > countMaximum)
+    solveCount.value = countMaximum.toString();
+  if (!/^[0-9]+$/.test(solveAllowance.value) || BigInt(solveAllowance.value) > domainSize(campaign.length))
+    solveAllowance.value = domainSize(campaign.length).toString();
+}
+
+solveLength.addEventListener("change", updateSolveAllowanceLimit);
 
 async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null, backend = "auto", intensity = "balanced") {
   solveWorker?.terminate();
@@ -682,7 +756,15 @@ window.addEventListener("offline", () => {
   }).catch(error => showUploadQueueMessage(error.message));
 });
 void (async () => {
+  solveButton.disabled = true;
+  newSolveRunButton.disabled = true;
+  try { await loadSolveCampaigns(); }
+  catch (error) {
+    solveOutput.textContent = `Solve campaigns could not be loaded: ${error.message}`;
+    newSolveRunButton.disabled = true;
+  }
   await loadSavedSolveRun({ quiet: true });
+  if (solveCampaigns.length === 0 && !solveRunInfo) solveButton.disabled = true;
   await deliverPendingUpload();
 })();
 

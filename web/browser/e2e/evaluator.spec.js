@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/campaigns", route => route.fulfill({ json: { items: [
+    { campaignId: "demo-length-2", length: 2, evaluator: { semanticsRevision: "test", buildId: "test" } },
+  ] } }));
+});
+
 async function evaluate(page, { length, id, backend }) {
   await page.goto("/");
   await page.locator("#length").fill(String(length));
@@ -81,6 +87,8 @@ test("evaluator form renders its visual baseline", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("h1")).toHaveText("4917 browser search lab");
   await expect(page.locator("#start")).toBeEnabled();
+  await expect(page.locator("#solve-length-label")).toBeHidden();
+  await expect(page.locator("#solve-length")).toBeDisabled();
   await expect(page).toHaveScreenshot("evaluator-form.png", { fullPage: true });
 });
 
@@ -202,7 +210,7 @@ test("automatic assigned-unit GPU failure discards the attempt and completes the
   await page.locator("#solve-unit").click();
   await expect(page.locator("#solve-output")).toContainText("Received: 2", { timeout: 30_000 });
   await expect(page.locator("#solve-backend-status")).toContainText("entire assigned unit was recomputed on CPU");
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.receipts).toHaveLength(1);
   expect(status.submittedCandidates).toBe("2");
@@ -229,7 +237,7 @@ test("explicit GPU failure offers same-run CPU retry without a new assignment", 
   expect(leases).toHaveLength(1);
   expect(submissions).toHaveLength(0);
   const failedAssignment = await page.evaluate(() =>
-    JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).activeAssignment);
+    JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).activeAssignment);
 
   await page.locator("#solve-switch-cpu").click();
   await page.locator("#solve-unit").click();
@@ -250,7 +258,7 @@ test("WASM CPU completes a 100-ID assigned unit with durable pending-validation 
   await page.locator("#solve-backend").selectOption("cpu");
   await page.locator("#solve-unit").click();
   await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.receipts).toHaveLength(1);
   expect(status.receipts[0].validation).toBe("pending");
@@ -328,7 +336,7 @@ test("an active assigned unit renews beyond its original lease and stops heartbe
   const completedRenewalCount = renewals;
   await page.waitForTimeout(400);
   expect(renewals).toBe(completedRenewalCount);
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.submittedCandidates).toBe("1");
   expect(status.receipts).toHaveLength(1);
@@ -396,7 +404,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
   });
   expect(queueAfterCompletion).toBeNull();
   const status = await page.evaluate(async () => {
-    const saved = JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2"));
+    const saved = JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"));
     return (await fetch(`/api/runs/${encodeURIComponent(saved.runId)}`)).json();
   });
   expect(status.submittedCandidates).toBe("2");
@@ -533,7 +541,7 @@ test("pause retains the current lease and prevents new work until explicit resum
   expect(leaseRequests).toHaveLength(1);
   await expect(page.locator("#resume-solve")).toBeEnabled();
   const pausedStatus = await page.evaluate(async () => (await fetch("/api/runs/" +
-    encodeURIComponent(JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId))).json());
+    encodeURIComponent(JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId))).json());
   expect(pausedStatus.outstandingCandidates).toBe("1");
   await page.unroute("**/wasm/machine.js");
   await page.locator("#resume-solve").click();
@@ -566,7 +574,7 @@ test("stop cancels at an evaluator slice boundary, keeps full receipts, and bloc
   await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
   expect(leaseRequests).toHaveLength(1);
   const status = await page.evaluate(async () => (await fetch("/api/runs/" +
-    encodeURIComponent(JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId))).json());
+    encodeURIComponent(JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId))).json());
   expect(status.run.state).toBe("stopped");
   expect(status.submittedCandidates).toBe("1");
   expect(status.outstandingCandidates).toBe("0");
@@ -631,9 +639,85 @@ test("duration expiry resolves the worker and dispatches no later lease", async 
   await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
   expect(leaseCount).toBe(1);
   expect(resultCount).toBe(0);
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(Date.parse(status.run.expiresAt) - Date.parse(status.run.createdAt)).toBe(60_000);
+});
+
+test("Solve exposes only advertised campaign lengths and adjusts allowance bounds", async ({ page }) => {
+  await page.unroute("**/api/campaigns");
+  await page.route("**/api/campaigns", route => route.fulfill({ json: { items: [
+    { campaignId: "campaign-length-1", length: 1, evaluator: { semanticsRevision: "test", buildId: "test" } },
+    { campaignId: "campaign-length-2", length: 2, evaluator: { semanticsRevision: "test", buildId: "test" } },
+  ] } }));
+  await page.goto("/");
+  await expect(page.locator("#solve-length-label")).toBeVisible();
+  await expect(page.locator("#solve-length option")).toHaveCount(2);
+  await page.locator("#solve-length").selectOption("campaign-length-1");
+  await expect(page.locator("#solve-allowance")).toHaveAttribute("max", "16");
+  await page.locator("#solve-length").selectOption("campaign-length-2");
+  await expect(page.locator("#solve-allowance")).toHaveAttribute("max", "256");
+});
+
+test("all stop modes submit and restore their selected allowance and campaign", async ({ page }) => {
+  const runRequests = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/api/runs")) runRequests.push(request.postDataJSON());
+  });
+  await page.goto("/");
+  const startNewRun = async (mode, allowance, configure) => {
+    const expectedRequestCount = runRequests.length + 1;
+    await page.locator("#solve-mode").selectOption(mode);
+    await configure();
+    await page.locator("#new-solve-run").click();
+    await expect.poll(() => runRequests.length).toBe(expectedRequestCount);
+    await expect.poll(async () => page.evaluate(() =>
+      JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"))?.mode)).toBe(mode);
+    await expect(page.locator("#solve-output")).toContainText(`Assigned: 0 / ${allowance} candidates`);
+    const body = runRequests.at(-1);
+    expect(body.campaignId).toBe("demo-length-2");
+    expect(body.candidateAllowance).toBe(String(allowance));
+    expect(body.stopCondition.kind).toBe(mode);
+    if (mode === "duration") expect(body.stopCondition.durationMs).toBe(60_000);
+    if (mode === "deadline") expect(Date.parse(body.stopCondition.deadlineAt)).toBeGreaterThan(Date.now());
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")));
+    expect(saved).toMatchObject({ mode, allowance: String(allowance), campaignId: "demo-length-2", length: 2 });
+    await page.reload();
+    await expect(page.locator("#solve-mode")).toHaveValue(mode);
+    await expect(page.locator(mode === "count" ? "#solve-count" : "#solve-allowance"))
+      .toHaveValue(String(allowance));
+  };
+
+  await startNewRun("count", 11, async () => await page.locator("#solve-count").fill("11"));
+  await startNewRun("duration", 17, async () => {
+    await page.locator("#solve-duration").fill("1");
+    await page.locator("#solve-allowance").fill("17");
+  });
+  await startNewRun("deadline", 19, async () => {
+    await page.locator("#solve-deadline-date").fill("2030-12-06");
+    await page.locator("#solve-deadline-time").fill("06:00");
+    await page.locator("#solve-time-zone").fill("Australia/Sydney");
+    await page.locator("#solve-allowance").fill("19");
+  });
+  await startNewRun("manual", 23, async () => await page.locator("#solve-allowance").fill("23"));
+
+  expect(runRequests.map(request => request.stopCondition.kind)).toEqual(["count", "duration", "deadline", "manual"]);
+  await page.evaluate(() => {
+    localStorage.setItem("p18-demo-length-2-run-v2", localStorage.getItem("p18-browser-solve-run-v3"));
+    localStorage.setItem("p18-demo-length-2-guest-v1", "ready");
+    localStorage.removeItem("p18-browser-solve-run-v3");
+    localStorage.removeItem("p18-browser-guest-v2");
+  });
+  await page.reload();
+  await expect(page.locator("#solve-mode")).toHaveValue("manual");
+  await expect(page.locator("#solve-allowance")).toHaveValue("23");
+  await startNewRun("manual", 23, async () => {});
+  const migrated = await page.evaluate(() => ({
+    run: JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")),
+    guest: localStorage.getItem("p18-browser-guest-v2"),
+  }));
+  expect(migrated.run).toMatchObject({ mode: "manual", allowance: "23", campaignId: "demo-length-2", length: 2 });
+  expect(migrated.guest).toBe("ready");
 });
 
 test("expired duration stays undispatched after pause and hidden-tab return", async ({ page }) => {
@@ -692,11 +776,11 @@ test("deadline run keeps its resolved UTC instant across timezone changes and re
   await page.locator("#solve-time-zone").fill("Australia/Sydney");
   await page.locator("#new-solve-run").click();
   await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
-  const savedExpiry = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).expiresAt);
+  const savedExpiry = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).expiresAt);
   expect(savedExpiry).toBe("2027-12-05T19:00:00.000Z");
   await page.locator("#solve-time-zone").fill("America/Los_Angeles");
   await expect(page.locator("#solve-deadline-preview")).toContainText("America/Los_Angeles");
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).expiresAt)).toBe(savedExpiry);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).expiresAt)).toBe(savedExpiry);
   await page.reload();
   await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
   await expect(page.locator("#solve-time-zone")).toHaveValue("Australia/Sydney");
@@ -763,7 +847,7 @@ test("WebGPU backend receives and records an exact 100-ID Solve unit @webgpu", a
   await page.locator("#solve-unit").click();
   await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 60_000 });
   await expect(page.locator("#solve-backend-status")).toContainText("completed with WebGPU");
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-demo-length-2-run-v2")).runId);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.receipts).toHaveLength(1);
   expect(status.submittedCandidates).toBe("100");
