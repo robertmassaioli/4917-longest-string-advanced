@@ -31,6 +31,7 @@ import type {
   SubmitUnitResultInput,
 } from "../coordinator/core/contracts.ts";
 import type { ReceiptCommand, ReceiptStore } from "../coordinator/core/receipt-store.ts";
+import { normalizeRunCreateInput } from "../coordinator/core/run-input.ts";
 
 export type {
   Campaign,
@@ -472,41 +473,22 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   /** Creating a run only records its allowance; no work is leased or started. */
   createRun(input: CreateRunInput): Run {
     const runId = requireText(input.runId, "runId");
-    const guestId = requireText(input.guestId, "guestId");
     const campaignId = requireText(input.campaignId, "campaignId");
     const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
     if (!campaign) throw new RangeError("campaign does not exist");
-    const allowance = input.candidateAllowance === undefined
-      ? candidateSpaceSize(campaign.length)
-      : parseDecimalUint(input.candidateAllowance, "candidateAllowance", candidateSpaceSize(campaign.length));
-    if (allowance === 0n) throw new RangeError("candidateAllowance must be positive");
     const createdAtMs = this.#clock();
-    isoTime(createdAtMs);
-    const stopCondition = input.stopCondition ?? { kind: "manual" as const };
-    let durationMs: number | null = null;
-    let deadlineAtMs: number | null = null;
-    if (stopCondition.kind === "duration") {
-      if (!Number.isSafeInteger(stopCondition.durationMs) || stopCondition.durationMs <= 0 ||
-          !Number.isSafeInteger(createdAtMs + stopCondition.durationMs)) {
-        throw new RangeError("durationMs must be a positive safe integer that fits the server clock");
-      }
-      durationMs = stopCondition.durationMs;
-    } else if (stopCondition.kind === "deadline") {
-      const parsed = Date.parse(stopCondition.deadlineAt);
-      if (!Number.isFinite(parsed) || parsed <= createdAtMs || isoTime(parsed) !== stopCondition.deadlineAt) {
-        throw new RangeError("deadlineAt must be a future canonical ISO-8601 UTC timestamp");
-      }
-      deadlineAtMs = parsed;
-    } else if (stopCondition.kind !== "manual" && stopCondition.kind !== "count") {
-      throw new RangeError("stopCondition.kind must be manual, count, duration, or deadline");
-    }
+    const normalized = normalizeRunCreateInput(input, campaign.length, createdAtMs);
+    const guestId = normalized.guestId;
+    const allowance = BigInt(normalized.candidateAllowance);
+    const stopCondition = normalized.stopCondition;
+    const durationMs = stopCondition.kind === "duration" ? stopCondition.durationMs : null;
+    const deadlineAtMs = stopCondition.kind === "deadline" ? Date.parse(stopCondition.deadlineAt) : null;
     this.#db.transaction(() => {
       this.#db.prepare(`INSERT INTO runs
         (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
         VALUES (?, ?, ?, ?, '0', 'created', ?)`)
         .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
-      const expiresAtMs = stopCondition.kind === "duration" ? createdAtMs + durationMs!
-        : stopCondition.kind === "deadline" ? deadlineAtMs : null;
+      const expiresAtMs = normalized.expiresAtMs ?? null;
       this.#db.prepare(`INSERT INTO run_lifecycle
         (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms) VALUES (?, 'created', ?, ?, ?, ?)`)
         .run(runId, stopCondition.kind, durationMs, deadlineAtMs, expiresAtMs);

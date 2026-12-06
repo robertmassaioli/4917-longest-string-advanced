@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
+import { createGuestRunApiGatewayHandler } from "./guest-run-api-gateway.ts";
+
+const originHeaders = { origin: "https://example.test", host: "example.test", "x-forwarded-proto": "https" };
+function event(method: string, path: string, extra: Record<string, unknown> = {}) {
+  return { requestContext: { http: { method, protocol: "HTTP/1.1" } }, rawPath: path, headers: { ...originHeaders }, ...extra };
+}
+function cookie(response: { headers?: Record<string, string> }): string { return response.headers?.["set-cookie"]?.split(";")[0] ?? ""; }
+
+test("guest-session returns secure cookie while persisting only its SHA-256 hash", async () => {
+  let savedHash = "";
+  const port: GuestRunPort = {
+    createGuestSession(hash, guestId) { savedHash = hash; return { guestId, createdAt: "2026-01-01T00:00:00.000Z" }; },
+    guestForTokenHash: hash => hash === savedHash ? "guest-1" : undefined,
+    createRun: () => { throw new Error("unused"); }, getRun: () => undefined,
+  };
+  const handler = createGuestRunApiGatewayHandler({ port, tokenFactory: () => "x".repeat(43), idFactory: () => "guest-1" });
+  const response = await handler(event("POST", "/api/guest-session", { body: "" }));
+  assert.equal(response.statusCode, 201);
+  assert.equal(savedHash, createHash("sha256").update("x".repeat(43)).digest("hex"));
+  assert.equal(JSON.stringify(response).includes(savedHash), false);
+  assert.match(response.headers["set-cookie"], /HttpOnly/);
+  assert.match(response.headers["set-cookie"], /Secure/);
+  assert.match(response.headers["set-cookie"], /SameSite=Lax/);
+  assert.match(cookie(response), /^p18_guest=x{43}$/);
+});
+
+test("run create/read uses cookie ownership, enforces same-origin writes, and conceals foreign runs", async () => {
+  const sessions = new Map<string, string>();
+  const runs = new Map<string, any>();
+  let id = 0;
+  const port: GuestRunPort = {
+    createGuestSession(hash, guestId) { sessions.set(hash, guestId); return { guestId, createdAt: "2026-01-01T00:00:00.000Z" }; },
+    guestForTokenHash: hash => sessions.get(hash),
+    createRun(input) {
+      const run = { ...input, candidateAllowance: input.candidateAllowance ?? "256", allocatedCandidates: "0", state: "created",
+        createdAt: "2026-01-01T00:00:00.000Z", stopCondition: input.stopCondition ?? { kind: "manual" }, expiresAt: null };
+      runs.set(input.runId, run); return run;
+    },
+    getRun: runId => runs.get(runId),
+  };
+  const handler = createGuestRunApiGatewayHandler({ port, tokenFactory: () => "a".repeat(43), idFactory: () => ++id === 1 ? "guest-a" : "run-a" });
+  const createdGuest = await handler(event("POST", "/api/guest-session", { body: "{}" }));
+  const authCookie = cookie(createdGuest);
+  const created = await handler(event("POST", "/api/runs", { headers: { ...originHeaders, cookie: authCookie }, body: JSON.stringify({ campaignId: "campaign", candidateAllowance: "18446744073709551616" }) }));
+  assert.equal(created.statusCode, 201);
+  assert.equal(runs.get("run-a").guestId, "guest-a");
+  assert.equal(runs.get("run-a").candidateAllowance, "18446744073709551616");
+  assert.equal(runs.get("run-a").allocatedCandidates, "0");
+  const own = await handler(event("GET", "/api/runs/run-a", { headers: { cookie: authCookie } }));
+  assert.equal(own.statusCode, 200);
+  const otherToken = "b".repeat(43), otherHash = createHash("sha256").update(otherToken).digest("hex");
+  sessions.set(otherHash, "guest-b");
+  const foreign = await handler(event("GET", "/api/runs/run-a", { headers: { cookie: `p18_guest=${otherToken}` } }));
+  const unknown = await handler(event("GET", "/api/runs/not-found", { headers: { cookie: `p18_guest=${otherToken}` } }));
+  assert.equal(foreign.statusCode, 404);
+  assert.deepEqual(JSON.parse(foreign.body), JSON.parse(unknown.body));
+  assert.equal((await handler(event("POST", "/api/runs", { headers: { ...originHeaders, origin: "https://attacker.test", cookie: authCookie }, body: JSON.stringify({ campaignId: "campaign" }) }))).statusCode, 403);
+  assert.equal((await handler(event("POST", "/api/runs", { headers: { cookie: authCookie }, body: JSON.stringify({ campaignId: "campaign" }) }))).statusCode, 403);
+});
+
+test("run endpoint rejects malformed fields, zero allowance, invalid stop conditions, and unauthorized writes", async () => {
+  const port: GuestRunPort = { createGuestSession: () => ({ guestId: "g", createdAt: "2026-01-01T00:00:00.000Z" }),
+    guestForTokenHash: () => "g", createRun: () => { throw new Error("must not create"); }, getRun: () => undefined };
+  const handler = createGuestRunApiGatewayHandler({ port });
+  assert.equal((await handler(event("POST", "/api/runs", { headers: originHeaders, body: "{}" }))).statusCode, 401);
+  const auth = { ...originHeaders, cookie: "p18_guest=" + "a".repeat(43) };
+  assert.equal((await handler(event("POST", "/api/runs", { headers: auth, body: JSON.stringify({ campaignId: "c", guestId: "attacker" }) }))).statusCode, 400);
+  assert.equal((await handler(event("POST", "/api/runs", { headers: auth, body: JSON.stringify({ campaignId: "c", candidateAllowance: "0" }) }))).statusCode, 400);
+  assert.equal((await handler(event("POST", "/api/runs", { headers: auth, body: JSON.stringify({ campaignId: "c", stopCondition: { kind: "duration", durationMs: 1, ignored: true } }) }))).statusCode, 400);
+});
