@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import type { Account, AccountSession, AccountStore, GuestMembershipPage, ProviderIdentity } from "../shared/account.ts";
+import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
 /** SQLite account adapter sharing the local campaign database and guest table. */
@@ -42,6 +42,19 @@ export class SqliteAccountStore implements AccountStore {
       );
       CREATE INDEX IF NOT EXISTS guest_account_memberships_by_account
         ON guest_account_memberships(account_id, guest_id);
+      CREATE TABLE IF NOT EXISTS oauth_login_attempts (
+        state_hash TEXT PRIMARY KEY CHECK (length(state_hash) = 64),
+        provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+        expected_origin TEXT NOT NULL,
+        guest_id TEXT REFERENCES guests(guest_id),
+        guest_session_token_hash TEXT CHECK (guest_session_token_hash IS NULL OR length(guest_session_token_hash) = 64),
+        code_verifier TEXT NOT NULL,
+        nonce TEXT,
+        expires_at_ms INTEGER NOT NULL,
+        consumed_at_ms INTEGER,
+        CHECK ((guest_id IS NULL) = (guest_session_token_hash IS NULL))
+      );
+      CREATE INDEX IF NOT EXISTS oauth_login_attempts_by_expiry ON oauth_login_attempts(expires_at_ms);
     `);
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
@@ -142,6 +155,31 @@ export class SqliteAccountStore implements AccountStore {
   async guestExists(guestId: string): Promise<boolean> {
     return !!this.#db.prepare("SELECT 1 AS found FROM guests WHERE guest_id = ?").get(guestId);
   }
+
+  async createOAuthLoginAttempt(attempt: OAuthLoginAttempt): Promise<void> {
+    validateOAuthAttempt(attempt);
+    this.#db.prepare(`DELETE FROM oauth_login_attempts WHERE state_hash IN
+      (SELECT state_hash FROM oauth_login_attempts WHERE expires_at_ms <= ? OR consumed_at_ms IS NOT NULL LIMIT 50)`)
+      .run(checkedNow(this.#clock()));
+    this.#db.prepare(`INSERT INTO oauth_login_attempts
+      (state_hash, provider, expected_origin, guest_id, guest_session_token_hash, code_verifier, nonce, expires_at_ms, consumed_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(attempt.stateHash, attempt.provider, attempt.expectedOrigin,
+      attempt.guestId, attempt.guestSessionTokenHash, attempt.codeVerifier, attempt.nonce, attempt.expiresAtMs);
+  }
+
+  async consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined> {
+    validateOAuthBinding(binding);
+    const consume = this.#db.transaction(() => {
+      const row = this.#db.prepare(`SELECT state_hash, provider, expected_origin, guest_id, guest_session_token_hash,
+        code_verifier, nonce, expires_at_ms, consumed_at_ms FROM oauth_login_attempts WHERE state_hash = ?`).get(binding.stateHash) as OAuthAttemptRow | undefined;
+      if (!row || row.provider !== binding.provider || row.consumed_at_ms !== null || row.expires_at_ms <= binding.nowMs || row.expected_origin !== binding.expectedOrigin ||
+          row.guest_id !== binding.guestId || row.guest_session_token_hash !== binding.guestSessionTokenHash) return undefined;
+      this.#db.prepare("UPDATE oauth_login_attempts SET consumed_at_ms = ? WHERE state_hash = ? AND consumed_at_ms IS NULL")
+        .run(binding.nowMs, binding.stateHash);
+      return oauthAttempt({ ...row, consumed_at_ms: binding.nowMs });
+    });
+    return consume.immediate();
+  }
 }
 
 function encodeMembershipCursor(accountId: string, afterGuestId: string): string {
@@ -157,9 +195,38 @@ function decodeMembershipCursor(cursor: string, accountId: string): string {
 function validatePageLimit(limit: number): void {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
 }
+function validateOAuthAttempt(attempt: OAuthLoginAttempt): void {
+  validateOAuthBinding({ stateHash: attempt.stateHash, provider: attempt.provider, expectedOrigin: attempt.expectedOrigin, guestId: attempt.guestId,
+    guestSessionTokenHash: attempt.guestSessionTokenHash, nowMs: 0 });
+  if (!(attempt.provider === "google" || attempt.provider === "github") || typeof attempt.codeVerifier !== "string" ||
+      attempt.codeVerifier.length < 43 || attempt.codeVerifier.length > 128 ||
+      (attempt.provider === "google" ? typeof attempt.nonce !== "string" || attempt.nonce.length < 16 : attempt.nonce !== null) ||
+      !Number.isSafeInteger(attempt.expiresAtMs) || attempt.expiresAtMs <= 0 || attempt.consumedAtMs !== null)
+    throw new TypeError("OAuth login attempt is invalid");
+}
+function validateOAuthBinding(binding: OAuthLoginAttemptBinding): void {
+  if (!/^[a-f0-9]{64}$/.test(binding.stateHash)) throw new TypeError("stateHash must be lowercase SHA-256 hex");
+  if (!(binding.provider === "google" || binding.provider === "github")) throw new TypeError("OAuth provider is invalid");
+  if (typeof binding.expectedOrigin !== "string") throw new TypeError("expectedOrigin must be a string");
+  let origin: URL;
+  try { origin = new URL(binding.expectedOrigin); } catch { throw new TypeError("expectedOrigin must be an origin"); }
+  if (origin.origin !== binding.expectedOrigin || !["https:", "http:"].includes(origin.protocol)) throw new TypeError("expectedOrigin must be a canonical HTTP origin");
+  if ((binding.guestId === null) !== (binding.guestSessionTokenHash === null)) throw new TypeError("guest session binding is incomplete");
+  if (binding.guestId !== null) text(binding.guestId, "guestId");
+  if (binding.guestSessionTokenHash !== null && !/^[a-f0-9]{64}$/.test(binding.guestSessionTokenHash))
+    throw new TypeError("guestSessionTokenHash must be lowercase SHA-256 hex");
+  checkedNow(binding.nowMs);
+}
+function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
+  return { stateHash: row.state_hash, provider: row.provider, expectedOrigin: row.expected_origin, guestId: row.guest_id,
+    guestSessionTokenHash: row.guest_session_token_hash, codeVerifier: row.code_verifier, nonce: row.nonce,
+    expiresAtMs: row.expires_at_ms, consumedAtMs: row.consumed_at_ms };
+}
 
 interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }
+interface OAuthAttemptRow { state_hash: string; provider: "google" | "github"; expected_origin: string; guest_id: string | null;
+  guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
 function account(row: AccountRow): Account {
   return { accountId: row.account_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
 }

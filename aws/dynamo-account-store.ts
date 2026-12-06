@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { GetItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import type { Account, AccountSession, AccountStore, GuestMembershipPage, ProviderIdentity } from "../shared/account.ts";
+import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
-export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; }
+export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; oauthLoginAttempts?: string; }
 export interface DynamoAccountStoreOptions { client: { send(command: unknown): Promise<any> }; tables: DynamoAccountTables; clock?: () => number; }
 type Item = Record<string, { S?: string; N?: string }>;
 const s = (S: string) => ({ S });
@@ -18,7 +18,8 @@ export class DynamoAccountStore implements AccountStore {
   readonly #tables: DynamoAccountTables;
   readonly #clock: () => number;
   constructor(options: DynamoAccountStoreOptions) {
-    if (new Set(Object.values(options.tables)).size !== 4) throw new RangeError("account, session, claim, and guest tables must be distinct");
+    const tableNames = Object.values(options.tables).filter((value): value is string => typeof value === "string");
+    if (new Set(tableNames).size !== tableNames.length || tableNames.length < 4) throw new RangeError("account, session, claim, guest, and configured OAuth tables must be distinct");
     this.#client = options.client; this.#tables = options.tables; this.#clock = options.clock ?? Date.now;
   }
 
@@ -143,6 +144,36 @@ export class DynamoAccountStore implements AccountStore {
       Key: { guestId: s(guestId) }, ConsistentRead: true }))).Item;
   }
 
+  async createOAuthLoginAttempt(attempt: OAuthLoginAttempt): Promise<void> {
+    const table = this.#oauthTable(); validateOAuthAttempt(attempt);
+    const item: Item = { stateHash: s(attempt.stateHash), provider: s(attempt.provider), expectedOrigin: s(attempt.expectedOrigin),
+      codeVerifier: s(attempt.codeVerifier), expiresAtMs: n(attempt.expiresAtMs), ttlEpochSeconds: n(Math.ceil(attempt.expiresAtMs / 1000)) };
+    if (attempt.guestId !== null) item.guestId = s(attempt.guestId);
+    if (attempt.guestSessionTokenHash !== null) item.guestSessionTokenHash = s(attempt.guestSessionTokenHash);
+    if (attempt.nonce !== null) item.nonce = s(attempt.nonce);
+    await this.#client.send(new TransactWriteItemsCommand({ TransactItems: [{ Put: { TableName: table, Item: item,
+      ConditionExpression: "attribute_not_exists(stateHash)" } }] }));
+  }
+
+  async consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined> {
+    const table = this.#oauthTable(); validateOAuthBinding(binding);
+    const expressions = ["expiresAtMs > :now", "expectedOrigin = :origin", "provider = :provider", "attribute_not_exists(consumedAtMs)"];
+    const values: Item = { ":now": n(binding.nowMs), ":origin": s(binding.expectedOrigin), ":provider": s(binding.provider) };
+    if (binding.guestId === null) expressions.push("attribute_not_exists(guestId)");
+    else { expressions.push("guestId = :guestId"); values[":guestId"] = s(binding.guestId); }
+    if (binding.guestSessionTokenHash === null) expressions.push("attribute_not_exists(guestSessionTokenHash)");
+    else { expressions.push("guestSessionTokenHash = :guestHash"); values[":guestHash"] = s(binding.guestSessionTokenHash); }
+    try {
+      const response = await this.#client.send(new UpdateItemCommand({ TableName: table, Key: { stateHash: s(binding.stateHash) },
+        UpdateExpression: "SET consumedAtMs = :now", ConditionExpression: expressions.join(" AND "),
+        ExpressionAttributeValues: values, ReturnValues: "ALL_NEW" }));
+      return response.Attributes ? oauthAttempt(response.Attributes as Item) : undefined;
+    } catch (error) {
+      if (conflict(error)) return undefined;
+      throw error;
+    }
+  }
+
   async #claim(guestId: string): Promise<{ guestId: string; accountId: string } | undefined> {
     const item = (await this.#client.send(new GetItemCommand({ TableName: this.#tables.guestAccountClaims,
       Key: { claimKey: s(`guest:${guestId}`) }, ConsistentRead: true }))).Item as Item | undefined;
@@ -154,6 +185,41 @@ export class DynamoAccountStore implements AccountStore {
     return item ? { accountId: string(item, "accountId")!, createdAt: iso(number(item, "createdAtMs")),
       expiresAt: iso(number(item, "expiresAtMs")), revokedAt: item.revokedAtMs !== undefined ? iso(number(item, "revokedAtMs")) : null } : undefined;
   }
+  #oauthTable(): string {
+    if (!this.#tables.oauthLoginAttempts) throw new Error("OAuth login attempt storage is not configured");
+    return this.#tables.oauthLoginAttempts;
+  }
+}
+
+function validateOAuthAttempt(attempt: OAuthLoginAttempt): void {
+  validateOAuthBinding({ stateHash: attempt.stateHash, provider: attempt.provider, expectedOrigin: attempt.expectedOrigin, guestId: attempt.guestId,
+    guestSessionTokenHash: attempt.guestSessionTokenHash, nowMs: 0 });
+  if (!(attempt.provider === "google" || attempt.provider === "github") || typeof attempt.codeVerifier !== "string" ||
+      attempt.codeVerifier.length < 43 || attempt.codeVerifier.length > 128 ||
+      (attempt.provider === "google" ? typeof attempt.nonce !== "string" || attempt.nonce.length < 16 : attempt.nonce !== null) ||
+      !Number.isSafeInteger(attempt.expiresAtMs) || attempt.expiresAtMs <= 0 || attempt.consumedAtMs !== null)
+    throw new TypeError("OAuth login attempt is invalid");
+}
+function validateOAuthBinding(binding: OAuthLoginAttemptBinding): void {
+  if (!/^[a-f0-9]{64}$/.test(binding.stateHash)) throw new TypeError("stateHash must be lowercase SHA-256 hex");
+  if (!(binding.provider === "google" || binding.provider === "github")) throw new TypeError("OAuth provider is invalid");
+  let origin: URL;
+  try { origin = new URL(binding.expectedOrigin); } catch { throw new TypeError("expectedOrigin must be an origin"); }
+  if (origin.origin !== binding.expectedOrigin || !["https:", "http:"].includes(origin.protocol)) throw new TypeError("expectedOrigin must be a canonical HTTP origin");
+  if ((binding.guestId === null) !== (binding.guestSessionTokenHash === null)) throw new TypeError("guest session binding is incomplete");
+  if (binding.guestId !== null) required(binding.guestId, "guestId");
+  if (binding.guestSessionTokenHash !== null && !/^[a-f0-9]{64}$/.test(binding.guestSessionTokenHash)) throw new TypeError("guestSessionTokenHash is invalid");
+  checkedNow(binding.nowMs);
+}
+function oauthAttempt(item: Item): OAuthLoginAttempt {
+  const stateHash = string(item, "stateHash"), provider = string(item, "provider");
+  const expiresAtMs = item.expiresAtMs?.N, consumedAtMs = item.consumedAtMs?.N;
+  if (!stateHash || (provider !== "google" && provider !== "github") || !string(item, "expectedOrigin") || !string(item, "codeVerifier") ||
+      !expiresAtMs || !/^(0|[1-9][0-9]*)$/.test(expiresAtMs) || (consumedAtMs !== undefined && !/^(0|[1-9][0-9]*)$/.test(consumedAtMs)))
+    throw new Error("stored OAuth attempt is invalid");
+  return { stateHash, provider, expectedOrigin: string(item, "expectedOrigin")!, guestId: string(item, "guestId") ?? null,
+    guestSessionTokenHash: string(item, "guestSessionTokenHash") ?? null, codeVerifier: string(item, "codeVerifier")!, nonce: string(item, "nonce") ?? null,
+    expiresAtMs: Number(expiresAtMs), consumedAtMs: consumedAtMs === undefined ? null : Number(consumedAtMs) };
 }
 
 function encodeMembershipCursor(accountId: string, lastEvaluatedKey: Record<string, unknown>): string {

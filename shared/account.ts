@@ -27,6 +27,27 @@ export interface GuestPrincipal { kind: "guest"; guestId: string; }
 export type HistoryPrincipal = AccountPrincipal | GuestPrincipal;
 export interface GuestMembershipPage { guestIds: string[]; nextCursor: string | null; }
 
+/** Short-lived OAuth attempt. Only the state digest is used as its storage key. */
+export interface OAuthLoginAttempt {
+  stateHash: string;
+  provider: AccountProvider;
+  expectedOrigin: string;
+  guestId: string | null;
+  guestSessionTokenHash: string | null;
+  codeVerifier: string;
+  nonce: string | null;
+  expiresAtMs: number;
+  consumedAtMs: number | null;
+}
+export interface OAuthLoginAttemptBinding {
+  stateHash: string;
+  provider: AccountProvider;
+  expectedOrigin: string;
+  guestId: string | null;
+  guestSessionTokenHash: string | null;
+  nowMs: number;
+}
+
 /** Persistence boundary. Methods must be atomic and retries must be safe. */
 export interface AccountStore {
   accountForProvider(identity: ProviderIdentity): Promise<Account | undefined>;
@@ -38,6 +59,8 @@ export interface AccountStore {
   guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage>;
   accountForGuest(guestId: string): Promise<string | undefined>;
   guestExists(guestId: string): Promise<boolean>;
+  createOAuthLoginAttempt(attempt: OAuthLoginAttempt): Promise<void>;
+  consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined>;
 }
 
 export class AccountService {

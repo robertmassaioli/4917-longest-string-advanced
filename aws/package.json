@@ -13,8 +13,11 @@
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1185.0",
+    "@aws-sdk/client-s3": "3.1185.0",
     "@aws-sdk/client-sqs": "3.1185.0",
-    "@aws-sdk/client-s3": "3.1185.0"
+    "openid-client": "^6.9.1"
   },
-  "devDependencies": { "esbuild": "0.27.2" }
+  "devDependencies": {
+    "esbuild": "0.27.2"
+  }
 }

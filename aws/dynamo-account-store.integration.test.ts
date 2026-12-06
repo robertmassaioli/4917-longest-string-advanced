@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient, PutItemCommand, waitUntilTableExists } from "@aws-sdk/client-dynamodb";
 import { AccountService } from "../shared/account.ts";
@@ -12,10 +13,10 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
   const client = new DynamoDBClient({ endpoint, region: "us-east-1", credentials: { accessKeyId: "local", secretAccessKey: "local" } });
   const suffix = `account-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const tables: DynamoAccountTables = { accounts: `${suffix}-accounts`, accountSessions: `${suffix}-sessions`,
-    guestAccountClaims: `${suffix}-claims`, guests: `${suffix}-guests` };
+    guestAccountClaims: `${suffix}-claims`, guests: `${suffix}-guests`, oauthLoginAttempts: `${suffix}-oauth-attempts` };
   const schemas = [
     { TableName: tables.accounts, key: "providerKey" }, { TableName: tables.accountSessions, key: "tokenHash" },
-    { TableName: tables.guests, key: "guestId" },
+    { TableName: tables.guests, key: "guestId" }, { TableName: tables.oauthLoginAttempts, key: "stateHash" },
   ] as const;
   try {
     await Promise.all(schemas.map(({ TableName, key }) => client.send(new CreateTableCommand({ TableName,
@@ -72,6 +73,18 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
       limit: 1, cursor: thirdMembershipPage.nextCursor,
     }), { guestIds: ["guest-d"], nextCursor: null });
     assert.equal(await store.accountForGuest("guest-b"), linked.accountId);
+    const stateHash = createHash("sha256").update("dynamodb-state").digest("hex");
+    const guestSessionTokenHash = createHash("sha256").update("dynamodb-guest-session").digest("hex");
+    const attempt = { stateHash, provider: "google" as const, expectedOrigin: "https://example.test", guestId: "guest-a",
+      guestSessionTokenHash, codeVerifier: "v".repeat(64), nonce: "n".repeat(32), expiresAtMs: tick + 60_000, consumedAtMs: null };
+    await store.createOAuthLoginAttempt(attempt);
+    const wrongProvider = await store.consumeOAuthLoginAttempt({ stateHash, provider: "github", expectedOrigin: attempt.expectedOrigin,
+      guestId: attempt.guestId, guestSessionTokenHash, nowMs: tick });
+    assert.equal(wrongProvider, undefined, "wrong callback route cannot consume the attempt");
+    const binding = { stateHash, provider: "google" as const, expectedOrigin: attempt.expectedOrigin, guestId: attempt.guestId,
+      guestSessionTokenHash, nowMs: tick };
+    const consumedAttempts = await Promise.all([store.consumeOAuthLoginAttempt(binding), store.consumeOAuthLoginAttempt(binding)]);
+    assert.equal(consumedAttempts.filter(Boolean).length, 1, "conditional update consumes the state once");
   } finally {
     await Promise.all([...schemas.map(schema => schema.TableName), tables.guestAccountClaims].map(async TableName => {
       try { await client.send(new DeleteTableCommand({ TableName })); } catch (error) {

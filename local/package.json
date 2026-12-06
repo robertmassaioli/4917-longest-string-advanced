@@ -17,6 +17,7 @@
     "test": "npm run build:replay && node --experimental-strip-types --test application-port.test.ts account-store.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts object-store.test.ts backup.test.ts runtime.test.ts"
   },
   "dependencies": {
-    "better-sqlite3": "^13.2.0"
+    "better-sqlite3": "^13.2.0",
+    "openid-client": "^6.9.1"
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import Database from "better-sqlite3";
 import { AccountService } from "../shared/account.ts";
@@ -92,4 +93,31 @@ test("SQLite upgrade additively backfills first-generation one-to-one claims and
     assert.equal((inspect.prepare("SELECT COUNT(*) AS count FROM guest_account_claims").get() as { count: number }).count, 1,
       "legacy source row remains intact after additive migration");
   } finally { inspect.close(); }
+});
+
+test("SQLite OAuth attempts bind provider, origin and guest session, then consume exactly once", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "account-oauth-"));
+  const path = join(directory, "campaign.sqlite");
+  const domain = new LocalDomainService(path); domain.createGuest("guest-oauth");
+  let now = 50_000;
+  const store = new SqliteAccountStore(path, { clock: () => now });
+  t.after(() => { store.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const attempt = { stateHash: hash("oauth-state"), provider: "google" as const, expectedOrigin: "https://example.test",
+    guestId: "guest-oauth", guestSessionTokenHash: hash("guest-token"), codeVerifier: "v".repeat(64), nonce: "n".repeat(32),
+    expiresAtMs: now + 1000, consumedAtMs: null };
+  await store.createOAuthLoginAttempt(attempt);
+  const mismatched = await store.consumeOAuthLoginAttempt({ stateHash: attempt.stateHash, provider: attempt.provider, expectedOrigin: attempt.expectedOrigin,
+    guestId: attempt.guestId, guestSessionTokenHash: hash("different-token"), nowMs: now });
+  assert.equal(mismatched, undefined, "a different browser guest session cannot consume the attempt");
+  const binding = { stateHash: attempt.stateHash, provider: attempt.provider, expectedOrigin: attempt.expectedOrigin, guestId: attempt.guestId,
+    guestSessionTokenHash: attempt.guestSessionTokenHash, nowMs: now };
+  const results = await Promise.all([store.consumeOAuthLoginAttempt(binding), store.consumeOAuthLoginAttempt(binding)]);
+  assert.equal(results.filter(Boolean).length, 1, "only one callback consumes a state");
+  assert.equal((await store.consumeOAuthLoginAttempt(binding)), undefined, "callback replay is denied");
+  const expired = { ...attempt, stateHash: hash("expired-state"), expiresAtMs: now + 1 };
+  await store.createOAuthLoginAttempt(expired);
+  now += 1;
+  assert.equal(await store.consumeOAuthLoginAttempt({ ...binding, stateHash: expired.stateHash, nowMs: now }), undefined,
+    "attempt is expired at the exact deadline");
 });
