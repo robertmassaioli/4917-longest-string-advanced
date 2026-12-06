@@ -166,7 +166,7 @@ class ComposedStoreFixture {
   async #evidencePage(runId: string, options: any) {
     const rows = [...this.receipts.values()].filter(receipt => receipt.runId === runId).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.submissionId.localeCompare(b.submissionId));
     return this.#page(runId, "evidence", rows, options, row => ({ submissionId: row.submissionId, intervalReported: false,
-      assurance: "unselected" as const, winnerCount: 0, winners: [], winnersNextCursor: null }));
+      assurance: "unselected" as const, winnerCount: 0 }));
   }
   #page(runId: string, kind: string, rows: any[], options: any, map: (row: any) => any) {
     const limit = Math.min(options.limit ?? 100, 100); let after = "";

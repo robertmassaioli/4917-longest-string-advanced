@@ -8,13 +8,17 @@ const keyOf = (table: string, key: Record<string, any>) => `${table}\0${Object.k
 
 class ReadFake {
   items = new Map<string, Record<string, any>>();
+  claimsQueries = 0;
+  replayReads = 0;
   async send(command: unknown): Promise<any> {
     if (command instanceof GetItemCommand) {
+      if (command.input.TableName === "replay") this.replayReads++;
       const item = this.items.get(keyOf(command.input.TableName!, command.input.Key as any));
       return item ? { Item: structuredClone(item) } : {};
     }
     assert.ok(command instanceof QueryCommand);
     const input = command.input as any, names = input.ExpressionAttributeNames, values = input.ExpressionAttributeValues;
+    if (input.TableName === "claims") this.claimsQueries++;
     const partitionName = Object.keys(names).find(key => key !== "#sort")!;
     const partition = names[partitionName], partitionValue = values[Object.keys(values).find(key => key !== ":after")!];
     const sortName = names["#sort"], after = values[":after"]?.S;
@@ -56,8 +60,9 @@ test("Dynamo read model bounds run pages and nested winners, binds cursors, and 
   await assert.rejects(model.listRunReceipts("other", { cursor: first.nextCursor! }), /cursor is invalid/);
   const evidence = await model.listRunEvidence("r", { limit: 1 });
   assert.equal(evidence.items[0].winnerCount, 105);
-  assert.equal(evidence.items[0].winners.length, 100, "nested winner results are bounded");
-  assert.ok(evidence.items[0].winnersNextCursor, "the nested result exposes continuation");
+  assert.deepEqual(evidence.items[0], { submissionId: "s0", intervalReported: true, assurance: "unselected", winnerCount: 105 });
+  assert.equal(fake.claimsQueries, 0, "evidence summaries must not query the winner index");
+  assert.equal(fake.replayReads, 0, "evidence summaries must not fetch replay rows");
   const winners = await model.listEvidenceWinners("r", "s0", { limit: 2 });
   assert.deepEqual(winners.items.map(row => row.candidateId), ["0", "1"]);
   assert.ok(winners.nextCursor);

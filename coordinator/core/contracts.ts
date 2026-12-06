@@ -121,11 +121,18 @@ export interface ReportEvidenceStatus {
   }>;
   winnersNextCursor: string | null;
 }
+/** Bounded run-list representation; winner details are available through the winner page endpoint. */
+export interface RunEvidenceSummary {
+  submissionId: string;
+  intervalReported: boolean;
+  assurance: "unselected";
+  winnerCount: number;
+}
 export interface EvidenceWinnerPage { items: ReportEvidenceStatus["winners"]; nextCursor: string | null; }
 
 export interface RunListOptions { limit?: number; cursor?: string; }
 export interface RunReceiptPage { items: SubmissionReceipt[]; nextCursor: string | null; }
-export interface RunEvidencePage { items: ReportEvidenceStatus[]; nextCursor: string | null; }
+export interface RunEvidencePage { items: RunEvidenceSummary[]; nextCursor: string | null; }
 
 /**
  * Public application boundary used by the HTTP adapter. It intentionally

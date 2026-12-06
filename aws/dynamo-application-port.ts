@@ -1,7 +1,7 @@
 import { parseAssignedInterval } from "../shared/domain.ts";
 import type {
   ApplicationPort, CreateRunInput, EvidenceWinnerPage, GuestSession, LeaseOutcome, LeaseRenewalOutcome, LeaseRenewalRequest,
-  LeaseRequest, ReportEvidenceStatus, Run, RunEvidencePage, RunListOptions, RunReceiptPage, RunStatus,
+  LeaseRequest, Run, RunEvidencePage, RunListOptions, RunReceiptPage, RunStatus,
   RunStatusOptions, SubmissionReceipt, SubmitUnitResultInput,
 } from "../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";

@@ -181,6 +181,8 @@ export function registerApplicationPortContract(name: string, factory: Applicati
 
       const evidence1 = await fixture.port.listRunEvidence("run-read-pages", { limit: 1 });
       assert.equal(evidence1.items.length, 1);
+      assert.equal(evidence1.items[0]?.winnerCount, 0);
+      assert.equal(Object.hasOwn(evidence1.items[0]!, "winners"), false, "run evidence pages contain summaries only");
       assert.ok(evidence1.nextCursor);
       const evidence2 = await fixture.port.listRunEvidence("run-read-pages", { limit: 2, cursor: evidence1.nextCursor! });
       assert.equal(evidence2.items.length, 2);

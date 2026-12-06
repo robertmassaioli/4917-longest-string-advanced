@@ -25,6 +25,7 @@ import type {
   LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
+  RunEvidenceSummary,
   RunEvidencePage,
   RunListOptions,
   Run,
@@ -1066,8 +1067,14 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const rows = this.#runReceiptRefs(runId, limit + 1, after);
     const hasMore = rows.length > limit, page = rows.slice(0, limit);
     const last = page.at(-1);
-    return { items: page.map(row => this.#reportEvidence(row.submission_id)),
+    return { items: page.map(row => this.#evidenceSummary(row.submission_id)),
       nextCursor: hasMore && last ? encodeRunListCursor(runId, "evidence", last.received_at_ms, last.submission_id) : null };
+  }
+
+  #evidenceSummary(submissionId: string): RunEvidenceSummary {
+    const report = this.#db.prepare("SELECT winner_count FROM reported_intervals WHERE submission_id = ?")
+      .get(submissionId) as { winner_count: number } | undefined;
+    return { submissionId, intervalReported: report !== undefined, assurance: "unselected", winnerCount: report?.winner_count ?? 0 };
   }
 
   #reportEvidence(submissionId: string): ReportEvidenceStatus {

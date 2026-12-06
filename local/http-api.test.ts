@@ -13,7 +13,7 @@ interface Harness {
   now: { value: number };
   makeService(): LocalDomainService;
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -30,7 +30,7 @@ async function harness(context: TestContext): Promise<Harness> {
     return service;
   };
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number } = {}) => {
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number } = {}) => {
     const server = createLocalApiServer(service, {
       maxCandidatesPerUnit: "10",
       leaseDurationMs: 30_000,
@@ -73,6 +73,37 @@ test("campaign listing exposes only provisioned campaign evaluator metadata", as
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { items: [{ campaignId: "campaign-1", length: 6,
     evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } }] });
+});
+
+test("evidence summary avoids winners and nested route pages a large tie set", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service, 7);
+  const api = await h.makeApi(service, { maxCandidatesPerUnit: "128" }), guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "105" }, guest.cookie);
+  const { run } = await created.json() as { run: { runId: string } };
+  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "large-tie", requestedCandidates: "105" }, guest.cookie);
+  const { assignment } = await leased.json() as { assignment: AssignedInterval };
+  const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 7, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
+    winners: Array.from({ length: 105 }, (_, index) => ({ id: String(index), score: "1" })) };
+  service.submit({ submissionId: "large-tie-report", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  service.ingestOne("large-tie-report");
+
+  const evidenceResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}?evidenceLimit=1`, { headers: { Cookie: guest.cookie } });
+  const evidence = await evidenceResponse.json() as { evidence: { items: Array<Record<string, unknown>> } };
+  assert.deepEqual(evidence.evidence.items, [{ submissionId: "large-tie-report", intervalReported: true,
+    assurance: "unselected", winnerCount: 105 }]);
+  const firstResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/large-tie-report/winners?limit=100`,
+    { headers: { Cookie: guest.cookie } });
+  const first = await firstResponse.json() as { items: Array<{ candidateId: string }>; nextCursor: string | null };
+  assert.equal(first.items.length, 100);
+  assert.ok(first.nextCursor);
+  const secondResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/large-tie-report/winners?limit=100&cursor=${encodeURIComponent(first.nextCursor!)}`,
+    { headers: { Cookie: guest.cookie } });
+  const second = await secondResponse.json() as { items: Array<{ candidateId: string }>; nextCursor: string | null };
+  assert.deepEqual(second.items.map(row => row.candidateId), ["100", "101", "102", "103", "104"]);
+  assert.equal(second.nextCursor, null);
 });
 
 async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string): Promise<Response> {

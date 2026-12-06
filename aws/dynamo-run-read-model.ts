@@ -1,6 +1,6 @@
 import { GetItemCommand, QueryCommand } from "@aws-sdk/client-dynamodb";
 import { parseCanonicalUnitResult } from "../shared/domain.ts";
-import type { EvidenceWinnerPage, ReportEvidenceStatus, RunEvidencePage, RunListOptions, RunReceiptPage, SubmissionReceipt } from "../coordinator/core/contracts.ts";
+import type { EvidenceWinnerPage, RunEvidencePage, RunEvidenceSummary, RunListOptions, RunReceiptPage, SubmissionReceipt } from "../coordinator/core/contracts.ts";
 
 type Attr = { S?: string; N?: string; NULL?: boolean };
 type Item = Record<string, Attr>;
@@ -38,7 +38,7 @@ function required(item: Item, key: string): string {
   if (value === undefined) throw new Error(`stored run read item is missing ${key}`);
   return value;
 }
-function replayState(value: string): ReportEvidenceStatus["winners"][number]["replayState"] {
+function replayState(value: string): EvidenceWinnerPage["items"][number]["replayState"] {
   if (value === "QUEUED" || value === "PENDING_CONTINUATION" || value === "PENDING") return "queued";
   if (value === "RUNNING") return "running";
   if (value === "REPLAYED") return "replayed";
@@ -100,13 +100,13 @@ export class DynamoRunReadModel {
       ExpressionAttributeNames: { "#run": "evidenceRunId", ...(after ? { "#sort": "evidenceSortKey" } : {}) },
       ExpressionAttributeValues: { ":run": s(runId), ...(after ? { ":after": s(after) } : {}) }, ScanIndexForward: true, Limit: limit + 1 }));
     const hints = (queried.Items ?? []) as Item[], hasMore = hints.length > limit, page = hints.slice(0, limit);
-    const items: ReportEvidenceStatus[] = [];
+    const items: RunEvidenceSummary[] = [];
     for (const hint of page) {
       const jobId = required(hint, "jobId"), submissionId = required(hint, "submissionId");
       const item = await this.#get(this.#tables.reportedCoverage, "jobId", jobId) as Item | undefined;
       if (!item || str(item, "runId") !== runId || str(item, "submissionId") !== submissionId ||
           str(item, "evidenceSortKey") !== str(hint, "evidenceSortKey")) continue;
-      items.push(await this.#evidence(item));
+      items.push(this.#evidenceSummary(item));
     }
     const last = page.at(-1), sortKey = last && str(last, "evidenceSortKey");
     return { items, nextCursor: hasMore && sortKey ? cursorEncode(runId, "evidence", sortKey) : null };
@@ -127,13 +127,10 @@ export class DynamoRunReadModel {
     return this.#winnerPage(submissionId, options);
   }
 
-  async #evidence(coverage: Item): Promise<ReportEvidenceStatus> {
-    const submissionId = required(coverage, "submissionId");
-    const winners = await this.#winnerPage(submissionId, { limit: 100 });
+  #evidenceSummary(coverage: Item): RunEvidenceSummary {
     const countValue = coverage.winnerCount?.N ?? "0";
     if (!/^(0|[1-9][0-9]*)$/.test(countValue) || !Number.isSafeInteger(Number(countValue))) throw new Error("stored evidence winnerCount is invalid");
-    return { submissionId, intervalReported: true, assurance: "unselected", winnerCount: Number(countValue),
-      winners: winners.items, winnersNextCursor: winners.nextCursor };
+    return { submissionId: required(coverage, "submissionId"), intervalReported: true, assurance: "unselected", winnerCount: Number(countValue) };
   }
 
   async #winnerPage(submissionId: string, options: RunListOptions): Promise<EvidenceWinnerPage> {
@@ -144,7 +141,7 @@ export class DynamoRunReadModel {
       ExpressionAttributeValues: { ":submission": s(submissionId), ...(after ? { ":after": s(after) } : {}) },
       ScanIndexForward: true, Limit: limit + 1 }));
     const hints = (queried.Items ?? []) as Item[], hasMore = hints.length > limit, page = hints.slice(0, limit);
-    const winners: ReportEvidenceStatus["winners"] = [];
+    const winners: EvidenceWinnerPage["items"] = [];
     for (const hint of page) {
       const claimId = required(hint, "claimId"), claim = await this.#get(this.#tables.verificationClaims, "claimId", claimId) as Item | undefined;
       if (!claim || str(claim, "submissionId") !== submissionId || str(claim, "winnerSortKey") !== str(hint, "winnerSortKey")) continue;
