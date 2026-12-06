@@ -77,4 +77,3 @@ test("retry attempts are counted separately from offered logical requests", asyn
   assert.equal(route.statuses[503], 1);
   assert.equal(route.statuses[200], 1);
 });
-

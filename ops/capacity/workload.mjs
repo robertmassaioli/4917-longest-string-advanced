@@ -61,4 +61,3 @@ export function sessionMixEvents({ sessions, durationSeconds, seed, resultInterv
   }
   return events.sort((a, b) => a.scheduledOffsetMs - b.scheduledOffsetMs || a.session - b.session || a.route.localeCompare(b.route));
 }
-
