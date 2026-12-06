@@ -216,7 +216,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
       ExpressionAttributeNames: { "#ownerId": "ownerId", "#state": "state", "#expiresAt": "expiresAtMs", "#revision": "revision", "#allocated": "allocatedCandidates",
         "#allowance": "candidateAllowance", "#outstandingUnits": "outstandingUnits", "#outstandingCandidates": "outstandingCandidates" },
       ExpressionAttributeValues: { ":ownerId": s(input.ownerId), ":created": s("CREATED"), ":active": s("ACTIVE"), ":now": n(now),
-        ":revision": s(required(run, "revision")), ":nextRevision": s(nextRunRevision), ":allocated": s(options.allocated.toString()), 
+        ":revision": s(required(run, "revision")), ":nextRevision": s(nextRunRevision), ":allocated": s(options.allocated.toString()),
         ":nextAllocated": s(newAllocated.toString()), ":allowance": s(options.allowance.toString()), ":units": s(options.outstandingUnits.toString()),
         ":nextUnits": s(newOutstandingUnits.toString()), ":outstanding": s(options.outstandingCandidates.toString()), ":nextOutstanding": s(newOutstandingCandidates.toString()) } } }];
     if (leaseEnd < end) {
