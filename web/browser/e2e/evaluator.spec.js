@@ -938,17 +938,17 @@ test("WebGPU range search matches the exact length-three CPU totals @webgpu", as
   expect(result.gpuCandidates + result.gpuFallbackCandidates).toBe(3840);
 });
 
-test("optional account controls show signed-out state and provider form routes", async ({ page }) => {
+test("account controls require sign-in before participation", async ({ page }) => {
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
   await page.goto("/");
-  await expect(page.locator("#account-status")).toHaveText("Not signed in. You can solve as a guest.");
+  await expect(page.locator("#account-status")).toHaveText("You need to sign in before your browser can reserve candidate ranges.");
   await expect(page.locator("#account-sign-in")).toBeVisible();
   await expect(page.locator("#account-logout")).toBeHidden();
   await expect(page.locator('#account-sign-in form[action="/api/account/google/start"]')).toHaveAttribute("method", "post");
   await expect(page.locator('#account-sign-in form[action="/api/account/github/start"]')).toHaveAttribute("method", "post");
 });
 
-test("optional account controls show authenticated state and post logout", async ({ page }) => {
+test("authenticated account controls allow sign-out", async ({ page }) => {
   let authenticated = true;
   let logoutRequest;
   await page.route("**/api/account/session", route => route.fulfill(authenticated
@@ -960,10 +960,10 @@ test("optional account controls show authenticated state and post logout", async
     await route.fulfill({ status: 204, body: "" });
   });
   await page.goto("/");
-  await expect(page.locator("#account-status")).toHaveText("Signed in. Your guest work can be linked to your account.");
+  await expect(page.locator("#account-status")).toHaveText("Your account is signed in. Individual search stats are not available yet.");
   await expect(page.locator("#account-sign-in")).toBeHidden();
   await page.locator('#account-logout button').click();
-  await expect(page.locator("#account-status")).toHaveText("Not signed in. You can solve as a guest.");
+  await expect(page.locator("#account-status")).toHaveText("You need to sign in before your browser can reserve candidate ranges.");
   expect(logoutRequest).toEqual({ method: "POST", body: {} });
 });
 

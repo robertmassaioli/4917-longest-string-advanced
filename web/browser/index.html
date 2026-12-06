@@ -19,7 +19,7 @@
   <body>
     <h1>4917 browser search lab</h1>
     <section aria-labelledby="account-heading" id="account-section">
-      <h2 id="account-heading">Optional account</h2>
+      <h2 id="account-heading">Account required to participate</h2>
       <p id="account-status" role="status" aria-live="polite">Checking sign-in status…</p>
       <div id="account-sign-in" class="account-actions" hidden>
         <form action="/api/account/google/start" method="post"><button type="submit">Sign in with Google</button></form>
@@ -94,7 +94,7 @@
         try {
           const response = await fetch("/api/account/session", { credentials: "same-origin", cache: "no-store" });
           if (response.status === 401) {
-            status.textContent = "Not signed in. You can solve as a guest.";
+            status.textContent = "Not signed in. Create an account or sign in before requesting a candidate range.";
             signIn.hidden = false;
             logout.hidden = true;
             return;
@@ -102,11 +102,11 @@
           if (!response.ok) throw new Error(`Server returned ${response.status}`);
           const session = await response.json();
           if (session?.authenticated !== true) throw new Error("Unexpected account session response");
-          status.textContent = "Signed in. Your guest work can be linked to your account.";
+          status.textContent = "Signed in. Your account is ready to participate.";
           signIn.hidden = true;
           logout.hidden = false;
         } catch {
-          status.textContent = "Account status is unavailable. Guest solving remains available.";
+          status.textContent = "Account status is unavailable. An account is required to participate.";
           signIn.hidden = false;
           logout.hidden = true;
         }

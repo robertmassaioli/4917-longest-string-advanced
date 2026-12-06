@@ -24,7 +24,7 @@ function App() {
     leaderboard={state.leaderboard}
     device={state.device}
     unsupported={state.unsupported}
-    onGetStarted={() => document.querySelector("#volunteer")?.scrollIntoView({ behavior: "smooth" })}
+    onGetStarted={() => document.querySelector(state.account.state === "signed-in" ? "#volunteer" : "#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" })}
     onSignIn={() => document.querySelector("#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" })}
     onSignOut={() => void controller.signOut()}
     onDeviceCheck={() => void controller.checkDevice()}

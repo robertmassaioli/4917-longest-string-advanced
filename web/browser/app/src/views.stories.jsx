@@ -4,7 +4,7 @@ import { AccountView, CapabilityNotice, DeviceCheckView, HistoryView, Leaderboar
 const meta = { title: "Volunteer experience/Pages", parameters: { controls: { disable: true } } };
 export default meta;
 
-export const GuestLanding = { render: () => <VolunteerPage campaignState="ready" /> };
+export const SignedOutRequiresAccount = { render: () => <VolunteerPage campaignState="ready" /> };
 export const CampaignsLoading = { render: () => <VolunteerPage campaignState="loading" /> };
 export const NoCampaigns = { render: () => <VolunteerPage campaignState="empty" /> };
 export const CampaignServiceUnavailable = { render: () => <VolunteerPage campaignState="unavailable" /> };
@@ -29,7 +29,7 @@ export const LeaderboardPopulated = { render: () => <LeaderboardView state="read
 export const LeaderboardLoading = { render: () => <LeaderboardView state="loading" /> };
 export const LeaderboardEmpty = { render: () => <LeaderboardView state="empty" /> };
 export const LeaderboardUnavailable = { render: () => <LeaderboardView state="error" /> };
-export const AccountGuest = { render: () => <div style={{ padding: 32 }}><AccountView state="guest" /></div> };
+export const AccountRequired = { render: () => <div style={{ padding: 32 }}><AccountView state="guest" /></div> };
 export const AccountUnavailable = { render: () => <div style={{ padding: 32 }}><AccountView state="unavailable" error="The account service is currently unavailable." /></div> };
 export const ContributionHistory = { render: () => <div style={{ maxWidth: 800, padding: 32 }}><HistoryView state="ready" items={[
   { id: "run-a", label: "Range 1 · 1,000 candidates · longest found: 12 nibbles", status: "Validated" },

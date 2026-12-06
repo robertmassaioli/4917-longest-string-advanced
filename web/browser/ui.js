@@ -32,6 +32,7 @@ const solveOffset = document.querySelector("#solve-offset");
 const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
 const solveUploadStatus = document.querySelector("#solve-upload-status");
 const solveBackendStatus = document.querySelector("#solve-backend-status");
+const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
 const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
 const solveGuestStorageKey = "p18-browser-guest-v2";
@@ -200,6 +201,22 @@ async function ensureSolveGuest() {
   localStorage.setItem(solveGuestStorageKey, "ready");
 }
 
+document.addEventListener("submit", async event => {
+  const form = event.target instanceof HTMLFormElement && event.target.matches("#account-sign-in form") ? event.target : null;
+  if (!form) return;
+  event.preventDefault();
+  const submit = form.querySelector("button[type='submit']");
+  if (submit) submit.disabled = true;
+  try {
+    await ensureSolveGuest();
+    form.submit();
+  } catch (error) {
+    const status = document.querySelector("#account-status");
+    if (status) status.textContent = `Could not prepare sign-in: ${error.message}`;
+    if (submit) submit.disabled = false;
+  }
+});
+
 function validPositiveInput(input, maximum, name) {
   return parsePositiveWholeNumber(input.value, maximum, name);
 }
@@ -331,14 +348,14 @@ async function checkLocalDeadline() {
 }
 
 function setSolveControls(state) {
-  solveButton.disabled = solveRunning;
+  solveButton.disabled = solveRunning || !accountIsSignedIn();
   solveBackend.disabled = solveRunning;
   solveIntensity.disabled = solveRunning;
   solveLength.disabled = solveRunning || solveCampaigns.length < 2;
   pauseSolveButton.disabled = solvePauseRequested || solveStopRequested || !(solveRunning || state === "active");
-  resumeSolveButton.disabled = solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
+  resumeSolveButton.disabled = !accountIsSignedIn() || solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
   stopSolveButton.disabled = !solveRunning && !["created", "active", "paused"].includes(state);
-  newSolveRunButton.disabled = solveRunning;
+  newSolveRunButton.disabled = !accountIsSignedIn() || solveRunning;
 }
 
 async function refreshSolveStatus() {
@@ -463,8 +480,8 @@ async function loadSolveCampaigns() {
   document.querySelector("#solve-length-label").hidden = true;
   document.querySelector("#solve-length-help").hidden = true;
   solveLength.disabled = solveCampaigns.length < 2;
-  solveButton.disabled = solveCampaigns.length === 0;
-  newSolveRunButton.disabled = solveCampaigns.length === 0;
+  solveButton.disabled = solveCampaigns.length === 0 || !accountIsSignedIn();
+  newSolveRunButton.disabled = solveCampaigns.length === 0 || !accountIsSignedIn();
   updateSolveAllowanceLimit();
 }
 
@@ -675,6 +692,11 @@ switchSolveCpuButton.addEventListener("click", () => {
 });
 
 solveButton.addEventListener("click", () => {
+  if (!accountIsSignedIn()) {
+    solveOutput.textContent = "Create an account or sign in before requesting a candidate range.";
+    document.querySelector("#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
   try {
     const config = solveRunInfo ? undefined : buildSolveConfig();
     if (solveRunInfo && remainingTimeBudgetMs() <= 0) throw new RangeError("Run time limit has elapsed; no more work will be dispatched");
@@ -696,6 +718,11 @@ pauseSolveButton.addEventListener("click", async () => {
 });
 
 resumeSolveButton.addEventListener("click", async () => {
+  if (!accountIsSignedIn()) {
+    solveOutput.textContent = "Sign in to your account before continuing this search.";
+    document.querySelector("#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
   if (!solveRunInfo || solveRunning) return;
   try {
     if (!await checkLocalDeadline()) { await refreshSolveStatus(); return; }
@@ -720,6 +747,11 @@ stopSolveButton.addEventListener("click", () => {
 });
 
 newSolveRunButton.addEventListener("click", async () => {
+  if (!accountIsSignedIn()) {
+    solveOutput.textContent = "Create an account or sign in before requesting a candidate range.";
+    document.querySelector("#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
   if (solveRunning) return;
   try {
     const config = buildSolveConfig();
@@ -766,7 +798,7 @@ void (async () => {
     newSolveRunButton.disabled = true;
   }
   await loadSavedSolveRun({ quiet: true });
-  if (solveCampaigns.length === 0 && !solveRunInfo) solveButton.disabled = true;
+  if ((solveCampaigns.length === 0 || !accountIsSignedIn()) && !solveRunInfo) solveButton.disabled = true;
   await deliverPendingUpload();
 })();
 

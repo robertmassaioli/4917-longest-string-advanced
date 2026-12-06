@@ -312,6 +312,15 @@ export function createLocalApiServer(
         const token = cookieToken(request);
         const guestId = token ? await service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
         if (!guestId) throw new HttpError(401, "guest session required");
+        if (options.accountAuth) {
+          const accountToken = cookieToken(request, "p18_account");
+          const accountId = accountToken
+            ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken))
+            : undefined;
+          if (!accountId) throw new HttpError(401, "account sign-in required");
+          if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId }, guestId))
+            throw new HttpError(403, "guest session is not linked to the signed-in account");
+        }
 
         if (method === "POST" && path === "/api/runs") {
           const body = parseObject(await readJson(request, maxRequestBytes), ["campaignId"], ["candidateAllowance", "stopCondition"]);

@@ -410,7 +410,7 @@ test("server caps new reservations and renews a current lease without invalidati
     { requestId: "stale-renewal", assignment: shortLease.assignment }, guest.cookie)).json() as { status: string }).status, "stale");
 });
 
-test("local OAuth routes bind the initiating guest, issue an opaque account cookie, and leave run ownership intact", async context => {
+test("local OAuth routes bind the initiating guest and require its account for campaign APIs", async context => {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-oauth-http-"));
   const databasePath = join(directory, "oauth.sqlite");
   const service = new LocalDomainService(databasePath, { idFactory: (() => { let id = 0; return () => `oauth-id-${++id}`; })() });
@@ -449,13 +449,11 @@ test("local OAuth routes bind the initiating guest, issue an opaque account cook
   const guestId = await service.guestForTokenHash(createHash("sha256").update(guest.token).digest("hex"));
   assert.ok(guestId);
   const runResponse = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" }, guest.cookie);
-  assert.equal(runResponse.status, 201);
-  const runId = (await runResponse.json() as { run: { runId: string } }).run.runId;
-  const runBeforeLogin = service.getRun(runId);
+  assert.equal(runResponse.status, 401, "a guest session alone cannot reserve campaign work");
 
   const start = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
     headers: { Origin: baseUrl, "Content-Type": "application/x-www-form-urlencoded", Cookie: guest.cookie } });
-  assert.equal(start.status, 303);
+  assert.equal(start.status, 303, await start.clone().text());
   const providerUrl = new URL(start.headers.get("location")!);
   const state = providerUrl.searchParams.get("state")!;
   const originMismatch = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
@@ -473,7 +471,12 @@ test("local OAuth routes bind the initiating guest, issue an opaque account cook
   assert.match(accountCookie, /HttpOnly/); assert.match(accountCookie, /Secure/); assert.match(accountCookie, /SameSite=Lax/);
   const accountToken = accountCookie.split(";", 1)[0]!.slice("p18_account=".length);
   assert.equal(await accountStore.accountForGuest(guestId), await accounts.accountForSession(accountSessionTokenHash(accountToken)));
-  assert.deepEqual(service.getRun(runId), runBeforeLogin, "claiming a guest does not rewrite active run ownership");
+
+  const authorizedRun = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" },
+    `${guest.cookie}; p18_account=${accountToken}`);
+  assert.equal(authorizedRun.status, 201, `${await authorizedRun.clone().text()}\na signed-in account can use the guest identity linked during OAuth`);
+  const runId = (await authorizedRun.json() as { run: { runId: string } }).run.runId;
+  assert.equal(service.getRun(runId)?.guestId, guestId, "OAuth account membership retains the run's guest ownership");
 
   const session = await fetch(`${baseUrl}/api/account/session`, { headers: { Cookie: `p18_account=${accountToken}` } });
   assert.equal(session.status, 200); assert.deepEqual(await session.json(), { authenticated: true });
