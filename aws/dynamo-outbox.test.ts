@@ -188,4 +188,12 @@ test("SQS sender uses configured trusted queue URL and versioned stable event bo
   await sender.send(envelope());
   assert.equal(commands[0].input.QueueUrl, "https://sqs.example.test/queue");
   assert.equal(JSON.parse(commands[0].input.MessageBody!).eventId, "ingest:one");
+  const routed: SendMessageCommand[] = [];
+  const multi = new SqsOutboxSender({ async send(c) { assert.ok(c instanceof SendMessageCommand); routed.push(c); } }, {
+    INGEST_SUBMISSION: "https://sqs.example.test/ingest", EXPAND_VERIFICATION_PLAN: "https://sqs.example.test/plans",
+    RUN_WINNER_REPLAY: "https://sqs.example.test/replays",
+  });
+  await multi.send({ version: 1, eventId: "plan:verify:a", kind: "EXPAND_VERIFICATION_PLAN", planId: "verify:a" });
+  await multi.send({ version: 1, eventId: "replay:hash", kind: "RUN_WINNER_REPLAY", replayId: "hash" });
+  assert.deepEqual(routed.map(command => command.input.QueueUrl), ["https://sqs.example.test/plans", "https://sqs.example.test/replays"]);
 });

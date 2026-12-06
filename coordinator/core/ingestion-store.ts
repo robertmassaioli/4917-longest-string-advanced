@@ -1,4 +1,5 @@
 import type { Awaitable } from "./contracts.ts";
+import type { VerificationPlanStore } from "./verification-plan.ts";
 
 /** Durable command carried by the existing SQS INGEST_SUBMISSION envelope. */
 export interface IngestSubmissionCommand {
@@ -16,16 +17,7 @@ export interface IngestionAcceptance {
   winnerCount: number;
 }
 
-export interface VerificationPlanSlice {
-  planId: string;
-  fromIndex: number;
-  nextIndex: number;
-  totalWinners: number;
-  complete: boolean;
-}
-
 /** Acceptance is constant-size; winner expansion is explicitly a separate bounded operation. */
-export interface IngestionStore {
+export interface IngestionStore extends VerificationPlanStore {
   accept(command: IngestSubmissionCommand): Awaitable<IngestionAcceptance>;
-  expandVerificationPlan(planId: string, limit: number): Awaitable<VerificationPlanSlice>;
 }

@@ -9,6 +9,9 @@ export interface IngestJobEnvelope {
   submissionId: string;
   jobId: string;
 }
+export interface ExpandVerificationPlanEnvelope { version: 1; eventId: string; kind: "EXPAND_VERIFICATION_PLAN"; planId: string; }
+export interface RunWinnerReplayEnvelope { version: 1; eventId: string; kind: "RUN_WINNER_REPLAY"; replayId: string; }
+export type DurableOutboxEnvelope = IngestJobEnvelope | ExpandVerificationPlanEnvelope | RunWinnerReplayEnvelope;
 
 export interface OutboxClaim {
   eventId: string;
@@ -151,16 +154,36 @@ export function isIngestJobEnvelope(value: unknown): value is IngestJobEnvelope 
     typeof e.submissionId === "string" && e.submissionId.length > 0 && typeof e.jobId === "string" && e.jobId.length > 0;
 }
 
-export interface SqsSender { send(envelope: IngestJobEnvelope): Promise<void>; }
+export function isExpandVerificationPlanEnvelope(value: unknown): value is ExpandVerificationPlanEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const e = value as Record<string, unknown>;
+  return e.version === 1 && e.kind === "EXPAND_VERIFICATION_PLAN" && typeof e.eventId === "string" && !!e.eventId && typeof e.planId === "string" && !!e.planId;
+}
+
+export function isRunWinnerReplayEnvelope(value: unknown): value is RunWinnerReplayEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const e = value as Record<string, unknown>;
+  return e.version === 1 && e.kind === "RUN_WINNER_REPLAY" && typeof e.eventId === "string" && !!e.eventId && typeof e.replayId === "string" && !!e.replayId;
+}
+
+function isDurableEnvelope(value: unknown): value is DurableOutboxEnvelope {
+  return isIngestJobEnvelope(value) || isExpandVerificationPlanEnvelope(value) || isRunWinnerReplayEnvelope(value);
+}
+
+export interface SqsSender { send(envelope: DurableOutboxEnvelope): Promise<void>; }
 export class SqsOutboxSender implements SqsSender {
   readonly #client: { send(command: unknown): Promise<unknown> };
-  readonly #queueUrl: string;
-  constructor(client: { send(command: unknown): Promise<unknown> }, queueUrl: string) {
-    this.#client = client; this.#queueUrl = queueUrl;
-    if (!/^https:\/\//.test(queueUrl)) throw new TypeError("a trusted HTTPS SQS queue URL is required");
+  readonly #queueUrls: Record<string, string>;
+  constructor(client: { send(command: unknown): Promise<unknown> }, queueUrls: string | Partial<Record<DurableOutboxEnvelope["kind"], string>>) {
+    this.#client = client;
+    this.#queueUrls = typeof queueUrls === "string" ? { INGEST_SUBMISSION: queueUrls } : { ...queueUrls };
+    if (Object.values(this.#queueUrls).some(url => typeof url !== "string" || !/^https:\/\//.test(url)))
+      throw new TypeError("trusted HTTPS SQS queue URLs are required");
   }
-  async send(event: IngestJobEnvelope): Promise<void> {
-    await this.#client.send(new SendMessageCommand({ QueueUrl: this.#queueUrl, MessageBody: JSON.stringify(event) }));
+  async send(event: DurableOutboxEnvelope): Promise<void> {
+    const queueUrl = this.#queueUrls[event.kind];
+    if (!queueUrl) throw new Error(`no trusted SQS queue configured for ${event.kind}`);
+    await this.#client.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: JSON.stringify(event) }));
   }
 }
 
@@ -168,7 +191,7 @@ export async function dispatchOutboxEvent(store: OutboxPort, sender: SqsSender, 
   const claim = await store.claim(eventId, leaseMs);
   if (!claim) return false;
   try {
-    if (!isIngestJobEnvelope(claim.envelope) || claim.envelope.eventId !== eventId) {
+    if (!isDurableEnvelope(claim.envelope) || claim.envelope.eventId !== eventId) {
       await store.defer(claim, { message: "unsupported outbox envelope version, kind, or event identity", retryable: false });
       throw new Error("unsupported outbox envelope; event marked FAILED for operator review");
     }
@@ -178,7 +201,7 @@ export async function dispatchOutboxEvent(store: OutboxPort, sender: SqsSender, 
   } catch (error) {
     // A send may have succeeded before a timeout or mark failure. Retrying is safe only
     // because the same durable eventId is retained in the SQS message body.
-    if (isIngestJobEnvelope(claim.envelope)) await store.defer(claim, { message: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+    if (isDurableEnvelope(claim.envelope)) await store.defer(claim, { message: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     throw error;
   }
 }
