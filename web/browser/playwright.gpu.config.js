@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 const databasePath = resolve("../../local/data", `e2e-gpu-${randomUUID()}.sqlite`);
 mkdirSync(resolve("../../local/data"), { recursive: true });
+const port = process.env.P18_TEST_PORT ?? "8000";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -12,7 +13,7 @@ export default defineConfig({
   reporter: "list",
   timeout: 60_000,
   use: {
-    baseURL: "http://127.0.0.1:8000",
+    baseURL: `http://127.0.0.1:${port}`,
     browserName: "chromium",
     headless: true,
     launchOptions: { args: ["--enable-unsafe-webgpu", "--use-angle=metal"] },
@@ -20,9 +21,9 @@ export default defineConfig({
   },
   webServer: {
     command: "node --experimental-strip-types ../../local/start.ts",
-    url: "http://127.0.0.1:8000/index.html",
+    url: `http://127.0.0.1:${port}/index.html`,
     reuseExistingServer: false,
     timeout: 30_000,
-    env: { P18_DATABASE_PATH: databasePath, P18_PORT: "8000" },
+    env: { P18_DATABASE_PATH: databasePath, P18_PORT: port },
   },
 });
