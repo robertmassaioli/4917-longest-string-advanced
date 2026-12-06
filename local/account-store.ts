@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import type { Account, AccountSession, AccountStore, ProviderIdentity } from "../shared/account.ts";
+import type { Account, AccountSession, AccountStore, GuestMembershipPage, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
 /** SQLite account adapter sharing the local campaign database and guest table. */
@@ -35,7 +35,17 @@ export class SqliteAccountStore implements AccountStore {
         account_id TEXT NOT NULL UNIQUE REFERENCES accounts(account_id),
         claimed_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS guest_account_memberships (
+        guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
+        claimed_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS guest_account_memberships_by_account
+        ON guest_account_memberships(account_id, guest_id);
     `);
+    // Additively migrate the original one-to-one claim rows into many-to-one memberships.
+    this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
+      SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
   }
 
   close(): void { this.#db.close(); }
@@ -101,31 +111,51 @@ export class SqliteAccountStore implements AccountStore {
     return this.#db.transaction(() => {
       const guest = this.#db.prepare("SELECT guest_id FROM guests WHERE guest_id = ?").get(guestId);
       if (!guest) throw new RangeError("guest does not exist");
-      const prior = this.#db.prepare("SELECT guest_id, account_id FROM guest_account_claims WHERE guest_id = ? OR account_id = ?")
-        .all(guestId, accountId) as Array<{ guest_id: string; account_id: string }>;
-      if (prior.length) {
-        if (prior.length === 1 && prior[0].guest_id === guestId && prior[0].account_id === accountId) return "already-linked";
-        throw new RangeError("guest or account is already linked");
+      const prior = this.#db.prepare("SELECT account_id FROM guest_account_memberships WHERE guest_id = ?")
+        .get(guestId) as { account_id: string } | undefined;
+      if (prior) {
+        if (prior.account_id === accountId) return "already-linked";
+        throw new RangeError("guest is already linked to another account");
       }
-      this.#db.prepare("INSERT INTO guest_account_claims (guest_id, account_id, claimed_at_ms) VALUES (?, ?, ?)")
+      this.#db.prepare("INSERT INTO guest_account_memberships (guest_id, account_id, claimed_at_ms) VALUES (?, ?, ?)")
         .run(guestId, accountId, now);
       return "claimed";
     }).immediate();
   }
 
-  async guestForAccount(accountId: string): Promise<string | undefined> {
-    const row = this.#db.prepare("SELECT guest_id FROM guest_account_claims WHERE account_id = ?").get(accountId) as { guest_id: string } | undefined;
-    return row?.guest_id;
+  async guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage> {
+    text(accountId, "accountId"); validatePageLimit(limit);
+    const afterGuestId = cursor === undefined ? undefined : decodeMembershipCursor(cursor, accountId);
+    const rows = (afterGuestId === undefined
+      ? this.#db.prepare(`SELECT guest_id FROM guest_account_memberships WHERE account_id = ? ORDER BY guest_id LIMIT ?`).all(accountId, limit + 1)
+      : this.#db.prepare(`SELECT guest_id FROM guest_account_memberships WHERE account_id = ? AND guest_id > ? ORDER BY guest_id LIMIT ?`).all(accountId, afterGuestId, limit + 1)) as Array<{ guest_id: string }>;
+    const hasMore = rows.length > limit;
+    const guestIds = rows.slice(0, limit).map(row => row.guest_id);
+    return { guestIds, nextCursor: hasMore ? encodeMembershipCursor(accountId, guestIds.at(-1)!) : null };
   }
 
   async accountForGuest(guestId: string): Promise<string | undefined> {
-    const row = this.#db.prepare("SELECT account_id FROM guest_account_claims WHERE guest_id = ?").get(guestId) as { account_id: string } | undefined;
+    const row = this.#db.prepare("SELECT account_id FROM guest_account_memberships WHERE guest_id = ?").get(guestId) as { account_id: string } | undefined;
     return row?.account_id;
   }
 
   async guestExists(guestId: string): Promise<boolean> {
     return !!this.#db.prepare("SELECT 1 AS found FROM guests WHERE guest_id = ?").get(guestId);
   }
+}
+
+function encodeMembershipCursor(accountId: string, afterGuestId: string): string {
+  return Buffer.from(JSON.stringify({ version: 1, accountId, afterGuestId }), "utf8").toString("base64url");
+}
+function decodeMembershipCursor(cursor: string, accountId: string): string {
+  let value: any;
+  try { value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { throw new TypeError("invalid membership cursor"); }
+  if (!value || value.version !== 1 || value.accountId !== accountId || typeof value.afterGuestId !== "string" || !value.afterGuestId)
+    throw new TypeError("membership cursor does not match account");
+  return value.afterGuestId;
+}
+function validatePageLimit(limit: number): void {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
 }
 
 interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }

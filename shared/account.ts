@@ -25,6 +25,7 @@ export interface AccountSession {
 export interface AccountPrincipal { kind: "account"; accountId: string; }
 export interface GuestPrincipal { kind: "guest"; guestId: string; }
 export type HistoryPrincipal = AccountPrincipal | GuestPrincipal;
+export interface GuestMembershipPage { guestIds: string[]; nextCursor: string | null; }
 
 /** Persistence boundary. Methods must be atomic and retries must be safe. */
 export interface AccountStore {
@@ -34,7 +35,7 @@ export interface AccountStore {
   accountForSessionHash(tokenHash: string, nowMs: number): Promise<string | undefined>;
   revokeAccountSession(tokenHash: string, nowMs: number): Promise<boolean>;
   claimGuest(guestId: string, accountId: string): Promise<"claimed" | "already-linked">;
-  guestForAccount(accountId: string): Promise<string | undefined>;
+  guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage>;
   accountForGuest(guestId: string): Promise<string | undefined>;
   guestExists(guestId: string): Promise<boolean>;
 }
@@ -91,10 +92,19 @@ export class AccountService {
     return this.#store.claimGuest(guestId, accountId);
   }
 
+  async guestMemberships(accountId: string, options: { limit?: number; cursor?: string } = {}): Promise<GuestMembershipPage> {
+    required(accountId, "accountId");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
+    if (options.cursor !== undefined && (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > 8192))
+      throw new TypeError("membership cursor must be a non-empty bounded string");
+    return this.#store.guestIdsForAccount(accountId, limit, options.cursor);
+  }
+
   async canReadGuestHistory(principal: HistoryPrincipal, guestId: string): Promise<boolean> {
     required(guestId, "guestId");
     if (principal.kind === "guest") return principal.guestId === guestId;
-    return (await this.#store.guestForAccount(principal.accountId)) === guestId;
+    return (await this.#store.accountForGuest(guestId)) === principal.accountId;
   }
 }
 

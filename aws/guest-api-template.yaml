@@ -93,8 +93,20 @@
       "Properties": {
         "BillingMode": "PROVISIONED",
         "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
-        "AttributeDefinitions": [{ "AttributeName": "claimKey", "AttributeType": "S" }],
-        "KeySchema": [{ "AttributeName": "claimKey", "KeyType": "HASH" }]
+        "AttributeDefinitions": [
+          { "AttributeName": "claimKey", "AttributeType": "S" },
+          { "AttributeName": "accountId", "AttributeType": "S" }
+        ],
+        "KeySchema": [{ "AttributeName": "claimKey", "KeyType": "HASH" }],
+        "GlobalSecondaryIndexes": [{
+          "IndexName": "by-account",
+          "KeySchema": [
+            { "AttributeName": "accountId", "KeyType": "HASH" },
+            { "AttributeName": "claimKey", "KeyType": "RANGE" }
+          ],
+          "Projection": { "ProjectionType": "KEYS_ONLY" },
+          "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 }
+        }]
       }
     },
     "CampaignsTable": {
@@ -795,6 +807,9 @@
                     },
                     {
                       "Fn::GetAtt": ["GuestAccountClaimsTable", "Arn"]
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${GuestAccountClaimsTable}/index/by-account"
                     },
                     {
                       "Fn::GetAtt": [

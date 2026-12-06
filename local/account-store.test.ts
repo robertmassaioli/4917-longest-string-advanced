@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import Database from "better-sqlite3";
 import { AccountService } from "../shared/account.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { SqliteAccountStore } from "./account-store.ts";
@@ -24,7 +25,7 @@ test("SQLite claim concurrency has one winner and retries after an ambiguous res
   const domain = new LocalDomainService(path);
   const storeA = new SqliteAccountStore(path), storeB = new SqliteAccountStore(path);
   t.after(() => { storeA.close(); storeB.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });
-  domain.createGuest("guest-race");
+  domain.createGuest("guest-race"); domain.createGuest("guest-second-device");
   const a = new AccountService(storeA, { idFactory: () => "account-a", clock: () => 50_000 });
   const b = new AccountService(storeB, { idFactory: () => "account-b", clock: () => 50_000 });
   const identity = { provider: "google" as const, issuer: "https://accounts.google.com", subject: "sub-a" };
@@ -36,6 +37,13 @@ test("SQLite claim concurrency has one winner and retries after an ambiguous res
   assert.ok(winner);
   // Models a committed claim whose HTTP response was lost before the caller saw it.
   assert.equal(await (winner === "account-a" ? a : b).claimCurrentGuest("guest-race", winner), "already-linked");
+  assert.equal(await (winner === "account-a" ? a : b).claimCurrentGuest("guest-second-device", winner), "claimed");
+  const firstMembershipPage = await (winner === "account-a" ? a : b).guestMemberships(winner, { limit: 1 });
+  assert.deepEqual(firstMembershipPage.guestIds, ["guest-race"]);
+  assert.ok(firstMembershipPage.nextCursor);
+  assert.deepEqual(await (winner === "account-a" ? a : b).guestMemberships(winner, { limit: 1, cursor: firstMembershipPage.nextCursor }), {
+    guestIds: ["guest-second-device"], nextCursor: null,
+  });
   assert.equal(await a.canReadGuestHistory({ kind: "guest", guestId: "guest-race" }, "guest-race"), true);
   assert.equal(await a.canReadGuestHistory({ kind: "guest", guestId: "guest-race" }, "guest-other"), false);
   assert.equal(await a.canReadGuestHistory({ kind: "account", accountId: winner }, "guest-race"), true);
@@ -53,7 +61,35 @@ test("SQLite account identity and claim mutations roll back on invalid reference
   await assert.rejects(store.claimGuest("guest-rollback", "no-account"), /foreign key/i);
   assert.equal(await store.accountForGuest("guest-rollback"), undefined);
   assert.equal(await store.claimGuest("guest-rollback", "account-r"), "claimed", "failed insert left no partial guest reservation");
-  assert.equal(await store.guestForAccount("account-r"), "guest-rollback");
+  assert.deepEqual((await store.guestIdsForAccount("account-r", 10)).guestIds, ["guest-rollback"]);
   assert.equal(await store.accountForGuest("guest-rollback"), "account-r");
   await assert.rejects(store.claimGuest("missing-guest", "account-r"), /guest/i);
+});
+
+test("SQLite upgrade additively backfills first-generation one-to-one claims and permits more device guests", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "account-migration-"));
+  const path = join(directory, "campaign.sqlite");
+  const domain = new LocalDomainService(path);
+  domain.createGuest("legacy-guest"); domain.createGuest("new-device-guest");
+  const legacy = new Database(path);
+  legacy.exec(`CREATE TABLE accounts (
+    account_id TEXT PRIMARY KEY, provider TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
+    UNIQUE (provider, issuer, subject)
+  );
+  CREATE TABLE guest_account_claims (
+    guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id), account_id TEXT NOT NULL UNIQUE REFERENCES accounts(account_id), claimed_at_ms INTEGER NOT NULL
+  );
+  INSERT INTO accounts VALUES ('legacy-account', 'google', 'https://accounts.google.com', 'legacy-subject', 1000);
+  INSERT INTO guest_account_claims VALUES ('legacy-guest', 'legacy-account', 2000);`);
+  legacy.close();
+  const store = new SqliteAccountStore(path);
+  t.after(() => { store.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });
+  assert.equal(await store.accountForGuest("legacy-guest"), "legacy-account");
+  assert.equal(await store.claimGuest("new-device-guest", "legacy-account"), "claimed");
+  assert.deepEqual((await store.guestIdsForAccount("legacy-account", 10)).guestIds, ["legacy-guest", "new-device-guest"]);
+  const inspect = new Database(path, { readonly: true });
+  try {
+    assert.equal((inspect.prepare("SELECT COUNT(*) AS count FROM guest_account_claims").get() as { count: number }).count, 1,
+      "legacy source row remains intact after additive migration");
+  } finally { inspect.close(); }
 });

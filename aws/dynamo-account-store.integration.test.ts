@@ -14,15 +14,21 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
   const tables: DynamoAccountTables = { accounts: `${suffix}-accounts`, accountSessions: `${suffix}-sessions`,
     guestAccountClaims: `${suffix}-claims`, guests: `${suffix}-guests` };
   const schemas = [
-    [tables.accounts, "providerKey"], [tables.accountSessions, "tokenHash"],
-    [tables.guestAccountClaims, "claimKey"], [tables.guests, "guestId"],
+    { TableName: tables.accounts, key: "providerKey" }, { TableName: tables.accountSessions, key: "tokenHash" },
+    { TableName: tables.guests, key: "guestId" },
   ] as const;
   try {
-    await Promise.all(schemas.map(([TableName, key]) => client.send(new CreateTableCommand({ TableName,
+    await Promise.all(schemas.map(({ TableName, key }) => client.send(new CreateTableCommand({ TableName,
       BillingMode: "PAY_PER_REQUEST", AttributeDefinitions: [{ AttributeName: key, AttributeType: "S" }],
       KeySchema: [{ AttributeName: key, KeyType: "HASH" }] }))));
-    await Promise.all(schemas.map(([TableName]) => waitUntilTableExists({ client, maxWaitTime: 30 }, { TableName })));
-    await Promise.all(["guest-a", "guest-b"].map(guestId => client.send(new PutItemCommand({ TableName: tables.guests, Item: { guestId: { S: guestId } } }))));
+    await client.send(new CreateTableCommand({ TableName: tables.guestAccountClaims, BillingMode: "PAY_PER_REQUEST",
+      AttributeDefinitions: [{ AttributeName: "claimKey", AttributeType: "S" }, { AttributeName: "accountId", AttributeType: "S" }],
+      KeySchema: [{ AttributeName: "claimKey", KeyType: "HASH" }],
+      GlobalSecondaryIndexes: [{ IndexName: "by-account", KeySchema: [{ AttributeName: "accountId", KeyType: "HASH" },
+        { AttributeName: "claimKey", KeyType: "RANGE" }], Projection: { ProjectionType: "KEYS_ONLY" } }] }));
+    const tableNames = [...schemas.map(schema => schema.TableName), tables.guestAccountClaims];
+    await Promise.all(tableNames.map(TableName => waitUntilTableExists({ client, maxWaitTime: 30 }, { TableName })));
+    await Promise.all(["guest-a", "guest-b", "guest-c", "guest-d"].map(guestId => client.send(new PutItemCommand({ TableName: tables.guests, Item: { guestId: { S: guestId } } }))));
     let tick = 1_800_000_000_000;
     const store = new DynamoAccountStore({ client, tables, clock: () => tick });
     const service = new AccountService(store, { idFactory: (() => { let id = 0; return () => `account-${++id}`; })(), clock: () => tick });
@@ -43,10 +49,31 @@ test("DynamoDB Local account adapter persists provider identity, revocation and 
     assert.equal(await service.canReadGuestHistory({ kind: "guest", guestId: "guest-a" }, "guest-a"), true);
     assert.equal(await service.canReadGuestHistory({ kind: "guest", guestId: "guest-a" }, "guest-b"), false);
     await assert.rejects(service.claimCurrentGuest("guest-a", first.accountId), /linked/i);
-    await assert.rejects(service.claimCurrentGuest("guest-b", linked.accountId), /linked/i);
-    assert.equal(await store.guestForAccount(linked.accountId), "guest-a");
+    assert.equal(await service.claimCurrentGuest("guest-b", linked.accountId), "claimed", "same account claims another device guest");
+    assert.equal(await service.claimCurrentGuest("guest-c", linked.accountId), "claimed");
+    const competingClaims = await Promise.allSettled([
+      service.claimCurrentGuest("guest-d", linked.accountId), service.claimCurrentGuest("guest-d", first.accountId),
+    ]);
+    assert.equal(competingClaims.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(competingClaims.filter(result => result.status === "rejected").length, 1);
+    const guestDAccount = await store.accountForGuest("guest-d");
+    assert.ok(guestDAccount === linked.accountId || guestDAccount === first.accountId);
+    const firstMembershipPage = await service.guestMemberships(linked.accountId, { limit: 1 });
+    assert.deepEqual(firstMembershipPage.guestIds, ["guest-a"]);
+    assert.ok(firstMembershipPage.nextCursor);
+    const secondMembershipPage = await service.guestMemberships(linked.accountId, { limit: 1, cursor: firstMembershipPage.nextCursor });
+    assert.deepEqual(secondMembershipPage.guestIds, ["guest-b"]);
+    assert.ok(secondMembershipPage.nextCursor);
+    const thirdMembershipPage = await service.guestMemberships(linked.accountId, { limit: 1, cursor: secondMembershipPage.nextCursor });
+    assert.deepEqual(thirdMembershipPage.guestIds, ["guest-c"]);
+    const linkedGuestD = guestDAccount === linked.accountId;
+    assert.equal(Boolean(thirdMembershipPage.nextCursor), linkedGuestD);
+    if (linkedGuestD) assert.deepEqual(await service.guestMemberships(linked.accountId, {
+      limit: 1, cursor: thirdMembershipPage.nextCursor,
+    }), { guestIds: ["guest-d"], nextCursor: null });
+    assert.equal(await store.accountForGuest("guest-b"), linked.accountId);
   } finally {
-    await Promise.all(schemas.map(async ([TableName]) => {
+    await Promise.all([...schemas.map(schema => schema.TableName), tables.guestAccountClaims].map(async TableName => {
       try { await client.send(new DeleteTableCommand({ TableName })); } catch (error) {
         if ((error as { name?: string }).name !== "ResourceNotFoundException") throw error;
       }

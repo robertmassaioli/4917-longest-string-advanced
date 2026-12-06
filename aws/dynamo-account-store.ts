@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { GetItemCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import type { Account, AccountSession, AccountStore, ProviderIdentity } from "../shared/account.ts";
+import { GetItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import type { Account, AccountSession, AccountStore, GuestMembershipPage, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
 export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; }
@@ -107,28 +107,45 @@ export class DynamoAccountStore implements AccountStore {
           ConditionExpression: "accountId = :accountId", ExpressionAttributeValues: { ":accountId": s(accountId) } } },
         { Put: { TableName: this.#tables.guestAccountClaims, Item: { claimKey: s(`guest:${guestId}`), guestId: s(guestId), accountId: s(accountId), claimedAtMs: n(now) },
           ConditionExpression: "attribute_not_exists(claimKey)" } },
-        { Put: { TableName: this.#tables.guestAccountClaims, Item: { claimKey: s(`account:${accountId}`), guestId: s(guestId), accountId: s(accountId), claimedAtMs: n(now) },
-          ConditionExpression: "attribute_not_exists(claimKey)" } },
       ] }));
       return "claimed";
     } catch (error) {
-      const [guestClaim, accountClaim] = await Promise.all([this.#claim(`guest:${guestId}`), this.#claim(`account:${accountId}`)]);
-      if (guestClaim?.accountId === accountId && accountClaim?.guestId === guestId) return "already-linked";
+      const prior = await this.#claim(guestId);
+      if (prior?.accountId === accountId) return "already-linked";
       if (conflict(error)) throw new RangeError("guest or account does not exist or is already linked", { cause: error });
       throw error;
     }
   }
 
-  async guestForAccount(accountId: string): Promise<string | undefined> { return (await this.#claim(`account:${accountId}`))?.guestId; }
-  async accountForGuest(guestId: string): Promise<string | undefined> { return (await this.#claim(`guest:${guestId}`))?.accountId; }
+  async guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage> {
+    required(accountId, "accountId");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
+    const exclusiveStartKey = cursor === undefined ? undefined : decodeMembershipCursor(cursor, accountId);
+    const response = await this.#client.send(new QueryCommand({ TableName: this.#tables.guestAccountClaims, IndexName: "by-account",
+      KeyConditionExpression: "accountId = :accountId AND begins_with(claimKey, :guestPrefix)",
+      ExpressionAttributeValues: { ":accountId": s(accountId), ":guestPrefix": s("guest:") },
+      Limit: limit + 1, ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}) }));
+    const rows = ((response.Items ?? []) as Item[]).map(item => {
+      const claimKey = string(item, "claimKey");
+      if (!claimKey || string(item, "accountId") !== accountId || !claimKey.startsWith("guest:") || claimKey.length === 6)
+        throw new Error("stored guest membership is invalid");
+      return { guestId: claimKey.slice(6), claimKey };
+    });
+    const hasMore = rows.length > limit;
+    const guestIds = rows.slice(0, limit).map(row => row.guestId);
+    const last = rows[Math.min(limit, rows.length) - 1];
+    const nextKey = hasMore && last ? { claimKey: s(last.claimKey), accountId: s(accountId) } : undefined;
+    return { guestIds, nextCursor: nextKey ? encodeMembershipCursor(accountId, nextKey) : null };
+  }
+  async accountForGuest(guestId: string): Promise<string | undefined> { return (await this.#claim(guestId))?.accountId; }
   async guestExists(guestId: string): Promise<boolean> {
     return !!(await this.#client.send(new GetItemCommand({ TableName: this.#tables.guests,
       Key: { guestId: s(guestId) }, ConsistentRead: true }))).Item;
   }
 
-  async #claim(claimKey: string): Promise<{ guestId: string; accountId: string } | undefined> {
+  async #claim(guestId: string): Promise<{ guestId: string; accountId: string } | undefined> {
     const item = (await this.#client.send(new GetItemCommand({ TableName: this.#tables.guestAccountClaims,
-      Key: { claimKey: s(claimKey) }, ConsistentRead: true }))).Item as Item | undefined;
+      Key: { claimKey: s(`guest:${guestId}`) }, ConsistentRead: true }))).Item as Item | undefined;
     return item ? { guestId: string(item, "guestId")!, accountId: string(item, "accountId")! } : undefined;
   }
   async #getSession(tokenHash: string): Promise<AccountSession | undefined> {
@@ -137,6 +154,19 @@ export class DynamoAccountStore implements AccountStore {
     return item ? { accountId: string(item, "accountId")!, createdAt: iso(number(item, "createdAtMs")),
       expiresAt: iso(number(item, "expiresAtMs")), revokedAt: item.revokedAtMs !== undefined ? iso(number(item, "revokedAtMs")) : null } : undefined;
   }
+}
+
+function encodeMembershipCursor(accountId: string, lastEvaluatedKey: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify({ version: 1, accountId, lastEvaluatedKey }), "utf8").toString("base64url");
+}
+function decodeMembershipCursor(cursor: string, accountId: string): Record<string, any> {
+  let value: any;
+  try { value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { throw new TypeError("invalid membership cursor"); }
+  const key = value?.lastEvaluatedKey;
+  if (value?.version !== 1 || value.accountId !== accountId || key?.accountId?.S !== accountId ||
+      typeof key?.claimKey?.S !== "string" || !key.claimKey.S.startsWith("guest:") || key.claimKey.S.length === 6)
+    throw new TypeError("membership cursor does not match account");
+  return key;
 }
 
 function providerKey(identity: ProviderIdentity): string {

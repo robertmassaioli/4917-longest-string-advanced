@@ -74,7 +74,7 @@ test("API IAM only grants required DynamoDB operations against provisioned table
   assert.equal(statements.length, 1);
   const statement = statements[0];
   assert.equal(statement.Effect, "Allow");
-  assert.equal(statement.Resource.length, 25);
+  assert.equal(statement.Resource.length, 26);
   assert.ok(statement.Action.includes("dynamodb:TransactWriteItems"));
   assert.ok(statement.Action.every((action: string) => action.startsWith("dynamodb:")));
   assert.ok(statement.Resource.every((resource: unknown) => typeof resource === "object"));
@@ -84,4 +84,10 @@ test("API IAM only grants required DynamoDB operations against provisioned table
     assert.deepEqual(table.Properties.KeySchema, [{ AttributeName: key, KeyType: "HASH" }]);
     assert.ok(statement.Resource.some((resource: any) => resource["Fn::GetAtt"][0] === name), `${name} is scoped into the API role`);
   }
+  assert.deepEqual(template.Resources.GuestAccountClaimsTable.Properties.GlobalSecondaryIndexes.map((index: any) => [
+    index.IndexName, ...index.KeySchema.map((key: any) => key.AttributeName), index.Projection.ProjectionType,
+  ]), [["by-account", "accountId", "claimKey", "KEYS_ONLY"]]);
+  assert.deepEqual(template.Resources.GuestAccountClaimsTable.Properties.GlobalSecondaryIndexes[0].ProvisionedThroughput,
+    { ReadCapacityUnits: 1, WriteCapacityUnits: 1 });
+  assert.ok(statement.Resource.some((resource: any) => resource["Fn::Sub"]?.endsWith("/index/by-account")));
 });

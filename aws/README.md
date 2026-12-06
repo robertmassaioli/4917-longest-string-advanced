@@ -116,9 +116,11 @@ The account boundary uses retained `AccountsTable`, `AccountSessionsTable`,
 and `GuestAccountClaimsTable` resources. Provider identity is keyed by a
 SHA-256 of the exact `(provider, issuer, subject)` tuple; account IDs have
 separate reservation records so link transactions can condition-check them
-without a scan or secondary index. Account sessions store only token hashes.
-`DynamoAccountStore` claims a guest and account together in a four-item
-transaction. Its dedicated DynamoDB Local test can be run with the same
+without a scan. Each guest has one claim row, and `by-account` pages all guest
+memberships for cross-device history; an account can link multiple guests.
+Account sessions store only token hashes. `DynamoAccountStore` claims one
+guest in a bounded three-item transaction, with no per-login membership fanout.
+Its dedicated DynamoDB Local test can be run with the same
 `DYNAMODB_LOCAL_ENDPOINT` and verifies provider retries, session revocation,
 and claim idempotence/conflict handling. No OAuth route is part of this
 persistence slice.

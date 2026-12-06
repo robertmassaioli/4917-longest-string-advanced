@@ -75,8 +75,11 @@ runtime state when creating a backup.
 
 `SqliteAccountStore` shares the campaign database and guest table. It keys
 provider accounts by `(provider, issuer, subject)`, persists only SHA-256
-session-token hashes, and atomically links one existing guest to one account.
-The guest and run rows keep their original IDs. `AccountService` exposes
-`canReadGuestHistory` for account-backed history reads while guest principals
-remain limited to their own guest ID. Provider OAuth callbacks and UI are a
-separate slice; this store does not match email addresses or usernames.
+session-token hashes, and atomically links each existing guest to at most one
+account. Accounts can accumulate guest memberships across devices; history
+membership pages use a bounded cursor. The guest and run rows keep their
+original IDs, and the first one-to-one schema is additively backfilled on
+startup. `AccountService` exposes `canReadGuestHistory` for account-backed
+history reads while guest principals remain limited to their own guest ID.
+Provider OAuth callbacks and UI are a separate slice; this store does not
+match email addresses or usernames.
