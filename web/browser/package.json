@@ -4,8 +4,10 @@
   "description": "React volunteer client and Storybook views for Proposal 18, with the WASM/WebGPU evaluator workers and browser search benchmarks.",
   "main": "candidate-range.js",
   "scripts": {
+    "dev:app": "vite --config app/vite.config.js",
     "build:ui": "vite build --config vite.config.js && node build-ui.mjs",
-    "storybook": "storybook dev -p 6006 --config-dir app/.storybook",
+    "storybook": "storybook dev --host 0.0.0.0 -p 6006 --config-dir app/.storybook",
+    "storybook:lan": "storybook dev --host 0.0.0.0 -p 6007 --config-dir app/.storybook",
     "build:storybook": "storybook build --config-dir app/.storybook --output-dir storybook-static",
     "test:app": "playwright test --config app/playwright.config.js",
     "test:controllers": "node --test app/src/controllers/*.test.js",

@@ -13,16 +13,38 @@ the local campaign service without starting compute on page load.
 
 ## Build and run
 
-For the local server, the React bundle is built as part of
-`npm --prefix local run build:runtime`. To inspect the view states by
-themselves, install the browser workspace and start Storybook:
+The React app composes the view components in `app/src/views.jsx` and loads
+account, campaign, device-check, and leaderboard state through the site
+controller. Run the local API service first, then use Vite for the live React
+page. Vite proxies API calls and evaluator assets to the local service while
+serving the React source with hot module replacement (HMR):
 
 ```sh
-npm --prefix web/browser ci
-npm --prefix web/browser run storybook
+npm --prefix local run build:runtime
+npm --prefix local start
 ```
 
-Open <http://localhost:6006>. The stories cover guest and signed-in views,
+In another terminal, start the React development server:
+
+```sh
+npm --prefix web/browser run dev:app
+```
+
+Open <http://localhost:5174>. React view and stylesheet edits hot reload in
+the page; changes to the local evaluator/runtime require rebuilding or
+restarting that runtime. To inspect the component stories independently,
+start Storybook in another terminal:
+
+```sh
+npm --prefix web/browser run storybook:lan
+```
+
+Open <http://localhost:6007>. The default Storybook command uses port 6006;
+`storybook:lan` uses 6007 so it can run alongside another Storybook instance.
+Vite and Storybook bind to all network
+interfaces, so their ports can also be opened from another device on the same
+network using this machine's LAN address. Both use HMR: React component and
+story edits update without restarting the service. The stories cover guest and signed-in views,
 campaign setup, device detection states, active and paused runs, and leaderboard
 states. They use presentation fixtures; they do not start evaluator workers.
 The production bundle can also be built with
