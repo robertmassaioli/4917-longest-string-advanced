@@ -80,7 +80,7 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   await writeFile(join(staticDirectory, "index.html"), "<main>4917 app shell</main>");
   const api = await h.makeApi(service, { staticDirectory });
 
-  for (const route of ["/account", "/account/", "/login", "/leaderboard"]) {
+  for (const route of ["/account", "/account/", "/login", "/leaderboard", "/run-configuration"]) {
     const response = await fetch(`${api.baseUrl}${route}`);
     assert.equal(response.status, 200, `${route} should load the client-side app shell`);
     assert.match(await response.text(), /4917 app shell/);

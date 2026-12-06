@@ -1,5 +1,5 @@
 import React from "react";
-import { AccountPageView, AppShell, LeaderboardPageView, LoginPageView } from "./views.jsx";
+import { AccountPageView, AppShell, LeaderboardPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
 
 const meta = { title: "Volunteer experience/Site pages", parameters: { controls: { disable: true } } };
 export default meta;
@@ -22,3 +22,4 @@ export const AccountWithResults = { render: () => <AppShell account={signedInAcc
 export const AccountRequiresSignIn = { render: () => <AppShell account={{ state: "guest" }}><AccountPageView account={{ state: "guest" }} /></AppShell> };
 export const Login = { render: () => <AppShell account={{ state: "guest" }}><LoginPageView account={{ state: "guest" }} /></AppShell> };
 export const Leaderboard = { render: () => <AppShell account={{ state: "guest" }}><LeaderboardPageView leaderboard={leaderboard} /></AppShell> };
+export const RunConfiguration = { render: () => <AppShell account={signedInAccount}><RunConfigurationView accountState="signed-in" campaignState="ready" /></AppShell> };

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
-import { AccountPageView, AppShell, CampaignPageView, LeaderboardPageView, LoginPageView } from "./views.jsx";
+import { AccountPageView, AppShell, CampaignPageView, LeaderboardPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
 import "./styles.css";
 
 function useSiteController(controller) {
@@ -29,7 +29,7 @@ function RoutedApp() {
       navigate("/login");
       return;
     }
-    document.querySelector("#volunteer")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    navigate("/run-configuration");
   };
   const onSignOut = () => void controller.signOut();
   return <AppShell account={state.account} onSignOut={onSignOut}>
@@ -39,13 +39,17 @@ function RoutedApp() {
         campaignState={state.campaigns.state}
         device={state.device}
         unsupported={state.unsupported}
-        onGetStarted={onGetStarted}
+        onConfigureRun={onGetStarted}
         onDeviceCheck={() => void controller.checkDevice()}
         onDeviceCancel={() => controller.cancelDeviceCheck()}
       />
     </div>
+    <div hidden={location.pathname !== "/run-configuration"}>
+      <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
+    </div>
     <Routes>
       <Route path="/" element={null} />
+      <Route path="/run-configuration" element={null} />
       <Route path="/account" element={<AccountPageView account={state.account} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />

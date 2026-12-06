@@ -3,6 +3,7 @@ import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLoca
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 import { createBrowserLeaseRenewalController } from "./lease-renewal-controller.js";
+import { isWithinLocalSchedule } from "./run-schedule.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -30,10 +31,14 @@ const solveDeadlineTime = document.querySelector("#solve-deadline-time");
 const solveTimeZone = document.querySelector("#solve-time-zone");
 const solveOffset = document.querySelector("#solve-offset");
 const solveDeadlinePreview = document.querySelector("#solve-deadline-preview");
+const solveScheduleStart = document.querySelector("#solve-schedule-start");
+const solveScheduleEnd = document.querySelector("#solve-schedule-end");
+const scheduleTimeZoneLabel = document.querySelector("#schedule-time-zone-label");
 const solveUploadStatus = document.querySelector("#solve-upload-status");
 const solveBackendStatus = document.querySelector("#solve-backend-status");
 const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
+const solveConfigurationStorageKey = "p18-run-configuration-v1";
 const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
 const solveGuestStorageKey = "p18-browser-guest-v2";
 const legacySolveGuestStorageKeys = ["p18-demo-length-2-guest-v1"];
@@ -51,6 +56,10 @@ let uploadDeliveryPromise;
 let leaseRenewalController;
 let solveLeaseLost = false;
 let reservationConfigPromise;
+let scheduledRunActive = false;
+let scheduledRunConfig;
+let scheduledRunTimer;
+let schedulePausePending = false;
 
 function stopLeaseRenewal(action = "complete") {
   const controller = leaseRenewalController;
@@ -107,6 +116,64 @@ function readSavedSolveRun() {
     return null;
   }
   catch { return null; }
+}
+
+function readSavedRunConfiguration() {
+  try {
+    const value = JSON.parse(localStorage.getItem(solveConfigurationStorageKey) ?? "null");
+    if (!value || typeof value !== "object") return null;
+    return value;
+  } catch { return null; }
+}
+
+function syncRunTypeOptions() {
+  for (const radio of document.querySelectorAll('input[name="run-type"]'))
+    radio.checked = radio.value === solveMode.value;
+}
+
+function restoreRunConfiguration() {
+  const saved = readSavedRunConfiguration();
+  if (!saved) return;
+  if (["manual", "schedule", "count", "duration", "deadline"].includes(saved.mode)) solveMode.value = saved.mode;
+  if (typeof saved.count === "string") solveCount.value = saved.count;
+  if (typeof saved.allowance === "string") solveAllowance.value = saved.allowance;
+  if (typeof saved.durationMinutes === "string") solveDuration.value = saved.durationMinutes;
+  if (typeof saved.unitSize === "string") solveUnitSize.value = saved.unitSize;
+  if (["auto", "gpu", "cpu"].includes(saved.backend)) solveBackend.value = saved.backend;
+  if (["low", "balanced", "high"].includes(saved.intensity)) solveIntensity.value = saved.intensity;
+  if (typeof saved.deadlineDate === "string") solveDeadlineDate.value = saved.deadlineDate;
+  if (typeof saved.deadlineTime === "string") solveDeadlineTime.value = saved.deadlineTime;
+  if (typeof saved.deadlineTimeZone === "string") solveTimeZone.value = saved.deadlineTimeZone;
+  if (typeof saved.scheduleStart === "string") solveScheduleStart.value = saved.scheduleStart;
+  if (typeof saved.scheduleEnd === "string") solveScheduleEnd.value = saved.scheduleEnd;
+  if (Array.isArray(saved.scheduleWeekdays)) {
+    const selected = new Set(saved.scheduleWeekdays);
+    for (const day of document.querySelectorAll('input[name="schedule-day"]')) day.checked = selected.has(day.value);
+  }
+}
+
+function persistRunConfiguration() {
+  const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const value = {
+    mode: solveMode.value,
+    count: solveCount.value,
+    allowance: solveAllowance.value,
+    durationMinutes: solveDuration.value,
+    unitSize: solveUnitSize.value,
+    backend: solveBackend.value,
+    intensity: solveIntensity.value,
+    deadlineDate: solveDeadlineDate.value,
+    deadlineTime: solveDeadlineTime.value,
+    deadlineTimeZone: solveTimeZone.value,
+    scheduleStart: solveScheduleStart.value,
+    scheduleEnd: solveScheduleEnd.value,
+    scheduleWeekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
+    scheduleTimeZone: localTimeZone,
+  };
+  try {
+    localStorage.setItem(solveConfigurationStorageKey, JSON.stringify(value));
+    document.dispatchEvent(new CustomEvent("p18:run-configuration-saved", { detail: value }));
+  } catch { /* Private browsing may disable local storage; current controls still work for this page. */ }
 }
 
 async function solveRequest(path, body, method = "POST") {
@@ -223,11 +290,20 @@ function validPositiveInput(input, maximum, name) {
 
 function updateSolveMode() {
   document.querySelector("#solve-count-label").hidden = solveMode.value !== "count";
-  document.querySelector("#solve-allowance-label").hidden = solveMode.value === "count";
+  document.querySelector("#solve-allowance-label").hidden = true;
   document.querySelector("#solve-duration-label").hidden = solveMode.value !== "duration";
   document.querySelector("#solve-deadline-fields").hidden = solveMode.value !== "deadline";
+  document.querySelector("#solve-schedule-fields").hidden = solveMode.value !== "schedule";
+  syncRunTypeOptions();
 }
-solveMode.addEventListener("change", updateSolveMode);
+solveMode.addEventListener("change", () => { updateSolveMode(); persistRunConfiguration(); });
+for (const radio of document.querySelectorAll('input[name="run-type"]')) {
+  radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    solveMode.value = radio.value;
+    solveMode.dispatchEvent(new Event("change"));
+  });
+}
 updateSolveMode();
 
 function initializeDeadlineInputs() {
@@ -278,10 +354,17 @@ function updateDeadlinePreview() {
 }
 
 initializeDeadlineInputs();
-for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveOffset])
-  input.addEventListener("change", updateDeadlinePreview);
-solveTimeZone.addEventListener("input", updateDeadlinePreview);
+restoreRunConfiguration();
+for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveOffset]) {
+  input.addEventListener("change", () => { updateDeadlinePreview(); persistRunConfiguration(); });
+  input.addEventListener("input", () => { updateDeadlinePreview(); persistRunConfiguration(); });
+}
+for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveAllowance, solveDuration, solveUnitSize, solveBackend, solveIntensity])
+  for (const eventName of ["change", "input"]) input.addEventListener(eventName, persistRunConfiguration);
+for (const day of document.querySelectorAll('input[name="schedule-day"]')) day.addEventListener("change", persistRunConfiguration);
+scheduleTimeZoneLabel.textContent = readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "your local time";
 updateDeadlinePreview();
+updateSolveMode();
 
 function buildSolveConfig() {
   const mode = solveMode.value;
@@ -294,6 +377,15 @@ function buildSolveConfig() {
     allowance: validPositiveInput(solveCount, domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n,
       "Candidate count").toString(), unitSize: unitSize.toString() };
   const allowance = validPositiveInput(solveAllowance, domainSize(campaign.length), "Candidate allowance").toString();
+  if (mode === "schedule") {
+    const schedule = { weekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
+      startTime: solveScheduleStart.value, endTime: solveScheduleEnd.value,
+      timeZone: readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" };
+    if (!schedule.weekdays.length) throw new RangeError("Select at least one day for the schedule");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.endTime) || schedule.startTime === schedule.endTime)
+      throw new RangeError("Choose different valid start and end times for the schedule");
+    return { ...execution, mode, allowance, unitSize: unitSize.toString(), schedule };
+  }
   if (mode === "duration") {
     const { durationMs } = parsePositiveElapsedMinutes(solveDuration.value.trim());
     return { ...execution, mode, allowance, unitSize: unitSize.toString(), durationMs,
@@ -398,19 +490,21 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
     solveRunInfo = saved;
     if (saved.campaignId && solveCampaigns.some(campaign => campaign.campaignId === saved.campaignId))
       solveLength.value = saved.campaignId;
-    if (saved.mode) solveMode.value = saved.mode;
-    if (saved.unitSize) solveUnitSize.value = saved.unitSize;
-    solveBackend.value = saved.backend ?? "auto";
-    solveIntensity.value = saved.intensity ?? "balanced";
-    if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
-    if (saved.mode && saved.mode !== "count" && saved.allowance) solveAllowance.value = saved.allowance;
-    if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
-    if (saved.mode === "deadline") {
-      solveDeadlineDate.value = saved.deadlineLocalDate ?? solveDeadlineDate.value;
-      solveDeadlineTime.value = saved.deadlineLocalTime ?? solveDeadlineTime.value;
-      solveTimeZone.value = saved.deadlineTimeZone ?? solveTimeZone.value;
-      solveOffset.value = saved.deadlineOffsetMinutes === undefined ? "" : String(saved.deadlineOffsetMinutes);
-      updateDeadlinePreview();
+    if (!readSavedRunConfiguration()) {
+      if (saved.mode) solveMode.value = saved.mode;
+      if (saved.unitSize) solveUnitSize.value = saved.unitSize;
+      solveBackend.value = saved.backend ?? "auto";
+      solveIntensity.value = saved.intensity ?? "balanced";
+      if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
+      if (saved.mode && saved.mode !== "count" && saved.allowance) solveAllowance.value = saved.allowance;
+      if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
+      if (saved.mode === "deadline") {
+        solveDeadlineDate.value = saved.deadlineLocalDate ?? solveDeadlineDate.value;
+        solveDeadlineTime.value = saved.deadlineLocalTime ?? solveDeadlineTime.value;
+        solveTimeZone.value = saved.deadlineTimeZone ?? solveTimeZone.value;
+        solveOffset.value = saved.deadlineOffsetMinutes === undefined ? "" : String(saved.deadlineOffsetMinutes);
+        updateDeadlinePreview();
+      }
     }
     updateSolveMode();
     solveCompletedLocal = BigInt(saved.completedLocal ?? "0");
@@ -433,7 +527,7 @@ async function createSolveRun(config) {
     if (remaining <= 0) throw new RangeError("Time limit elapsed before the run could be created");
   }
   const allowance = BigInt(config.allowance);
-  const stopCondition = buildRunStopCondition(config.mode, config);
+  const stopCondition = buildRunStopCondition(config.mode === "schedule" ? "manual" : config.mode, config);
   const { run } = await solveRequest("/api/runs", {
     campaignId: config.campaignId, candidateAllowance: allowance.toString(),
     stopCondition,
@@ -456,6 +550,31 @@ async function createSolveRun(config) {
   solveCompletedLocal = 0n;
   await refreshSolveStatus();
   return run;
+}
+
+function nextRunConfiguration() {
+  const { runId, state, expiresAt, completedLocal, activeRequestId, activeAssignment, ...config } = solveRunInfo;
+  return config;
+}
+
+function runSettingsMatch(existing, requested) {
+  const keys = ["campaignId", "mode", "allowance", "unitSize", "backend", "intensity", "durationMs", "deadlineAt"];
+  return keys.every(key => existing[key] === requested[key]) &&
+    JSON.stringify(existing.schedule ?? null) === JSON.stringify(requested.schedule ?? null);
+}
+
+async function prepareRunForConfiguration(config) {
+  if (!solveRunInfo) return;
+  if (["completed", "stopped", "expired"].includes(solveRunInfo.state)) {
+    solveRunInfo = undefined;
+    localStorage.removeItem(solveRunStorageKey);
+    return;
+  }
+  if (runSettingsMatch(solveRunInfo, config)) return;
+  await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/stop`, {});
+  solveRunInfo = undefined;
+  localStorage.removeItem(solveRunStorageKey);
+  solveOutput.textContent = "Previous run stopped. Starting with the saved configuration.";
 }
 
 async function loadSolveCampaigns() {
@@ -584,6 +703,11 @@ async function solveLoop(config) {
         if (lease.status === "paused") break;
         if (lease.status === "exhausted") {
           await refreshSolveStatus();
+          if (["manual", "schedule"].includes(solveRunInfo.mode) && !solvePauseRequested && !solveStopRequested) {
+            solveOutput.textContent += "\nThis run’s allowance is complete. Opening the next run…";
+            await createSolveRun(nextRunConfiguration());
+            continue;
+          }
           solveOutput.textContent += "\nAllowance exhausted; no more IDs will be assigned.";
           break;
         }
@@ -672,6 +796,65 @@ async function solveLoop(config) {
   }
 }
 
+function cancelScheduledRun(message = "Schedule cancelled.") {
+  scheduledRunActive = false;
+  scheduledRunConfig = undefined;
+  clearTimeout(scheduledRunTimer);
+  scheduledRunTimer = undefined;
+  if (!solveRunning) solveButton.textContent = "Start run";
+  solveOutput.textContent = message;
+}
+
+async function pauseScheduledRun() {
+  if (!solveRunInfo || schedulePausePending || solveRunInfo.state !== "active") return;
+  schedulePausePending = true;
+  solvePauseRequested = true;
+  stopLeaseRenewal("pause");
+  try {
+    await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
+    solveWorker?.postMessage({ type: "cancel" });
+    if (!solveRunning) await refreshSolveStatus();
+    solveOutput.textContent = "Outside the scheduled window. This run is paused until the next selected time window.";
+  } catch (error) {
+    solveOutput.textContent = `Could not pause outside the schedule: ${error.message}`;
+  } finally {
+    schedulePausePending = false;
+    if (!solveRunning) solvePauseRequested = false;
+  }
+}
+
+async function scheduledRunTick() {
+  if (!scheduledRunActive || !scheduledRunConfig) return;
+  const visible = document.visibilityState === "visible";
+  const inWindow = isWithinLocalSchedule(new Date(), scheduledRunConfig.schedule);
+  if (!visible || !inWindow) {
+    if ((!visible && !solveRunning) || (visible && (solveRunning || solveRunInfo?.state === "active"))) void pauseScheduledRun();
+    else if (!solveRunInfo) solveOutput.textContent = "Waiting for the next scheduled window. Keep this page open and visible.";
+  } else if (!solveRunning) {
+    try {
+      await prepareRunForConfiguration(scheduledRunConfig);
+      if (solveRunInfo?.state === "paused") await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
+      else if (solveRunInfo && ["completed", "stopped", "expired"].includes(solveRunInfo.state)) {
+        await createSolveRun(scheduledRunConfig);
+      }
+      solvePauseRequested = false;
+      void solveLoop(solveRunInfo ? undefined : scheduledRunConfig);
+    } catch (error) {
+      solveOutput.textContent = `Scheduled run could not resume: ${error.message}`;
+    }
+  }
+  if (scheduledRunActive && !solveRunning) solveButton.textContent = "Cancel schedule";
+  if (scheduledRunActive) scheduledRunTimer = setTimeout(() => { void scheduledRunTick(); }, 15_000);
+}
+
+function startScheduledRun(config) {
+  if (scheduledRunActive) return;
+  scheduledRunActive = true;
+  scheduledRunConfig = config;
+  solveOutput.textContent = "Schedule activated. Work will start in the next selected time window while this page is visible.";
+  void scheduledRunTick();
+}
+
 for (const control of [solveBackend, solveIntensity]) {
   control.addEventListener("change", () => {
     switchSolveCpuButton.hidden = true;
@@ -694,18 +877,32 @@ switchSolveCpuButton.addEventListener("click", () => {
 solveButton.addEventListener("click", () => {
   if (!accountIsSignedIn()) {
     solveOutput.textContent = "Create an account or sign in before requesting a candidate range.";
-    document.querySelector("#account-options")?.scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
   try {
-    const config = solveRunInfo ? undefined : buildSolveConfig();
-    if (solveRunInfo && remainingTimeBudgetMs() <= 0) throw new RangeError("Run time limit has elapsed; no more work will be dispatched");
-    void solveLoop(config);
+    if (scheduledRunActive && !solveRunning) {
+      cancelScheduledRun("Schedule cancelled. The current run will stay paused.");
+      return;
+    }
+    const config = buildSolveConfig();
+    void (async () => {
+      await prepareRunForConfiguration(config);
+      if (config.mode === "schedule") {
+        startScheduledRun(config);
+        return;
+      }
+      if (solveRunInfo && remainingTimeBudgetMs() <= 0) throw new RangeError("Run time limit has elapsed; no more work will be dispatched");
+      if (solveRunInfo?.state === "paused") {
+        await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
+        void solveLoop();
+      } else void solveLoop(config);
+    })().catch(error => { solveOutput.textContent = `Cannot start run: ${error.message}`; });
   } catch (error) { solveOutput.textContent = `Cannot start run: ${error.message}`; }
 });
 
 pauseSolveButton.addEventListener("click", async () => {
   if (!solveRunInfo || solvePauseRequested) return;
+  if (scheduledRunActive) cancelScheduledRun("Schedule cancelled. The current run was paused.");
   solvePauseRequested = true;
   stopLeaseRenewal("pause");
   pauseSolveButton.disabled = true;
@@ -733,6 +930,7 @@ resumeSolveButton.addEventListener("click", async () => {
 
 stopSolveButton.addEventListener("click", () => {
   if (!solveRunInfo) return;
+  if (scheduledRunActive) cancelScheduledRun("Schedule cancelled. Stopping this run…");
   solveStopRequested = true;
   stopLeaseRenewal("stop");
   stopSolveButton.disabled = true;
@@ -775,6 +973,7 @@ document.addEventListener("visibilitychange", () => {
         .catch(error => { solveOutput.textContent = `Automatic hidden-tab pause failed: ${error.message}`; });
     }
   } else if (document.visibilityState === "visible" && solveRunInfo?.state === "paused") {
+    if (scheduledRunActive) { void scheduledRunTick(); return; }
     void (async () => {
       if (!await checkLocalDeadline()) { await refreshSolveStatus(); return; }
       await refreshSolveStatus();
@@ -798,6 +997,7 @@ void (async () => {
     newSolveRunButton.disabled = true;
   }
   await loadSavedSolveRun({ quiet: true });
+  persistRunConfiguration();
   if ((solveCampaigns.length === 0 || !accountIsSignedIn()) && !solveRunInfo) solveButton.disabled = true;
   await deliverPendingUpload();
 })();

@@ -9,6 +9,7 @@ const backendAssets = [
   "/canonical-result.js",
   "/local-time-resolver.js",
   "/solve-config.js",
+  "/run-schedule.js",
   "/upload-queue.js",
   "/lease-renewal-controller.js",
   "/assigned-unit-backend.js",

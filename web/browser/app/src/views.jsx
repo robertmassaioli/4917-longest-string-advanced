@@ -8,6 +8,7 @@ export function AppShell({ account, onSignOut, children }) {
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><span className="brand-mark">49</span><span>Search volunteers</span></Link>
       <nav aria-label="Main navigation">
         <NavLink to="/" end>Campaign</NavLink>
+        <NavLink to="/run-configuration">Run setup</NavLink>
         <NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to={account?.state === "signed-in" ? "/account" : "/login"}>{account?.state === "signed-in" ? "Account" : "Sign in"}</NavLink>
       </nav>
@@ -27,7 +28,7 @@ export function LandingView({ progressLabel = "Progress data is not available ye
       <p className="eyebrow"><span className="status-dot" /> OPEN COMPUTE CAMPAIGN</p>
       <h1>Help search for the <span>longest-running</span> program.</h1>
       <p className="hero-lede">There is one shared search campaign. The server chooses a seven-nibble prefix and assigns your browser a range across the remaining nine nibbles to search.</p>
-      <div className="hero-actions"><button className="button button-primary button-large" onClick={onGetStarted}>{accountState === "signed-in" ? "Volunteer my browser" : "Create an account to volunteer"} <span aria-hidden="true">↗</span></button><a className="text-link" href="#how-it-works">See how it works</a></div>
+      <div className="hero-actions"><button className="button button-primary button-large" onClick={onGetStarted}>{accountState === "signed-in" ? "Configure a run" : "Create an account to volunteer"} <span aria-hidden="true">↗</span></button><a className="text-link" href="#how-it-works">See how it works</a></div>
       <p className="guest-note">An account is required to reserve a search range. Nothing runs until you choose to start.</p>
     </div>
     <div className="hero-card" aria-label="Campaign overview">
@@ -85,28 +86,52 @@ export function AccountView({ state = "guest", error = "", processedRanges = nul
   </section>;
 }
 
-export function SolveSetupView({ campaignState = "loading", accountState = "guest", onStart = () => {} }) {
+export function RunLaunchView({ campaignState = "loading", accountState = "guest" }) {
   const accountRequired = accountState !== "signed-in";
-  return <section id="volunteer" className="solve-section" aria-labelledby="solve-heading">
-    <div className="section-heading solve-heading"><div><p className="eyebrow">YOUR CONTRIBUTION</p><h2 id="solve-heading">Set a limit and start solving</h2></div><span className="guest-badge">Account required</span></div>
+  return <section id="run-launch" className="solve-section" aria-labelledby="solve-heading">
+    <div className="section-heading solve-heading"><div><p className="eyebrow">YOUR CONTRIBUTION</p><h2 id="solve-heading">Ready to run?</h2></div><Link className="text-link" to="/run-configuration">Review run configuration →</Link></div>
+    {campaignState === "unavailable" && <p className="inline-error" role="alert">Campaign settings are unavailable. Please try again later.</p>}
+    {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
+    <div className="setup-card">
+      <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start uses your saved run configuration and requests an assigned range."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button></div></div>
+    </div>
+  </section>;
+}
+
+export function RunConfigurationView({ campaignState = "loading", accountState = "guest" }) {
+  return <div className="page-container route-page run-configuration-page">
+    <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Run configuration</h1><p>Choose how your browser should contribute. Settings save on this device and are used when you start a run.</p></header>
     {campaignState === "unavailable" && <p className="inline-error" role="alert">Campaign settings are unavailable. Please try again later.</p>}
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <div className="setup-grid">
         <div className="campaign-summary field-wide" aria-label="Campaign details"><span className="campaign-mark" aria-hidden="true">16</span><div><strong>Longest-program search</strong><p>One campaign · server-selected 7-nibble prefix · browser searches assigned ranges across the remaining 9 nibbles.</p><small>Each range may contain programs with different lengths. You do not choose a length.</small></div></div>
         <label className="field field-wide visually-hidden" id="solve-length-label" aria-hidden="true">Campaign<select id="solve-length" defaultValue=""><option value="">Loading campaign…</option></select><small id="solve-length-help">Campaign selected by server.</small></label>
-        <label className="field">Stop condition <select id="solve-mode" defaultValue="count"><option value="count">After a candidate count</option><option value="duration">After a duration</option><option value="deadline">At a local deadline</option><option value="manual">When I stop</option></select></label>
-        <label className="field" id="solve-count-label">Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Maximum work reserved for this run.</small></label>
-        <label className="field" id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="256"/></label>
+        <fieldset className="run-mode-picker field-wide"><legend>Choose a run type</legend>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="manual" defaultChecked/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Schedules</strong><small>Run during selected days and local-time windows.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until X candidates</strong><small>Stop after evaluating a candidate count.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for X minutes</strong><small>Stop after a selected elapsed time.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="deadline"/><span><strong>Run until a date and time</strong><small>Stop at a local deadline in your chosen time zone.</small></span></label>
+          <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidates</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
+        </fieldset>
+        <label className="field" id="solve-count-label" hidden>Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Maximum work reserved for this run.</small></label>
+        <label className="field" id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="18446744073709551616"/></label>
         <label className="field" id="solve-duration-label" hidden>Elapsed time (minutes) <input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label>
+        <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden><legend>Weekly schedule · <span id="schedule-time-zone-label">your local time</span></legend>
+          <div className="schedule-days">{[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]].map(([value,label])=><label key={value}><input type="checkbox" name="schedule-day" value={value} defaultChecked={value !== "sat" && value !== "sun"}/><span>{label}</span></label>)}</div>
+          <div className="setup-grid schedule-time-grid"><label className="field">Start time<input id="solve-schedule-start" type="time" defaultValue="09:00"/></label><label className="field">End time<input id="solve-schedule-end" type="time" defaultValue="17:00"/></label></div>
+          <small>Scheduled runs start and pause automatically while this page is open and visible. Your device’s local time zone is used.</small>
+        </fieldset>
         <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
         <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic uses WebGPU when it passes its self-test, otherwise CPU.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
         <label className="field">Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" defaultValue="10"/><small>Small units are easier to retry.</small></label>
       </div>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Starting requests an assigned range and starts your browser worker."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" onClick={onStart} disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start contributing"} <span aria-hidden="true">→</span></button><button id="new-solve-run" className="button button-quiet" type="button" disabled={accountRequired}>New run</button></div></div>
+      <div className="setup-footer"><p><strong>{accountState !== "signed-in" ? "Sign in before starting." : "Changes save automatically."}</strong> {accountState !== "signed-in" ? "Create an account or sign in to reserve candidate ranges." : "Return to the campaign and start when you are ready."}</p><Link className="button button-primary button-large" to="/">Back to campaign</Link></div>
     </div>
-  </section>;
+  </div>;
 }
 
 export function RunDashboardView({ state = "idle", message = "Automatic mode will test WebGPU before evaluating a complete assigned unit.", uploadMessage = "No pending unit upload." }) {
@@ -114,10 +139,10 @@ export function RunDashboardView({ state = "idle", message = "Automatic mode wil
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
-      <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button></div>
+      <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button><button id="new-solve-run" type="button" hidden>New run</button></div>
       <p id="solve-backend-status" className="run-message" aria-live="polite">{message}</p>
       <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{uploadMessage}</p>
-      <pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Choose your contribution settings, then start." : message}</pre>
+      <pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre>
     </div>
   </section>;
 }
@@ -150,13 +175,13 @@ export function DiagnosticLabView() {
   </details>;
 }
 
-export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", device = { state: "idle" }, onGetStarted, onDeviceCheck, onDeviceCancel, unsupported = false }) {
+export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", device = { state: "idle" }, onConfigureRun, onDeviceCheck, onDeviceCancel, unsupported = false }) {
   return <div className="page-container">
-    <LandingView accountState={account.state} onGetStarted={onGetStarted}/>
+    <LandingView accountState={account.state} onGetStarted={onConfigureRun}/>
     <CapabilityNotice state={unsupported ? "unsupported" : "supported"}/>
     <DeviceCheckView {...device} onCheck={onDeviceCheck} onCancel={onDeviceCancel}/>
+    <RunLaunchView campaignState={campaignState} accountState={account.state}/>
     <HowItWorksView/>
-    <SolveSetupView campaignState={campaignState} accountState={account.state} onStart={onGetStarted}/>
     <RunDashboardView/>
     <DiagnosticLabView/>
   </div>;

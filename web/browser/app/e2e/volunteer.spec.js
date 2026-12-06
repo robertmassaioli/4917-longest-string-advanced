@@ -31,7 +31,7 @@ test("React volunteer page explains the campaign and requires an account before 
   await expect(page.getByRole("heading", { name: /help search for the longest-running program/i })).toHaveCount(0);
   await page.getByRole("link", { name: "Campaign", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.locator("#solve-output")).toContainText("Ready. Choose your contribution settings");
+  await expect(page.locator("#solve-output")).toContainText("Ready. Review your saved run configuration");
   await expect(page.locator("#pause-solve")).toBeDisabled();
   expect(await page.evaluate(() => window.__workerStarts)).toBe(0);
   await page.getByRole("button", { name: /create an account to volunteer/i }).click();
@@ -54,8 +54,9 @@ test("signed-in volunteers can proceed to campaign setup", async ({ page }) => {
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
   await page.goto("/");
   await expect(page.locator("#solve-unit")).toBeEnabled();
-  await page.getByRole("button", { name: /volunteer my browser/i }).click();
-  await expect(page.locator("#solve-heading")).toBeInViewport();
+  await page.getByRole("button", { name: /configure a run/i }).click();
+  await expect(page).toHaveURL(/\/run-configuration$/);
+  await expect(page.getByRole("heading", { name: "Run configuration" })).toBeVisible();
   await page.getByRole("link", { name: "Account", exact: true }).first().click();
   await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByRole("heading", { name: "Account & results" })).toBeVisible();
@@ -69,6 +70,58 @@ test("signed-in volunteers can proceed to campaign setup", async ({ page }) => {
   await page.reload();
   await expect(page).toHaveURL(/\/account$/);
   await expect(page.getByRole("heading", { name: "Personal bests by program length" })).toBeVisible();
+});
+
+test("run type and schedule settings save locally and stay separate from the campaign page", async ({ page }) => {
+  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
+  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(page.locator(".run-configuration-page")).toBeHidden();
+  await page.getByRole("link", { name: "Run setup" }).click();
+  await expect(page).toHaveURL(/\/run-configuration$/);
+  await page.locator('input[name="run-type"][value="schedule"]').check();
+  await page.locator("#solve-schedule-start").fill("07:30");
+  await page.locator("#solve-schedule-end").fill("11:45");
+  await page.locator('input[name="schedule-day"][value="sun"]').check();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({
+    mode: "schedule", scheduleStart: "07:30", scheduleEnd: "11:45",
+  });
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")).scheduleWeekdays)).toContain("sun");
+  await page.reload();
+  await expect(page.locator('input[name="run-type"][value="schedule"]')).toBeChecked();
+  await expect(page.locator("#solve-schedule-start")).toHaveValue("07:30");
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await expect(page.locator("#solve-count-label")).toBeVisible();
+  await page.locator("#solve-count").fill("4096");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({ mode: "count", count: "4096" });
+  await page.locator('input[name="run-type"][value="schedule"]').check();
+  await page.getByRole("link", { name: "Campaign", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
+  await expect(page.locator(".run-configuration-page")).toBeHidden();
+});
+
+test("scheduled run does not request work outside its selected window", async ({ page }) => {
+  const runRequests = [];
+  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
+  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/runs", route => { runRequests.push(route.request().method()); return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ run: { runId: "must-not-start-outside-window", state: "created" } }) }); });
+  await page.goto("/run-configuration");
+  await expect(page.getByRole("heading", { name: "Run configuration" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("p18-run-configuration-v1"))).not.toBeNull();
+  await page.locator('input[name="run-type"][value="schedule"]').check();
+  for (const day of await page.locator('input[name="schedule-day"]').all()) await day.uncheck();
+  const previousDay = await page.evaluate(() => ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][(new Date().getDay() + 6) % 7]);
+  await page.locator(`input[name="schedule-day"][value="${previousDay}"]`).check();
+  await page.locator("#solve-schedule-start").fill("00:00");
+  await page.locator("#solve-schedule-end").fill("00:01");
+  await page.getByRole("link", { name: "Campaign", exact: true }).click();
+  await page.locator("#solve-unit").click();
+  await expect(page.locator("#solve-output")).toContainText("Waiting for the next scheduled window");
+  expect(runRequests).toEqual([]);
+  await expect(page.locator("#solve-unit")).toHaveText(/Cancel schedule/);
 });
 
 test("account sign-in prepares a guest identity for account linking before OAuth", async ({ page }) => {
