@@ -1003,6 +1003,186 @@
         ]
       }
     },
+    "ContributionSnapshotRefreshRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "ContributionSnapshotRefreshAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:Scan"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionLedgerTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotBuildTable",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionAliasesTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionIdentityLinksTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSuppressedTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotBuildTable",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:PutItem",
+                    "dynamodb:DeleteItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotBuildTable",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:TransactWriteItems"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ContributionSnapshotBuildTable",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "ContributionSnapshotRefreshFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "contribution-snapshot-handler.contributionSnapshotHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 60,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "ContributionSnapshotRefreshRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "CONTRIBUTION_LEDGER_TABLE": {
+              "Ref": "ContributionLedgerTable"
+            },
+            "CONTRIBUTION_ALIASES_TABLE": {
+              "Ref": "ContributionAliasesTable"
+            },
+            "CONTRIBUTION_IDENTITY_LINKS_TABLE": {
+              "Ref": "ContributionIdentityLinksTable"
+            },
+            "CONTRIBUTION_SUPPRESSED_TABLE": {
+              "Ref": "ContributionSuppressedTable"
+            },
+            "CONTRIBUTION_SNAPSHOTS_TABLE": {
+              "Ref": "ContributionSnapshotsTable"
+            },
+            "CONTRIBUTION_SNAPSHOT_BUILD_TABLE": {
+              "Ref": "ContributionSnapshotBuildTable"
+            }
+          }
+        },
+        "Events": {
+          "ScheduledRefresh": {
+            "Type": "Schedule",
+            "Properties": {
+              "Schedule": "rate(1 minute)",
+              "Enabled": true
+            }
+          }
+        }
+      }
+    },
     "GuestHttpApi": {
       "Type": "AWS::Serverless::HttpApi",
       "Properties": {
@@ -1070,6 +1250,10 @@
             "OAUTH_LOGIN_ATTEMPTS_TABLE": { "Ref": "OAuthLoginAttemptsTable" },
             "CONTRIBUTION_IDENTITY_LINKS_TABLE": { "Ref": "ContributionIdentityLinksTable" },
             "CONTRIBUTION_SNAPSHOTS_TABLE": { "Ref": "ContributionSnapshotsTable" },
+            "CONTRIBUTION_LEDGER_TABLE": { "Ref": "ContributionLedgerTable" },
+            "CONTRIBUTION_ALIASES_TABLE": { "Ref": "ContributionAliasesTable" },
+            "CONTRIBUTION_SUPPRESSED_TABLE": { "Ref": "ContributionSuppressedTable" },
+            "CONTRIBUTION_SNAPSHOT_BUILD_TABLE": { "Ref": "ContributionSnapshotBuildTable" },
             "CAMPAIGNS_TABLE": {
               "Ref": "CampaignsTable"
             },

@@ -39,6 +39,8 @@ test("DynamoDB Local executes composed guest, run, lease, receipt, and readback 
     const tables = { accounts: tableNames.AccountsTable, accountSessions: tableNames.AccountSessionsTable,
       guestAccountClaims: tableNames.GuestAccountClaimsTable, oauthLoginAttempts: tableNames.OAuthLoginAttemptsTable,
       contributionIdentityLinks: tableNames.ContributionIdentityLinksTable, contributionSnapshots: tableNames.ContributionSnapshotsTable,
+      contributionLedger: tableNames.ContributionLedgerTable, contributionAliases: tableNames.ContributionAliasesTable,
+      contributionSuppressed: tableNames.ContributionSuppressedTable, contributionSnapshotBuild: tableNames.ContributionSnapshotBuildTable,
       guests: tableNames.GuestsTable, guestSessions: tableNames.GuestSessionsTable, campaigns: tableNames.CampaignsTable,
       runs: tableNames.RunsTable, allocationShards: tableNames.AllocationShardsTable, readyIntervals: tableNames.ReadyIntervalsTable,
       jobs: tableNames.JobsTable, leaseRequests: tableNames.LeaseRequestsTable, outbox: tableNames.OutboxTable,

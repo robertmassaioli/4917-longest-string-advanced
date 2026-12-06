@@ -99,3 +99,18 @@ test("API IAM only grants required DynamoDB operations against provisioned table
     { ReadCapacityUnits: 1, WriteCapacityUnits: 1 });
   assert.ok(statement.Resource.some((resource: any) => resource["Fn::Sub"]?.endsWith("/index/by-account")));
 });
+
+test("scheduled contribution snapshot refresh has isolated bounded execution and table-scoped IAM", () => {
+  const fn = template.Resources.ContributionSnapshotRefreshFunction;
+  const role = template.Resources.ContributionSnapshotRefreshRole;
+  assert.equal(fn.Type, "AWS::Serverless::Function");
+  assert.equal(fn.Properties.Handler, "contribution-snapshot-handler.contributionSnapshotHandler");
+  assert.equal(fn.Properties.ReservedConcurrentExecutions, 1);
+  assert.equal(fn.Properties.Events.ScheduledRefresh.Properties.Schedule, "rate(1 minute)");
+  const statements = role.Properties.Policies[0].PolicyDocument.Statement;
+  assert.deepEqual(statements[0].Action, ["dynamodb:Scan"]);
+  assert.deepEqual(statements[0].Resource.map((resource: any) => resource["Fn::GetAtt"][0]), ["ContributionLedgerTable", "ContributionSnapshotBuildTable"]);
+  assert.ok(statements.every((statement: any) => statement.Resource.every((resource: any) =>
+    ["ContributionLedgerTable", "ContributionAliasesTable", "ContributionIdentityLinksTable", "ContributionSuppressedTable",
+      "ContributionSnapshotsTable", "ContributionSnapshotBuildTable"].includes(resource["Fn::GetAtt"][0]))));
+});

@@ -43,6 +43,8 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
     tables: { accounts: table("ACCOUNTS"), accountSessions: table("ACCOUNT_SESSIONS"), guestAccountClaims: table("GUEST_ACCOUNT_CLAIMS"),
       oauthLoginAttempts: table("OAUTH_LOGIN_ATTEMPTS"), guests: table("GUESTS"), guestSessions: table("GUEST_SESSIONS"), campaigns: table("CAMPAIGNS"), runs: table("RUNS"),
       contributionIdentityLinks: table("CONTRIBUTION_IDENTITY_LINKS"), contributionSnapshots: table("CONTRIBUTION_SNAPSHOTS"),
+      contributionLedger: table("CONTRIBUTION_LEDGER"), contributionAliases: table("CONTRIBUTION_ALIASES"),
+      contributionSuppressed: table("CONTRIBUTION_SUPPRESSED"), contributionSnapshotBuild: table("CONTRIBUTION_SNAPSHOT_BUILD"),
       allocationShards: table("ALLOCATION_SHARDS"), readyIntervals: table("READY_INTERVALS"), jobs: table("JOBS"),
       leaseRequests: table("LEASE_REQUESTS"), outbox: table("OUTBOX"), leaseRenewals: table("LEASE_RENEWALS"),
       returnedJobs: table("RETURNED_JOBS"), receipts: table("RECEIPTS"), reportedCoverage: table("REPORTED_COVERAGE"),

@@ -11,10 +11,13 @@ import { createGuestRunApiGatewayHandler } from "./guest-run-api-gateway.ts";
 import { AccountService, type AccountProvider } from "../shared/account.ts";
 import { AccountLoginService, type OAuthClientConfig } from "../shared/account-login.ts";
 import { DynamoAccountStore } from "./dynamo-account-store.ts";
+import { DynamoContributionStore } from "./dynamo-contribution-store.ts";
+import { ContributionService } from "../shared/contribution.ts";
 
 export interface GuestApiTables {
   accounts: string; accountSessions: string; guestAccountClaims: string; oauthLoginAttempts: string;
   contributionIdentityLinks: string; contributionSnapshots: string;
+  contributionLedger: string; contributionAliases: string; contributionSuppressed: string; contributionSnapshotBuild: string;
   guests: string; guestSessions: string; campaigns: string; runs: string; allocationShards: string; readyIntervals: string;
   jobs: string; leaseRequests: string; outbox: string; leaseRenewals: string; returnedJobs: string; receipts: string;
   reportedCoverage: string; verificationPlans: string; verificationClaims: string; replayJobs: string;
@@ -52,6 +55,11 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
     guestAccountClaims: config.tables.guestAccountClaims, guests: config.tables.guests, oauthLoginAttempts: config.tables.oauthLoginAttempts,
     contributionIdentityLinks: config.tables.contributionIdentityLinks, contributionSnapshots: config.tables.contributionSnapshots }, clock: options.clock });
   const accounts = new AccountService(accountStore, { idFactory: options.idFactory, clock: options.clock });
+  const contributionStore = new DynamoContributionStore({ client, tables: { ledger: config.tables.contributionLedger,
+    aliases: config.tables.contributionAliases, identityLinks: config.tables.contributionIdentityLinks,
+    suppressed: config.tables.contributionSuppressed, snapshots: config.tables.contributionSnapshots,
+    snapshotBuild: config.tables.contributionSnapshotBuild } });
+  const contributions = new ContributionService(contributionStore);
   const accountLogin = new AccountLoginService({ store: accountStore, accounts,
     config: { publicOrigin: config.publicOrigin, ...config.providers }, clock: options.clock });
   const leases = new DynamoRangeLeaseStore({ client, tables: { campaigns: config.tables.campaigns, runs: config.tables.runs,
@@ -78,8 +86,9 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
     leasePort: leases, lifecyclePort: lifecycle, receiptStore: receipts, readPort: reads,
     leasePolicy: config.leasePolicy, listCampaigns: () => config.campaigns,
     accountAuth: { login: accountLogin, accounts, guestForTokenHash: tokenHash => guests.guestForTokenHash(tokenHash) },
+    contributions,
     idFactory: options.idFactory, tokenFactory: options.tokenFactory });
-  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads, accountStore }, accounts, accountLogin };
+  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads, accountStore, contributionStore }, accounts, accountLogin, contributions };
 }
 
 export function validateGuestApiConfig(config: GuestApiConfig): void {

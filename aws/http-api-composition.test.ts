@@ -116,7 +116,8 @@ class FakeDynamo {
 const config: GuestApiConfig = {
   publicOrigin: "https://volunteer.example",
   tables: { accounts: "accounts", accountSessions: "account-sessions", guestAccountClaims: "guest-account-claims", oauthLoginAttempts: "oauth-login-attempts",
-    contributionIdentityLinks: "contribution-links", contributionSnapshots: "contribution-snapshots",
+    contributionIdentityLinks: "contribution-links", contributionSnapshots: "contribution-snapshots", contributionLedger: "contribution-ledger",
+    contributionAliases: "contribution-aliases", contributionSuppressed: "contribution-suppressed", contributionSnapshotBuild: "contribution-build",
     guests: "guests", guestSessions: "sessions", campaigns: "campaigns", runs: "runs", allocationShards: "shards",
     readyIntervals: "ready", jobs: "jobs", leaseRequests: "lease-requests", outbox: "outbox", leaseRenewals: "renewals",
     returnedJobs: "returned", receipts: "receipts", reportedCoverage: "coverage", verificationPlans: "plans",
@@ -130,7 +131,9 @@ const config: GuestApiConfig = {
 const keySchema = Object.fromEntries(Object.entries({ guests: ["guestId"], sessions: ["tokenHash"], campaigns: ["campaignId"], runs: ["runId"],
   shards: ["shardId"], ready: ["campaignShard", "readyKey"], jobs: ["jobId"], "lease-requests": ["requestKey"], outbox: ["outboxId"],
   renewals: ["renewalKey"], returned: ["returnKey"], receipts: ["submissionId"], coverage: ["jobId"], plans: ["planId"], claims: ["claimId"],
-  replays: ["replayId"] }));
+  replays: ["replayId"], "contribution-ledger": ["eventKey"], "contribution-aliases": ["accountId"],
+  "contribution-links": ["identityKey"], "contribution-suppressed": ["identityKey"],
+  "contribution-snapshots": ["snapshotKey"], "contribution-build": ["buildKey"] }));
 
 function apiEvent(method: string, rawPath: string, headers: Record<string, string> = {}, body?: unknown, rawQueryString?: string) {
   return { requestContext: { http: { method, protocol: "HTTP/1.1" } }, rawPath, rawQueryString,
@@ -163,6 +166,12 @@ test("real Dynamo adapters compose through HTTP: guest, run, leases, receipts, p
   const composition = createGuestApiComposition({ client: db, config, clock: () => now,
     idFactory: () => `api-id-${++gatewayId}`, tokenFactory: () => `${++tokenNumber === 1 ? "a" : "b"}`.repeat(43) });
   const { handler } = composition;
+  const notReady = await handler(apiEvent("GET", "/api/leaderboard/contributions", {}, undefined, "limit=500"));
+  assert.equal(notReady.statusCode, 200);
+  assert.deepEqual(JSON.parse(notReady.body), { refreshedAtMs: 0, rows: [] });
+  assert.equal(notReady.headers["set-cookie"], undefined);
+  const invalidLimit = await handler(apiEvent("GET", "/api/leaderboard/contributions", {}, undefined, "limit=0"));
+  assert.equal(invalidLimit.statusCode, 400);
   const sessionA = await handler(apiEvent("POST", "/api/guest-session"));
   const cookieA = tokenCookie(sessionA);
   const created = await handler(apiEvent("POST", "/api/runs", { cookie: cookieA }, { campaignId: "campaign", candidateAllowance: "4" }));

@@ -10,6 +10,7 @@ import type { EvidenceWinnerPage, RunEvidencePage, RunListOptions, RunReceiptPag
 import { canonicalReceiptCommand } from "./dynamo-receipt-store.ts";
 import type { AccountService, AccountProvider } from "../shared/account.ts";
 import { accountSessionTokenHash, AccountLoginService } from "../shared/account-login.ts";
+import type { ContributionService } from "../shared/contribution.ts";
 
 export interface GuestRunGatewayEvent {
   body?: string | null;
@@ -43,6 +44,7 @@ export interface GuestRunGatewayOptions {
   };
   accountAuth?: { login: AccountLoginService; accounts: AccountService; guestForTokenHash(tokenHash: string): Promise<string | undefined> | string | undefined;
     cookieName?: string; };
+  contributions?: Pick<ContributionService, "readSnapshot">;
 }
 
 const TOKEN_COOKIE = "p18_guest";
@@ -61,6 +63,11 @@ function boundedPageLimit(raw: string | null): number {
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("page limit must be a positive safe integer");
   return Math.min(value, 100);
+}
+function boundedContributionLimit(raw: string | null): number {
+  if (raw === null) return 100;
+  if (!/^[1-9][0-9]*$/.test(raw)) throw new RangeError("contribution limit must be a positive integer");
+  return Math.min(Number(raw), 500);
 }
 function parseObject(event: GuestRunGatewayEvent, maxBodyBytes: number): Record<string, unknown> {
   const raw = event.body ?? "";
@@ -231,6 +238,17 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       const authenticated = !!token && !!options.accountAuth &&
         !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(token));
       return reply(authenticated ? 200 : 401, { authenticated });
+    }
+
+    if (method === "GET" && path === "/api/leaderboard/contributions") {
+      if (!options.contributions) return reply(503, { error: "contribution snapshot is unavailable" });
+      try {
+        const limit = boundedContributionLimit(new URLSearchParams(event.rawQueryString ?? "").get("limit"));
+        return reply(200, await options.contributions.readSnapshot(limit) ?? { refreshedAtMs: 0, rows: [] }, { "cache-control": "no-store" });
+      } catch (error) {
+        if (error instanceof RangeError) return reply(400, { error: error.message });
+        return reply(503, { error: "contribution snapshot is temporarily unavailable" });
+      }
     }
     if (method === "POST" && path === "/api/guest-session") {
       try {
