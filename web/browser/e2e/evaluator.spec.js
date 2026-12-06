@@ -1,11 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-test.beforeEach(async ({ page }) => {
-  await page.route("**/api/campaigns", route => route.fulfill({ json: { items: [
-    { campaignId: "demo-length-2", length: 2, evaluator: { semanticsRevision: "test", buildId: "test" } },
-  ] } }));
-});
-
 async function evaluate(page, { length, id, backend }) {
   await page.goto("/");
   await page.locator("#length").fill(String(length));
@@ -42,6 +36,10 @@ function syntheticAssignment(length, startId, endId) {
     interval: { startId: String(startId), endId: String(endId) }, lease: { generation: "1" },
     evaluator: { semanticsRevision: "4917-machine-v1", buildId: "playwright-test" },
   };
+}
+
+function pageItems(page) {
+  return Array.isArray(page) ? page : page?.items ?? [];
 }
 
 test("WASM CPU evaluates a halting output program in the worker", async ({ page }) => {
@@ -90,6 +88,14 @@ test("evaluator form renders its visual baseline", async ({ page }) => {
   await expect(page.locator("#solve-length-label")).toBeHidden();
   await expect(page.locator("#solve-length")).toBeDisabled();
   await expect(page).toHaveScreenshot("evaluator-form.png", { fullPage: true });
+});
+
+test("local server serves the Solve configuration module", async ({ page }) => {
+  await page.goto("/");
+  const response = await page.request.get("/solve-config.js");
+  expect(response.ok()).toBe(true);
+  expect(response.headers()["content-type"]).toContain("javascript");
+  expect(await response.text()).toContain("buildRunStopCondition");
 });
 
 test("browser search exhausts the length-one candidate IDs", async ({ page }) => {
@@ -212,9 +218,9 @@ test("automatic assigned-unit GPU failure discards the attempt and completes the
   await expect(page.locator("#solve-backend-status")).toContainText("entire assigned unit was recomputed on CPU");
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-  expect(status.receipts).toHaveLength(1);
+  expect(pageItems(status.receipts)).toHaveLength(1);
   expect(status.submittedCandidates).toBe("2");
-  expect(status.evidence.every(item => item.assurance === "unselected")).toBe(true);
+  expect(pageItems(status.evidence).every(item => item.assurance === "unselected")).toBe(true);
 });
 
 test("explicit GPU failure offers same-run CPU retry without a new assignment", async ({ page }) => {
@@ -260,9 +266,9 @@ test("WASM CPU completes a 100-ID assigned unit with durable pending-validation 
   await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-  expect(status.receipts).toHaveLength(1);
-  expect(status.receipts[0].validation).toBe("pending");
-  expect(status.evidence[0].assurance).toBe("unselected");
+  expect(pageItems(status.receipts)).toHaveLength(1);
+  expect(pageItems(status.receipts)[0].validation).toBe("pending");
+  expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
 }, { tag: "@webgpu" });
 
 test("count mode clips tiny units to exactly 100 and reuses the same guest and run after reload", async ({ page }) => {
@@ -304,9 +310,9 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.run.state).toBe("completed");
   expect(status.submittedCandidates).toBe("100");
-  expect(status.receipts).toHaveLength(15);
-  expect(status.receipts.every(receipt => receipt.validation === "pending")).toBe(true);
-  expect(status.evidence.every(evidence => evidence.assurance === "unselected")).toBe(true);
+  expect(pageItems(status.receipts)).toHaveLength(15);
+  expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
+  expect(pageItems(status.evidence).every(evidence => evidence.assurance === "unselected")).toBe(true);
 });
 
 test("an active assigned unit renews beyond its original lease and stops heartbeats after receipt", async ({ page }) => {
@@ -339,7 +345,7 @@ test("an active assigned unit renews beyond its original lease and stops heartbe
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.submittedCandidates).toBe("1");
-  expect(status.receipts).toHaveLength(1);
+  expect(pageItems(status.receipts)).toHaveLength(1);
 });
 
 test("a matching durable acknowledgement clears the one-item queue before the next lease", async ({ page }) => {
@@ -408,7 +414,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     return (await fetch(`/api/runs/${encodeURIComponent(saved.runId)}`)).json();
   });
   expect(status.submittedCandidates).toBe("2");
-  expect(status.receipts).toHaveLength(2);
+  expect(pageItems(status.receipts)).toHaveLength(2);
 });
 
 test("lost upload response retries the same durable receipt after reload without another lease", async ({ page }) => {
@@ -454,7 +460,7 @@ test("lost upload response retries the same durable receipt after reload without
   });
   expect(savedAfterReload).toBeNull();
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), submissions[0].assignment.runId);
-  expect(status.receipts).toHaveLength(1);
+  expect(pageItems(status.receipts)).toHaveLength(1);
   expect(status.submittedCandidates).toBe("1");
 });
 
@@ -512,7 +518,7 @@ test("upload from a stopped and reassigned lease remains visible and uncredited"
   expect(retained.submissionId).toBe(queued.submissionId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), queued.runId);
   expect(status.run.state).toBe("stopped");
-  expect(status.receipts).toHaveLength(0);
+  expect(pageItems(status.receipts)).toHaveLength(0);
   expect(status.submittedCandidates).toBe("0");
 });
 
@@ -645,7 +651,6 @@ test("duration expiry resolves the worker and dispatches no later lease", async 
 });
 
 test("Solve exposes only advertised campaign lengths and adjusts allowance bounds", async ({ page }) => {
-  await page.unroute("**/api/campaigns");
   await page.route("**/api/campaigns", route => route.fulfill({ json: { items: [
     { campaignId: "campaign-length-1", length: 1, evaluator: { semanticsRevision: "test", buildId: "test" } },
     { campaignId: "campaign-length-2", length: 2, evaluator: { semanticsRevision: "test", buildId: "test" } },
@@ -849,10 +854,10 @@ test("WebGPU backend receives and records an exact 100-ID Solve unit @webgpu", a
   await expect(page.locator("#solve-backend-status")).toContainText("completed with WebGPU");
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-  expect(status.receipts).toHaveLength(1);
+  expect(pageItems(status.receipts)).toHaveLength(1);
   expect(status.submittedCandidates).toBe("100");
-  expect(status.receipts[0].validation).toBe("pending");
-  expect(status.evidence[0].assurance).toBe("unselected");
+  expect(pageItems(status.receipts)[0].validation).toBe("pending");
+  expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
 });
 
 test("WebGPU range search matches the exact length-three CPU totals @webgpu", async ({ page }) => {

@@ -129,7 +129,7 @@ async function serveStatic(directory: string, pathname: string, response: Server
   try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, "invalid path encoding"); }
   const normalized = decoded.replace(/^\/+/, "") || "index.html";
   const publicAssets = new Set([
-    "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js",
+    "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js",
     "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
   ]);
   if (normalized.startsWith("wasm/")) {

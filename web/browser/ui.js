@@ -1,5 +1,6 @@
 import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
 import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLocalTime } from "./local-time-resolver.js";
+import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 import { createBrowserLeaseRenewalController } from "./lease-renewal-controller.js";
 
@@ -200,11 +201,7 @@ async function ensureSolveGuest() {
 }
 
 function validPositiveInput(input, maximum, name) {
-  const value = input.value.trim();
-  if (!/^[0-9]+$/.test(value)) throw new RangeError(`${name} must be a positive whole number`);
-  const parsed = BigInt(value);
-  if (parsed < 1n || parsed > BigInt(maximum)) throw new RangeError(`${name} must be between 1 and ${maximum}`);
-  return parsed;
+  return parsePositiveWholeNumber(input.value, maximum, name);
 }
 
 function updateSolveMode() {
@@ -348,21 +345,29 @@ async function refreshSolveStatus() {
   if (!solveRunInfo) return null;
   const status = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}`, undefined, "GET");
   solveRunInfo.state = status.run.state;
-  const receiptById = new Map((status.receipts ?? []).map(receipt => [receipt.submissionId, receipt]));
-  const reported = (status.evidence ?? []).reduce((sum, item) => {
+  const receiptPage = status.receipts ?? [];
+  const evidencePage = status.evidence ?? [];
+  const receipts = Array.isArray(receiptPage) ? receiptPage : Array.isArray(receiptPage.items) ? receiptPage.items : [];
+  const evidence = Array.isArray(evidencePage) ? evidencePage : Array.isArray(evidencePage.items) ? evidencePage.items : [];
+  const receiptById = new Map(receipts.map(receipt => [receipt.submissionId, receipt]));
+  const reported = evidence.reduce((sum, item) => {
     const receipt = receiptById.get(item.submissionId);
     return item.intervalReported && receipt
       ? sum + BigInt(receipt.result.interval.endId) - BigInt(receipt.result.interval.startId) : sum;
   }, 0n);
   const received = BigInt(status.submittedCandidates ?? "0");
-  const pendingValidation = (status.receipts ?? []).filter(receipt => receipt.validation === "pending").length;
+  const pendingValidation = receipts.filter(receipt => receipt.validation === "pending").length;
+  const receiptPageHasMore = !Array.isArray(receiptPage) && Boolean(receiptPage.nextCursor);
+  const evidencePageHasMore = !Array.isArray(evidencePage) && Boolean(evidencePage.nextCursor);
   solveOutput.textContent = [
     `Run ${status.run.runId} — ${status.run.state}`,
     status.run.expiresAt ? `Server expiry (UTC): ${status.run.expiresAt}` : null,
     `Assigned: ${status.run.allocatedCandidates} / ${status.run.candidateAllowance} candidates`,
-    `Completed locally: ${solveCompletedLocal}`, `Received: ${received} (${pendingValidation} pending validation)`, `Reported: ${reported}`,
+    `Completed locally: ${solveCompletedLocal}`, `Received: ${received}`,
+    `Pending validation in loaded receipts: ${pendingValidation}${receiptPageHasMore ? " (more receipts available)" : ""}`,
+    `Reported in loaded evidence: ${reported} candidates (${evidence.length} submissions shown${evidencePageHasMore ? "; more evidence available" : ""})`,
     `Outstanding leases: ${status.outstandingCandidates}`,
-    (status.receipts ?? []).length ? `Receipts: ${(status.receipts ?? []).length} (pending validation may remain)` : "Receipts: 0",
+    `Receipts shown: ${receipts.length}${receiptPageHasMore ? " (more available)" : ""}`,
   ].join("\n");
   setSolveControls(status.run.state);
   return status;
@@ -411,11 +416,7 @@ async function createSolveRun(config) {
     if (remaining <= 0) throw new RangeError("Time limit elapsed before the run could be created");
   }
   const allowance = BigInt(config.allowance);
-  const stopCondition = config.mode === "duration"
-    ? { kind: "duration", durationMs: config.durationMs }
-    : config.mode === "deadline" ? { kind: "deadline", deadlineAt: config.deadlineAt } : { kind: config.mode };
-  if (stopCondition.kind === "duration" && stopCondition.durationMs <= 0)
-    throw new RangeError("Duration elapsed before the run could be created");
+  const stopCondition = buildRunStopCondition(config.mode, config);
   const { run } = await solveRequest("/api/runs", {
     campaignId: config.campaignId, candidateAllowance: allowance.toString(),
     stopCondition,
