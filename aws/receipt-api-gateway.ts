@@ -1,5 +1,7 @@
 import { canonicalReceiptCommand } from "./dynamo-receipt-store.ts";
 import type { ReceiptStore } from "../coordinator/core/receipt-store.ts";
+import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
+import { createGuestCookieAuthorizer } from "./guest-run-api-gateway.ts";
 
 export interface ReceiptGatewayEvent {
   body?: string | null;
@@ -7,6 +9,8 @@ export interface ReceiptGatewayEvent {
   rawPath?: string;
   path?: string;
   httpMethod?: string;
+  headers?: Record<string, string | undefined>;
+  cookies?: string[];
   requestContext?: { http?: { method?: string; path?: string } };
 }
 
@@ -14,8 +18,11 @@ export interface ReceiptPrincipal { ownerId: string; }
 
 export interface ReceiptGatewayOptions {
   store: ReceiptStore;
-  authorize(event: ReceiptGatewayEvent): Promise<ReceiptPrincipal | null> | ReceiptPrincipal | null;
+  guestRuns: Pick<GuestRunPort, "guestForTokenHash" | "getRun">;
+  cookieName?: string;
   maxBodyBytes?: number;
+  /** Exact externally visible origin, e.g. https://volunteer.example. */
+  publicOrigin: string;
 }
 
 function reply(statusCode: number, body: unknown) {
@@ -41,10 +48,22 @@ function parseBody(event: ReceiptGatewayEvent, maxBodyBytes: number): Record<str
 export function createReceiptApiGatewayHandler(options: ReceiptGatewayOptions) {
   const maxBodyBytes = options.maxBodyBytes ?? 16 * 1024;
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new RangeError("maxBodyBytes must be positive");
+  let publicOrigin: string;
+  try {
+    const parsed = new URL(options.publicOrigin);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) throw new TypeError();
+    publicOrigin = parsed.origin;
+  } catch { throw new TypeError("publicOrigin must be an absolute origin without path, query, or credentials"); }
+  if (!publicOrigin.startsWith("https://")) throw new TypeError("publicOrigin must use HTTPS");
+  const authorize = createGuestCookieAuthorizer(options.guestRuns, options.cookieName);
   return async (event: ReceiptGatewayEvent) => {
     const method = event.requestContext?.http?.method ?? event.httpMethod ?? "";
     const path = event.rawPath ?? event.path ?? event.requestContext?.http?.path ?? "";
     if (method !== "POST") return reply(405, { error: "method not allowed" });
+    const requestHeaders = Object.fromEntries(Object.entries(event.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value ?? ""]));
+    if (requestHeaders["sec-fetch-site"] === "cross-site" || !requestHeaders.origin || (() => {
+      try { return new URL(requestHeaders.origin).origin !== publicOrigin; } catch { return true; }
+    })()) return reply(403, { error: "same-origin request required" });
     let match: RegExpExecArray | null;
     try { match = /^\/api\/runs\/([^/]+)\/results$/.exec(path); }
     catch { return reply(400, { error: "invalid path" }); }
@@ -54,7 +73,7 @@ export function createReceiptApiGatewayHandler(options: ReceiptGatewayOptions) {
     if (!runId) return reply(400, { error: "run ID is required" });
 
     let principal: ReceiptPrincipal | null;
-    try { principal = await options.authorize(event); }
+    try { principal = await authorize(event); }
     catch { return reply(401, { error: "unauthorized" }); }
     if (!principal || typeof principal.ownerId !== "string" || principal.ownerId.length === 0)
       return reply(401, { error: "unauthorized" });
@@ -68,6 +87,11 @@ export function createReceiptApiGatewayHandler(options: ReceiptGatewayOptions) {
       const status = error instanceof RangeError && /too large/.test(error.message) ? 413 : 400;
       return reply(status, { error: error instanceof Error ? error.message : String(error) });
     }
+
+    try {
+      const run = await options.guestRuns.getRun(runId);
+      if (!run || run.guestId !== principal.ownerId) return reply(404, { error: "run not found" });
+    } catch { return reply(503, { error: "run storage temporarily unavailable" }); }
 
     try {
       const receipt = await options.store.receive(command);

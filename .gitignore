@@ -28,6 +28,7 @@ build/
 web/browser/wasm/
 web/browser/test-results/
 web/browser/playwright-report/
+aws/dist/
 
 # Scratch files
 Scratch Prompts.md

@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { candidateSpaceSize, parseAssignedInterval, parseDecimalUint } from "../shared/domain.ts";
-import type { CreateRunInput, LeaseRenewalRequest, RunStopCondition } from "../coordinator/core/contracts.ts";
+import type { Campaign, CreateRunInput, LeaseRenewalRequest, RunStopCondition } from "../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
 import type { LeaseRequest } from "../coordinator/core/contracts.ts";
 import type { GuestLeasePort } from "../coordinator/core/guest-lease-port.ts";
 import type { GuestRunLifecyclePort } from "../coordinator/core/guest-run-lifecycle-port.ts";
+import type { ReceiptStore } from "../coordinator/core/receipt-store.ts";
+import type { EvidenceWinnerPage, RunEvidencePage, RunListOptions, RunReceiptPage } from "../coordinator/core/contracts.ts";
+import { canonicalReceiptCommand } from "./dynamo-receipt-store.ts";
 
 export interface GuestRunGatewayEvent {
   body?: string | null;
@@ -13,6 +16,7 @@ export interface GuestRunGatewayEvent {
   path?: string;
   httpMethod?: string;
   headers?: Record<string, string | undefined>;
+  cookies?: string[];
   rawQueryString?: string;
   requestContext?: { domainName?: string; http?: { method?: string; path?: string; protocol?: string } };
 }
@@ -24,6 +28,17 @@ export interface GuestRunGatewayOptions {
   maxBodyBytes?: number;
   tokenFactory?: () => string;
   idFactory?: () => string;
+  /** Exact externally visible origin, e.g. https://volunteer.example. */
+  publicOrigin: string;
+  leasePolicy?: { leaseDurationMs?: number; leaseRenewalIntervalMs?: number; maxCandidatesPerUnit?: string; maxOutstandingUnits?: number; maxOutstandingCandidates?: string };
+  receiptStore?: ReceiptStore;
+  listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
+  readPort?: {
+    listRunReceipts(runId: string, options?: RunListOptions): Promise<RunReceiptPage> | RunReceiptPage;
+    listRunEvidence(runId: string, options?: RunListOptions): Promise<RunEvidencePage> | RunEvidencePage;
+    listEvidenceWinners(runId: string, submissionId: string, options?: RunListOptions): Promise<EvidenceWinnerPage> | EvidenceWinnerPage;
+    pendingIngestionCount(runId: string): Promise<number> | number;
+  };
 }
 
 const TOKEN_COOKIE = "p18_guest";
@@ -36,6 +51,12 @@ function headers(event: GuestRunGatewayEvent): Record<string, string> {
 }
 function methodOf(event: GuestRunGatewayEvent): string { return event.requestContext?.http?.method ?? event.httpMethod ?? ""; }
 function pathOf(event: GuestRunGatewayEvent): string { return event.rawPath ?? event.path ?? event.requestContext?.http?.path ?? ""; }
+function boundedPageLimit(raw: string | null): number {
+  if (raw === null) return 100;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("page limit must be a positive safe integer");
+  return Math.min(value, 100);
+}
 function parseObject(event: GuestRunGatewayEvent, maxBodyBytes: number): Record<string, unknown> {
   const raw = event.body ?? "";
   const bytes = event.isBase64Encoded ? Buffer.from(raw, "base64") : Buffer.from(raw, "utf8");
@@ -72,30 +93,27 @@ function parseRunBody(event: GuestRunGatewayEvent, maxBodyBytes: number): Pick<C
   }
   return { campaignId: body.campaignId, candidateAllowance: body.candidateAllowance as string | undefined, stopCondition };
 }
-function parseLeaseBody(event: GuestRunGatewayEvent, maxBodyBytes: number, runId: string): LeaseRequest {
+function parseLeaseBody(event: GuestRunGatewayEvent, maxBodyBytes: number, runId: string, policy: Required<NonNullable<GuestRunGatewayOptions["leasePolicy"]>>): LeaseRequest {
   const body = parseObject(event, maxBodyBytes);
-  const allowed = new Set(["requestId", "requestedCandidates", "leaseDurationMs", "maxOutstandingUnits", "maxOutstandingCandidates"]);
+  const allowed = new Set(["requestId", "requestedCandidates"]);
   for (const key of Object.keys(body)) if (!allowed.has(key)) throw new TypeError(`request body has unknown field ${key}`);
   if (typeof body.requestId !== "string" || body.requestId.length === 0) throw new TypeError("requestId must be a non-empty string");
-  if (typeof body.requestedCandidates !== "string") throw new TypeError("requestedCandidates must be a decimal string");
-  if (typeof body.leaseDurationMs !== "number" || !Number.isSafeInteger(body.leaseDurationMs) || body.leaseDurationMs <= 0)
-    throw new RangeError("leaseDurationMs must be a positive safe integer");
-  if (body.maxOutstandingUnits !== undefined && (typeof body.maxOutstandingUnits !== "number" || !Number.isSafeInteger(body.maxOutstandingUnits) || body.maxOutstandingUnits < 1))
-    throw new RangeError("maxOutstandingUnits must be a positive safe integer");
-  if (body.maxOutstandingCandidates !== undefined && typeof body.maxOutstandingCandidates !== "string")
-    throw new TypeError("maxOutstandingCandidates must be a decimal string");
-  const request: LeaseRequest = { runId, requestId: body.requestId, requestedCandidates: body.requestedCandidates, leaseDurationMs: body.leaseDurationMs };
-  if (body.maxOutstandingUnits !== undefined) request.maxOutstandingUnits = body.maxOutstandingUnits as number;
-  if (body.maxOutstandingCandidates !== undefined) request.maxOutstandingCandidates = body.maxOutstandingCandidates as string;
-  return request;
+  const requested = body.requestedCandidates === undefined ? policy.maxCandidatesPerUnit : body.requestedCandidates;
+  if (typeof requested !== "string") throw new TypeError("requestedCandidates must be a decimal string");
+  const count = parseDecimalUint(requested, "requestedCandidates");
+  if (count === 0n) throw new RangeError("requestedCandidates must be positive");
+  const bounded = count < BigInt(policy.maxCandidatesPerUnit) ? count.toString() : policy.maxCandidatesPerUnit;
+  return { runId, requestId: body.requestId, requestedCandidates: bounded, leaseDurationMs: policy.leaseDurationMs,
+    maxOutstandingUnits: policy.maxOutstandingUnits, maxOutstandingCandidates: policy.maxOutstandingCandidates };
 }
-type CookieAuthEvent = Pick<GuestRunGatewayEvent, "headers">;
+type CookieAuthEvent = Pick<GuestRunGatewayEvent, "headers" | "cookies">;
 function cookieToken(event: CookieAuthEvent, cookieName: string): string | undefined {
   const raw = headers(event).cookie;
-  if (!raw) return undefined;
-  const matches = raw.split(";").map(part => part.trim()).filter(part => part.startsWith(`${cookieName}=`));
-  if (matches.length !== 1) return undefined;
-  const token = matches[0].slice(cookieName.length + 1);
+  const cookieHeaders = [...(raw ? raw.split(";") : []), ...(event.cookies ?? [])];
+  const matches = cookieHeaders.map(part => part.trim()).filter(part => part.startsWith(`${cookieName}=`));
+  const unique = [...new Set(matches)];
+  if (unique.length !== 1) return undefined;
+  const token = unique[0].slice(cookieName.length + 1);
   return /^[A-Za-z0-9_-]{32,128}$/.test(token) ? token : undefined;
 }
 
@@ -111,16 +129,12 @@ export function createGuestCookieAuthorizer(port: Pick<GuestRunPort, "guestForTo
   };
 }
 
-function sameOrigin(event: GuestRunGatewayEvent): boolean {
+function sameOrigin(event: GuestRunGatewayEvent, publicOrigin: string): boolean {
   const requestHeaders = headers(event);
   if (requestHeaders["sec-fetch-site"] === "cross-site") return false;
   const origin = requestHeaders.origin;
-  const host = requestHeaders.host ?? event.requestContext?.domainName;
-  if (!origin || !host) return false;
-  const forwarded = requestHeaders["x-forwarded-proto"]?.split(",")[0]?.trim();
-  const protocol = forwarded || (event.requestContext?.http?.protocol?.startsWith("HTTP/") ? "https" : undefined);
-  if (!protocol || !/^(https?)$/i.test(protocol)) return false;
-  try { return new URL(origin).origin === new URL(`${protocol.toLowerCase()}://${host}`).origin; }
+  if (!origin) return false;
+  try { return new URL(origin).origin === publicOrigin; }
   catch { return false; }
 }
 
@@ -132,11 +146,31 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes <= 0) throw new RangeError("maxBodyBytes must be positive");
   const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
   const idFactory = options.idFactory ?? randomUUID;
+  let publicOrigin: string;
+  try {
+    const parsed = new URL(options.publicOrigin);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) throw new TypeError();
+    publicOrigin = parsed.origin;
+  } catch { throw new TypeError("publicOrigin must be an absolute origin without path, query, or credentials"); }
+  if (!/^https:\/\//.test(publicOrigin)) throw new TypeError("publicOrigin must use HTTPS");
+  const leasePolicy = { leaseDurationMs: options.leasePolicy?.leaseDurationMs ?? 120_000,
+    maxCandidatesPerUnit: options.leasePolicy?.maxCandidatesPerUnit ?? "10000",
+    maxOutstandingUnits: options.leasePolicy?.maxOutstandingUnits ?? 2,
+    maxOutstandingCandidates: options.leasePolicy?.maxOutstandingCandidates ?? "20000" };
+  if (!Number.isSafeInteger(leasePolicy.leaseDurationMs) || leasePolicy.leaseDurationMs < 1 ||
+      !Number.isSafeInteger(leasePolicy.maxOutstandingUnits) || leasePolicy.maxOutstandingUnits < 1) throw new RangeError("invalid server lease policy");
+  parseDecimalUint(leasePolicy.maxCandidatesPerUnit, "maxCandidatesPerUnit");
+  parseDecimalUint(leasePolicy.maxOutstandingCandidates, "maxOutstandingCandidates");
+  if (BigInt(leasePolicy.maxCandidatesPerUnit) < 1n || BigInt(leasePolicy.maxOutstandingCandidates) < 1n)
+    throw new RangeError("lease reservation limits must be positive");
+  const leaseRenewalIntervalMs = options.leasePolicy?.leaseRenewalIntervalMs ?? Math.max(100, Math.floor(leasePolicy.leaseDurationMs / 3));
+  if (!Number.isSafeInteger(leaseRenewalIntervalMs) || leaseRenewalIntervalMs < 1 || leaseRenewalIntervalMs >= leasePolicy.leaseDurationMs)
+    throw new RangeError("leaseRenewalIntervalMs must be positive and shorter than leaseDurationMs");
   const authorize = createGuestCookieAuthorizer(options.port, cookieName);
   return async (event: GuestRunGatewayEvent) => {
     const method = methodOf(event), path = pathOf(event);
-    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|pause|resume|stop)$/.test(path))) {
-      if (!sameOrigin(event)) return reply(403, { error: "same-origin request required" });
+    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|results|pause|resume|stop)$/.test(path))) {
+      if (!sameOrigin(event, publicOrigin)) return reply(403, { error: "same-origin request required" });
     }
     if (method === "POST" && path === "/api/guest-session") {
       try {
@@ -154,6 +188,14 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
         const setCookie = `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax`;
         return reply(201, { guest: { guestId: session.guestId, createdAt: session.createdAt } }, { "set-cookie": setCookie });
       } catch { return reply(503, { error: "session creation temporarily unavailable" }); }
+    }
+    if (method === "GET" && path === "/api/config") {
+      return reply(200, { leaseDurationMs: leasePolicy.leaseDurationMs, leaseRenewalIntervalMs,
+        maxOutstandingUnits: leasePolicy.maxOutstandingUnits, maxOutstandingCandidates: leasePolicy.maxOutstandingCandidates });
+    }
+    if (method === "GET" && path === "/api/campaigns") {
+      try { return reply(200, { items: options.listCampaigns ? await options.listCampaigns() : [] }); }
+      catch { return reply(503, { error: "campaign configuration temporarily unavailable" }); }
     }
     if (method === "POST" && path === "/api/runs") {
       const principal = await authorize(event).catch(() => null);
@@ -181,14 +223,14 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       const principal = await authorize(event).catch(() => null);
       if (!principal) return reply(401, { error: "unauthorized" });
       let request: LeaseRequest;
-      try { request = parseLeaseBody(event, maxBodyBytes, runId); }
+      try { request = parseLeaseBody(event, maxBodyBytes, runId, leasePolicy); }
       catch (error) {
         const status = error instanceof RangeError && /too large/.test(error.message) ? 413 : 400;
         return reply(status, { error: error instanceof Error ? error.message : String(error) });
       }
       try {
         const outcome = await options.leasePort.leaseOutcome(request, principal.ownerId);
-        return reply(200, { outcome });
+        return reply(200, outcome);
       } catch (error) {
         if (error instanceof TypeError || error instanceof RangeError) return reply(/another guest|does not exist/i.test(error.message) ? 404 : 400, { error: error.message });
         return reply(503, { error: "lease storage temporarily unavailable" });
@@ -205,36 +247,80 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
         const action = lifecycleMatch[2];
         if (method === "GET" && action === "status") {
           const query = new URLSearchParams(event.rawQueryString ?? "");
-          const limitRaw = query.get("limit");
-          const limit = limitRaw === null ? undefined : Number(limitRaw);
+          const limit = boundedPageLimit(query.get("limit"));
           const cursor = query.get("cursor") ?? undefined;
           return reply(200, await options.lifecyclePort.runStatus(runId, principal.ownerId, { limit, cursor }));
         }
         if (method === "POST" && action === "renew") {
           const body = parseObject(event, maxBodyBytes);
-          if (typeof body.requestId !== "string" || typeof body.leaseDurationMs !== "number" || !Number.isSafeInteger(body.leaseDurationMs))
-            throw new TypeError("requestId and positive leaseDurationMs are required");
-          const request: LeaseRenewalRequest = { runId, requestId: body.requestId, assignment: parseAssignedInterval(body.assignment), leaseDurationMs: body.leaseDurationMs };
+          for (const key of Object.keys(body)) if (!["requestId", "assignment"].includes(key)) throw new TypeError(`request body has unknown field ${key}`);
+          if (typeof body.requestId !== "string" || !body.requestId) throw new TypeError("requestId is required");
+          const request: LeaseRenewalRequest = { runId, requestId: body.requestId, assignment: parseAssignedInterval(body.assignment), leaseDurationMs: leasePolicy.leaseDurationMs };
           if (request.assignment.runId !== runId) throw new TypeError("assignment belongs to another run");
           return reply(200, await options.lifecyclePort.renewLease(request, principal.ownerId));
         }
         if (method === "POST" && action === "pause") {
-          parseObject(event, maxBodyBytes);
+          const body = event.body ? parseObject(event, maxBodyBytes) : {};
+          if (Object.keys(body).length) throw new TypeError("pause body must be empty");
           return reply(200, { run: await options.lifecyclePort.pauseRun(runId, principal.ownerId) });
         }
         if (method === "POST" && action === "resume") {
-          parseObject(event, maxBodyBytes);
+          const body = event.body ? parseObject(event, maxBodyBytes) : {};
+          if (Object.keys(body).length) throw new TypeError("resume body must be empty");
           return reply(200, await options.lifecyclePort.resumeRun(runId, principal.ownerId));
         }
         if (method === "POST" && action === "stop") {
           const body = event.body ? parseObject(event, maxBodyBytes) : {};
-          const limit = body.limit === undefined ? undefined : Number(body.limit);
-          const cursor = body.cursor === undefined ? undefined : String(body.cursor);
+          for (const key of Object.keys(body)) if (!["limit", "cursor"].includes(key)) throw new TypeError(`stop body has unknown field ${key}`);
+          const rawLimit = body.limit === undefined ? 100 : Number(body.limit);
+          if (!Number.isSafeInteger(rawLimit) || rawLimit < 1) throw new RangeError("limit must be a positive safe integer");
+          const limit = Math.min(100, rawLimit);
+          if (body.cursor !== undefined && typeof body.cursor !== "string") throw new TypeError("cursor must be a string");
+          const cursor = body.cursor as string | undefined;
           return reply(200, await options.lifecyclePort.stopRun(runId, principal.ownerId, limit, cursor));
         }
       } catch (error) {
         if (error instanceof TypeError || error instanceof RangeError) return reply(/does not exist|another guest/i.test(error.message) ? 404 : 400, { error: error.message });
         return reply(503, { error: "run lifecycle storage temporarily unavailable" });
+      }
+    }
+    const winnersMatch = /^\/api\/runs\/([^/]+)\/evidence\/([^/]+)\/winners$/.exec(path);
+    if (method === "GET" && winnersMatch && options.readPort) {
+      let runId: string, submissionId: string;
+      try { runId = decodeURIComponent(winnersMatch[1]); submissionId = decodeURIComponent(winnersMatch[2]); }
+      catch { return reply(400, { error: "invalid path encoding" }); }
+      const principal = await authorize(event).catch(() => null);
+      if (!principal) return reply(401, { error: "unauthorized" });
+      try {
+        const run = await options.port.getRun(runId);
+        if (!run || run.guestId !== principal.ownerId) return reply(404, { error: "run not found" });
+        const query = new URLSearchParams(event.rawQueryString ?? "");
+        const limit = boundedPageLimit(query.get("limit"));
+        return reply(200, await options.readPort.listEvidenceWinners(runId, submissionId, { limit, cursor: query.get("cursor") ?? undefined }));
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) return reply(/does not exist/i.test(error.message) ? 404 : 400, { error: error.message });
+        return reply(503, { error: "evidence storage temporarily unavailable" });
+      }
+    }
+    const receiptMatch = /^\/api\/runs\/([^/]+)\/results$/.exec(path);
+    if (method === "POST" && receiptMatch && options.receiptStore) {
+      let runId: string;
+      try { runId = decodeURIComponent(receiptMatch[1]); } catch { return reply(400, { error: "invalid run ID encoding" }); }
+      const principal = await authorize(event).catch(() => null);
+      if (!principal) return reply(401, { error: "unauthorized" });
+      try {
+        const run = await options.port.getRun(runId);
+        if (!run || run.guestId !== principal.ownerId) return reply(404, { error: "run not found" });
+        const body = parseObject(event, maxBodyBytes);
+        for (const key of Object.keys(body)) if (!["submissionId", "assignment", "result", "contentHash"].includes(key))
+          throw new TypeError(`request body has unknown field ${key}`);
+        const command = canonicalReceiptCommand(body, principal.ownerId);
+        if (command.assignment.runId !== runId) return reply(409, { error: "receipt assignment does not belong to this run" });
+        return reply(202, { receipt: await options.receiptStore.receive(command) });
+      } catch (error) {
+        if (error instanceof RangeError) return reply(409, { error: error.message });
+        if (error instanceof TypeError) return reply(400, { error: error.message });
+        return reply(503, { error: "receipt storage temporarily unavailable" });
       }
     }
     const match = /^\/api\/runs\/([^/]+)$/.exec(path);
@@ -247,8 +333,24 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       try {
         const run = await options.port.getRun(runId);
         if (!run || run.guestId !== principal.ownerId) return reply(404, { error: "run not found" });
-        return reply(200, { run });
-      } catch { return reply(503, { error: "run storage temporarily unavailable" }); }
+        if (!options.lifecyclePort || !options.readPort) return reply(200, { run });
+        const query = new URLSearchParams(event.rawQueryString ?? "");
+        const readLimit = (key: string) => {
+          const raw = query.get(key); if (raw === null) return 100;
+          const value = Number(raw); if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${key} must be a positive integer`);
+          return Math.min(value, 100);
+        };
+        const [status, receipts, evidence, pendingIngestionCount] = await Promise.all([
+          options.lifecyclePort.runStatus(runId, principal.ownerId, { limit: readLimit("limit"), cursor: query.get("cursor") ?? undefined }),
+          options.readPort.listRunReceipts(runId, { limit: readLimit("receiptLimit"), cursor: query.get("receiptCursor") ?? undefined }),
+          options.readPort.listRunEvidence(runId, { limit: readLimit("evidenceLimit"), cursor: query.get("evidenceCursor") ?? undefined }),
+          options.readPort.pendingIngestionCount(runId),
+        ]);
+        return reply(200, { run, ...status, receipts, evidence, pendingIngestionCount });
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) return reply(400, { error: error.message });
+        return reply(503, { error: "run storage temporarily unavailable" });
+      }
     }
     if (path.startsWith("/api/guest-session") || path.startsWith("/api/runs")) return reply(405, { error: "method not allowed" });
     return reply(404, { error: "route not found" });
