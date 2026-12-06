@@ -36,7 +36,9 @@ test("DynamoDB Local executes composed guest, run, lease, receipt, and readback 
         ...(p.StreamSpecification ? { StreamSpecification: { StreamEnabled: true, ...p.StreamSpecification } } : {}) }));
     }
     await Promise.all(Object.values(tableNames).map(TableName => waitUntilTableExists({ client, maxWaitTime: 60 }, { TableName })));
-    const tables = { guests: tableNames.GuestsTable, guestSessions: tableNames.GuestSessionsTable, campaigns: tableNames.CampaignsTable,
+    const tables = { accounts: tableNames.AccountsTable, accountSessions: tableNames.AccountSessionsTable,
+      guestAccountClaims: tableNames.GuestAccountClaimsTable, oauthLoginAttempts: tableNames.OAuthLoginAttemptsTable,
+      guests: tableNames.GuestsTable, guestSessions: tableNames.GuestSessionsTable, campaigns: tableNames.CampaignsTable,
       runs: tableNames.RunsTable, allocationShards: tableNames.AllocationShardsTable, readyIntervals: tableNames.ReadyIntervalsTable,
       jobs: tableNames.JobsTable, leaseRequests: tableNames.LeaseRequestsTable, outbox: tableNames.OutboxTable,
       leaseRenewals: tableNames.LeaseRenewalsTable, returnedJobs: tableNames.ReturnedJobsTable, receipts: tableNames.ReceiptsTable,

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import * as oidc from "openid-client";
+import type * as OpenIdClient from "openid-client";
 import type { AccountProvider, AccountStore, OAuthLoginAttempt, ProviderIdentity } from "./account.ts";
 import { AccountService, checkedNow } from "./account.ts";
 
@@ -7,6 +7,8 @@ const GOOGLE_ISSUER = "https://accounts.google.com";
 const GITHUB_ISSUER = "https://github.com";
 const ATTEMPT_LIFETIME_MS = 10 * 60_000;
 const ACCOUNT_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60_000;
+let openidClientPromise: Promise<typeof import("openid-client")> | undefined;
+const openidClient = () => openidClientPromise ??= import("openid-client");
 
 export interface OAuthClientConfig { clientId: string; clientSecret: string; }
 export interface AccountLoginConfig {
@@ -37,7 +39,7 @@ export class AccountLoginService {
   readonly #fetch: typeof fetch;
   readonly #tokenFactory: () => string;
   readonly #randomValue: (bytes: number) => string;
-  readonly #googleConfig = new Map<string, Promise<oidc.Configuration>>();
+  readonly #googleConfig = new Map<string, Promise<OpenIdClient.Configuration>>();
 
   constructor(options: AccountLoginOptions) {
     this.#store = options.store; this.#accounts = options.accounts; this.#config = options.config;
@@ -56,6 +58,7 @@ export class AccountLoginService {
     const client = this.#providerConfig(provider);
     if (!client) throw new Error(`${provider} sign-in is not configured`);
     validateBinding(binding);
+    const oidc = await openidClient();
     const state = this.#randomValue(32), codeVerifier = oidc.randomPKCECodeVerifier();
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(state)) throw new Error("random state generator returned an invalid value");
     const nonce = provider === "google" ? oidc.randomNonce() : null;
@@ -106,6 +109,7 @@ export class AccountLoginService {
   async #googleIdentity(callbackUrl: URL, attempt: OAuthLoginAttempt): Promise<ProviderIdentity> {
     const client = this.#providerConfig("google");
     if (!client) throw new Error("google sign-in is not configured");
+    const oidc = await openidClient();
     const config = await this.#google(client);
     const tokenSet = await oidc.authorizationCodeGrant(config, callbackUrl, { pkceCodeVerifier: attempt.codeVerifier,
       expectedState: callbackUrl.searchParams.get("state")!, expectedNonce: attempt.nonce!, idTokenExpected: true });
@@ -144,7 +148,8 @@ export class AccountLoginService {
     return { provider: "github", issuer: GITHUB_ISSUER, subject };
   }
 
-  async #google(client: OAuthClientConfig): Promise<oidc.Configuration> {
+  async #google(client: OAuthClientConfig): Promise<OpenIdClient.Configuration> {
+    const oidc = await openidClient();
     let pending = this.#googleConfig.get(client.clientId);
     if (!pending) {
       pending = oidc.discovery(new URL(GOOGLE_ISSUER), client.clientId, { client_secret: client.clientSecret }, undefined,

@@ -5,6 +5,8 @@ import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
 import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../shared/domain.ts";
 import type { ApplicationPort, Campaign, RunStopCondition } from "../coordinator/core/contracts.ts";
+import type { AccountService } from "../shared/account.ts";
+import { AccountLoginService, accountSessionTokenHash } from "../shared/account-login.ts";
 
 const SESSION_COOKIE = "p18_guest";
 
@@ -19,6 +21,7 @@ export interface LocalApiOptions {
   tokenFactory?: () => string;
   staticDirectory?: string;
   campaigns?: Campaign[];
+  accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
 }
 
 class HttpError extends Error {
@@ -87,6 +90,21 @@ async function readJson(request: IncomingMessage, limit: number): Promise<unknow
   }
 }
 
+async function requireEmptyForm(request: IncomingMessage, limit: number): Promise<void> {
+  const contentLength = request.headers["content-length"];
+  if (contentLength !== undefined && (!/^\d+$/.test(contentLength) || Number(contentLength) > limit)) {
+    request.resume(); throw new HttpError(413, "request body too large");
+  }
+  const contentType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/x-www-form-urlencoded") throw new HttpError(415, "Content-Type must be application/x-www-form-urlencoded");
+  let size = 0;
+  for await (const chunk of request) {
+    size += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+    if (size > limit) { request.resume(); throw new HttpError(413, "request body too large"); }
+  }
+  if (size !== 0) throw new HttpError(400, "account sign-in form must be empty");
+}
+
 function requestHostUrl(request: IncomingMessage, listeningPort: number): URL {
   const host = request.headers.host;
   if (!host) throw new HttpError(400, "Host header is required");
@@ -105,16 +123,16 @@ function enforceSameOrigin(request: IncomingMessage, listeningPort: number): voi
   if (!origin) throw new HttpError(403, "Origin header is required for writes");
   let originUrl: URL;
   try { originUrl = new URL(origin); } catch { throw new HttpError(403, "invalid Origin header"); }
-  if (originUrl.protocol !== "http:" || originUrl.origin !== hostUrl.origin) {
+  if (originUrl.protocol !== "http:" || originUrl.origin !== origin || originUrl.origin !== hostUrl.origin) {
     throw new HttpError(403, "cross-origin writes are not allowed");
   }
 }
 
-function cookieToken(request: IncomingMessage): string | undefined {
+function cookieToken(request: IncomingMessage, cookieName = SESSION_COOKIE): string | undefined {
   const cookies = request.headers.cookie?.split(";") ?? [];
   for (const cookie of cookies) {
     const separator = cookie.indexOf("=");
-    if (separator < 0 || cookie.slice(0, separator).trim() !== SESSION_COOKIE) continue;
+    if (separator < 0 || cookie.slice(0, separator).trim() !== cookieName) continue;
     const token = cookie.slice(separator + 1).trim();
     return token.length > 0 ? token : undefined;
   }
@@ -203,8 +221,57 @@ export function createLocalApiServer(
           if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) throw new Error("tokenFactory must return a base64url token of at least 32 characters");
           const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
           const guest = await service.createGuestSession(tokenHash, idFactory());
-          response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+          // Lax allows the top-level OAuth GET callback to carry the initiating guest session.
+          response.setHeader("Set-Cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/`);
           json(response, 201, { guestSession: { createdAt: guest.createdAt } });
+          return;
+        }
+
+        const accountStart = /^\/api\/account\/(google|github)\/start$/.exec(path);
+        if (method === "POST" && accountStart) {
+          if (!options.accountAuth) throw new HttpError(503, "account sign-in is not configured");
+          try {
+            const contentType = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+            if (contentType === "application/x-www-form-urlencoded") await requireEmptyForm(request, maxRequestBytes);
+            else parseObject(await readJson(request, maxRequestBytes), []);
+            const guest = await localGuestBinding(request, service);
+            const authorizationUrl = await options.accountAuth.loginForOrigin(`http://${request.headers.host}`).begin(accountStart[1] as "google" | "github", guest);
+            response.statusCode = 303; response.setHeader("Location", authorizationUrl.toString()); response.end(); return;
+          } catch (error) {
+            if (error instanceof HttpError || error instanceof TypeError || error instanceof RangeError) throw error;
+            throw new HttpError(503, "account sign-in is temporarily unavailable");
+          }
+        }
+        const accountCallback = /^\/api\/account\/callback\/(google|github)$/.exec(path);
+        if (method === "GET" && accountCallback) {
+          if (!options.accountAuth) throw new HttpError(503, "account sign-in is not configured");
+          const callbackUrl = new URL(request.url ?? path, `http://${request.headers.host}`);
+          const guest = await localGuestBinding(request, service);
+          try {
+            const login = options.accountAuth.loginForOrigin(callbackUrl.origin);
+            const result = await login.callback(accountCallback[1] as "google" | "github", callbackUrl, guest);
+            const tokenHash = accountSessionTokenHash(result.sessionToken);
+            if (await options.accountAuth.accounts.accountForSession(tokenHash) !== result.accountId) throw new Error("new account session did not persist");
+            response.statusCode = 303;
+            response.setHeader("Location", "/");
+            response.setHeader("Set-Cookie", `p18_account=${result.sessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`);
+            response.end(); return;
+          } catch (error) {
+            if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, "account sign-in could not be completed");
+            throw new HttpError(503, "account sign-in could not be completed");
+          }
+        }
+        if (method === "POST" && path === "/api/account/logout") {
+          const accountToken = cookieToken(request, "p18_account");
+          if (accountToken && options.accountAuth) await options.accountAuth.accounts.revokeSession(accountSessionTokenHash(accountToken)).catch(() => false);
+          response.setHeader("Set-Cookie", "p18_account=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+          json(response, 204); return;
+        }
+        if (method === "GET" && path === "/api/account/session") {
+          const accountToken = cookieToken(request, "p18_account");
+          const authenticated = !!accountToken && !!options.accountAuth &&
+            !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken));
+          json(response, authenticated ? 200 : 401, { authenticated });
           return;
         }
 
@@ -364,6 +431,14 @@ export function createLocalApiServer(
       }
     })();
   });
+}
+
+async function localGuestBinding(request: IncomingMessage, service: ApplicationPort): Promise<{ guestId: string | null; guestSessionTokenHash: string | null }> {
+  const token = cookieToken(request);
+  if (!token) return { guestId: null, guestSessionTokenHash: null };
+  const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+  const guestId = await service.guestForTokenHash(tokenHash);
+  return guestId ? { guestId, guestSessionTokenHash: tokenHash } : { guestId: null, guestSessionTokenHash: null };
 }
 
 /** Bind the local service to IPv4 loopback only. */

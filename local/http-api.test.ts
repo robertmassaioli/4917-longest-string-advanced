@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { canonicalUnitResultBytes, type AssignedInterval } from "../shared/domain.ts";
+import { AccountService } from "../shared/account.ts";
+import { AccountLoginService, accountSessionTokenHash } from "../shared/account-login.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { SqliteAccountStore } from "./account-store.ts";
 import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
 import { canonicalUnitResultBytes as browserCanonicalBytes } from "../web/browser/canonical-result.js";
 
@@ -124,7 +127,7 @@ async function newGuest(baseUrl: string): Promise<{ cookie: string; token: strin
   const setCookie = response.headers.get("set-cookie");
   assert.ok(setCookie);
   assert.match(setCookie, /HttpOnly/);
-  assert.match(setCookie, /SameSite=Strict/);
+  assert.match(setCookie, /SameSite=Lax/);
   const cookie = setCookie.split(";", 1)[0]!;
   return { cookie, token: cookie.slice("p18_guest=".length) };
 }
@@ -388,4 +391,79 @@ test("server caps new reservations and renews a current lease without invalidati
   assert.ok(BigInt(replacement.assignment.lease.generation) > BigInt(shortLease.assignment.lease.generation));
   assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
     { requestId: "stale-renewal", assignment: shortLease.assignment }, guest.cookie)).json() as { status: string }).status, "stale");
+});
+
+test("local OAuth routes bind the initiating guest, issue an opaque account cookie, and leave run ownership intact", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-oauth-http-"));
+  const databasePath = join(directory, "oauth.sqlite");
+  const service = new LocalDomainService(databasePath, { idFactory: (() => { let id = 0; return () => `oauth-id-${++id}`; })() });
+  const accountStore = new SqliteAccountStore(databasePath);
+  const accounts = new AccountService(accountStore);
+  let nextRandom = 0;
+  const loginForOrigin = (origin: string) => new AccountLoginService({ store: accountStore, accounts,
+    config: { publicOrigin: origin, github: { clientId: "test-client", clientSecret: "test-secret" } },
+    tokenFactory: () => "a".repeat(43), randomValue: () => `${String(++nextRandom).padStart(43, "s")}`,
+    fetch: async (input, init) => {
+      const url = String(input);
+      if (url === "https://github.com/login/oauth/access_token") {
+        assert.equal(init?.method, "POST");
+        return new Response(JSON.stringify({ access_token: "provider-token-never-stored" }), { status: 200,
+          headers: { "content-type": "application/json" } });
+      }
+      if (url === "https://api.github.com/user") {
+        assert.equal(new Headers(init?.headers).get("authorization"), "Bearer provider-token-never-stored");
+        return new Response(JSON.stringify({ id: 987654, login: "mutable-name", email: "ignored@example.test" }), { status: 200,
+          headers: { "content-type": "application/json" } });
+      }
+      throw new Error(`unexpected OAuth fetch: ${url}`);
+    },
+  });
+  installCampaign(service);
+  const server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin },
+    idFactory: (() => { let id = 0; return () => `oauth-run-${++id}`; })(), tokenFactory: () => "g".repeat(43) });
+  const address = await listenLocalApi(server);
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  context.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    accountStore.close(); service.close(); await rm(directory, { recursive: true, force: true });
+  });
+
+  const guest = await newGuest(baseUrl);
+  const guestId = await service.guestForTokenHash(createHash("sha256").update(guest.token).digest("hex"));
+  assert.ok(guestId);
+  const runResponse = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" }, guest.cookie);
+  assert.equal(runResponse.status, 201);
+  const runId = (await runResponse.json() as { run: { runId: string } }).run.runId;
+  const runBeforeLogin = service.getRun(runId);
+
+  const start = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
+    headers: { Origin: baseUrl, "Content-Type": "application/x-www-form-urlencoded", Cookie: guest.cookie } });
+  assert.equal(start.status, 303);
+  const providerUrl = new URL(start.headers.get("location")!);
+  const state = providerUrl.searchParams.get("state")!;
+  const originMismatch = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
+    headers: { Origin: "http://localhost", "Content-Type": "application/json", Cookie: guest.cookie }, body: "{}" });
+  assert.equal(originMismatch.status, 403);
+
+  const callback = `${baseUrl}/api/account/callback/github?state=${encodeURIComponent(state)}&code=fixture-code`;
+  const missingGuestCookie = await fetch(callback, { redirect: "manual" });
+  assert.equal(missingGuestCookie.status, 400, "cookie-less callback cannot consume a guest-bound attempt");
+  const completed = await fetch(callback, { redirect: "manual", headers: { Cookie: guest.cookie } });
+  assert.equal(completed.status, 303);
+  assert.equal(completed.headers.get("location"), "/");
+  const accountCookie = completed.headers.get("set-cookie")!;
+  assert.match(accountCookie, /^p18_account=a{43};/);
+  assert.match(accountCookie, /HttpOnly/); assert.match(accountCookie, /Secure/); assert.match(accountCookie, /SameSite=Lax/);
+  const accountToken = accountCookie.split(";", 1)[0]!.slice("p18_account=".length);
+  assert.equal(await accountStore.accountForGuest(guestId), await accounts.accountForSession(accountSessionTokenHash(accountToken)));
+  assert.deepEqual(service.getRun(runId), runBeforeLogin, "claiming a guest does not rewrite active run ownership");
+
+  const session = await fetch(`${baseUrl}/api/account/session`, { headers: { Cookie: `p18_account=${accountToken}` } });
+  assert.equal(session.status, 200); assert.deepEqual(await session.json(), { authenticated: true });
+  const logout = await post(baseUrl, "/api/account/logout", {}, `p18_account=${accountToken}`);
+  assert.equal(logout.status, 204); assert.match(logout.headers.get("set-cookie")!, /Max-Age=0/);
+  const revoked = await fetch(`${baseUrl}/api/account/session`, { headers: { Cookie: `p18_account=${accountToken}` } });
+  assert.equal(revoked.status, 401); assert.deepEqual(await revoked.json(), { authenticated: false });
+  const replay = await fetch(callback, { redirect: "manual", headers: { Cookie: guest.cookie } });
+  assert.equal(replay.status, 400);
 });

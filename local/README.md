@@ -47,6 +47,25 @@ The runtime currently serves the local demo campaign and local browser client.
 It does not provide a production deployment profile or a guarantee that
 worst-case replay memory fits within 512 MiB.
 
+## Optional account sign-in
+
+Google and GitHub sign-in are optional. Set `GOOGLE_CLIENT_ID` together with
+`GOOGLE_CLIENT_SECRET`, and/or `GITHUB_CLIENT_ID` with `GITHUB_CLIENT_SECRET`,
+before starting the runtime. An incomplete pair disables only that provider;
+the guest API continues to work without either provider configured. Register
+the exact callback URI for the local origin and port, for example
+`http://127.0.0.1:8000/api/account/callback/google` or
+`http://127.0.0.1:8000/api/account/callback/github`.
+
+The browser starts login with a same-origin empty form POST to
+`/api/account/{google|github}/start` and logs out with `POST /api/account/logout`.
+The provider callback is a GET.
+Successful login sets the opaque `p18_account` HttpOnly cookie; the guest cookie
+uses SameSite=Lax so the provider's top-level callback can carry the initiating
+guest session. `GET /api/account/session` returns only
+`{ "authenticated": true }` or `{ "authenticated": false }` (200 or 401).
+Provider access tokens and email/profile claims are not retained.
+
 ## Local backup and restore
 
 Back up the SQLite database and every referenced immutable replay checkpoint

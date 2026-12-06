@@ -8,8 +8,12 @@ import { DynamoReceiptStore } from "./dynamo-receipt-store.ts";
 import { DynamoIngestionStore } from "./dynamo-ingestion-store.ts";
 import { DynamoRunReadModel } from "./dynamo-run-read-model.ts";
 import { createGuestRunApiGatewayHandler } from "./guest-run-api-gateway.ts";
+import { AccountService, type AccountProvider } from "../shared/account.ts";
+import { AccountLoginService, type OAuthClientConfig } from "../shared/account-login.ts";
+import { DynamoAccountStore } from "./dynamo-account-store.ts";
 
 export interface GuestApiTables {
+  accounts: string; accountSessions: string; guestAccountClaims: string; oauthLoginAttempts: string;
   guests: string; guestSessions: string; campaigns: string; runs: string; allocationShards: string; readyIntervals: string;
   jobs: string; leaseRequests: string; outbox: string; leaseRenewals: string; returnedJobs: string; receipts: string;
   reportedCoverage: string; verificationPlans: string; verificationClaims: string; replayJobs: string;
@@ -28,6 +32,7 @@ export interface GuestApiConfig {
   allocationChunkCandidates?: string;
   /** Test/deployment override; production defaults to the fixed sixteen-shard layout. */
   allocationShardCount?: number;
+  providers?: Partial<Record<AccountProvider, OAuthClientConfig>>;
 }
 export interface GuestApiCompositionOptions {
   client: { send(command: unknown): Promise<any> };
@@ -42,6 +47,11 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
   const { client, config } = options;
   const guests = new DynamoGuestRunStore({ client, tables: { guests: config.tables.guests, guestSessions: config.tables.guestSessions,
     campaigns: config.tables.campaigns, runs: config.tables.runs }, clock: options.clock });
+  const accountStore = new DynamoAccountStore({ client, tables: { accounts: config.tables.accounts, accountSessions: config.tables.accountSessions,
+    guestAccountClaims: config.tables.guestAccountClaims, guests: config.tables.guests, oauthLoginAttempts: config.tables.oauthLoginAttempts }, clock: options.clock });
+  const accounts = new AccountService(accountStore, { idFactory: options.idFactory, clock: options.clock });
+  const accountLogin = new AccountLoginService({ store: accountStore, accounts,
+    config: { publicOrigin: config.publicOrigin, ...config.providers }, clock: options.clock });
   const leases = new DynamoRangeLeaseStore({ client, tables: { campaigns: config.tables.campaigns, runs: config.tables.runs,
     allocationShards: config.tables.allocationShards, readyIntervals: config.tables.readyIntervals, jobs: config.tables.jobs,
     leaseRequests: config.tables.leaseRequests, outbox: config.tables.outbox }, clock: options.clock,
@@ -65,8 +75,9 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
   const handler = createGuestRunApiGatewayHandler({ publicOrigin: config.publicOrigin, port: application,
     leasePort: leases, lifecyclePort: lifecycle, receiptStore: receipts, readPort: reads,
     leasePolicy: config.leasePolicy, listCampaigns: () => config.campaigns,
+    accountAuth: { login: accountLogin, accounts, guestForTokenHash: tokenHash => guests.guestForTokenHash(tokenHash) },
     idFactory: options.idFactory, tokenFactory: options.tokenFactory });
-  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads } };
+  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads, accountStore }, accounts, accountLogin };
 }
 
 export function validateGuestApiConfig(config: GuestApiConfig): void {

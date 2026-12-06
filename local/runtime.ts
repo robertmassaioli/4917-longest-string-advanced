@@ -9,6 +9,9 @@ import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./ht
 import { FileObjectStore } from "./file-object-store.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervisor.ts";
+import { AccountService, type AccountProvider } from "../shared/account.ts";
+import { AccountLoginService, type OAuthClientConfig } from "../shared/account-login.ts";
+import { SqliteAccountStore } from "./account-store.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js",
@@ -55,6 +58,7 @@ export interface LocalRuntimeOptions {
   shutdownDeadlineMs?: number;
   apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
     "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
+  accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
   installSignalHandlers?: boolean;
   replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath">>;
   /** Test seam; production startup uses ReplaySupervisor directly. */
@@ -209,6 +213,17 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   if (!Number.isSafeInteger(shutdownDeadlineMs) || shutdownDeadlineMs <= 0) throw new RangeError("shutdownDeadlineMs must be positive");
   const manifest = await preflight(paths);
   const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory) });
+  const accountStore = new SqliteAccountStore(paths.databasePath);
+  const accounts = new AccountService(accountStore);
+  const accountLogins = new Map<string, AccountLoginService>();
+  const loginForOrigin = (origin: string): AccountLoginService => {
+    let login = accountLogins.get(origin);
+    if (!login) {
+      login = new AccountLoginService({ store: accountStore, accounts, config: { publicOrigin: origin, ...options.accountOAuth } });
+      accountLogins.set(origin, login);
+    }
+    return login;
+  };
   let server: Server | undefined;
   let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
   let signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
@@ -225,7 +240,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { campaigns: provisionedCampaigns, staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, campaigns: provisionedCampaigns,
+      staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
@@ -258,6 +274,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
           server?.closeAllConnections();
         } else if (results.result.some(result => result.status === "rejected")) failed = true;
         try { service.close(); } catch { failed = true; }
+        try { accountStore.close(); } catch { failed = true; }
         shutdownExitCode = failed ? 1 : 0;
         for (const [signal, handler] of signalHandlers) process.off(signal, handler);
         signalHandlers = [];
@@ -285,12 +302,17 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     if (server?.listening) await closeServer(server).catch(() => undefined);
     try { await replay?.stop(); } catch { /* preserve startup error */ }
     try { service.close(); } catch { /* preserve startup error */ }
+    try { accountStore.close(); } catch { /* preserve startup error */ }
     throw error;
   }
 }
 
 export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalRuntimeOptions {
   const resolvedRoot = resolve(projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), ".."));
+  const google = process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
+    ? { clientId: process.env.GOOGLE_CLIENT_ID.trim(), clientSecret: process.env.GOOGLE_CLIENT_SECRET.trim() } : undefined;
+  const github = process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()
+    ? { clientId: process.env.GITHUB_CLIENT_ID.trim(), clientSecret: process.env.GITHUB_CLIENT_SECRET.trim() } : undefined;
   return {
     projectRoot: resolvedRoot,
     ...(process.env.P18_DATABASE_PATH ? { databasePath: process.env.P18_DATABASE_PATH } : {}),
@@ -307,5 +329,6 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
       ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerRun: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
     },
     installSignalHandlers: true,
+    ...(google || github ? { accountOAuth: { ...(google ? { google } : {}), ...(github ? { github } : {}) } } : {}),
   };
 }

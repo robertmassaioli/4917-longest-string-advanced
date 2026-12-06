@@ -115,7 +115,8 @@ class FakeDynamo {
 
 const config: GuestApiConfig = {
   publicOrigin: "https://volunteer.example",
-  tables: { guests: "guests", guestSessions: "sessions", campaigns: "campaigns", runs: "runs", allocationShards: "shards",
+  tables: { accounts: "accounts", accountSessions: "account-sessions", guestAccountClaims: "guest-account-claims", oauthLoginAttempts: "oauth-login-attempts",
+    guests: "guests", guestSessions: "sessions", campaigns: "campaigns", runs: "runs", allocationShards: "shards",
     readyIntervals: "ready", jobs: "jobs", leaseRequests: "lease-requests", outbox: "outbox", leaseRenewals: "renewals",
     returnedJobs: "returned", receipts: "receipts", reportedCoverage: "coverage", verificationPlans: "plans",
     verificationClaims: "claims", replayJobs: "replays" },

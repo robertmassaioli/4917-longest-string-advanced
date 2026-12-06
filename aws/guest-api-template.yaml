@@ -13,6 +13,28 @@
       "Type": "String",
       "AllowedPattern": "^https://[^/]+$",
       "Description": "HTTPS origin of the browser app allowed to call this API"
+    },
+    "GoogleClientId": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional Google OAuth client ID; use the callback /api/account/callback/google"
+    },
+    "GoogleClientSecret": {
+      "Type": "String",
+      "Default": "",
+      "NoEcho": true,
+      "Description": "Optional Google OAuth client secret"
+    },
+    "GitHubClientId": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Optional GitHub OAuth App client ID; use the callback /api/account/callback/github"
+    },
+    "GitHubClientSecret": {
+      "Type": "String",
+      "Default": "",
+      "NoEcho": true,
+      "Description": "Optional GitHub OAuth App client secret"
     }
   },
   "Resources": {
@@ -84,6 +106,18 @@
         "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
         "AttributeDefinitions": [{ "AttributeName": "tokenHash", "AttributeType": "S" }],
         "KeySchema": [{ "AttributeName": "tokenHash", "KeyType": "HASH" }]
+      }
+    },
+    "OAuthLoginAttemptsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "stateHash", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "stateHash", "KeyType": "HASH" }],
+        "TimeToLiveSpecification": { "AttributeName": "ttlEpochSeconds", "Enabled": true }
       }
     },
     "GuestAccountClaimsTable": {
@@ -806,6 +840,9 @@
                       "Fn::GetAtt": ["AccountSessionsTable", "Arn"]
                     },
                     {
+                      "Fn::GetAtt": ["OAuthLoginAttemptsTable", "Arn"]
+                    },
+                    {
                       "Fn::GetAtt": ["GuestAccountClaimsTable", "Arn"]
                     },
                     {
@@ -968,6 +1005,10 @@
             "PUBLIC_ORIGIN": {
               "Ref": "PublicOrigin"
             },
+            "GOOGLE_CLIENT_ID": { "Ref": "GoogleClientId" },
+            "GOOGLE_CLIENT_SECRET": { "Ref": "GoogleClientSecret" },
+            "GITHUB_CLIENT_ID": { "Ref": "GitHubClientId" },
+            "GITHUB_CLIENT_SECRET": { "Ref": "GitHubClientSecret" },
             "CAMPAIGNS_FILE": "/var/task/guest-campaigns.json",
             "CAMPAIGNS_SHA256": {
               "Ref": "CampaignConfigSha256"
@@ -978,6 +1019,10 @@
             "GUEST_SESSIONS_TABLE": {
               "Ref": "GuestSessionsTable"
             },
+            "ACCOUNTS_TABLE": { "Ref": "AccountsTable" },
+            "ACCOUNT_SESSIONS_TABLE": { "Ref": "AccountSessionsTable" },
+            "GUEST_ACCOUNT_CLAIMS_TABLE": { "Ref": "GuestAccountClaimsTable" },
+            "OAUTH_LOGIN_ATTEMPTS_TABLE": { "Ref": "OAuthLoginAttemptsTable" },
             "CAMPAIGNS_TABLE": {
               "Ref": "CampaignsTable"
             },

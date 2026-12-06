@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
+import { accountSessionTokenHash } from "../shared/account-login.ts";
 import { createGuestRunApiGatewayHandler } from "./guest-run-api-gateway.ts";
 
 const originHeaders = { origin: "https://example.test", host: "example.test", "x-forwarded-proto": "https" };
@@ -26,6 +27,24 @@ test("guest-session returns secure cookie while persisting only its SHA-256 hash
   assert.match(response.headers["set-cookie"], /Secure/);
   assert.match(response.headers["set-cookie"], /SameSite=Lax/);
   assert.match(cookie(response), /^p18_guest=x{43}$/);
+});
+
+test("account session endpoint exposes only authentication state and logout revokes the opaque session", async () => {
+  const token = "account-session-token-abcdefghijklmnopqrstuvwxyz0123456789";
+  const hash = accountSessionTokenHash(token); let revokedHash = "";
+  const accounts = { accountForSession: async (candidate: string) => candidate === hash ? "account-private-id" : undefined,
+    revokeSession: async (candidate: string) => { revokedHash = candidate; return candidate === hash; } } as any;
+  const handler = createGuestRunApiGatewayHandler({ publicOrigin: "https://example.test",
+    port: { createGuestSession: () => ({ guestId: "guest", createdAt: "2026-01-01T00:00:00.000Z" }),
+      guestForTokenHash: () => undefined, createRun: () => { throw new Error("unused"); }, getRun: () => undefined },
+    accountAuth: { accounts, login: {} as any, guestForTokenHash: () => undefined } });
+  const valid = await handler(event("GET", "/api/account/session", { headers: { cookie: `p18_account=${token}` } }));
+  assert.equal(valid.statusCode, 200); assert.deepEqual(JSON.parse(valid.body), { authenticated: true });
+  assert.equal(valid.body.includes("account-private-id"), false);
+  const missing = await handler(event("GET", "/api/account/session"));
+  assert.equal(missing.statusCode, 401); assert.deepEqual(JSON.parse(missing.body), { authenticated: false });
+  const logout = await handler(event("POST", "/api/account/logout", { headers: { ...originHeaders, cookie: `p18_account=${token}` }, body: "{}" }));
+  assert.equal(logout.statusCode, 204); assert.equal(revokedHash, hash); assert.match(logout.headers["set-cookie"], /SameSite=Lax/);
 });
 
 test("run create/read uses cookie ownership, enforces same-origin writes, and conceals foreign runs", async () => {

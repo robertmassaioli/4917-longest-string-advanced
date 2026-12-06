@@ -3,6 +3,8 @@ import type { Campaign } from "../coordinator/core/contracts.ts";
 import { createGuestApiComposition, validateGuestApiConfig, type GuestApiConfig } from "./guest-api-composition.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { AccountProvider } from "../shared/account.ts";
+import type { OAuthClientConfig } from "../shared/account-login.ts";
 
 type Environment = Record<string, string | undefined>;
 const required = (env: Environment, key: string): string => {
@@ -17,6 +19,10 @@ const positiveInteger = (env: Environment, key: string, fallback?: number, max =
     throw new Error(`${key} must be a positive safe integer no greater than ${max}`);
   return Number(raw);
 };
+function providerConfig(env: Environment, name: "GOOGLE" | "GITHUB"): OAuthClientConfig | undefined {
+  const clientId = env[`${name}_CLIENT_ID`]?.trim(), clientSecret = env[`${name}_CLIENT_SECRET`]?.trim();
+  return clientId && clientSecret ? { clientId, clientSecret } : undefined;
+}
 
 /** Parse the complete public API configuration before creating any handlers. */
 export function loadGuestApiConfig(env: Environment): GuestApiConfig {
@@ -34,7 +40,8 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
   const index = (key: string) => required(env, `${key}_INDEX`);
   const config: GuestApiConfig = {
     publicOrigin: required(env, "PUBLIC_ORIGIN"),
-    tables: { guests: table("GUESTS"), guestSessions: table("GUEST_SESSIONS"), campaigns: table("CAMPAIGNS"), runs: table("RUNS"),
+    tables: { accounts: table("ACCOUNTS"), accountSessions: table("ACCOUNT_SESSIONS"), guestAccountClaims: table("GUEST_ACCOUNT_CLAIMS"),
+      oauthLoginAttempts: table("OAUTH_LOGIN_ATTEMPTS"), guests: table("GUESTS"), guestSessions: table("GUEST_SESSIONS"), campaigns: table("CAMPAIGNS"), runs: table("RUNS"),
       allocationShards: table("ALLOCATION_SHARDS"), readyIntervals: table("READY_INTERVALS"), jobs: table("JOBS"),
       leaseRequests: table("LEASE_REQUESTS"), outbox: table("OUTBOX"), leaseRenewals: table("LEASE_RENEWALS"),
       returnedJobs: table("RETURNED_JOBS"), receipts: table("RECEIPTS"), reportedCoverage: table("REPORTED_COVERAGE"),
@@ -50,6 +57,8 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
       maxOutstandingCandidates: required(env, "MAX_OUTSTANDING_CANDIDATES") },
     allocationChunkCandidates: env.ALLOCATION_CHUNK_CANDIDATES?.trim() || "65536",
   };
+  const google = providerConfig(env, "GOOGLE"), github = providerConfig(env, "GITHUB");
+  if (google || github) config.providers = { ...(google ? { google } : {}), ...(github ? { github } : {}) } as Partial<Record<AccountProvider, OAuthClientConfig>>;
   validateGuestApiConfig(config);
   return config;
 }

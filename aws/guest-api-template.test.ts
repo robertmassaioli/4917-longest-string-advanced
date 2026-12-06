@@ -20,7 +20,7 @@ test("guest API SAM template routes HTTP API v2 to the composition Lambda", () =
 
 test("all composition tables and GSI key schemas are provisioned at bounded pilot capacity", () => {
   const tables = Object.entries(template.Resources).filter(([, value]: [string, any]) => value.Type === "AWS::DynamoDB::Table");
-  assert.equal(tables.length, 20);
+  assert.equal(tables.length, 21);
   for (const [name, value] of tables as [string, any][]) {
     const properties = value.Properties;
     assert.equal(value.DeletionPolicy, "Retain", name);
@@ -74,16 +74,20 @@ test("API IAM only grants required DynamoDB operations against provisioned table
   assert.equal(statements.length, 1);
   const statement = statements[0];
   assert.equal(statement.Effect, "Allow");
-  assert.equal(statement.Resource.length, 26);
+  assert.equal(statement.Resource.length, 27);
   assert.ok(statement.Action.includes("dynamodb:TransactWriteItems"));
   assert.ok(statement.Action.every((action: string) => action.startsWith("dynamodb:")));
   assert.ok(statement.Resource.every((resource: unknown) => typeof resource === "object"));
-  for (const [name, key] of [["AccountsTable", "providerKey"], ["AccountSessionsTable", "tokenHash"], ["GuestAccountClaimsTable", "claimKey"]]) {
+  for (const [name, key] of [["AccountsTable", "providerKey"], ["AccountSessionsTable", "tokenHash"], ["OAuthLoginAttemptsTable", "stateHash"], ["GuestAccountClaimsTable", "claimKey"]]) {
     const table = template.Resources[name];
     assert.equal(table.DeletionPolicy, "Retain");
     assert.deepEqual(table.Properties.KeySchema, [{ AttributeName: key, KeyType: "HASH" }]);
     assert.ok(statement.Resource.some((resource: any) => resource["Fn::GetAtt"][0] === name), `${name} is scoped into the API role`);
   }
+  assert.deepEqual(template.Resources.OAuthLoginAttemptsTable.Properties.TimeToLiveSpecification,
+    { AttributeName: "ttlEpochSeconds", Enabled: true });
+  assert.equal(template.Parameters.GoogleClientSecret.NoEcho, true);
+  assert.equal(template.Parameters.GitHubClientSecret.NoEcho, true);
   assert.deepEqual(template.Resources.GuestAccountClaimsTable.Properties.GlobalSecondaryIndexes.map((index: any) => [
     index.IndexName, ...index.KeySchema.map((key: any) => key.AttributeName), index.Projection.ProjectionType,
   ]), [["by-account", "accountId", "claimKey", "KEYS_ONLY"]]);

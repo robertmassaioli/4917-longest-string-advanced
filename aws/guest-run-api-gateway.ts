@@ -8,6 +8,8 @@ import type { GuestRunLifecyclePort } from "../coordinator/core/guest-run-lifecy
 import type { ReceiptStore } from "../coordinator/core/receipt-store.ts";
 import type { EvidenceWinnerPage, RunEvidencePage, RunListOptions, RunReceiptPage } from "../coordinator/core/contracts.ts";
 import { canonicalReceiptCommand } from "./dynamo-receipt-store.ts";
+import type { AccountService, AccountProvider } from "../shared/account.ts";
+import { accountSessionTokenHash, AccountLoginService } from "../shared/account-login.ts";
 
 export interface GuestRunGatewayEvent {
   body?: string | null;
@@ -39,9 +41,12 @@ export interface GuestRunGatewayOptions {
     listEvidenceWinners(runId: string, submissionId: string, options?: RunListOptions): Promise<EvidenceWinnerPage> | EvidenceWinnerPage;
     pendingIngestionCount(runId: string): Promise<number> | number;
   };
+  accountAuth?: { login: AccountLoginService; accounts: AccountService; guestForTokenHash(tokenHash: string): Promise<string | undefined> | string | undefined;
+    cookieName?: string; };
 }
 
 const TOKEN_COOKIE = "p18_guest";
+const ACCOUNT_COOKIE = "p18_account";
 function reply(statusCode: number, body: unknown, headers: Record<string, string> = {}) {
   return { statusCode, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store, private", ...headers },
     body: body === null ? "" : JSON.stringify(body) };
@@ -134,10 +139,17 @@ function sameOrigin(event: GuestRunGatewayEvent, publicOrigin: string): boolean 
   if (requestHeaders["sec-fetch-site"] === "cross-site") return false;
   const origin = requestHeaders.origin;
   if (!origin) return false;
-  try { return new URL(origin).origin === publicOrigin; }
+  try { const parsed = new URL(origin); return parsed.origin === origin && parsed.origin === publicOrigin; }
   catch { return false; }
 }
-
+function eventOrigin(event: GuestRunGatewayEvent): string | undefined {
+  const requestHeaders = headers(event);
+  const host = event.requestContext?.domainName ?? requestHeaders.host;
+  const protocol = requestHeaders["x-forwarded-proto"]?.split(",", 1)[0]?.trim() ??
+    (event.requestContext?.http?.protocol?.toLowerCase().startsWith("https") ? "https" : "http");
+  if (!host || !["http", "https"].includes(protocol)) return undefined;
+  try { return new URL(`${protocol}://${host}`).origin; } catch { return undefined; }
+}
 /** Thin API Gateway handler for guest sessions and inert run create/read operations. */
 export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions) {
   const cookieName = options.cookieName ?? TOKEN_COOKIE;
@@ -167,10 +179,58 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   if (!Number.isSafeInteger(leaseRenewalIntervalMs) || leaseRenewalIntervalMs < 1 || leaseRenewalIntervalMs >= leasePolicy.leaseDurationMs)
     throw new RangeError("leaseRenewalIntervalMs must be positive and shorter than leaseDurationMs");
   const authorize = createGuestCookieAuthorizer(options.port, cookieName);
+  const accountCookieName = options.accountAuth?.cookieName ?? ACCOUNT_COOKIE;
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(accountCookieName)) throw new TypeError("account cookieName is invalid");
   return async (event: GuestRunGatewayEvent) => {
     const method = methodOf(event), path = pathOf(event);
-    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|results|pause|resume|stop)$/.test(path))) {
+    if (method === "POST" && (path === "/api/guest-session" || path === "/api/account/logout" || /^\/api\/account\/(google|github)\/start$/.test(path) ||
+        path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|results|pause|resume|stop)$/.test(path))) {
       if (!sameOrigin(event, publicOrigin)) return reply(403, { error: "same-origin request required" });
+    }
+    const accountStart = /^\/api\/account\/(google|github)\/start$/.exec(path);
+    if (method === "POST" && accountStart) {
+      if (!options.accountAuth) return reply(503, { error: "account sign-in is not configured" });
+      try {
+        const body = event.body === undefined || event.body === null || event.body === "" ? {} : parseObject(event, maxBodyBytes);
+        if (Object.keys(body).length) throw new TypeError("account sign-in body must be empty");
+        const guest = await accountGuestBinding(event, options.accountAuth.guestForTokenHash, cookieName);
+        const location = await options.accountAuth.login.begin(accountStart[1] as AccountProvider, guest).then(url => url.toString());
+        return reply(303, null, { location });
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) return reply(400, { error: error.message });
+        return reply(503, { error: "account sign-in is temporarily unavailable" });
+      }
+    }
+    const accountCallback = /^\/api\/account\/callback\/(google|github)$/.exec(path);
+    if (method === "GET" && accountCallback) {
+      if (!options.accountAuth) return reply(503, { error: "account sign-in is not configured" });
+      if (eventOrigin(event) !== publicOrigin) return reply(403, { error: "OAuth callback origin mismatch" });
+      try {
+        const guest = await accountGuestBinding(event, options.accountAuth.guestForTokenHash, cookieName);
+        const query = event.rawQueryString ?? "";
+        const callbackUrl = new URL(`${publicOrigin}${path}${query ? `?${query}` : ""}`);
+        const result = await options.accountAuth.login.callback(accountCallback[1] as AccountProvider, callbackUrl, guest);
+        const sessionHash = accountSessionTokenHash(result.sessionToken);
+        if (await options.accountAuth.accounts.accountForSession(sessionHash) !== result.accountId) throw new Error("new account session did not persist");
+        const cookie = `${accountCookieName}=${result.sessionToken}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
+        return reply(303, null, { location: "/", "set-cookie": cookie });
+      } catch (error) {
+        const status = error instanceof TypeError || error instanceof RangeError ? 400 : 503;
+        return reply(status, { error: status === 400 ? error.message : "account sign-in could not be completed" });
+      }
+    }
+    if (method === "POST" && path === "/api/account/logout") {
+      if (options.accountAuth) {
+        const token = cookieToken(event, accountCookieName);
+        if (token) await options.accountAuth.accounts.revokeSession(accountSessionTokenHash(token)).catch(() => false);
+      }
+      return reply(204, null, { "set-cookie": `${accountCookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0` });
+    }
+    if (method === "GET" && path === "/api/account/session") {
+      const token = options.accountAuth ? cookieToken(event, accountCookieName) : undefined;
+      const authenticated = !!token && !!options.accountAuth &&
+        !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(token));
+      return reply(authenticated ? 200 : 401, { authenticated });
     }
     if (method === "POST" && path === "/api/guest-session") {
       try {
@@ -352,7 +412,16 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
         return reply(503, { error: "run storage temporarily unavailable" });
       }
     }
-    if (path.startsWith("/api/guest-session") || path.startsWith("/api/runs")) return reply(405, { error: "method not allowed" });
+    if (path.startsWith("/api/guest-session") || path.startsWith("/api/account") || path.startsWith("/api/runs")) return reply(405, { error: "method not allowed" });
     return reply(404, { error: "route not found" });
   };
+}
+
+async function accountGuestBinding(event: CookieAuthEvent, guestForTokenHash: (tokenHash: string) => Promise<string | undefined> | string | undefined,
+  cookieName: string): Promise<{ guestId: string | null; guestSessionTokenHash: string | null }> {
+  const token = cookieToken(event, cookieName);
+  if (!token) return { guestId: null, guestSessionTokenHash: null };
+  const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
+  const guestId = await guestForTokenHash(tokenHash);
+  return guestId ? { guestId, guestSessionTokenHash: tokenHash } : { guestId: null, guestSessionTokenHash: null };
 }

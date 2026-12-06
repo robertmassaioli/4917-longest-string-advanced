@@ -101,6 +101,26 @@ The campaign digest default matches the committed asset. If changing `guest-camp
 
 The guest SAM template now connects receipt acceptance through ingestion, paged winner planning, replay, and scheduled recovery. Allocator `READY_INTERVAL` notification consumption remains unimplemented, so planned work that depends on ready-interval publication still needs that separate consumer. The separately documented replay-only template remains independent and does not attach its worker to this API's outbox.
 
+## Optional Google and GitHub sign-in
+
+The guest API supports optional account login without changing guest/run
+ownership. Provide `GoogleClientId` and `GoogleClientSecret` and/or
+`GitHubClientId` and `GitHubClientSecret` as SAM parameter overrides. Secrets
+are `NoEcho` template parameters; supply them through the deployment secret
+workflow and do not commit them. Register the exact public-origin callbacks
+`https://YOUR_BROWSER_APP_ORIGIN/api/account/callback/google` and
+`https://YOUR_BROWSER_APP_ORIGIN/api/account/callback/github` with the providers.
+Absent credentials disable sign-in while guest endpoints remain available.
+
+The browser uses same-origin empty form POST `/api/account/{google|github}/start`
+and `POST /api/account/logout`; provider callbacks are GET routes. Successful login
+sets an opaque HttpOnly Secure SameSite=Lax `p18_account` cookie. The initiating
+guest cookie is SameSite=Lax for the top-level provider callback. `GET
+/api/account/session` returns only `{ "authenticated": true }` (200) or
+`{ "authenticated": false }` (401). OAuth attempts are short-lived, one-use,
+and provider/origin/guest-session bound; the API stores only provider identity
+keys and account-session hashes, never provider tokens or email/profile claims.
+
 ### Optional DynamoDB Local integration
 
 With Docker available, start DynamoDB Local in one terminal and run the real-SDK acceptance flow from `aws/`. It creates unique tables from the guest SAM schemas and exercises receipt ingestion recovery, paged planning, replay checkpoint and terminal commits, stale claim fencing, stream/outbox repair, and the untouched READY interval event:
