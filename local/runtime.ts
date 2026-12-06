@@ -16,7 +16,7 @@ import { SqliteContributionStore } from "./contribution-store.ts";
 import { ContributionService } from "../shared/contribution.ts";
 
 const REQUIRED_STATIC_ASSETS = [
-  "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js",
+  "index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js",
   "lease-renewal-controller.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
   "solver.wgsl", "solver-search.wgsl",
@@ -187,7 +187,7 @@ async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
 export function resolveLocalRuntimePaths(options: LocalRuntimeOptions = {}): LocalRuntimePaths {
   const projectRoot = resolve(options.projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), ".."));
   const databasePath = resolveFromRoot(projectRoot, options.databasePath ?? "local/data/campaign.sqlite");
-  const staticDirectory = resolveFromRoot(projectRoot, options.staticDirectory ?? "web/browser");
+  const staticDirectory = resolveFromRoot(projectRoot, options.staticDirectory ?? "web/browser/dist");
   return {
     projectRoot,
     databasePath,

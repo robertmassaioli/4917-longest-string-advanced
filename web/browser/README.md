@@ -1,16 +1,42 @@
 # Browser evaluator baseline
 
-This directory contains a static browser correctness and search harness. The
+This directory contains the React volunteer client, its Storybook presentation
+states, and a browser correctness and search harness. The
 single-candidate CPU path runs the resumable C++ core compiled to WASM in a
 dedicated Web Worker. The candidate evaluator can also try WebGPU with
 `solver.wgsl` and send pending/error candidates to the CPU evaluator. The
 full-space range search can use the parallel WGSL kernel in
 `solver-search.wgsl`; candidates exceeding its 256-instruction slice complete
 through the exact packed WASM aggregate evaluator. CPU-only search remains
-available for comparison. This is not the volunteer site or coordinator and
-has no persistence or campaign logic.
+available for comparison. The React client connects this evaluator surface to
+the local campaign service without starting compute on page load.
 
 ## Build and run
+
+For the local server, the React bundle is built as part of
+`npm --prefix local run build:runtime`. To inspect the view states by
+themselves, install the browser workspace and start Storybook:
+
+```sh
+npm --prefix web/browser ci
+npm --prefix web/browser run storybook
+```
+
+Open <http://localhost:6006>. The stories cover guest and signed-in views,
+campaign setup, device detection states, active and paused runs, and leaderboard
+states. They use presentation fixtures; they do not start evaluator workers.
+The production bundle can also be built with
+`npm --prefix web/browser run build:ui`, and the React page is served at `/` by
+the local runtime.
+
+React page browser checks (no WASM build needed) run with:
+
+```sh
+npm --prefix web/browser run test:controllers
+npm --prefix web/browser run test:app
+```
+
+## Evaluator build and run
 
 Install Emscripten and CMake, then from the repository root:
 

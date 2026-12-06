@@ -29,10 +29,12 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   const staticDirectory = join(directory, "static");
   const wasmDirectory = join(staticDirectory, "wasm");
   await mkdir(wasmDirectory, { recursive: true });
-  for (const asset of ["index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js",
+  for (const asset of ["index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js",
     "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js",
     "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl"]) {
-    await copyFile(join(ROOT, "web/browser", asset), join(staticDirectory, asset));
+    const sourceRoot = ["index.html", "app.js", "app.css"].includes(asset)
+      ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");
+    await copyFile(join(sourceRoot, asset), join(staticDirectory, asset));
   }
   await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
   await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
@@ -89,12 +91,19 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
     replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }),
   });
   context.after(async () => { await runtime.close(); });
-  const response = await fetch(`http://127.0.0.1:${runtime.address.port}/api/campaigns`);
+  const origin = `http://127.0.0.1:${runtime.address.port}`;
+  const page = await fetch(`${origin}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /4917 · Search volunteers/);
+  for (const asset of ["app.js", "app.css", "ui.js"]) {
+    const response = await fetch(`${origin}/${asset}`);
+    assert.equal(response.status, 200, `${asset} is part of the published client bundle`);
+  }
+  const response = await fetch(`${origin}/api/campaigns`);
   assert.equal(response.status, 200);
   const body = await response.json() as { items: Array<{ campaignId: string; length: number; evaluator: { semanticsRevision: string; buildId: string } }> };
   assert.deepEqual(body.items.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
   assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-demo-v1"));
-  const origin = `http://127.0.0.1:${runtime.address.port}`;
   const guestResponse = await fetch(`${origin}/api/guest-session`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];

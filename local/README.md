@@ -16,6 +16,7 @@ dependencies, build the runtime artifacts, and start the server:
 
 ```sh
 npm --prefix local ci
+npm --prefix web/browser ci
 npm --prefix local run build:runtime
 npm --prefix local start
 ```
@@ -28,14 +29,14 @@ provision and advertise only that campaign. The runtime does not infer other
 lengths from a single-campaign manifest.
 
 `npm start` runs only the already-built runtime. `npm run build:runtime` builds
-the native replay worker and browser WASM, then writes the evaluator manifest.
+the native replay worker, browser WASM, and React client bundle, then writes the evaluator manifest.
 That manifest records campaign/evaluator identity and the byte length and
 SHA-256 digest of the native worker and both WASM files; startup rejects missing
 or mismatched artifacts.
 
 The runtime resolves and reports the SQLite database, immutable object
 directory, browser asset directory, native worker, and evaluator manifest.
-Defaults are under `local/data`, `web/browser`, and `build/native-proposal18`;
+Defaults are under `local/data`, `web/browser/dist`, and `build/native-proposal18`;
 `P18_DATABASE_PATH`, `P18_OBJECT_DIRECTORY`, `P18_STATIC_DIRECTORY`,
 `P18_REPLAY_EXECUTABLE`, and `P18_EVALUATOR_MANIFEST` override those paths.
 Preflight checks assets, executable permissions, manifest digests, and
@@ -46,6 +47,25 @@ failure exits nonzero while retaining database and object data.
 The runtime currently serves the local demo campaign and local browser client.
 It does not provide a production deployment profile or a guarantee that
 worst-case replay memory fits within 512 MiB.
+
+## Inspecting the React views
+
+Install the browser workspace dependencies with `npm --prefix web/browser ci`,
+then run `npm --prefix web/browser run storybook`. Open
+<http://localhost:6006> to inspect the guest, account, capability check, run,
+setup, history, and leaderboard stories. Stories use sample presentation data
+and do not start workers or contact the local service. Build the static Storybook
+with `npm --prefix web/browser run build:storybook`.
+
+The browser Playwright smoke tests can run without native or WASM builds:
+
+```sh
+npm --prefix web/browser run test:app
+```
+
+They build the React bundle, launch a static preview server, mock service
+responses, and verify campaign loading, leaderboard rendering, guest fallback,
+and that compute remains idle until explicitly started.
 
 ## Optional account sign-in
 

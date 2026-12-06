@@ -28,6 +28,10 @@ build/
 web/browser/wasm/
 web/browser/test-results/
 web/browser/playwright-report/
+web/browser/dist/
+web/browser/storybook-static/
+web/browser/app/test-results/
+web/browser/app/playwright-report/
 aws/dist/
 
 # Scratch files

@@ -1,7 +1,12 @@
 import { expect, test } from "@playwright/test";
 
+async function openDiagnostics(page) {
+  await page.locator(".diagnostic-lab > summary").click();
+}
+
 async function evaluate(page, { length, id, backend }) {
   await page.goto("/");
+  await openDiagnostics(page);
   await page.locator("#length").fill(String(length));
   await page.locator("#id").fill(id);
   await page.locator("#backend").selectOption(backend);
@@ -73,6 +78,7 @@ test("assigned CPU preserves every tied winner in a two-ID interval", async ({ p
 
 test("invalid candidate IDs are rejected before a worker starts", async ({ page }) => {
   await page.goto("/");
+  await openDiagnostics(page);
   await page.locator("#length").fill("1");
   await page.locator("#id").fill("16");
   await page.locator("#backend").selectOption("cpu");
@@ -81,13 +87,13 @@ test("invalid candidate IDs are rejected before a worker starts", async ({ page 
   await expect(page.locator("#cancel")).toBeDisabled();
 });
 
-test("evaluator form renders its visual baseline", async ({ page }) => {
+test("volunteer page renders its visual baseline", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator("h1")).toHaveText("4917 browser search lab");
-  await expect(page.locator("#start")).toBeEnabled();
+  await expect(page.locator("h1")).toHaveText("Help search for the longest-running program.");
+  await expect(page.locator("#solve-unit")).toBeEnabled();
   await expect(page.locator("#solve-length-label")).toBeVisible();
   await expect(page.locator("#solve-length")).toBeEnabled();
-  await expect(page).toHaveScreenshot("evaluator-form.png", { fullPage: true });
+  await expect(page).toHaveScreenshot("volunteer-page.png");
 });
 
 test("local server serves the Solve configuration module", async ({ page }) => {
@@ -100,6 +106,7 @@ test("local server serves the Solve configuration module", async ({ page }) => {
 
 test("browser search exhausts the length-one candidate IDs", async ({ page }) => {
   await page.goto("/");
+  await openDiagnostics(page);
   await page.locator("#search-length").selectOption("1");
   await page.locator("#search").click();
   await expect(page.locator("#search-output")).toContainText('"schema": "4917-browser-search-v1"', { timeout: 20_000 });
@@ -908,6 +915,7 @@ test("WebGPU backend receives and records an exact 100-ID Solve unit @webgpu", a
 
 test("WebGPU range search matches the exact length-three CPU totals @webgpu", async ({ page }) => {
   await page.goto("/");
+  await openDiagnostics(page);
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
   await page.locator("#search-length").selectOption("3");
@@ -978,7 +986,9 @@ test("public contribution snapshot renders exact ledger units and aliases as tex
 
 test("public contribution snapshot shows a clear empty state before first refresh", async ({ page }) => {
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 503, json: { error: "snapshot unavailable" } }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({
+    status: 200, json: { refreshedAtMs: 0, rows: [] },
+  }));
   await page.goto("/");
   await expect(page.locator("#credits-status")).toHaveText("No public contribution snapshot is available yet.");
   await expect(page.locator("#credits-table")).toBeHidden();

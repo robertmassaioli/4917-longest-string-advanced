@@ -49,7 +49,7 @@ export async function writeEvaluatorManifest(options: EvaluatorManifestOptions):
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const nativeWorkerPath = resolve(root, process.env.P18_REPLAY_EXECUTABLE ?? "build/native-proposal18/4917-replay-worker");
-  const staticDirectory = resolve(root, process.env.P18_STATIC_DIRECTORY ?? "web/browser");
+  const staticDirectory = resolve(root, process.env.P18_STATIC_DIRECTORY ?? "web/browser/dist");
   const outputPath = resolve(root, process.env.P18_EVALUATOR_MANIFEST ?? "build/native-proposal18/evaluator-manifest.json");
   // Keep the original length-2 campaign first so existing browser storage and
   // the default selection retain their established behavior.
