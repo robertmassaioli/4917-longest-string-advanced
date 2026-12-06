@@ -24,6 +24,7 @@ export interface DynamoRangeLeaseOptions {
   maxShardProbes?: number;
   maxRefillAttempts?: number;
   maxContentionRetries?: number;
+  recoverDueLeases?: (runId: string, ownerId: string) => Promise<number>;
 }
 export type ReadyHintState = "current" | "stale";
 
@@ -55,6 +56,7 @@ function iso(ms: number): string {
 function hashTuple(value: unknown): string { return createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex"); }
 function shardName(campaignId: string, index: number): string { return `${campaignId}#${String(index).padStart(2, "0")}`; }
 function readyKey(start: bigint): string { return start.toString().padStart(20, "0"); }
+function dueShard(jobId: string): string { return String(createHash("sha256").update(jobId).digest()[0] % 16).padStart(2, "0"); }
 function isConditional(error: unknown): boolean {
   const name = (error as { name?: unknown } | null)?.name;
   return name === "TransactionCanceledException" || name === "ConditionalCheckFailedException" || name === "TransactionConflictException";
@@ -72,6 +74,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
   readonly #maxProbes: number;
   readonly #maxRefills: number;
   readonly #maxRetries: number;
+  readonly #recoverDue?: DynamoRangeLeaseOptions["recoverDueLeases"];
   constructor(options: DynamoRangeLeaseOptions) {
     for (const [name, table] of Object.entries(options.tables)) if (typeof table !== "string" || !table.trim()) throw new TypeError(`${name} table name is required`);
     if (new Set(Object.values(options.tables)).size !== Object.values(options.tables).length) throw new RangeError("range lease tables must be distinct");
@@ -84,6 +87,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     this.#maxProbes = options.maxShardProbes ?? this.#shardCount;
     this.#maxRefills = options.maxRefillAttempts ?? 2;
     this.#maxRetries = options.maxContentionRetries ?? 3;
+    this.#recoverDue = options.recoverDueLeases;
     if (!Number.isSafeInteger(this.#maxProbes) || this.#maxProbes < 1 || this.#maxProbes > this.#shardCount ||
         !Number.isSafeInteger(this.#maxRefills) || this.#maxRefills < 0 || this.#maxRefills > 8 ||
         !Number.isSafeInteger(this.#maxRetries) || this.#maxRetries < 1 || this.#maxRetries > 8)
@@ -92,6 +96,8 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
 
   async leaseOutcome(input: LeaseRequest, ownerId: string): Promise<LeaseOutcome> {
     const canonical = this.#validateRequest(input, ownerId);
+    // Due-index rows are hints; recovery strongly rereads each job before returning it.
+    await this.#recoverDue?.(canonical.runId, canonical.ownerId);
     const requestKey = `lease:${hashTuple([canonical.runId, canonical.requestId])}`;
     const signature = JSON.stringify([canonical.runId, canonical.requestId, canonical.ownerId, canonical.requestedCandidates,
       canonical.leaseDurationMs, canonical.maxOutstandingUnits ?? null, canonical.maxOutstandingCandidates ?? null]);
@@ -99,9 +105,6 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     const now = this.#clock();
     const requestedExpiryMs = now + canonical.leaseDurationMs;
     iso(requestedExpiryMs);
-
-    const existingRequest = await this.#get(this.#tables.leaseRequests, { requestKey: s(requestKey) });
-    if (existingRequest) return this.#existingRequest(existingRequest, canonical, requestHash, now);
 
     let refillAttempts = 0;
     for (let retry = 0; retry < this.#maxRetries; retry++) {
@@ -116,6 +119,8 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
       if (state !== "CREATED" && state !== "ACTIVE") throw new Error("stored run state is invalid for leasing");
       const runExpiry = run.expiresAtMs?.N === undefined ? undefined : numberAttr(run, "expiresAtMs");
       if (runExpiry !== undefined && runExpiry <= now) return { status: "expired" };
+      const existingRequest = await this.#get(this.#tables.leaseRequests, { requestKey: s(requestKey) });
+      if (existingRequest) return this.#existingRequest(existingRequest, canonical, requestHash, now);
       const campaignId = required(run, "campaignId"), length = numberAttr(run, "campaignLength");
       const capacity = candidateSpaceSize(length);
       const allowance = parseDecimalUint(attr(run, "candidateAllowance"), "candidateAllowance", capacity);
@@ -139,7 +144,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
           run, ready, now, expiresAtMs, allowance, allocated, outstandingUnits, outstandingCandidates, reservationCapacity });
         if (outcome) return outcome;
         const afterRace = await this.#get(this.#tables.leaseRequests, { requestKey: s(requestKey) });
-        if (afterRace) return this.#existingRequest(afterRace, canonical, requestHash, this.#clock());
+        if (afterRace) continue;
         continue;
       }
 
@@ -161,6 +166,16 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
       // Cursor advancement and READY/outbox publication already committed atomically.
       // A following bounded pass consumes that durable inventory for this request.
     }
+    const run = await this.#get(this.#tables.runs, { runId: s(canonical.runId) });
+    if (!run) throw new RangeError("run does not exist");
+    const state = required(run, "state");
+    if (attr(run, "ownerId") !== canonical.ownerId) throw new RangeError("run belongs to another guest");
+    if (state === "PAUSED") return { status: "paused" };
+    if (state === "STOPPED") return { status: "stopped" };
+    if (state === "EXPIRED") return { status: "expired" };
+    if (state === "COMPLETED") return { status: "exhausted" };
+    const expiry = run.expiresAtMs?.N === undefined ? undefined : numberAttr(run, "expiresAtMs");
+    if (expiry !== undefined && expiry <= this.#clock()) return { status: "expired" };
     const after = await this.#get(this.#tables.leaseRequests, { requestKey: s(requestKey) });
     if (after) return this.#existingRequest(after, canonical, requestHash, this.#clock());
     return { status: "waiting" };
@@ -187,7 +202,9 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     const leaseEnd = start + amount;
     const jobId = this.#idFactory(), leaseToken = this.#idFactory();
     if (!jobId || !leaseToken) throw new Error("job and lease token factories must return non-empty IDs");
-    const generation = "1";
+    const rawGeneration = scalar(ready, "leaseGeneration");
+    const generation = rawGeneration === undefined ? "1" :
+      parseDecimalUint(rawGeneration, "ready.leaseGeneration", UINT64_EXCLUSIVE_END).toString();
     const assignment: AssignedInterval = parseAssignedInterval({ protocolVersion: 1, kind: "assigned-interval", jobId,
       campaignId: input.campaignId, runId: input.runId, length: input.length,
       interval: { startId: start.toString(), endId: leaseEnd.toString() },
@@ -197,15 +214,18 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     const newAllocated = options.allocated + amount;
     const newOutstandingUnits = options.outstandingUnits + 1n;
     const newOutstandingCandidates = options.outstandingCandidates + amount;
+    const generationCondition = rawGeneration === undefined ? "attribute_not_exists(#leaseGeneration)" : "#leaseGeneration = :leaseGeneration";
     const items: any[] = [{ Delete: { TableName: this.#tables.readyIntervals,
       Key: { campaignShard: s(required(ready, "campaignShard")), readyKey: s(required(ready, "readyKey")) },
-      ConditionExpression: "#state = :ready AND #revision = :revision AND #start = :start AND #end = :end AND #campaignId = :campaignId AND #length = :length AND #semantics = :semantics AND #buildId = :buildId",
-      ExpressionAttributeNames: { "#state": "state", "#revision": "revision", "#start": "startId", "#end": "endId", "#campaignId": "campaignId", "#length": "length", "#semantics": "semanticsRevision", "#buildId": "buildId" },
+      ConditionExpression: `#state = :ready AND #revision = :revision AND #start = :start AND #end = :end AND #campaignId = :campaignId AND #length = :length AND #semantics = :semantics AND #buildId = :buildId AND ${generationCondition}`,
+      ExpressionAttributeNames: { "#state": "state", "#revision": "revision", "#start": "startId", "#end": "endId", "#campaignId": "campaignId", "#length": "length", "#semantics": "semanticsRevision", "#buildId": "buildId", "#leaseGeneration": "leaseGeneration" },
       ExpressionAttributeValues: { ":ready": s("READY"), ":revision": s(revision), ":start": s(start.toString()), ":end": s(end.toString()),
-        ":campaignId": s(input.campaignId), ":length": n(input.length), ":semantics": s(input.semanticsRevision), ":buildId": s(input.buildId) } } },
+        ":campaignId": s(input.campaignId), ":length": n(input.length), ":semantics": s(input.semanticsRevision), ":buildId": s(input.buildId),
+        ...(rawGeneration === undefined ? {} : { ":leaseGeneration": s(generation) }) } } },
     { Put: { TableName: this.#tables.jobs, Item: { jobId: s(jobId), runId: s(input.runId), ownerId: s(input.ownerId), campaignId: s(input.campaignId),
-      length: s(String(input.length)), startId: s(start.toString()), endId: s(leaseEnd.toString()), state: s("LEASED"), generation: s(generation),
-      leaseToken: s(leaseToken), leaseExpiresAtMs: n(expiresAtMs), semanticsRevision: s(input.semanticsRevision), buildId: s(input.buildId), revision: s("0") },
+      length: s(String(input.length)), shardIndex: n(input.shardIndex), startId: s(start.toString()), endId: s(leaseEnd.toString()), state: s("LEASED"), generation: s(generation),
+      leaseToken: s(leaseToken), leaseExpiresAtMs: n(expiresAtMs), semanticsRevision: s(input.semanticsRevision), buildId: s(input.buildId), revision: s("0"),
+      statusRunId: s(input.runId), statusJobSortKey: s(jobId), leaseDueShard: s(dueShard(jobId)), leaseDueAtMs: n(expiresAtMs), leaseRequestKey: s(options.requestKey) },
       ConditionExpression: "attribute_not_exists(jobId)" } },
     { Put: { TableName: this.#tables.leaseRequests, Item: { requestKey: s(options.requestKey), runId: s(input.runId), requestId: s(input.requestId),
       ownerId: s(input.ownerId), requestHash: s(options.requestHash), requestSignature: s(options.requestSignature), jobId: s(jobId), generation: s(generation),
@@ -233,7 +253,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     try { await this.#client.send(new TransactWriteItemsCommand({ TransactItems: items })); return { status: "leased", assignment }; }
     catch (error) {
       const existing = await this.#get(this.#tables.leaseRequests, { requestKey: s(options.requestKey) });
-      if (existing) return this.#existingRequest(existing, input, options.requestHash, this.#clock());
+      if (existing) return null;
       if (isConditional(error)) return null;
       throw error;
     }

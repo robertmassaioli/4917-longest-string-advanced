@@ -178,6 +178,17 @@ test("length 16 represents the exact 2^64 exclusive endpoint and deadline clips 
   assert.equal(db.transactions.length, transactionCount, "expired idempotent request cannot allocate fresh work");
 });
 
+test("returned READY intervals issue a strictly higher lease generation", async () => {
+  const { db, store } = fixture(2);
+  db.seed(tables.readyIntervals, { campaignShard: { S: "campaign#00" }, readyKey: { S: "00000000000000000000" },
+    readyId: { S: "return:old-job:2" }, campaignId: { S: "campaign" }, shardIndex: { N: "0" }, length: { N: "2" },
+    semanticsRevision: { S: "sem-1" }, buildId: { S: "build-1" }, startId: { S: "0" }, endId: { S: "2" }, state: { S: "READY" },
+    revision: { S: "0" }, leaseGeneration: { S: "2" } });
+  const outcome = await store.leaseOutcome(req("reissued", "2"), "guest");
+  assert.equal(outcome.status, "leased");
+  if (outcome.status === "leased") assert.equal(outcome.assignment.lease.generation, "2");
+});
+
 test("owner, deadline boundary, canonical request identity, and no-overlap fences are enforced", async () => {
   const { db, store, now } = fixture(3);
   await assert.rejects(() => store.leaseOutcome(req("foreign", "1"), "other"), /another guest/);

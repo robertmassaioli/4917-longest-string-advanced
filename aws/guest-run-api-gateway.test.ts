@@ -90,3 +90,33 @@ test("lease route authenticates by cookie, enforces same-origin, and ignores bod
   assert.equal((await handler(event("POST", path, { headers: auth, body: JSON.stringify({ runId: "other", requestId: "r", requestedCandidates: "1", leaseDurationMs: 1 }) }))).statusCode, 400);
   assert.equal((await handler(event("POST", path, { headers: originHeaders, body: "{}" }))).statusCode, 401);
 });
+
+test("lifecycle routes use cookie ownership, same-origin writes, and bounded status/stop pages", async () => {
+  const token = "l".repeat(43), received: any[] = [];
+  const port: GuestRunPort = { createGuestSession: () => ({ guestId: "unused", createdAt: "2026-01-01T00:00:00.000Z" }),
+    guestForTokenHash: hash => hash === createHash("sha256").update(token).digest("hex") ? "owner" : undefined,
+    createRun: () => { throw new Error("unused"); }, getRun: () => undefined };
+  const run = { runId: "run", guestId: "owner", campaignId: "c", candidateAllowance: "4", allocatedCandidates: "2", state: "stopped" as const,
+    createdAt: "2026-01-01T00:00:00.000Z", stopCondition: { kind: "manual" as const }, expiresAt: null };
+  const lifecyclePort = {
+    runStatus: async (runId: string, ownerId: string, options: unknown) => { received.push(["status", runId, ownerId, options]);
+      return { outstandingLeases: [], nextCursor: null, outstandingCandidates: "0", outstandingUnits: 0, submittedCandidates: "0" }; },
+    pauseRun: async () => run,
+    resumeRun: async () => ({ run, returnedCount: 0, nextCursor: null }),
+    stopRun: async (runId: string, ownerId: string, limit?: number, cursor?: string) => {
+      received.push(["stop", runId, ownerId, limit, cursor]); return { run, returnedCount: 2, nextCursor: "next" };
+    },
+    renewLease: async () => ({ status: "stale" as const }),
+  };
+  const handler = createGuestRunApiGatewayHandler({ port, lifecyclePort });
+  const auth = { ...originHeaders, cookie: `p18_guest=${token}` };
+  const status = await handler(event("GET", "/api/runs/run/status", { rawQueryString: "limit=4&cursor=opaque", headers: auth }));
+  assert.equal(status.statusCode, 200);
+  assert.deepEqual(received[0], ["status", "run", "owner", { limit: 4, cursor: "opaque" }]);
+  const stop = await handler(event("POST", "/api/runs/run/stop", { headers: auth, body: JSON.stringify({ limit: 2, cursor: "next-page" }) }));
+  assert.equal(stop.statusCode, 200);
+  assert.deepEqual(received[1], ["stop", "run", "owner", 2, "next-page"]);
+  const crossOrigin = await handler(event("POST", "/api/runs/run/pause", { headers: { ...auth, origin: "https://attacker.test" }, body: "{}" }));
+  assert.equal(crossOrigin.statusCode, 403);
+  assert.equal((await handler(event("GET", "/api/runs/run/status", { headers: originHeaders }))).statusCode, 401);
+});

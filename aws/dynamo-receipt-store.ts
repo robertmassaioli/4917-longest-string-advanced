@@ -181,15 +181,19 @@ export class DynamoReceiptStore implements ReceiptStore {
     const nextUnits = (state.outstandingUnits as bigint) - 1n;
     const nextOutstanding = (state.outstandingCandidates as bigint) - intervalWidth;
     const nextSubmitted = (state.submittedCandidates as bigint) + intervalWidth;
+    const allocated = decimal(state.run as Item, "allocatedCandidates");
+    const allowance = decimal(state.run as Item, "candidateAllowance");
+    const nextRunState = allocated >= allowance && nextUnits === 0n ? "COMPLETED" : value(state.run as Item, "state")!;
     const jobUpdate: NonNullable<ConstructorParameters<typeof TransactWriteItemsCommand>[0]["TransactItems"]>[number] = {
       Update: {
         TableName: this.#tables.jobs,
         Key: { jobId: s(a.jobId) },
-        UpdateExpression: "SET #state = :submitted, #revision = :nextRevision",
+        UpdateExpression: "SET #state = :submitted, #revision = :nextRevision REMOVE #statusRunId, #statusJobSortKey, #leaseDueShard, #leaseDueAtMs",
         ConditionExpression: "#state = :leased AND #runId = :runId AND #campaignId = :campaignId AND #length = :length AND #startId = :startId AND #endId = :endId AND #generation = :generation AND #leaseToken = :leaseToken AND #semanticsRevision = :semanticsRevision AND #buildId = :buildId AND #leaseExpiresAtMs > :now AND #revision = :revision",
         ExpressionAttributeNames: { "#state": "state", "#revision": "revision", "#runId": "runId", "#campaignId": "campaignId",
           "#length": "length", "#startId": "startId", "#endId": "endId", "#generation": "generation", "#leaseToken": "leaseToken",
-          "#semanticsRevision": "semanticsRevision", "#buildId": "buildId", "#leaseExpiresAtMs": "leaseExpiresAtMs" },
+          "#semanticsRevision": "semanticsRevision", "#buildId": "buildId", "#leaseExpiresAtMs": "leaseExpiresAtMs",
+          "#statusRunId": "statusRunId", "#statusJobSortKey": "statusJobSortKey", "#leaseDueShard": "leaseDueShard", "#leaseDueAtMs": "leaseDueAtMs" },
         ExpressionAttributeValues: { ":submitted": s("SUBMITTED"), ":leased": s("LEASED"), ":nextRevision": s(nextJobRevision.toString()),
           ":revision": s((state.jobRevision as bigint).toString()), ":runId": s(a.runId), ":campaignId": s(a.campaignId),
           ":length": s(String(a.length)), ":startId": s(a.interval.startId), ":endId": s(a.interval.endId),
@@ -201,11 +205,11 @@ export class DynamoReceiptStore implements ReceiptStore {
       Update: {
         TableName: this.#tables.runs,
         Key: { runId: s(a.runId) },
-        UpdateExpression: "SET #outstandingUnits = :nextUnits, #outstandingCandidates = :nextOutstanding, #submittedCandidates = :nextSubmitted, #revision = :nextRevision",
+        UpdateExpression: "SET #state = :nextState, #outstandingUnits = :nextUnits, #outstandingCandidates = :nextOutstanding, #submittedCandidates = :nextSubmitted, #revision = :nextRevision",
         ConditionExpression: "#ownerId = :ownerId AND (#state = :active OR #state = :paused) AND (attribute_not_exists(#expiresAtMs) OR #expiresAtMs > :now) AND #outstandingUnits = :oldUnits AND #outstandingCandidates = :oldOutstanding AND #submittedCandidates = :oldSubmitted AND #revision = :revision",
         ExpressionAttributeNames: { "#ownerId": "ownerId", "#state": "state", "#expiresAtMs": "expiresAtMs", "#outstandingUnits": "outstandingUnits",
           "#outstandingCandidates": "outstandingCandidates", "#submittedCandidates": "submittedCandidates", "#revision": "revision" },
-        ExpressionAttributeValues: { ":ownerId": s(command.ownerId), ":active": s("ACTIVE"), ":paused": s("PAUSED"), ":now": n(now),
+        ExpressionAttributeValues: { ":ownerId": s(command.ownerId), ":active": s("ACTIVE"), ":paused": s("PAUSED"), ":now": n(now), ":nextState": s(nextRunState),
           ":oldUnits": s((state.outstandingUnits as bigint).toString()), ":nextUnits": s(nextUnits.toString()),
           ":oldOutstanding": s((state.outstandingCandidates as bigint).toString()), ":nextOutstanding": s(nextOutstanding.toString()),
           ":oldSubmitted": s((state.submittedCandidates as bigint).toString()), ":nextSubmitted": s(nextSubmitted.toString()),

@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { candidateSpaceSize, parseDecimalUint } from "../shared/domain.ts";
-import type { CreateRunInput, RunStopCondition } from "../coordinator/core/contracts.ts";
+import { candidateSpaceSize, parseAssignedInterval, parseDecimalUint } from "../shared/domain.ts";
+import type { CreateRunInput, LeaseRenewalRequest, RunStopCondition } from "../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../coordinator/core/guest-run-port.ts";
 import type { LeaseRequest } from "../coordinator/core/contracts.ts";
 import type { GuestLeasePort } from "../coordinator/core/guest-lease-port.ts";
+import type { GuestRunLifecyclePort } from "../coordinator/core/guest-run-lifecycle-port.ts";
 
 export interface GuestRunGatewayEvent {
   body?: string | null;
@@ -12,11 +13,13 @@ export interface GuestRunGatewayEvent {
   path?: string;
   httpMethod?: string;
   headers?: Record<string, string | undefined>;
+  rawQueryString?: string;
   requestContext?: { domainName?: string; http?: { method?: string; path?: string; protocol?: string } };
 }
 export interface GuestRunGatewayOptions {
   port: GuestRunPort;
   leasePort?: GuestLeasePort;
+  lifecyclePort?: GuestRunLifecyclePort;
   cookieName?: string;
   maxBodyBytes?: number;
   tokenFactory?: () => string;
@@ -132,7 +135,7 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   const authorize = createGuestCookieAuthorizer(options.port, cookieName);
   return async (event: GuestRunGatewayEvent) => {
     const method = methodOf(event), path = pathOf(event);
-    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/lease$/.test(path))) {
+    if (method === "POST" && (path === "/api/guest-session" || path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|pause|resume|stop)$/.test(path))) {
       if (!sameOrigin(event)) return reply(403, { error: "same-origin request required" });
     }
     if (method === "POST" && path === "/api/guest-session") {
@@ -189,6 +192,49 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       } catch (error) {
         if (error instanceof TypeError || error instanceof RangeError) return reply(/another guest|does not exist/i.test(error.message) ? 404 : 400, { error: error.message });
         return reply(503, { error: "lease storage temporarily unavailable" });
+      }
+    }
+    const lifecycleMatch = /^\/api\/runs\/([^/]+)\/(status|renew|pause|resume|stop)$/.exec(path);
+    if (lifecycleMatch && options.lifecyclePort) {
+      let runId: string;
+      try { runId = decodeURIComponent(lifecycleMatch[1]); } catch { return reply(400, { error: "invalid run ID encoding" }); }
+      if (!runId) return reply(404, { error: "run not found" });
+      const principal = await authorize(event).catch(() => null);
+      if (!principal) return reply(401, { error: "unauthorized" });
+      try {
+        const action = lifecycleMatch[2];
+        if (method === "GET" && action === "status") {
+          const query = new URLSearchParams(event.rawQueryString ?? "");
+          const limitRaw = query.get("limit");
+          const limit = limitRaw === null ? undefined : Number(limitRaw);
+          const cursor = query.get("cursor") ?? undefined;
+          return reply(200, await options.lifecyclePort.runStatus(runId, principal.ownerId, { limit, cursor }));
+        }
+        if (method === "POST" && action === "renew") {
+          const body = parseObject(event, maxBodyBytes);
+          if (typeof body.requestId !== "string" || typeof body.leaseDurationMs !== "number" || !Number.isSafeInteger(body.leaseDurationMs))
+            throw new TypeError("requestId and positive leaseDurationMs are required");
+          const request: LeaseRenewalRequest = { runId, requestId: body.requestId, assignment: parseAssignedInterval(body.assignment), leaseDurationMs: body.leaseDurationMs };
+          if (request.assignment.runId !== runId) throw new TypeError("assignment belongs to another run");
+          return reply(200, await options.lifecyclePort.renewLease(request, principal.ownerId));
+        }
+        if (method === "POST" && action === "pause") {
+          parseObject(event, maxBodyBytes);
+          return reply(200, { run: await options.lifecyclePort.pauseRun(runId, principal.ownerId) });
+        }
+        if (method === "POST" && action === "resume") {
+          parseObject(event, maxBodyBytes);
+          return reply(200, await options.lifecyclePort.resumeRun(runId, principal.ownerId));
+        }
+        if (method === "POST" && action === "stop") {
+          const body = event.body ? parseObject(event, maxBodyBytes) : {};
+          const limit = body.limit === undefined ? undefined : Number(body.limit);
+          const cursor = body.cursor === undefined ? undefined : String(body.cursor);
+          return reply(200, await options.lifecyclePort.stopRun(runId, principal.ownerId, limit, cursor));
+        }
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) return reply(/does not exist|another guest/i.test(error.message) ? 404 : 400, { error: error.message });
+        return reply(503, { error: "run lifecycle storage temporarily unavailable" });
       }
     }
     const match = /^\/api\/runs\/([^/]+)$/.exec(path);

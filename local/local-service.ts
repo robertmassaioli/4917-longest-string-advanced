@@ -26,6 +26,7 @@ import type {
   ReportEvidenceStatus,
   Run,
   RunStatus,
+  RunStatusOptions,
   RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
@@ -143,6 +144,27 @@ function requireText(value: unknown, label: string): string {
 function isoTime(milliseconds: number): string {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0) throw new RangeError("clock must return non-negative safe integer milliseconds");
   return new Date(milliseconds).toISOString();
+}
+
+function statusPageLimit(value: number | undefined): number {
+  if (value === undefined) return 100;
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("run status page size must be a positive safe integer");
+  return Math.min(value, 100);
+}
+
+function encodeRunStatusCursor(runId: string, lastJobId: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, runId, lastJobId }), "utf8").toString("base64url");
+}
+
+function decodeRunStatusCursor(runId: string, cursor: string): string {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
+    if (parsed.v !== 1 || parsed.runId !== runId || typeof parsed.lastJobId !== "string" || !parsed.lastJobId)
+      throw new Error();
+    return parsed.lastJobId;
+  } catch {
+    throw new RangeError("run status cursor is invalid or belongs to another run");
+  }
 }
 
 /** Hash a normalized result manifest for stable submission idempotency. */
@@ -370,6 +392,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN outstanding_candidates TEXT NOT NULL DEFAULT '0'");
       outstandingCountersAdded = true;
     }
+    if (!lifecycleColumns.some(column => column.name === "submitted_candidates")) {
+      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN submitted_candidates TEXT NOT NULL DEFAULT '0'");
+      const submittedRows = this.#db.prepare(`SELECT run_id, start_id, end_id FROM jobs WHERE state = 'submitted' ORDER BY run_id`).all() as
+        Array<{ run_id: string; start_id: string; end_id: string }>;
+      const totals = new Map<string, bigint>();
+      for (const row of submittedRows) totals.set(row.run_id, (totals.get(row.run_id) ?? 0n) + BigInt(row.end_id) - BigInt(row.start_id));
+      const setSubmitted = this.#db.prepare("UPDATE run_lifecycle SET submitted_candidates = ? WHERE run_id = ?");
+      for (const [runId, count] of totals) setSubmitted.run(count.toString(), runId);
+    }
     if (outstandingCountersAdded) {
       const activeLeases = this.#db.prepare(`SELECT j.run_id, j.start_id, j.end_id FROM jobs j
         LEFT JOIN returned_jobs r ON r.job_id = j.job_id
@@ -533,23 +564,27 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     }).immediate();
   }
 
-  runStatus(runId: string): RunStatus {
+  runStatus(runId: string, options: RunStatusOptions = {}): RunStatus {
+    const limit = statusPageLimit(options.limit);
+    const afterJobId = options.cursor === undefined ? undefined : decodeRunStatusCursor(runId, options.cursor);
     const run = this.getRun(runId);
     if (!run) throw new RangeError("run does not exist");
-    const counters = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
-      .get(runId) as { outstanding_units: number; outstanding_candidates: string };
+    const counters = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates, submitted_candidates FROM run_lifecycle WHERE run_id = ?`)
+      .get(runId) as { outstanding_units: number; outstanding_candidates: string; submitted_candidates: string };
     const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.rowid`).all(runId) as
+      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND (? IS NULL OR j.job_id > ?)
+      ORDER BY j.job_id LIMIT ?`).all(runId, afterJobId ?? null, afterJobId ?? null, limit + 1) as
       Array<{ job_id: string; start_id: string; end_id: string; generation: string; lease_expires_at_ms: number }>;
-    const submitted = this.#db.prepare(`SELECT start_id, end_id FROM jobs WHERE run_id = ? AND state = 'submitted'`)
-      .all(runId) as Array<{ start_id: string; end_id: string }>;
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
     return {
-      outstandingLeases: rows.map(row => ({ jobId: row.job_id, interval: { startId: row.start_id, endId: row.end_id },
+      outstandingLeases: page.map(row => ({ jobId: row.job_id, interval: { startId: row.start_id, endId: row.end_id },
         generation: row.generation, expiresAt: isoTime(row.lease_expires_at_ms) })),
+      nextCursor: hasMore ? encodeRunStatusCursor(runId, page.at(-1)!.job_id) : null,
       outstandingCandidates: counters.outstanding_candidates,
       outstandingUnits: counters.outstanding_units,
-      submittedCandidates: submitted.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n).toString(),
+      submittedCandidates: counters.submitted_candidates,
     };
   }
 
@@ -890,6 +925,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         .run(job.job_id, job.generation).changes;
       if (changed !== 1) throw new RangeError("assignment is no longer an outstanding lease");
       this.#adjustOutstanding(job.run_id, -1, -(BigInt(job.end_id) - BigInt(job.start_id)));
+      const lifecycleCounters = this.#db.prepare("SELECT submitted_candidates FROM run_lifecycle WHERE run_id = ?")
+        .get(job.run_id) as { submitted_candidates: string };
+      this.#db.prepare("UPDATE run_lifecycle SET submitted_candidates = ? WHERE run_id = ?")
+        .run((BigInt(lifecycleCounters.submitted_candidates) + BigInt(job.end_id) - BigInt(job.start_id)).toString(), job.run_id);
       const outboxId = `ingest:${submissionId}`;
       const payload = JSON.stringify({ submissionId, jobId: job.job_id });
       this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)

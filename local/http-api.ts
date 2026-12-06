@@ -191,7 +191,8 @@ export function createLocalApiServer(
         const port = (address as AddressInfo).port;
         requestHostUrl(request, port);
         const method = request.method ?? "";
-        const path = new URL(request.url ?? "/", `http://${request.headers.host}`).pathname;
+        const requestUrl = new URL(request.url ?? "/", `http://${request.headers.host}`);
+        const path = requestUrl.pathname;
 
         if (method === "POST") enforceSameOrigin(request, port);
 
@@ -264,7 +265,8 @@ export function createLocalApiServer(
 
         if (method === "GET" && !action) {
           const [status, receipts, evidence, pendingIngestionCount] = await Promise.all([
-            service.runStatus(runId), service.listRunReceipts(runId), service.listRunEvidence(runId),
+            service.runStatus(runId, { limit: requestUrl.searchParams.has("limit") ? Number(requestUrl.searchParams.get("limit")) : undefined,
+              cursor: requestUrl.searchParams.get("cursor") ?? undefined }), service.listRunReceipts(runId), service.listRunEvidence(runId),
             service.pendingIngestionCount(runId),
           ]);
           json(response, 200, { run, ...status, receipts, evidence, pendingIngestionCount });

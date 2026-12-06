@@ -152,9 +152,14 @@ export class DynamoGuestRunStore implements GuestRunPort {
     else if (kind === "manual" || kind === "count") stopCondition = { kind };
     else throw new Error("stored run stop condition is invalid");
     const expiresAtMs = safeMs(item, "expiresAtMs");
+    const storedState = required(item, "state");
+    const states: Record<string, Run["state"]> = { CREATED: "created", ACTIVE: "active", PAUSED: "paused", STOPPED: "stopped", EXPIRED: "expired", COMPLETED: "completed" };
+    const state = states[storedState];
+    if (!state) throw new Error("stored run state is invalid");
     return { runId: required(item, "runId"), guestId: required(item, "guestId"), campaignId: required(item, "campaignId"),
       candidateAllowance: required(item, "candidateAllowance"), allocatedCandidates: required(item, "allocatedCandidates"),
-      state: expiresAtMs !== undefined && expiresAtMs <= this.#clock() ? "expired" : "created", createdAt: iso(createdAtMs), stopCondition,
+      state: expiresAtMs !== undefined && expiresAtMs <= this.#clock() && ["created", "active", "paused"].includes(state) ? "expired" : state,
+      createdAt: iso(createdAtMs), stopCondition,
       expiresAt: expiresAtMs === undefined ? null : iso(expiresAtMs) };
   }
 

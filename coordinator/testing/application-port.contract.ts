@@ -97,6 +97,31 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       assert.deepEqual(outcome.assignment.interval, { startId: "0", endId: "18446744073709551616" });
     }));
 
+    it("pages current outstanding leases with a run-bound cursor and exact counters", async () => withFixture(factory, async fixture => {
+      await newRun(fixture, "campaign-status-pages", "run-status-pages", "12");
+      for (let index = 0; index < 5; index++) {
+        const outcome = await fixture.port.leaseOutcome({ runId: "run-status-pages", requestId: `page-${index}`,
+          requestedCandidates: "1", leaseDurationMs: 60_000 });
+        assert.equal(outcome.status, "leased");
+      }
+      const page1 = await fixture.port.runStatus("run-status-pages", { limit: 2 });
+      assert.equal(page1.outstandingLeases.length, 2);
+      assert.ok(page1.nextCursor);
+      await rejects(() => fixture.port.runStatus("some-other-run", { limit: 2, cursor: page1.nextCursor! }), /cursor|run/i);
+      const page2 = await fixture.port.runStatus("run-status-pages", { limit: 2, cursor: page1.nextCursor! });
+      assert.equal(page2.outstandingLeases.length, 2);
+      assert.ok(page2.nextCursor);
+      const page3 = await fixture.port.runStatus("run-status-pages", { limit: 2, cursor: page2.nextCursor! });
+      assert.equal(page3.outstandingLeases.length, 1);
+      assert.equal(page3.nextCursor, null);
+      const ids = [...page1.outstandingLeases, ...page2.outstandingLeases, ...page3.outstandingLeases].map(row => row.jobId);
+      assert.equal(new Set(ids).size, 5);
+      assert.deepEqual({ units: page1.outstandingUnits, candidates: page1.outstandingCandidates,
+        submitted: page1.submittedCandidates }, { units: 5, candidates: "5", submitted: "0" });
+      assert.deepEqual({ units: page3.outstandingUnits, candidates: page3.outstandingCandidates }, { units: 5, candidates: "5" },
+        "counters are authoritative and independent of page size");
+    }));
+
     it("keeps request IDs stable and fences expired generations and duplicate receipts", async () => withFixture(factory, async fixture => {
       await newRun(fixture, "campaign-fence", "run-fence", "4");
       const request = { runId: "run-fence", requestId: "stable-request", requestedCandidates: "2", leaseDurationMs: 1000 };

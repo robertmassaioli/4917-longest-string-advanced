@@ -112,6 +112,18 @@ test("run creation is atomic, reconciles lost responses, and creates no allocati
   assert.equal([...client.items.keys()].filter(key => key.startsWith(`${tables.runs}\0`)).length, 1);
 });
 
+test("getRun reports the durable lifecycle state after transitions", async () => {
+  const { client, store } = fixture();
+  client.seed(tables.campaigns, campaignItem({ campaignId: "campaign-state", length: 1, evaluator: { semanticsRevision: "s", buildId: "b" } }));
+  await store.createGuestSession("f".repeat(64), "guest-state");
+  await store.createRun({ runId: "run-state", guestId: "guest-state", campaignId: "campaign-state" });
+  const item = client.items.get(`${tables.runs}\0runId\0run-state`)!;
+  item.state = { S: "PAUSED" };
+  assert.equal((await store.getRun("run-state"))?.state, "paused");
+  item.state = { S: "STOPPED" };
+  assert.equal((await store.getRun("run-state"))?.state, "stopped");
+});
+
 test("unknown and foreign guest ownership cannot be inferred from request fields", async () => {
   const { client, store } = fixture();
   client.seed(tables.campaigns, campaignItem({ campaignId: "campaign-x", length: 1, evaluator: { semanticsRevision: "s", buildId: "b" } }));

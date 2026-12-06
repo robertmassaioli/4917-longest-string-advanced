@@ -82,6 +82,13 @@ export interface RunStatus {
   outstandingCandidates: string;
   outstandingUnits: number;
   submittedCandidates: string;
+  /** Opaque run-bound keyset cursor. Pages are current views, not snapshots. */
+  nextCursor: string | null;
+}
+
+export interface RunStatusOptions {
+  limit?: number;
+  cursor?: string;
 }
 
 export interface SubmissionReceipt {
@@ -123,7 +130,7 @@ export interface ApplicationPort {
   guestForTokenHash(tokenHash: string): Awaitable<string | undefined>;
   createRun(input: CreateRunInput): Awaitable<Run>;
   getRun(runId: string): Awaitable<Run | undefined>;
-  runStatus(runId: string): Awaitable<RunStatus>;
+  runStatus(runId: string, options?: RunStatusOptions): Awaitable<RunStatus>;
   pauseRun(runId: string): Awaitable<Run>;
   resumeRun(runId: string): Awaitable<Run>;
   stopRun(runId: string): Awaitable<Run>;
