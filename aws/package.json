@@ -7,7 +7,8 @@
   },
   "scripts": {
     "test": "node --experimental-strip-types --test *.test.ts",
-    "build:lambda": "./build-lambda.sh"
+    "build:lambda": "./build-lambda.sh",
+    "build:guest-api-lambda": "./node_modules/.bin/esbuild http-api-lambda.ts --bundle --packages=external --platform=node --target=node22 --format=esm --outfile=dist/guest-api-lambda.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1185.0",

@@ -82,7 +82,10 @@ export class DynamoRunReadModel {
       const reread = await this.#get(this.#tables.receipts, "submissionId", submissionId);
       const item = reread as Item | undefined;
       if (!item || str(item, "runId") !== runId || str(item, "receiptSortKey") !== str(hint, "receiptSortKey")) continue;
-      const result = JSON.parse(required(item, "resultJson"));
+      const storedResult = JSON.parse(required(item, "resultJson"));
+      // Validation is coordinator-owned receipt metadata, not part of the
+      // canonical worker result accepted by parseCanonicalUnitResult.
+      const { validation: _validation, ...result } = storedResult;
       const assignment = { protocolVersion: 1, kind: "assigned-interval", jobId: required(item, "jobId"),
         campaignId: result.campaignId, runId, length: result.length, interval: result.interval,
         lease: { generation: result.leaseGeneration, token: "stored-receipt", expiresAt: "1970-01-01T00:00:00.000Z" }, evaluator: result.evaluator };
