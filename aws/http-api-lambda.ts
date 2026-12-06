@@ -57,8 +57,9 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
 let composition: ReturnType<typeof createGuestApiComposition> | undefined;
 
 /**
- * HTTP API Lambda entrypoint. This exports a handler only; it is not deployable
- * until a SAM/API Gateway slice provisions routes, tables, indexes, and IAM grants.
+ * HTTP API Lambda entrypoint routed by guest-api-template.yaml. That SAM slice
+ * provisions the API, composition tables/indexes, campaign bootstrap, and IAM;
+ * ingestion, planning, and outbox delivery consumers remain separate work.
  */
 export async function guestApiHandler(event: unknown, context?: unknown): Promise<unknown> {
   // Defer environment validation/client construction until invocation so this
