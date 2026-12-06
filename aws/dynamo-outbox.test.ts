@@ -47,9 +47,10 @@ class FakeDynamo {
       return {};
     }
     if (command instanceof QueryCommand) {
-      const [shard] = Object.values(command.input.ExpressionAttributeValues!);
+      const values = command.input.ExpressionAttributeValues!;
+      const [shard, now] = Object.values(values);
       const start = command.input.ExclusiveStartKey ? Number(command.input.ExclusiveStartKey.outboxId.S.split(":").at(-1)) : -1;
-      const rows = [...this.items.values()].filter(x => x.pendingShard?.S === shard.S && Number(x.pendingDueAtMs?.N) <= 100)
+      const rows = [...this.items.values()].filter(x => x.pendingShard?.S === shard.S && Number(x.pendingDueAtMs?.N) <= Number(now.N))
         .sort((a, b) => Number(a.pendingDueAtMs.N) - Number(b.pendingDueAtMs.N) || a.outboxId.S.localeCompare(b.outboxId.S));
       const page = rows.filter((_, i) => i > start).slice(0, command.input.Limit);
       const last = rows.indexOf(page.at(-1));
@@ -74,6 +75,7 @@ test("claims use conditional generation fencing and expired leases can be reclai
   const second = await store.claim("ingest:one", 20); assert.ok(second);
   assert.equal(second.generation, "2");
   await assert.rejects(() => store.markDispatched(first!), /conditional/i, "stale generation/token cannot finish reclaimed work");
+  await assert.rejects(() => store.defer(first!, { message: "expired worker" }), /conditional/i, "expired worker cannot defer reclaimed work");
   await store.markDispatched(second!);
   assert.equal(db.items.get("ingest:one")!.dispatchState.S, "DISPATCHED");
 });
@@ -93,6 +95,31 @@ test("crash before send is reclaimed; ambiguous post-send failure retries with s
   await dispatchOutboxEvent(store, { async send(e) { sent.push(e); } }, "ingest:one", 10);
   assert.equal(sent[0].eventId, sent[1].eventId);
   assert.equal(db.items.get("ingest:one")!.dispatchState.S, "DISPATCHED");
+});
+
+test("expired claims remain indexed and repair recovers a crash before send", async () => {
+  const db = new FakeDynamo(); db.seed(itemFor()); let now = 100;
+  const store = storeFor(db, () => now, () => "abandoned-token");
+  const abandoned = await store.claim("ingest:one", 10);
+  assert.ok(abandoned);
+  assert.equal(db.items.get("ingest:one")!.pendingDueAtMs.N, "110");
+  now = 110;
+  const sent: string[] = [];
+  const result = await runOutboxRepair({ store, sender: { async send(e) { sent.push(e.eventId); } }, shardCount: 16,
+    pageSize: 10, maxPagesPerShard: 1, leaseMs: 10 });
+  assert.equal(result.dispatched, 1);
+  assert.deepEqual(sent, ["ingest:one"]);
+  assert.equal(db.items.get("ingest:one")!.dispatchState.S, "DISPATCHED");
+});
+
+test("an expired worker cannot defer its claim even before another worker reclaims it", async () => {
+  const db = new FakeDynamo(); db.seed(itemFor()); let now = 100;
+  const store = storeFor(db, () => now, () => "expired-token");
+  const claim = await store.claim("ingest:one", 10);
+  now = 110;
+  await assert.rejects(() => store.defer(claim!, { message: "late failure" }), /conditional/i);
+  assert.equal(db.items.get("ingest:one")!.dispatchState.S, "DISPATCHING");
+  assert.equal(db.items.get("ingest:one")!.pendingDueAtMs.N, "110");
 });
 
 test("backoff respects the due boundary and stale index entries are harmless", async () => {

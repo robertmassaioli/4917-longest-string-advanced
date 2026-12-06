@@ -88,7 +88,7 @@ export class DynamoOutboxStore implements OutboxPort {
     try {
       await this.#client.send(new UpdateItemCommand({ TableName: this.#table,
         Key: { outboxId: s(eventId) },
-        UpdateExpression: "SET #state = :dispatching, #generation = :generation, #leaseToken = :token, #leaseUntilMs = :leaseUntil REMOVE #pendingDueAtMs",
+        UpdateExpression: "SET #state = :dispatching, #generation = :generation, #leaseToken = :token, #leaseUntilMs = :leaseUntil, #pendingDueAtMs = :leaseUntil",
         ConditionExpression: "#generation = :oldGeneration AND #dueAtMs <= :now AND (attribute_not_exists(#state) OR #state = :pending OR (#state = :dispatching AND #leaseUntilMs <= :now))",
         ExpressionAttributeNames: { "#state": "dispatchState", "#generation": "generation", "#leaseToken": "leaseToken",
           "#leaseUntilMs": "leaseUntilMs", "#dueAtMs": "dueAtMs", "#pendingDueAtMs": "pendingDueAtMs" },
@@ -122,13 +122,13 @@ export class DynamoOutboxStore implements OutboxPort {
       UpdateExpression: retryable
         ? "SET #state = :pending, #failureCount = :failures, #lastFailure = :failure, #dueAtMs = :due, #pendingShard = :shard, #pendingDueAtMs = :due REMOVE #leaseToken, #leaseUntilMs"
         : "SET #state = :failed, #failureCount = :failures, #lastFailure = :failure REMOVE #leaseToken, #leaseUntilMs, #pendingShard, #pendingDueAtMs",
-      ConditionExpression: "#state = :dispatching AND #generation = :generation AND #leaseToken = :token",
+      ConditionExpression: "#state = :dispatching AND #generation = :generation AND #leaseToken = :token AND #leaseUntilMs > :now",
       ExpressionAttributeNames: { "#state": "dispatchState", "#failureCount": "failureCount", "#lastFailure": "lastFailure",
         "#dueAtMs": "dueAtMs", "#pendingShard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs", "#leaseToken": "leaseToken",
         "#leaseUntilMs": "leaseUntilMs", "#generation": "generation" },
       ExpressionAttributeValues: { ":pending": s("PENDING"), ":failed": s("FAILED"), ":dispatching": s("DISPATCHING"),
         ":failures": n(failures), ":failure": s(failure.message.slice(0, 1000)), ":due": n(now + delay), ":shard": s(shard),
-        ":generation": s(claim.generation), ":token": s(claim.token) } }));
+        ":generation": s(claim.generation), ":token": s(claim.token), ":now": n(now) } }));
   }
 
   async listDue(shard: string, limit: number, cursor?: OutboxCursor): Promise<OutboxDuePage> {
