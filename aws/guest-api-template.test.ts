@@ -20,7 +20,7 @@ test("guest API SAM template routes HTTP API v2 to the composition Lambda", () =
 
 test("all composition tables and GSI key schemas are provisioned at bounded pilot capacity", () => {
   const tables = Object.entries(template.Resources).filter(([, value]: [string, any]) => value.Type === "AWS::DynamoDB::Table");
-  assert.equal(tables.length, 16);
+  assert.equal(tables.length, 17);
   for (const [name, value] of tables as [string, any][]) {
     const properties = value.Properties;
     assert.equal(value.DeletionPolicy, "Retain", name);
@@ -31,10 +31,11 @@ test("all composition tables and GSI key schemas are provisioned at bounded pilo
   }
   const keys = (name: string) => template.Resources[name].Properties.GlobalSecondaryIndexes.map((i: any) => [i.IndexName, ...i.KeySchema.map((k: any) => k.AttributeName)]);
   assert.deepEqual(keys("JobsTable"), [["by-run", "statusRunId", "statusJobSortKey"], ["by-lease-due", "leaseDueShard", "leaseDueAtMs"]]);
-  assert.deepEqual(keys("ReceiptsTable"), [["by-run", "receiptRunId", "receiptSortKey"]]);
+  assert.deepEqual(keys("ReceiptsTable"), [["by-run", "receiptRunId", "receiptSortKey"], ["pending-ingestion-index", "ingestPendingShard", "ingestPendingDueAtMs"]]);
   assert.deepEqual(keys("ReportedCoverageTable"), [["by-run", "evidenceRunId", "evidenceSortKey"]]);
   assert.deepEqual(keys("VerificationPlansTable"), [["pending-index", "pendingShard", "pendingDueAtMs"]]);
   assert.deepEqual(keys("VerificationClaimsTable"), [["by-submission", "submissionId", "winnerSortKey"]]);
+  assert.deepEqual(keys("ReplayJobsTable"), [["pending-index", "pendingShard", "pendingDueAtMs"]]);
   assert.deepEqual(keys("OutboxTable"), [["pending-index", "pendingShard", "pendingDueAtMs"]]);
   assert.equal(template.Resources.OutboxTable.Properties.StreamSpecification.StreamViewType, "NEW_IMAGE");
 });

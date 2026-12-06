@@ -401,6 +401,14 @@
           {
             "AttributeName": "receiptSortKey",
             "AttributeType": "S"
+          },
+          {
+            "AttributeName": "ingestPendingShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "ingestPendingDueAtMs",
+            "AttributeType": "N"
           }
         ],
         "KeySchema": [
@@ -419,6 +427,26 @@
               },
               {
                 "AttributeName": "receiptSortKey",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          },
+          {
+            "IndexName": "pending-ingestion-index",
+            "KeySchema": [
+              {
+                "AttributeName": "ingestPendingShard",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "ingestPendingDueAtMs",
                 "KeyType": "RANGE"
               }
             ],
@@ -609,6 +637,14 @@
           {
             "AttributeName": "replayId",
             "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingDueAtMs",
+            "AttributeType": "N"
           }
         ],
         "KeySchema": [
@@ -616,7 +652,40 @@
             "AttributeName": "replayId",
             "KeyType": "HASH"
           }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "pending-index",
+            "KeySchema": [
+              {
+                "AttributeName": "pendingShard",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "pendingDueAtMs",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
         ]
+      }
+    },
+    "RepairStateTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "stateId", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "stateId", "KeyType": "HASH" }]
       }
     },
     "GuestApiRole": {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { GetItemCommand, QueryCommand, ScanCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
+import { GetItemCommand, QueryCommand, ScanCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { SendMessageCommand } from "@aws-sdk/client-sqs";
 
 export interface IngestJobEnvelope {
@@ -40,6 +40,7 @@ export interface DynamoOutboxOptions {
   token?: () => string;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
+  receiptsTable?: string;
 }
 
 type Item = Record<string, { S?: string; N?: string; M?: Record<string, any> }>;
@@ -67,11 +68,13 @@ export class DynamoOutboxStore implements OutboxPort {
   readonly #token: () => string;
   readonly #base: number;
   readonly #max: number;
+  readonly #receipts?: string;
   constructor(options: DynamoOutboxOptions) {
     if (!options.table.trim() || !options.pendingIndex.trim()) throw new TypeError("outbox table and pending index are required");
     this.#client = options.client; this.#table = options.table; this.#index = options.pendingIndex;
     this.#clock = options.clock ?? Date.now; this.#token = options.token ?? randomUUID;
     this.#base = options.baseBackoffMs ?? 1_000; this.#max = options.maxBackoffMs ?? 15 * 60_000;
+    this.#receipts = options.receiptsTable;
     if (!Number.isSafeInteger(this.#base) || this.#base < 1 || !Number.isSafeInteger(this.#max) || this.#max < this.#base)
       throw new RangeError("backoff bounds must be positive safe integers and max >= base");
   }
@@ -150,6 +153,31 @@ export class DynamoOutboxStore implements OutboxPort {
     return { eventIds: items.map(dueId).filter((id): id is string => !!id),
       cursor: response.LastEvaluatedKey ? { ExclusiveStartKey: response.LastEvaluatedKey } : undefined };
   }
+
+  /** Re-arm the original deterministic ingestion event if its SQS copy aged out. */
+  async rearmIngestion(submissionId: string, jobId: string): Promise<boolean> {
+    if (!this.#receipts) throw new Error("receipt table is required for ingestion recovery");
+    if (!submissionId || !jobId) throw new TypeError("submissionId and jobId are required");
+    const eventId = `ingest:${submissionId}`, now = this.#clock();
+    const payloadJson = JSON.stringify({ version: 1, eventId, kind: "INGEST_SUBMISSION", submissionId, jobId });
+    try {
+      await this.#client.send(new TransactWriteItemsCommand({ TransactItems: [
+        { ConditionCheck: { TableName: this.#receipts, Key: { submissionId: s(submissionId) },
+          ConditionExpression: "#receiptState = :received AND #jobId = :jobId AND attribute_exists(#pendingDue)",
+          ExpressionAttributeNames: { "#receiptState": "state", "#jobId": "jobId", "#pendingDue": "ingestPendingDueAtMs" },
+          ExpressionAttributeValues: { ":received": s("RECEIVED"), ":jobId": s(jobId) } } },
+        { Update: { TableName: this.#table, Key: { outboxId: s(eventId) },
+          UpdateExpression: "SET #state = :pending, #due = :now, #shard = :shard, #pendingDue = :now, #eventId = :eventId, #payload = :payload REMOVE #dispatchedAt, #leaseToken, #leaseUntil",
+          ConditionExpression: "#state = :dispatched AND #kind = :kind AND #submissionId = :submissionId AND #jobId = :jobId AND #eventId = :eventId",
+          ExpressionAttributeNames: { "#state": "dispatchState", "#due": "dueAtMs", "#shard": "pendingShard", "#pendingDue": "pendingDueAtMs",
+            "#eventId": "eventId", "#payload": "payloadJson", "#dispatchedAt": "dispatchedAtMs", "#leaseToken": "leaseToken", "#leaseUntil": "leaseUntilMs",
+            "#kind": "kind", "#submissionId": "submissionId", "#jobId": "jobId" },
+          ExpressionAttributeValues: { ":pending": s("PENDING"), ":dispatched": s("DISPATCHED"), ":kind": s("INGEST_SUBMISSION"),
+            ":submissionId": s(submissionId), ":jobId": s(jobId), ":eventId": s(eventId), ":now": n(now), ":shard": s(shardFor(eventId)), ":payload": s(payloadJson) } } },
+      ] }));
+      return true;
+    } catch (error) { if (isConditional(error)) return false; throw error; }
+  }
 }
 
 export function isIngestJobEnvelope(value: unknown): value is IngestJobEnvelope {
@@ -183,17 +211,19 @@ function isDurableEnvelope(value: unknown): value is DurableOutboxEnvelope {
   return isIngestJobEnvelope(value) || isExpandVerificationPlanEnvelope(value) || isRunWinnerReplayEnvelope(value) || isReadyIntervalEnvelope(value);
 }
 
-export interface SqsSender { send(envelope: DurableOutboxEnvelope): Promise<void>; }
+export type DispatchableOutboxEnvelope = IngestJobEnvelope | ExpandVerificationPlanEnvelope | RunWinnerReplayEnvelope;
+const DISPATCHABLE_KINDS = ["INGEST_SUBMISSION", "EXPAND_VERIFICATION_PLAN", "RUN_WINNER_REPLAY"] as const;
+export interface SqsSender { send(envelope: DispatchableOutboxEnvelope): Promise<void>; }
 export class SqsOutboxSender implements SqsSender {
   readonly #client: { send(command: unknown): Promise<unknown> };
   readonly #queueUrls: Record<string, string>;
-  constructor(client: { send(command: unknown): Promise<unknown> }, queueUrls: string | Partial<Record<DurableOutboxEnvelope["kind"], string>>) {
+  constructor(client: { send(command: unknown): Promise<unknown> }, queueUrls: string | Partial<Record<DispatchableOutboxEnvelope["kind"], string>>) {
     this.#client = client;
     this.#queueUrls = typeof queueUrls === "string" ? { INGEST_SUBMISSION: queueUrls } : { ...queueUrls };
     if (Object.values(this.#queueUrls).some(url => typeof url !== "string" || !/^https:\/\//.test(url)))
       throw new TypeError("trusted HTTPS SQS queue URLs are required");
   }
-  async send(event: DurableOutboxEnvelope): Promise<void> {
+  async send(event: DispatchableOutboxEnvelope): Promise<void> {
     const queueUrl = this.#queueUrls[event.kind];
     if (!queueUrl) throw new Error(`no trusted SQS queue configured for ${event.kind}`);
     await this.#client.send(new SendMessageCommand({ QueueUrl: queueUrl, MessageBody: JSON.stringify(event) }));
@@ -204,7 +234,7 @@ export async function dispatchOutboxEvent(store: OutboxPort, sender: SqsSender, 
   const claim = await store.claim(eventId, leaseMs);
   if (!claim) return false;
   try {
-    if (!isDurableEnvelope(claim.envelope) || claim.envelope.eventId !== eventId) {
+    if (!isDispatchableEnvelope(claim.envelope) || claim.envelope.eventId !== eventId) {
       await store.defer(claim, { message: "unsupported outbox envelope version, kind, or event identity", retryable: false });
       throw new Error("unsupported outbox envelope; event marked FAILED for operator review");
     }
@@ -214,7 +244,7 @@ export async function dispatchOutboxEvent(store: OutboxPort, sender: SqsSender, 
   } catch (error) {
     // A send may have succeeded before a timeout or mark failure. Retrying is safe only
     // because the same durable eventId is retained in the SQS message body.
-    if (isDurableEnvelope(claim.envelope)) await store.defer(claim, { message: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+    if (isDispatchableEnvelope(claim.envelope)) await store.defer(claim, { message: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     throw error;
   }
 }
@@ -226,6 +256,10 @@ export async function createOutboxStreamHandler(options: { store: OutboxPort; se
     for (const record of event.Records ?? []) {
       if (record.eventName !== "INSERT") continue;
       const image = record.dynamodb?.NewImage;
+      const kind = image?.kind?.S;
+      // READY_INTERVAL is owned by the allocator notification consumer. Leave its
+      // outbox row untouched until that consumer is implemented.
+      if (kind === "READY_INTERVAL") continue;
       const eventId = image?.eventId?.S ?? image?.outboxId?.S;
       const sequence = record.dynamodb?.SequenceNumber;
       if (!eventId || !sequence) { if (sequence) batchItemFailures.push({ itemIdentifier: sequence }); continue; }
@@ -243,11 +277,16 @@ export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsS
     throw new RangeError("shardCount and maxPagesPerShard must be positive bounded integers");
   const cursors = { ...(options.cursors ?? {}) };
   let examined = 0, dispatched = 0, failed = 0;
+  const kinds = options.kind ? [options.kind] : [...DISPATCHABLE_KINDS];
+  if (kinds.some(kind => !DISPATCHABLE_KINDS.includes(kind as typeof DISPATCHABLE_KINDS[number])))
+    throw new RangeError("READY_INTERVAL is not dispatched by this result pipeline");
+  for (const kind of kinds) {
   for (let shardNo = 0; shardNo < options.shardCount; shardNo++) {
     const shard = String(shardNo).padStart(2, "0");
-    let cursor = cursors[shard];
+    let cursor = cursors[`${kind}:${shard}`];
     for (let pageNo = 0; pageNo < options.maxPagesPerShard; pageNo++) {
-      const page = await options.store.listDue(shard, options.pageSize, cursor, options.kind);
+      const cursorKey = `${kind}:${shard}`;
+      const page = await options.store.listDue(shard, options.pageSize, cursor, kind);
       for (const id of page.eventIds) {
         examined++;
         try { if (await dispatchOutboxEvent(options.store, options.sender, id, options.leaseMs)) dispatched++; }
@@ -256,13 +295,18 @@ export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsS
       cursor = page.cursor;
       if (!cursor) break;
     }
-    cursors[shard] = cursor;
+    cursors[`${kind}:${shard}`] = cursor;
+  }
   }
   return { examined, dispatched, failed, cursors };
 }
 
 export function shardFor(eventId: string): string {
   return String(createHash("sha256").update(eventId, "utf8").digest()[0] % 16).padStart(2, "0");
+}
+
+function isDispatchableEnvelope(value: unknown): value is DispatchableOutboxEnvelope {
+  return isIngestJobEnvelope(value) || isExpandVerificationPlanEnvelope(value) || isRunWinnerReplayEnvelope(value);
 }
 
 /** Paginated, conditional migration for legacy rows; existing outbox IDs are never changed. */

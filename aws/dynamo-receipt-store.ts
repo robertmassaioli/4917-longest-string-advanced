@@ -23,6 +23,9 @@ interface StoredReceipt { receipt: SubmissionReceipt; ownerId: string; leaseToke
 
 function s(value: string) { return { S: value }; }
 function n(value: number) { return { N: String(value) }; }
+function ingestionShard(submissionId: string): string {
+  return String(createHash("sha256").update(`ingest:${submissionId}`, "utf8").digest()[0] % 16).padStart(2, "0");
+}
 function value(item: Item | undefined, key: string): string | undefined { return item?.[key]?.S; }
 function numberValue(item: Item | undefined, key: string): number | undefined {
   const raw = item?.[key]?.N;
@@ -232,7 +235,7 @@ export class DynamoReceiptStore implements ReceiptStore {
           receiptRunId: s(a.runId), receiptSortKey: s(`${receipt.receivedAt}#${command.submissionId}`),
           generation: s(a.lease.generation), leaseTokenHash: s(createHash("sha256").update(a.lease.token, "utf8").digest("hex")),
           contentHash: s(command.contentHash), resultJson: s(resultJson), receivedAt: s(receipt.receivedAt),
-          state: s("RECEIVED"), validation: s("PENDING") },
+          state: s("RECEIVED"), validation: s("PENDING"), ingestPendingShard: s(ingestionShard(command.submissionId)), ingestPendingDueAtMs: n(now) },
         ConditionExpression: "attribute_not_exists(submissionId)" },
     };
     const outboxId = `ingest:${command.submissionId}`;

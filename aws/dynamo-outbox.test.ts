@@ -165,12 +165,12 @@ test("repair is bounded per shard and makes stable progress with cursors", async
   const store = storeFor(db, () => now);
   const delivered: string[] = [];
   const result = await runOutboxRepair({ store, sender: { async send(e) { delivered.push(e.eventId); } }, shardCount: 16, pageSize: 1,
-    maxPagesPerShard: 1, leaseMs: 10 });
+    maxPagesPerShard: 1, leaseMs: 10, kind: "INGEST_SUBMISSION" });
   assert.ok(result.examined <= 16); assert.equal(delivered.length, 1);
   // Every bounded invocation scans every shard, so later runs continue instead of starving higher shards.
   now = 101;
   await runOutboxRepair({ store, sender: { async send(e) { delivered.push(e.eventId); } }, shardCount: 16, pageSize: 10,
-    maxPagesPerShard: 2, leaseMs: 10 });
+    maxPagesPerShard: 2, leaseMs: 10, kind: "INGEST_SUBMISSION" });
   assert.equal(new Set(delivered).size, sameShard.length);
 });
 
@@ -199,6 +199,20 @@ test("unknown envelopes are failed for operator review and stream reports partia
   assert.deepEqual(response.batchItemFailures, [{ itemIdentifier: "1" }, { itemIdentifier: "3" }]);
   assert.equal(db.items.get("unknown")!.dispatchState.S, "FAILED");
   assert.equal(db.items.get("good")!.dispatchState.S, "DISPATCHED");
+});
+
+test("READY_INTERVAL stream records are left pending and unmodified", async () => {
+  const db = new FakeDynamo(); const ready = itemFor("ready:one");
+  const originalShard = ready.pendingShard.S;
+  ready.kind = { S: "READY_INTERVAL" };
+  ready.payloadJson = { S: JSON.stringify({ version: 1, eventId: "ready:one", kind: "READY_INTERVAL", readyId: "r", revision: "1", campaignShard: "c", readyKey: "00000000000000000001" }) };
+  db.seed(ready);
+  const store = storeFor(db, () => 100); let sent = 0;
+  const handler = await createOutboxStreamHandler({ store, sender: { async send() { sent++; } }, leaseMs: 10 });
+  await handler({ Records: [{ eventName: "INSERT", dynamodb: { SequenceNumber: "1", NewImage: { eventId: { S: "ready:one" }, kind: { S: "READY_INTERVAL" } } } }] });
+  assert.equal(sent, 0);
+  assert.equal(db.items.get("ready:one")!.dispatchState.S, "PENDING");
+  assert.equal(db.items.get("ready:one")!.pendingShard.S, originalShard);
 });
 
 test("SQS sender uses configured trusted queue URL and versioned stable event body", async () => {
