@@ -20,7 +20,7 @@ test("guest API SAM template routes HTTP API v2 to the composition Lambda", () =
 
 test("all composition tables and GSI key schemas are provisioned at bounded pilot capacity", () => {
   const tables = Object.entries(template.Resources).filter(([, value]: [string, any]) => value.Type === "AWS::DynamoDB::Table");
-  assert.equal(tables.length, 26);
+  assert.equal(tables.length, 27);
   for (const [name, value] of tables as [string, any][]) {
     const properties = value.Properties;
     assert.equal(value.DeletionPolicy, "Retain", name);
@@ -74,7 +74,7 @@ test("API IAM only grants required DynamoDB operations against provisioned table
   assert.equal(statements.length, 2);
   const statement = statements[0];
   assert.equal(statement.Effect, "Allow");
-  assert.equal(statement.Resource.length, 32);
+  assert.equal(statement.Resource.length, 33);
   assert.ok(statement.Action.includes("dynamodb:TransactWriteItems"));
   assert.ok(statement.Action.every((action: string) => action.startsWith("dynamodb:")));
   assert.ok(statement.Resource.every((resource: unknown) => typeof resource === "object"));
