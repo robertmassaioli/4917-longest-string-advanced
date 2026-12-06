@@ -10,12 +10,28 @@ Replay checkpoints are moving to immutable SHA-256 object references. The local 
 
 ## Starting the local runtime
 
-`npm start` runs only the already-built runtime. It does not invoke CMake or
-download dependencies. Build the native replay worker and browser WASM, then
-write the evaluator manifest explicitly with `npm run build:runtime` (which
-requires CMake and Emscripten). The manifest records campaign/evaluator identity
-and the byte length and SHA-256 digest of the native worker and both WASM files;
-startup rejects missing or mismatched artifacts.
+Requirements: Node.js 22 or newer, CMake, and an installed Emscripten SDK
+(`emcmake` must be on `PATH`). From the repository root, install local runtime
+dependencies, build the runtime artifacts, and start the server:
+
+```sh
+npm --prefix local ci
+npm --prefix local run build:runtime
+npm --prefix local start
+```
+
+Open <http://127.0.0.1:8000>. The default build provisions the selectable demo
+campaigns `demo-length-1` through `demo-length-6`. Length 1 contains 16
+candidate IDs, so it cannot lease a 100-candidate unit; lengths 2–6 can run
+100-candidate units. A manifest that lists only one campaign continues to
+provision and advertise only that campaign. The runtime does not infer other
+lengths from a single-campaign manifest.
+
+`npm start` runs only the already-built runtime. `npm run build:runtime` builds
+the native replay worker and browser WASM, then writes the evaluator manifest.
+That manifest records campaign/evaluator identity and the byte length and
+SHA-256 digest of the native worker and both WASM files; startup rejects missing
+or mismatched artifacts.
 
 The runtime resolves and reports the SQLite database, immutable object
 directory, browser asset directory, native worker, and evaluator manifest.

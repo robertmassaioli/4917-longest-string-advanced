@@ -21,6 +21,7 @@ export interface EvaluatorManifest {
   version: 1;
   campaignId: string;
   length: number;
+  campaigns?: Array<{ campaignId: string; length: number }>;
   semanticsRevision: string;
   buildId: string;
   wasmModule: string;
@@ -72,7 +73,7 @@ function resolveFromRoot(projectRoot: string, value: string): string {
   return isAbsolute(value) ? resolve(value) : resolve(projectRoot, value);
 }
 
-function parseManifest(value: unknown): EvaluatorManifest {
+export function parseEvaluatorManifest(value: unknown): EvaluatorManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("evaluator manifest must be an object");
   const object = value as Record<string, unknown>;
   if (object.version !== 1 || typeof object.campaignId !== "string" || object.campaignId.length === 0 ||
@@ -93,7 +94,30 @@ function parseManifest(value: unknown): EvaluatorManifest {
       throw new TypeError(`evaluator manifest has an invalid ${key} digest`);
     }
   }
-  return object as EvaluatorManifest;
+  const primaryCampaign = { campaignId: object.campaignId as string, length: object.length as number };
+  let campaigns: Array<{ campaignId: string; length: number }> = [primaryCampaign];
+  if (object.campaigns !== undefined) {
+    if (!Array.isArray(object.campaigns) || object.campaigns.length === 0) {
+      throw new TypeError("evaluator manifest campaigns must be a non-empty array");
+    }
+    campaigns = object.campaigns.map((candidate, index) => {
+      if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        throw new TypeError(`evaluator manifest campaign ${index} must be an object`);
+      }
+      const item = candidate as Record<string, unknown>;
+      if (typeof item.campaignId !== "string" || item.campaignId.length === 0 ||
+          !Number.isSafeInteger(item.length) || (item.length as number) < 1 || (item.length as number) > 16) {
+        throw new TypeError(`evaluator manifest campaign ${index} has an invalid identity or length`);
+      }
+      return { campaignId: item.campaignId, length: item.length as number };
+    });
+    const campaignIds = new Set(campaigns.map(campaign => campaign.campaignId));
+    if (campaignIds.size !== campaigns.length) throw new TypeError("evaluator manifest campaign IDs must be unique");
+    if (!campaigns.some(campaign => campaign.campaignId === primaryCampaign.campaignId && campaign.length === primaryCampaign.length)) {
+      throw new TypeError("evaluator manifest campaigns must include its primary campaign");
+    }
+  }
+  return { ...object, campaigns } as EvaluatorManifest;
 }
 
 async function ensureReadableFile(path: string, label: string): Promise<void> {
@@ -128,7 +152,7 @@ async function ensureWritableDirectory(path: string, label: string): Promise<voi
 async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
   await ensureReadableFile(paths.evaluatorManifestPath, "evaluator/build manifest");
   let manifest: EvaluatorManifest;
-  try { manifest = parseManifest(JSON.parse(await readFile(paths.evaluatorManifestPath, "utf8")) as unknown); }
+  try { manifest = parseEvaluatorManifest(JSON.parse(await readFile(paths.evaluatorManifestPath, "utf8")) as unknown); }
   catch (error) { throw new Error(`invalid evaluator/build manifest: ${String(error)}`, { cause: error }); }
   for (const asset of REQUIRED_STATIC_ASSETS) await ensureReadableFile(join(paths.staticDirectory, asset), `static asset ${asset}`);
   const manifestWasmModule = resolve(paths.staticDirectory, manifest.wasmModule);
@@ -198,9 +222,10 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const startupSignalHandlers: Array<[NodeJS.Signals, () => void]> = options.installSignalHandlers
     ? [["SIGINT", onStartupSignal], ["SIGTERM", onStartupSignal]] : [];
   try {
-    service.ensureCampaign({ campaignId: manifest.campaignId, length: manifest.length,
-      evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } });
-    server = createLocalApiServer(service, { staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
+    const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
+      service.ensureCampaign({ ...campaign,
+        evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
+    server = createLocalApiServer(service, { campaigns: provisionedCampaigns, staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);

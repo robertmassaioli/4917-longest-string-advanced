@@ -18,6 +18,7 @@ export interface LocalApiOptions {
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
+  campaigns?: Campaign[];
 }
 
 class HttpError extends Error {
@@ -214,7 +215,7 @@ export function createLocalApiServer(
         }
 
         if (method === "GET" && path === "/api/campaigns") {
-          json(response, 200, { items: service.listCampaigns ? await service.listCampaigns() : [] });
+          json(response, 200, { items: options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []) });
           return;
         }
 
@@ -232,6 +233,9 @@ export function createLocalApiServer(
           if (typeof body.campaignId !== "string" ||
               (body.candidateAllowance !== undefined && typeof body.candidateAllowance !== "string")) {
             throw new HttpError(400, "campaignId must be a string and candidateAllowance must be an optional string");
+          }
+          if (options.campaigns && !options.campaigns.some(campaign => campaign.campaignId === body.campaignId)) {
+            throw new HttpError(400, "campaignId is not provisioned by this runtime");
           }
           let stopCondition: RunStopCondition | undefined;
           if (body.stopCondition !== undefined) {

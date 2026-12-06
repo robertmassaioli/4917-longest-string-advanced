@@ -85,8 +85,8 @@ test("evaluator form renders its visual baseline", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("h1")).toHaveText("4917 browser search lab");
   await expect(page.locator("#start")).toBeEnabled();
-  await expect(page.locator("#solve-length-label")).toBeHidden();
-  await expect(page.locator("#solve-length")).toBeDisabled();
+  await expect(page.locator("#solve-length-label")).toBeVisible();
+  await expect(page.locator("#solve-length")).toBeEnabled();
   await expect(page).toHaveScreenshot("evaluator-form.png", { fullPage: true });
 });
 
@@ -664,6 +664,51 @@ test("Solve exposes only advertised campaign lengths and adjusts allowance bound
   await expect(page.locator("#solve-allowance")).toHaveAttribute("max", "256");
 });
 
+test("default local runtime runs real assigned searches for every demo length", async ({ page }) => {
+  const response = await page.request.get("/api/campaigns");
+  expect(response.ok()).toBe(true);
+  const campaigns = (await response.json()).items;
+  expect(campaigns.map(campaign => campaign.length).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+
+  const leaseRequests = [];
+  const submittedAssignments = [];
+  page.on("request", request => {
+    const leaseRoute = request.url().match(/\/api\/runs\/([^/]+)\/lease$/);
+    if (request.method() === "POST" && leaseRoute) {
+      leaseRequests.push({ runId: decodeURIComponent(leaseRoute[1]) });
+    }
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) {
+      const payload = request.postDataJSON();
+      submittedAssignments.push(payload.assignment);
+    }
+  });
+  await page.goto("/");
+  for (const campaign of [...campaigns].sort((a, b) => a.length - b.length)) {
+    const allowance = campaign.length === 1 ? 16 : 100;
+    await page.locator("#solve-length").selectOption(campaign.campaignId);
+    await expect(page.locator("#solve-allowance")).toHaveAttribute("max", String(1 << (4 * campaign.length)));
+    await page.locator("#solve-mode").selectOption("count");
+    await page.locator("#solve-count").fill(String(allowance));
+    await page.locator("#solve-unit-size").fill("100");
+    await page.locator("#new-solve-run").click();
+    await page.locator("#solve-unit").click();
+    await expect(page.locator("#solve-output")).toContainText(`Received: ${allowance}`, { timeout: 30_000 });
+    await expect(page.locator("#solve-output")).toContainText("completed");
+
+    const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
+    const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+    expect(status.run.campaignId).toBe(campaign.campaignId);
+    expect(status.run.allocatedCandidates).toBe(String(allowance));
+    expect(status.submittedCandidates).toBe(String(allowance));
+    expect(status.receipts.items).toHaveLength(1);
+  }
+  expect(new Set(leaseRequests.map(request => request.runId))).toEqual(new Set(submittedAssignments.map(assignment => assignment.runId)));
+  expect(leaseRequests.length).toBeGreaterThanOrEqual(6);
+  expect(submittedAssignments.map(assignment => assignment.length)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(submittedAssignments.map(assignment => BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)))
+    .toEqual([16n, 100n, 100n, 100n, 100n, 100n]);
+}, { timeout: 120_000 });
+
 test("all stop modes submit and restore their selected allowance and campaign", async ({ page }) => {
   const runRequests = [];
   page.on("request", request => {
@@ -801,6 +846,7 @@ test("stopping before the worker finishes never submits a partial unit", async (
     await route.continue();
   });
   await page.goto("/");
+  await page.locator("#solve-length").selectOption("demo-length-3");
   await page.locator("#solve-count").fill("100");
   await page.locator("#solve-unit-size").fill("100");
   await page.locator("#solve-unit").click();

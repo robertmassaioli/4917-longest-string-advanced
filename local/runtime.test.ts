@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
-import { startLocalRuntime } from "./runtime.ts";
+import { parseEvaluatorManifest, startLocalRuntime } from "./runtime.ts";
 import { writeEvaluatorManifest } from "./write-evaluator-manifest.ts";
 import { connect, createServer } from "node:net";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
@@ -14,13 +14,75 @@ import { hashUnitResult, LocalDomainService } from "./local-service.ts";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
 
-async function fixture(context: { after(callback: () => void): void }) {
+async function fixture(context: { after(callback: () => void): void }, campaigns?: Array<{ campaignId: string; length: number }>) {
   const directory = await mkdtemp(join(tmpdir(), "p18-runtime-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const manifestPath = join(directory, "evaluator-manifest.json");
-  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath });
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath, campaigns });
   return { directory, manifestPath };
 }
+
+function bareManifest(extra: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    campaignId: "custom-length-4",
+    length: 4,
+    semanticsRevision: "canonical-4917-v1",
+    buildId: "custom-build",
+    wasmModule: "wasm/machine.js",
+    wasmBinary: "wasm/machine.wasm",
+    artifacts: Object.fromEntries(["nativeWorker", "wasmModule", "wasmBinary"].map(key =>
+      [key, { sha256: "a".repeat(64), bytes: 1 }])),
+    ...extra,
+  };
+}
+
+test("manifest parsing keeps legacy single-campaign manifests and validates explicit campaigns", () => {
+  const legacy = parseEvaluatorManifest(bareManifest());
+  assert.deepEqual(legacy.campaigns, [{ campaignId: "custom-length-4", length: 4 }]);
+
+  const campaigns = Array.from({ length: 6 }, (_, index) => ({ campaignId: `demo-length-${index + 1}`, length: index + 1 }));
+  const multi = parseEvaluatorManifest(bareManifest({ campaignId: "demo-length-2", length: 2, campaigns }));
+  assert.deepEqual(multi.campaigns, campaigns);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: [...campaigns, campaigns[0]] })), /IDs must be unique/);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: campaigns.slice(1) })), /include its primary campaign/);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: [{ campaignId: "fake", length: 17 }] })), /invalid identity or length/);
+});
+
+test("runtime provisions and advertises exactly the campaigns in its manifest", async context => {
+  const campaigns = Array.from({ length: 6 }, (_, index) => ({ campaignId: `demo-length-${index + 1}`, length: index + 1 }));
+  const f = await fixture(context, campaigns);
+  const databasePath = join(f.directory, "multi-campaign.sqlite");
+  const priorDatabase = new LocalDomainService(databasePath);
+  priorDatabase.createCampaign({ campaignId: "stale-unclaimed-length-7", length: 7,
+    evaluator: { semanticsRevision: "old-revision", buildId: "old-build" } });
+  priorDatabase.close();
+  const runtime = await startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath,
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+    replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }),
+  });
+  context.after(async () => { await runtime.close(); });
+  const response = await fetch(`http://127.0.0.1:${runtime.address.port}/api/campaigns`);
+  assert.equal(response.status, 200);
+  const body = await response.json() as { items: Array<{ campaignId: string; length: number; evaluator: { semanticsRevision: string; buildId: string } }> };
+  assert.deepEqual(body.items.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
+  assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-demo-v1"));
+  const origin = `http://127.0.0.1:${runtime.address.port}`;
+  const guestResponse = await fetch(`${origin}/api/guest-session`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(guestResponse.status, 201);
+  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+  const unsupportedRun = await fetch(`${origin}/api/runs`, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie!, "Content-Type": "application/json" },
+    body: JSON.stringify({ campaignId: "stale-unclaimed-length-7", candidateAllowance: "1" }),
+  });
+  assert.equal(unsupportedRun.status, 400);
+});
 
 test("runtime preflight refuses missing build artifacts without invoking a build", async context => {
   const f = await fixture(context);
