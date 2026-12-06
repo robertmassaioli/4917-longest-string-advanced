@@ -111,3 +111,14 @@ DYNAMODB_LOCAL_ENDPOINT=http://127.0.0.1:8000 node --experimental-strip-types --
 ```
 
 The integration test creates uniquely named tables from the template schemas, seeds the configured campaign, runs the composed guest session/run/lease/receipt flow, reads the receipt back through its GSI, and removes only its own uniquely named tables. It is skipped by the normal `npm test` run unless `DYNAMODB_LOCAL_ENDPOINT` is set. This slice's local verification used the command above with DynamoDB Local image `amazon/dynamodb-local:latest` (linux/arm64); the integration test passed. This is local emulator evidence, not AWS integration evidence.
+
+The account boundary uses retained `AccountsTable`, `AccountSessionsTable`,
+and `GuestAccountClaimsTable` resources. Provider identity is keyed by a
+SHA-256 of the exact `(provider, issuer, subject)` tuple; account IDs have
+separate reservation records so link transactions can condition-check them
+without a scan or secondary index. Account sessions store only token hashes.
+`DynamoAccountStore` claims a guest and account together in a four-item
+transaction. Its dedicated DynamoDB Local test can be run with the same
+`DYNAMODB_LOCAL_ENDPOINT` and verifies provider retries, session revocation,
+and claim idempotence/conflict handling. No OAuth route is part of this
+persistence slice.

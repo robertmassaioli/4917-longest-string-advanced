@@ -64,6 +64,39 @@
         ]
       }
     },
+    "AccountsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "providerKey", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "providerKey", "KeyType": "HASH" }]
+      }
+    },
+    "AccountSessionsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "tokenHash", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "tokenHash", "KeyType": "HASH" }]
+      }
+    },
+    "GuestAccountClaimsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "claimKey", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "claimKey", "KeyType": "HASH" }]
+      }
+    },
     "CampaignsTable": {
       "Type": "AWS::DynamoDB::Table",
       "DeletionPolicy": "Retain",
@@ -753,6 +786,15 @@
                         "GuestSessionsTable",
                         "Arn"
                       ]
+                    },
+                    {
+                      "Fn::GetAtt": ["AccountsTable", "Arn"]
+                    },
+                    {
+                      "Fn::GetAtt": ["AccountSessionsTable", "Arn"]
+                    },
+                    {
+                      "Fn::GetAtt": ["GuestAccountClaimsTable", "Arn"]
                     },
                     {
                       "Fn::GetAtt": [

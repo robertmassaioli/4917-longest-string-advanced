@@ -71,3 +71,12 @@ This is a local durability and operations slice. It is not a canonical AWS
 migration, epoch fencing, retention policy, or proof that replay fits within a
 512 MiB host limit. Keep the database and object directory from the same
 runtime state when creating a backup.
+# Optional account persistence boundary
+
+`SqliteAccountStore` shares the campaign database and guest table. It keys
+provider accounts by `(provider, issuer, subject)`, persists only SHA-256
+session-token hashes, and atomically links one existing guest to one account.
+The guest and run rows keep their original IDs. `AccountService` exposes
+`canReadGuestHistory` for account-backed history reads while guest principals
+remain limited to their own guest ID. Provider OAuth callbacks and UI are a
+separate slice; this store does not match email addresses or usernames.
