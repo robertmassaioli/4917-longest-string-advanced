@@ -30,6 +30,7 @@ import type {
   SubmissionReceipt,
   SubmitUnitResultInput,
 } from "../coordinator/core/contracts.ts";
+import type { ReceiptCommand, ReceiptStore } from "../coordinator/core/receipt-store.ts";
 
 export type {
   Campaign,
@@ -153,7 +154,7 @@ export function hashUnitResult(value: unknown, assignment: unknown): string {
  * Durable local domain service. It deliberately implements no auth, AWS
  * adapter, final contribution credit, or assurance policy.
  */
-export class LocalDomainService implements ApplicationPort {
+export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #db: Database.Database;
   readonly #clock: () => number;
   readonly #idFactory: () => string;
@@ -826,6 +827,21 @@ export class LocalDomainService implements ApplicationPort {
   }
 
   submit(input: SubmitUnitResultInput): SubmissionReceipt {
+    return this.#submitReceipt(input);
+  }
+
+  receive(command: ReceiptCommand): SubmissionReceipt {
+    const { validation: _validation, ...workerResult } = command.result;
+    return this.#submitReceipt({
+      submissionId: command.submissionId,
+      assignment: command.assignment,
+      result: workerResult,
+      contentHash: command.contentHash,
+      ownerId: command.ownerId,
+    });
+  }
+
+  #submitReceipt(input: SubmitUnitResultInput & { ownerId?: string }): SubmissionReceipt {
     const submissionId = requireText(input.submissionId, "submissionId");
     if (!/^[a-f0-9]{64}$/.test(input.contentHash)) throw new TypeError("contentHash must be lowercase SHA-256 hex");
     const assignment = parseAssignedInterval(input.assignment);
@@ -843,6 +859,11 @@ export class LocalDomainService implements ApplicationPort {
         if (existing.content_hash !== input.contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
           throw new RangeError("submissionId already exists with conflicting content or identity");
         }
+        if (input.ownerId) {
+          const existingOwner = this.#db.prepare(`SELECT r.guest_id AS owner_id FROM jobs j JOIN runs r ON r.run_id = j.run_id
+            WHERE j.job_id = ?`).get(existing.job_id) as { owner_id: string } | undefined;
+          if (existingOwner?.owner_id !== input.ownerId) throw new RangeError("receipt belongs to another run owner");
+        }
         return this.#receipt(existing);
       }
 
@@ -851,6 +872,11 @@ export class LocalDomainService implements ApplicationPort {
         .get(assignment.runId) as { state: Run["state"] } | undefined;
       if (!lifecycle || lifecycle.state === "stopped" || lifecycle.state === "expired" || lifecycle.state === "completed") {
         throw new RangeError(`run does not accept new results in ${lifecycle?.state ?? "missing"} state`);
+      }
+      if (input.ownerId) {
+        const owner = this.#db.prepare("SELECT guest_id AS owner_id FROM runs WHERE run_id = ?")
+          .get(assignment.runId) as { owner_id: string } | undefined;
+        if (owner?.owner_id !== input.ownerId) throw new RangeError("run belongs to another owner");
       }
 
       const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,

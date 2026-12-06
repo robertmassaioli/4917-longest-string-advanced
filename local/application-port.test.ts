@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerApplicationPortContract } from "../coordinator/testing/application-port.contract.ts";
+import { registerReceiptStoreContract } from "../coordinator/testing/receipt-store.contract.ts";
 import { LocalDomainService } from "./local-service.ts";
 
 registerApplicationPortContract("SQLite local adapter", async () => {
@@ -16,6 +17,23 @@ registerApplicationPortContract("SQLite local adapter", async () => {
     port: service,
     ensureCampaign: campaign => service.ensureCampaign(campaign),
     advanceClock: milliseconds => { now.value += milliseconds; },
+    close: async () => {
+      try { service.close(); } finally { await rm(directory, { recursive: true, force: true }); }
+    },
+  };
+});
+
+registerReceiptStoreContract("SQLite local adapter", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-receipt-store-contract-"));
+  let sequence = 0;
+  const service = new LocalDomainService(join(directory, "campaign.sqlite"), {
+    clock: () => 1_800_000_000_000,
+    idFactory: () => `receipt-contract-generated-${++sequence}`,
+  });
+  return {
+    receipts: service,
+    application: service,
+    ensureCampaign: campaign => service.ensureCampaign(campaign),
     close: async () => {
       try { service.close(); } finally { await rm(directory, { recursive: true, force: true }); }
     },
