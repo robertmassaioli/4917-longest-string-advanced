@@ -38,13 +38,16 @@ export function createSqsWinnerReplayHandler(options: { store: WinnerReplayStore
 /** Bounded, sharded recovery for jobs whose continuation notification was missed. */
 export async function runWinnerReplayRepair(options: { store: WinnerReplayStore;
   shardCount: number; pageSize: number; maxPagesPerShard: number; maxJobsPerInvocation: number;
-  cursors?: Record<string, Record<string, unknown> | undefined> }) {
+  startingShard?: number; cursors?: Record<string, Record<string, unknown> | undefined> }) {
   if (options.shardCount !== 16 || !Number.isSafeInteger(options.pageSize) || options.pageSize < 1 || options.pageSize > 1000 ||
       !Number.isSafeInteger(options.maxPagesPerShard) || options.maxPagesPerShard < 1 || options.maxPagesPerShard > 1000 ||
       !Number.isSafeInteger(options.maxJobsPerInvocation) || options.maxJobsPerInvocation < 1 || options.maxJobsPerInvocation > 10_000)
     throw new RangeError("replay repair bounds are invalid");
+  const start = options.startingShard ?? 0;
+  if (!Number.isSafeInteger(start) || start < 0 || start >= 16) throw new RangeError("startingShard must be between 0 and 15");
   const cursors = { ...(options.cursors ?? {}) }; let examined = 0, notified = 0, failed = 0;
-  for (let shardNo = 0; shardNo < 16 && examined < options.maxJobsPerInvocation; shardNo++) {
+  for (let offset = 0; offset < 16 && examined < options.maxJobsPerInvocation; offset++) {
+    const shardNo = (start + offset) % 16;
     const shard = String(shardNo).padStart(2, "0"); let cursor = cursors[shard];
     for (let pageNo = 0; pageNo < options.maxPagesPerShard && examined < options.maxJobsPerInvocation; pageNo++) {
       const page = await options.store.listDueWinnerReplays(shard, Math.min(options.pageSize, options.maxJobsPerInvocation - examined), cursor);
@@ -57,5 +60,5 @@ export async function runWinnerReplayRepair(options: { store: WinnerReplayStore;
     }
     cursors[shard] = cursor;
   }
-  return { examined, notified, failed, cursors };
+  return { examined, notified, failed, cursors, nextStartingShard: (start + 1) % 16 };
 }

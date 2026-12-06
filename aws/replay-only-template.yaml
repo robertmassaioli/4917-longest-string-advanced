@@ -1,0 +1,318 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Proposal 18 bounded winner replay runtime (no public API or search allocation)
+Parameters:
+  ReplayConcurrency:
+    Type: Number
+    Default: 4
+    MinValue: 1
+    MaxValue: 8
+  ReplayTimeoutSeconds:
+    Type: Number
+    Default: 30
+    MinValue: 10
+    MaxValue: 30
+Resources:
+  ReplayJobsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: replayId
+          AttributeType: S
+        - AttributeName: pendingShard
+          AttributeType: S
+        - AttributeName: pendingDueAtMs
+          AttributeType: N
+      KeySchema:
+        - AttributeName: replayId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: pending-index
+          KeySchema:
+            - AttributeName: pendingShard
+              KeyType: HASH
+            - AttributeName: pendingDueAtMs
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  OutboxTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      AttributeDefinitions:
+        - AttributeName: outboxId
+          AttributeType: S
+        - AttributeName: pendingShard
+          AttributeType: S
+        - AttributeName: pendingDueAtMs
+          AttributeType: N
+      KeySchema:
+        - AttributeName: outboxId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: pending-index
+          KeySchema:
+            - AttributeName: pendingShard
+              KeyType: HASH
+            - AttributeName: pendingDueAtMs
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+  RepairStateTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: stateId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: stateId
+          KeyType: HASH
+  CheckpointBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+  ReplayDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      MessageRetentionPeriod: 1209600
+  ReplayQueue:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ReplayDeadLetterQueue.Arn
+        maxReceiveCount: 5
+  ReplayWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: lambda-entry.replayHandler
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      MemorySize: 2048
+      Timeout: !Ref ReplayTimeoutSeconds
+      ReservedConcurrentExecutions: !Ref ReplayConcurrency
+      Environment:
+        Variables:
+          REPLAY_JOBS_TABLE: !Ref ReplayJobsTable
+          OUTBOX_TABLE: !Ref OutboxTable
+          PENDING_INDEX: pending-index
+          CHECKPOINT_BUCKET: !Ref CheckpointBucket
+          REPLAY_QUEUE_URL: !Ref ReplayQueue
+          REPAIR_STATE_TABLE: !Ref RepairStateTable
+          REPLAY_LEASE_MS: '28000'
+          MIN_SLICE_BUDGET_MS: '23000'
+          NATIVE_TIMEOUT_MS: '20000'
+          NATIVE_KILL_GRACE_MS: '500'
+          NATIVE_INSTRUCTION_BUDGET: '100000'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ReplayJobsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OutboxTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RepairStateTable
+        - S3ReadPolicy:
+            BucketName: !Ref CheckpointBucket
+        - S3WritePolicy:
+            BucketName: !Ref CheckpointBucket
+        - SQSPollerPolicy:
+            QueueName: !GetAtt ReplayQueue.QueueName
+      Events:
+        ReplayMessages:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ReplayQueue.Arn
+            BatchSize: 1
+            MaximumBatchingWindowInSeconds: 0
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: !Ref ReplayConcurrency
+  OutboxStreamDispatcher:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: lambda-entry.outboxStreamHandler
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 30
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          OUTBOX_TABLE: !Ref OutboxTable
+          REPLAY_JOBS_TABLE: !Ref ReplayJobsTable
+          PENDING_INDEX: pending-index
+          REPLAY_QUEUE_URL: !Ref ReplayQueue
+          CHECKPOINT_BUCKET: !Ref CheckpointBucket
+          REPAIR_STATE_TABLE: !Ref RepairStateTable
+          OUTBOX_LEASE_MS: '25000'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OutboxTable
+        - DynamoDBStreamReadPolicy:
+            TableName: !Ref OutboxTable
+            StreamName: !Select [2, !Split ["/", !GetAtt OutboxTable.StreamArn]]
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ReplayQueue.QueueName
+      Events:
+        ReplayOutboxStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt OutboxTable.StreamArn
+            StartingPosition: TRIM_HORIZON
+            BatchSize: 10
+            MaximumBatchingWindowInSeconds: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"dynamodb":{"NewImage":{"kind":{"S":["RUN_WINNER_REPLAY"]}}}}'
+  ReplayRecovery:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: lambda-entry.replayRepairHandler
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 60
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          REPLAY_JOBS_TABLE: !Ref ReplayJobsTable
+          OUTBOX_TABLE: !Ref OutboxTable
+          PENDING_INDEX: pending-index
+          CHECKPOINT_BUCKET: !Ref CheckpointBucket
+          REPLAY_QUEUE_URL: !Ref ReplayQueue
+          REPAIR_STATE_TABLE: !Ref RepairStateTable
+          REPLAY_REPAIR_PAGE_SIZE: '50'
+          REPLAY_REPAIR_MAX_PAGES_PER_SHARD: '2'
+          REPLAY_REPAIR_MAX_JOBS: '500'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ReplayJobsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OutboxTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RepairStateTable
+      Events:
+        MinuteRepair:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            FlexibleTimeWindow:
+              Mode: OFF
+            State: ENABLED
+  OutboxRecovery:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: lambda-entry.outboxRepairHandler
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 60
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          OUTBOX_TABLE: !Ref OutboxTable
+          REPLAY_JOBS_TABLE: !Ref ReplayJobsTable
+          PENDING_INDEX: pending-index
+          REPLAY_QUEUE_URL: !Ref ReplayQueue
+          CHECKPOINT_BUCKET: !Ref CheckpointBucket
+          REPAIR_STATE_TABLE: !Ref RepairStateTable
+          OUTBOX_REPAIR_PAGE_SIZE: '50'
+          OUTBOX_REPAIR_MAX_PAGES_PER_SHARD: '2'
+          OUTBOX_LEASE_MS: '25000'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OutboxTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RepairStateTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ReplayQueue.QueueName
+      Events:
+        MinuteOutboxRepair:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            FlexibleTimeWindow:
+              Mode: OFF
+            State: ENABLED
+  ReplayDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ReplayDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  ReplayLambdaErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ReplayWorker
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+  ReplayQueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ReplayQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 600
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+Outputs:
+  ReplayQueueUrl:
+    Value: !Ref ReplayQueue
+  ReplayDeadLetterQueueUrl:
+    Value: !Ref ReplayDeadLetterQueue
+  CheckpointBucketName:
+    Value: !Ref CheckpointBucket

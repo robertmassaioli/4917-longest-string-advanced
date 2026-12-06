@@ -30,7 +30,7 @@ export interface OutboxPort {
   claim(eventId: string, leaseMs: number): Promise<OutboxClaim | null>;
   markDispatched(claim: OutboxClaim): Promise<void>;
   defer(claim: OutboxClaim, failure: { message: string; retryable?: boolean }): Promise<void>;
-  listDue(shard: string, limit: number, cursor?: OutboxCursor): Promise<OutboxDuePage>;
+  listDue(shard: string, limit: number, cursor?: OutboxCursor, kind?: DurableOutboxEnvelope["kind"]): Promise<OutboxDuePage>;
 }
 export interface DynamoOutboxOptions {
   client: { send(command: unknown): Promise<any> };
@@ -109,7 +109,7 @@ export class DynamoOutboxStore implements OutboxPort {
       UpdateExpression: "SET #state = :dispatched, #dispatchedAtMs = :now REMOVE #leaseToken, #leaseUntilMs, #pendingShard, #pendingDueAtMs",
       ConditionExpression: "#state = :dispatching AND #generation = :generation AND #leaseToken = :token AND #leaseUntilMs > :now",
       ExpressionAttributeNames: { "#state": "dispatchState", "#dispatchedAtMs": "dispatchedAtMs", "#leaseToken": "leaseToken",
-        "#leaseUntilMs": "leaseUntilMs", "#generation": "generation" },
+        "#leaseUntilMs": "leaseUntilMs", "#generation": "generation", "#pendingShard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs" },
       ExpressionAttributeValues: { ":dispatched": s("DISPATCHED"), ":dispatching": s("DISPATCHING"),
         ":generation": s(claim.generation), ":token": s(claim.token), ":now": n(this.#clock()) } }));
   }
@@ -137,12 +137,14 @@ export class DynamoOutboxStore implements OutboxPort {
         ":generation": s(claim.generation), ":token": s(claim.token), ":now": n(now) } }));
   }
 
-  async listDue(shard: string, limit: number, cursor?: OutboxCursor): Promise<OutboxDuePage> {
+  async listDue(shard: string, limit: number, cursor?: OutboxCursor, kind?: DurableOutboxEnvelope["kind"]): Promise<OutboxDuePage> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError("limit must be between 1 and 1000");
     const response = await this.#client.send(new QueryCommand({ TableName: this.#table, IndexName: this.#index,
       KeyConditionExpression: "#shard = :shard AND #pendingDueAtMs <= :now",
-      ExpressionAttributeNames: { "#shard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs" },
-      ExpressionAttributeValues: { ":shard": s(shard), ":now": n(this.#clock()) }, Limit: limit,
+      ...(kind ? { FilterExpression: "#kind = :kind", ExpressionAttributeNames: { "#shard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs", "#kind": "kind" },
+        ExpressionAttributeValues: { ":shard": s(shard), ":now": n(this.#clock()), ":kind": s(kind) } } : {
+        ExpressionAttributeNames: { "#shard": "pendingShard", "#pendingDueAtMs": "pendingDueAtMs" },
+        ExpressionAttributeValues: { ":shard": s(shard), ":now": n(this.#clock()) } }), Limit: limit,
       ExclusiveStartKey: cursor?.ExclusiveStartKey }));
     const items = (response.Items ?? []) as Item[];
     return { eventIds: items.map(dueId).filter((id): id is string => !!id),
@@ -235,7 +237,7 @@ export async function createOutboxStreamHandler(options: { store: OutboxPort; se
 }
 
 export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsSender; shardCount: number; pageSize: number;
-  maxPagesPerShard: number; cursors?: Record<string, OutboxCursor | undefined>; leaseMs: number }) {
+  maxPagesPerShard: number; cursors?: Record<string, OutboxCursor | undefined>; leaseMs: number; kind?: DurableOutboxEnvelope["kind"] }) {
   if (!Number.isSafeInteger(options.shardCount) || options.shardCount < 1 || options.shardCount > 256 ||
       !Number.isSafeInteger(options.maxPagesPerShard) || options.maxPagesPerShard < 1)
     throw new RangeError("shardCount and maxPagesPerShard must be positive bounded integers");
@@ -245,7 +247,7 @@ export async function runOutboxRepair(options: { store: OutboxPort; sender: SqsS
     const shard = String(shardNo).padStart(2, "0");
     let cursor = cursors[shard];
     for (let pageNo = 0; pageNo < options.maxPagesPerShard; pageNo++) {
-      const page = await options.store.listDue(shard, options.pageSize, cursor);
+      const page = await options.store.listDue(shard, options.pageSize, cursor, options.kind);
       for (const id of page.eventIds) {
         examined++;
         try { if (await dispatchOutboxEvent(options.store, options.sender, id, options.leaseMs)) dispatched++; }

@@ -1,6 +1,6 @@
 # Proposal 18 AWS receipt adapter foundation
 
-This package contains a transactional DynamoDB `ReceiptStore`, transactional ingestion and winner replay adapters, bounded SQS handlers, a thin API Gateway HTTP API handler, and injected outbox delivery/repair adapters. `DynamoApplicationPort` composes the guest, lease, lifecycle, receipt, ingestion, and read adapters behind the portable coordinator interface. The receipt transaction conditionally changes `LEASED` to `SUBMITTED`, updates exact run reservation counters, writes an immutable receipt, and initializes one deterministic ingestion outbox row. The ingestion handler verifies that receipt against its immutable submitted job, atomically marks it reported, decrements the pending-ingestion counter once, creates coverage and a pending verification plan, and writes a deterministic planner notification. Reported coverage keeps assurance `unselected`; replay state records evidence without choosing the open assurance policy. Winner claims expand through bounded transactions of at most 20 winners, creating deduplicated replay jobs and deterministic ready notifications.
+This package contains the Proposal 18 AWS adapters and bounded winner-replay runtime. `DynamoApplicationPort` composes the guest, lease, lifecycle, receipt, ingestion, and read adapters behind the portable coordinator interface. The receipt transaction conditionally changes `LEASED` to `SUBMITTED`, updates exact run reservation counters, writes an immutable receipt, and initializes one deterministic ingestion outbox row. The ingestion handler verifies that receipt against its immutable submitted job, atomically marks it reported, decrements the pending-ingestion counter once, creates coverage and a pending verification plan, and writes a deterministic planner notification. Reported coverage keeps assurance `unselected`; replay state records evidence without choosing the open assurance policy. Winner claims expand through bounded transactions of at most 20 winners, creating deduplicated replay jobs and deterministic ready notifications.
 
 ## DynamoDB item layout
 
@@ -28,7 +28,7 @@ Install the read-model GSIs with partition/sort keys `receiptRunId`/`receiptSort
 
 The replay SQS consumer executes one slice per record. Its injected trusted executor declares the supported `semanticsRevision` and server-owned native `buildId`; the source evaluator build is retained separately, and terminal evidence records the native executor build. A successful pending slice atomically writes `PENDING_CONTINUATION`, `readyAtMs`, the immutable checkpoint pointer/revision, and the job revision, then acknowledges the current message. A one-minute scheduled dispatcher scans the replay pending GSI and transactionally moves due continuations (or expired execution leases) to `QUEUED` while writing a revision-keyed outbox event. QUEUED jobs remain indexed at a bounded retry time until claimed, so lost or dead-lettered notifications are reissued with fresh event IDs. Claims move the index deadline to the worker lease. This avoids recursive self-invocation. Native/process/checkpoint infrastructure failures retain the last trusted checkpoint and use bounded backoff through this same scheduled path; they never become candidate rejections. The outbox sender delivers events to the trusted replay queue. Configure the SQS handler's remaining-time budget so it leaves at least the native timeout, termination grace, checkpoint persistence, and DynamoDB commit margin before starting a slice.
 
-Checkpoint bytes are read from an injected immutable object store and verified against the stored SHA-256 and length before execution. Pending checkpoint writes happen before the DynamoDB transaction; an unreferenced object after a failed transaction is eligible for later lifecycle cleanup. The local `NativeReplayExecutor` shares the bounded P18R subprocess framing used by the SQLite scheduler. S3 storage and AWS deployment wiring are not included in this slice.
+Checkpoint bytes are stored in S3 under content-addressed SHA-256 keys, with conditional immutable puts. Existing objects are read and byte-verified before a duplicate put is accepted. Both reads and writes enforce a hard 32 MiB cap; streams are counted as they arrive, including when S3 omits `ContentLength`. Pending checkpoint writes happen before the DynamoDB transaction; an unreferenced object after a failed transaction is eligible for later lifecycle cleanup. The AWS runtime uses the same bounded P18R subprocess framing as the SQLite scheduler.
 
 Candidate IDs, interval endpoints (including the `2^64` exclusive endpoint), generations, revisions, and candidate counters are canonical decimal strings. The adapter uses `BigInt` for their arithmetic and stores them as DynamoDB string attributes. `length` is a decimal string; timestamps are safe-integer epoch milliseconds. New run/job items must start with `revision: "0"`.
 
@@ -50,4 +50,27 @@ Older rows lack dispatch fields and are invisible to the pending GSI. Run `backf
 
 `createReceiptApiGatewayHandler` accepts a `ReceiptStore` and an `authorize(event)` callback. The callback must return an owner ID derived from the deployment’s verified identity, or `null`; request JSON cannot provide authority. The handler accepts only `POST /api/runs/{runId}/results`, caps the body, and returns `202` after the store resolves. Authentication configuration, API Gateway routing, table creation, and IAM policy remain deployment responsibilities.
 
-The tests use injected in-memory DynamoDB and SQS command clients. They need no AWS credentials and do not claim deployed DynamoDB integration coverage. Fault tests cover claim fencing, lease recovery, ambiguous send duplicates with stable event IDs, bounded backoff, stale index entries, repair bounds, legacy migration, and stream partial failures.
+The tests use injected in-memory DynamoDB, SQS and S3 clients. They need no AWS credentials and do not claim deployed DynamoDB integration coverage. Fault tests cover claim fencing, lease recovery, ambiguous send duplicates with stable event IDs, bounded backoff, stale index entries, replay repair shard rotation, S3 corruption/interruption/size limits, relocatable Lambda bundles, legacy migration, and stream partial failures.
+
+## Replay-only Lambda package
+
+Install the AWS package dependencies and build from the repository root:
+
+```sh
+cd aws
+npm ci
+npm run build:lambda
+```
+
+The build creates `aws/dist/` with one ESM Lambda bundle, production AWS SDK dependencies, a native artifact manifest, and the `4917-replay-worker` executable. On Linux the worker is compiled there. On macOS the script uses Docker to compile an x86_64 Amazon Linux 2023 worker. The manifest records the worker SHA-256 as its build ID and pins `REPLAY_SEMANTICS_REVISION` (default `machine-v1`); use the exact semantics revision stored on replay jobs. Lambda resolves the worker beside its emitted bundle, so the package can move without relying on the source checkout or current working directory. The Docker daemon was unavailable in this development environment, so the Linux worker artifact itself was not built or verified here; a macOS executable is not a Lambda substitute.
+
+`aws/replay-only-template.yaml` is a minimal SAM template for the replay service: replay jobs and outbox tables, repair state, retained checkpoint bucket, replay SQS queue and DLQ, the one-slice worker, outbox stream dispatcher, scheduled recovery, bounded concurrency, and CloudWatch alarms. The scheduled repair functions use EventBridge Scheduler through SAM `ScheduleV2`; replay repair persists its starting shard and per-shard cursors on every successful run. The outbox dispatcher has stream read permissions and filters to `RUN_WINNER_REPLAY`; the outbox recovery query filters by event kind so it does not claim unrelated outbox work.
+
+Build and inspect the generated package before deployment:
+
+```sh
+sam validate --template-file dist/template.yaml
+sam build --template-file dist/template.yaml
+```
+
+The template intentionally covers replay-only resources and handlers; it does not contain API Gateway, CloudFront, account, leaderboard, search allocation, or Droplet deployment resources. Deploying remains a separate operator action.

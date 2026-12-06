@@ -10,6 +10,11 @@ const itemFor = (eventId = "ingest:one", now = 100) => ({ outboxId: { S: eventId
   submissionId: { S: "submission-one" }, jobId: { S: "job-one" }, payloadJson: { S: JSON.stringify(envelope(eventId)) }, createdAtMs: { N: String(now) },
   dispatchState: { S: "PENDING" }, generation: { S: "0" }, dueAtMs: { N: String(now) }, failureCount: { N: "0" }, pendingShard: { S: shardFor(eventId) }, pendingDueAtMs: { N: String(now) } });
 const conditional = () => Object.assign(new Error("conditional failed"), { name: "ConditionalCheckFailedException" });
+function assertExpressionAliases(input: { UpdateExpression?: string; ConditionExpression?: string; KeyConditionExpression?: string; FilterExpression?: string;
+  ExpressionAttributeNames?: Record<string, string> }) {
+  const expressions = [input.UpdateExpression, input.ConditionExpression, input.KeyConditionExpression, input.FilterExpression].filter(Boolean).join(" ");
+  for (const alias of new Set(expressions.match(/#[A-Za-z0-9_]+/g) ?? [])) assert.ok(input.ExpressionAttributeNames?.[alias], `missing DynamoDB expression alias ${alias}`);
+}
 
 class FakeDynamo {
   readonly items = new Map<string, Record<string, any>>();
@@ -23,6 +28,7 @@ class FakeDynamo {
       return item ? { Item: structuredClone(item) } : {};
     }
     if (command instanceof UpdateItemCommand) {
+      assertExpressionAliases(command.input);
       this.beforeUpdate?.(); this.beforeUpdate = undefined;
       this.updateCount++;
       const id = this.key(command.input.Key as any), item = this.items.get(id);
@@ -47,6 +53,7 @@ class FakeDynamo {
       return {};
     }
     if (command instanceof QueryCommand) {
+      assertExpressionAliases(command.input);
       const values = command.input.ExpressionAttributeValues!;
       const [shard, now] = Object.values(values);
       const start = command.input.ExclusiveStartKey ? Number(command.input.ExclusiveStartKey.outboxId.S.split(":").at(-1)) : -1;
@@ -78,6 +85,19 @@ test("claims use conditional generation fencing and expired leases can be reclai
   await assert.rejects(() => store.defer(first!, { message: "expired worker" }), /conditional/i, "expired worker cannot defer reclaimed work");
   await store.markDispatched(second!);
   assert.equal(db.items.get("ingest:one")!.dispatchState.S, "DISPATCHED");
+});
+
+test("markDispatched supplies aliases for every DynamoDB update expression path", async () => {
+  const commands: UpdateItemCommand[] = [];
+  const client = { async send(command: unknown) { assert.ok(command instanceof UpdateItemCommand); commands.push(command); return {}; } };
+  const store = storeFor(client as any, () => 100);
+  await store.markDispatched({ eventId: "e", generation: "1", token: "t", leaseUntilMs: 200, envelope: envelope("e") });
+  const input = commands[0].input;
+  const expressions = `${input.UpdateExpression} ${input.ConditionExpression}`;
+  const aliases = [...new Set(expressions.match(/#[A-Za-z0-9_]+/g) ?? [])];
+  assert.deepEqual(aliases.filter(alias => !input.ExpressionAttributeNames?.[alias]), []);
+  assert.ok(input.ExpressionAttributeNames?.["#pendingShard"]);
+  assert.ok(input.ExpressionAttributeNames?.["#pendingDueAtMs"]);
 });
 
 test("crash before send is reclaimed; ambiguous post-send failure retries with stable eventId", async () => {
