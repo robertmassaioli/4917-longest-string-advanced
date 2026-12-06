@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -18,6 +18,7 @@ interface Harness {
   makeService(): LocalDomainService;
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
     maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
@@ -36,6 +37,7 @@ async function harness(context: TestContext): Promise<Harness> {
   };
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
     maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } } = {}) => {
     const server = createLocalApiServer(service, {
       maxCandidatesPerUnit: "10",
@@ -70,6 +72,21 @@ function installCampaign(service: LocalDomainService, length = 2): void {
     evaluator: { semanticsRevision: "machine-1", buildId: "build-1" },
   });
 }
+
+test("client-side route URLs serve the app shell while unknown paths remain unavailable", async context => {
+  const h = await harness(context), service = h.makeService();
+  const staticDirectory = await mkdtemp(join(tmpdir(), "proposal18-spa-"));
+  context.after(() => rm(staticDirectory, { recursive: true, force: true }));
+  await writeFile(join(staticDirectory, "index.html"), "<main>4917 app shell</main>");
+  const api = await h.makeApi(service, { staticDirectory });
+
+  for (const route of ["/account", "/account/", "/login", "/leaderboard"]) {
+    const response = await fetch(`${api.baseUrl}${route}`);
+    assert.equal(response.status, 200, `${route} should load the client-side app shell`);
+    assert.match(await response.text(), /4917 app shell/);
+  }
+  assert.equal((await fetch(`${api.baseUrl}/not-a-client-route`)).status, 404);
+});
 
 test("campaign listing exposes only provisioned campaign evaluator metadata", async context => {
   const h = await harness(context), service = h.makeService();

@@ -10,6 +10,7 @@ import { AccountLoginService, accountSessionTokenHash } from "../shared/account-
 import type { ContributionService } from "../shared/contribution.ts";
 
 const SESSION_COOKIE = "p18_guest";
+const CLIENT_APP_ROUTES = new Set(["account", "login", "leaderboard"]);
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
@@ -149,15 +150,17 @@ async function serveStatic(directory: string, pathname: string, response: Server
   let decoded: string;
   try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, "invalid path encoding"); }
   const normalized = decoded.replace(/^\/+/, "") || "index.html";
+  const routePath = normalized.replace(/\/+$/, "");
+  const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
     "index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js",
     "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
   ]);
-  if (normalized.startsWith("wasm/")) {
-    if (!/^wasm\/machine\.(?:js|wasm)$/.test(normalized)) throw new HttpError(404, "file not found");
-  } else if (!publicAssets.has(normalized)) throw new HttpError(404, "file not found");
+  if (assetPath.startsWith("wasm/")) {
+    if (!/^wasm\/machine\.(?:js|wasm)$/.test(assetPath)) throw new HttpError(404, "file not found");
+  } else if (!publicAssets.has(assetPath)) throw new HttpError(404, "file not found");
   const root = resolve(directory);
-  const target = resolve(root, normalized);
+  const target = resolve(root, assetPath);
   const pathFromRoot = relative(root, target);
   if (pathFromRoot === ".." || pathFromRoot.startsWith(`..${sep}`) || resolve(root, pathFromRoot) !== target) {
     throw new HttpError(404, "file not found");

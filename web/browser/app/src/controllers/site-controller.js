@@ -33,8 +33,17 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const stats = {};
       if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
         stats.processedRanges = body.processedRanges;
-      if (Number.isInteger(body.maxProgramLength) && body.maxProgramLength >= 1 && body.maxProgramLength <= 16)
-        stats.maxProgramLength = body.maxProgramLength;
+      if (Array.isArray(body.bestByProgramLength)) {
+        const records = body.bestByProgramLength;
+        const validRecords = records.length <= 16 && records.every(record =>
+          Number.isInteger(record?.programLength) && record.programLength >= 1 && record.programLength <= 16 &&
+          typeof record.outputLength === "string" && /^(0|[1-9][0-9]*)$/.test(record.outputLength) &&
+          typeof record.program === "string" && record.program.length > 0 &&
+          typeof record.candidateRange === "string" && record.candidateRange.length > 0);
+        const lengths = new Set(records.map(record => record?.programLength));
+        if (validRecords && lengths.size === records.length)
+          stats.bestByProgramLength = [...records].sort((left, right) => left.programLength - right.programLength);
+      }
       return { state: "signed-in", ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest" };

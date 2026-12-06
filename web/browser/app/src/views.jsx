@@ -1,13 +1,19 @@
 import React from "react";
+import { Link, NavLink } from "react-router-dom";
+import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 
-export function AppShell({ account, onSignIn, onSignOut, children }) {
+export function AppShell({ account, onSignOut, children }) {
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
-      <a className="brand" href="#top" aria-label="4917 volunteer search home"><span className="brand-mark">49</span><span>Search volunteers</span></a>
-      <nav aria-label="Main navigation"><a href="#how-it-works">How it works</a><a href="#leaderboard">Leaderboard</a></nav>
+      <Link className="brand" to="/" aria-label="4917 volunteer search home"><span className="brand-mark">49</span><span>Search volunteers</span></Link>
+      <nav aria-label="Main navigation">
+        <NavLink to="/" end>Campaign</NavLink>
+        <NavLink to="/leaderboard">Leaderboard</NavLink>
+        <NavLink to={account?.state === "signed-in" ? "/account" : "/login"}>{account?.state === "signed-in" ? "Account" : "Sign in"}</NavLink>
+      </nav>
       <div className="account-nav">
         {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span><button className="button button-quiet" onClick={onSignOut}>Sign out</button></> :
-          <button className="button button-quiet" onClick={onSignIn}>Sign in / create account</button>}
+          <Link className="button button-quiet" to="/login">Sign in / create account</Link>}
       </div>
     </header>
     <main id="top">{children}</main>
@@ -54,9 +60,9 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", onC
       {state === "error" && <p className="inline-error" role="alert">{error || "The device check could not complete."}</p>}
       {checking && <p className="inline-status" role="status">Checking WebAssembly and WebGPU, then timing a short sample…</p>}
       {state === "complete" && result && <div className="calibration-results" role="status">
-        <div><span>CPU (WASM)</span><strong>{result.cpu?.rate ? `${result.cpu.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong></div>
-        <div><span>WebGPU</span><strong>{result.gpu?.rate ? `${result.gpu.rate.toLocaleString()} candidates/s` : result.gpu?.reason || "Unavailable"}</strong></div>
-        <p>Measured on this device. A longer run may perform differently.</p>
+        <div className="calibration-backend"><span>CPU (WASM) · measured</span><strong>{result.cpu?.rate ? `${result.cpu.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong><small>Full 9-nibble range</small><b className="estimate-value">{formatFullRangeEstimate(result.cpu?.rate)}</b></div>
+        <div className="calibration-backend"><span>WebGPU · measured</span><strong>{result.gpu?.rate ? `${result.gpu.rate.toLocaleString()} candidates/s` : result.gpu?.reason || "Unavailable"}</strong><small>Full 9-nibble range</small><b className="estimate-value">{formatFullRangeEstimate(result.gpu?.rate)}</b></div>
+        <p>Estimate uses 68,719,476,736 candidates at this measured rate. Actual time can vary with device load, throttling, and pauses.</p>
       </div>}
     </div>
     <div className="device-actions">{checking ? <button className="button button-secondary" onClick={onCancel}>Cancel check</button> :
@@ -65,12 +71,14 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", onC
   </section>;
 }
 
-export function AccountView({ state = "guest", error = "", processedRanges = null, maxProgramLength = null, onSignOut = () => {} }) {
+export function AccountView({ state = "guest", error = "", processedRanges = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
   if (state === "loading") return <section className="account-card"><p className="eyebrow">YOUR ACCOUNT</p><p id="account-status" role="status">Checking sign-in…</p></section>;
-  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p><h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null && maxProgramLength === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
+  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p><h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
     <div><strong>{processedRanges === null ? "—" : processedRanges.toLocaleString()}</strong><span>candidate ranges processed</span></div>
-    <div><strong>{maxProgramLength === null ? "—" : `${maxProgramLength} nibbles`}</strong><span>longest program found</span></div>
-  </div></div><form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form></section>;
+  </div>
+  <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
+    {bestByProgramLength.length ? <div className="table-wrap"><table><caption className="visually-hidden">Your longest-output program for each program length and the candidate range where it was found</caption><thead><tr><th scope="col">Program length</th><th scope="col">Output length</th><th scope="col">Best program</th><th scope="col">Candidate range found</th></tr></thead><tbody>{bestByProgramLength.map(record => <tr key={record.programLength}><th scope="row">{record.programLength} nibbles</th><td className="total-cell">{record.outputLength?.toLocaleString() ?? "—"}</td><td className="program-cell"><code>{record.program ?? "—"}</code></td><td>{record.candidateRange ?? "—"}</td></tr>)}</tbody></table></div> : <p className="personal-bests-empty">No personal bests have been recorded yet. Completed candidate ranges will update this table.</p>}
+  </div></div>{showSignOut && <form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
   if (state === "unavailable") return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Sign-in status unavailable</h3><p id="account-status" role="status">{error || "Account status is temporarily unavailable."} You need an account to participate.</p></div></section>;
   return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Create an account to participate</h3><p id="account-status" role="status">You need to sign in before your browser can reserve candidate ranges.</p><p>Your processed ranges and longest finds will be tracked on your account.</p></div>
     <div id="account-sign-in" className="provider-actions"><form action="/api/account/google/start" method="post"><button className="button button-light" type="submit">Continue with Google</button></form><form action="/api/account/github/start" method="post"><button className="button button-dark" type="submit">Continue with GitHub</button></form></div>
@@ -142,20 +150,37 @@ export function DiagnosticLabView() {
   </details>;
 }
 
-export function VolunteerPage({ account = { state: "guest" }, campaignState = "ready",
-  leaderboard = { state: "not-ready", rows: [] }, device = { state: "idle" }, onGetStarted, onSignIn, onSignOut,
-  onDeviceCheck, onDeviceCancel, onLeaderboardRetry, unsupported = false, children }) {
-  return <AppShell account={account} onSignIn={onSignIn} onSignOut={onSignOut}>
-    <div className="page-container"><LandingView accountState={account.state} onGetStarted={onGetStarted}/>
-      <CapabilityNotice state={unsupported ? "unsupported" : "supported"}/>
-      <DeviceCheckView {...device} onCheck={onDeviceCheck} onCancel={onDeviceCancel}/>
-      <HowItWorksView/>
-      <SolveSetupView campaignState={campaignState} accountState={account.state} onStart={onGetStarted}/>
-      <RunDashboardView/>
-      <LeaderboardView {...leaderboard} onRetry={onLeaderboardRetry}/>
-      <div className="account-history-grid" id="account-options"><AccountView state={account.state} error={account.error} processedRanges={account.processedRanges ?? null} maxProgramLength={account.maxProgramLength ?? null} onSignOut={onSignOut}/><HistoryView state="unavailable"/></div>
-      {children}
-      <DiagnosticLabView/>
-    </div>
-  </AppShell>;
+export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", device = { state: "idle" }, onGetStarted, onDeviceCheck, onDeviceCancel, unsupported = false }) {
+  return <div className="page-container">
+    <LandingView accountState={account.state} onGetStarted={onGetStarted}/>
+    <CapabilityNotice state={unsupported ? "unsupported" : "supported"}/>
+    <DeviceCheckView {...device} onCheck={onDeviceCheck} onCancel={onDeviceCancel}/>
+    <HowItWorksView/>
+    <SolveSetupView campaignState={campaignState} accountState={account.state} onStart={onGetStarted}/>
+    <RunDashboardView/>
+    <DiagnosticLabView/>
+  </div>;
+}
+
+export function AccountPageView({ account = { state: "guest" } }) {
+  return <div className="page-container route-page account-page">
+    <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
+    {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/></div>}
+  </div>;
+}
+
+export function LoginPageView({ account = { state: "guest" } }) {
+  return <div className="page-container route-page login-page">
+    <header className="route-heading"><p className="eyebrow">JOIN THE SEARCH</p><h1>Sign in to participate</h1><p>An account is required to reserve candidate ranges and receive credit for your results.</p></header>
+    {account.state === "signed-in" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ALREADY SIGNED IN</p><h2>Your account is ready</h2><p>View your processed ranges and personal bests.</p></div><Link className="button button-primary" to="/account">View account</Link></section> :
+      <AccountView state={account.state} error={account.error}/>}
+  </div>;
+}
+
+export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: [] }, onRetry }) {
+  return <div className="page-container route-page leaderboard-page">
+    <h1 className="visually-hidden">Volunteer leaderboard</h1>
+    <LeaderboardView {...leaderboard} onRetry={onRetry}/>
+  </div>;
 }
