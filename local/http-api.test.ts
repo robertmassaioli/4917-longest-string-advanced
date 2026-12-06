@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { canonicalUnitResultBytes, type AssignedInterval } from "../shared/domain.ts";
 import { AccountService } from "../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../shared/account-login.ts";
+import type { ContributionSnapshot } from "../shared/contribution.ts";
 import { hashUnitResult, LocalDomainService } from "./local-service.ts";
 import { SqliteAccountStore } from "./account-store.ts";
 import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
@@ -16,7 +17,8 @@ interface Harness {
   now: { value: number };
   makeService(): LocalDomainService;
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -33,7 +35,8 @@ async function harness(context: TestContext): Promise<Harness> {
     return service;
   };
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number } = {}) => {
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } } = {}) => {
     const server = createLocalApiServer(service, {
       maxCandidatesPerUnit: "10",
       leaseDurationMs: 30_000,
@@ -76,6 +79,20 @@ test("campaign listing exposes only provisioned campaign evaluator metadata", as
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { items: [{ campaignId: "campaign-1", length: 6,
     evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } }] });
+});
+
+test("public contribution route returns a cookie-free not-ready snapshot and bounds its limit", async context => {
+  const h = await harness(context), service = h.makeService();
+  const limits: number[] = [];
+  const api = await h.makeApi(service, { contributions: { readSnapshot: limit => { limits.push(limit ?? 100); return undefined; } } });
+  const response = await fetch(`${api.baseUrl}/api/leaderboard/contributions?limit=900`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { refreshedAtMs: 0, rows: [] });
+  assert.deepEqual(limits, [500]);
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal((await fetch(`${api.baseUrl}/api/leaderboard/contributions?limit=0`)).status, 400);
+  const failingApi = await h.makeApi(service, { contributions: { readSnapshot: () => { throw new Error("storage unavailable"); } } });
+  assert.equal((await fetch(`${failingApi.baseUrl}/api/leaderboard/contributions`)).status, 503);
 });
 
 test("evidence summary avoids winners and nested route pages a large tie set", async context => {

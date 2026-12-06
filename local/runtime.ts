@@ -12,6 +12,8 @@ import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervi
 import { AccountService, type AccountProvider } from "../shared/account.ts";
 import { AccountLoginService, type OAuthClientConfig } from "../shared/account-login.ts";
 import { SqliteAccountStore } from "./account-store.ts";
+import { SqliteContributionStore } from "./contribution-store.ts";
+import { ContributionService } from "../shared/contribution.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js",
@@ -56,6 +58,7 @@ export interface LocalRuntimeOptions {
   evaluatorManifestPath?: string;
   port?: number;
   shutdownDeadlineMs?: number;
+  contributionSnapshotRefreshIntervalMs?: number;
   apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
     "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
@@ -214,6 +217,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const manifest = await preflight(paths);
   const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory) });
   const accountStore = new SqliteAccountStore(paths.databasePath);
+  const contributionStore = new SqliteContributionStore(paths.databasePath);
+  const contributions = new ContributionService(contributionStore);
   const accounts = new AccountService(accountStore);
   const accountLogins = new Map<string, AccountLoginService>();
   const loginForOrigin = (origin: string): AccountLoginService => {
@@ -225,6 +230,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     return login;
   };
   let server: Server | undefined;
+  let contributionRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  let contributionRefreshInFlight: Promise<void> | undefined;
   let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
   let signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
   let shutdownExitCode: number | undefined;
@@ -240,7 +247,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, campaigns: provisionedCampaigns,
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, contributions, campaigns: provisionedCampaigns,
       staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
@@ -251,15 +258,30 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     replay = options.replaySupervisorFactory
       ? options.replaySupervisorFactory(service, replayOptions)
       : new ReplaySupervisor(service, replayOptions);
+    const refreshContributions = (): Promise<void> => {
+      if (contributionRefreshInFlight) return contributionRefreshInFlight;
+      contributionRefreshInFlight = contributions.refreshSnapshot({ nowMs: Date.now() }).then(() => undefined)
+        .catch(error => { console.error("Contribution snapshot refresh failed", error); })
+        .finally(() => { contributionRefreshInFlight = undefined; });
+      return contributionRefreshInFlight;
+    };
+    void refreshContributions();
+    const refreshIntervalMs = options.contributionSnapshotRefreshIntervalMs ?? 60_000;
+    if (!Number.isSafeInteger(refreshIntervalMs) || refreshIntervalMs <= 0) throw new RangeError("contributionSnapshotRefreshIntervalMs must be positive");
+    contributionRefreshTimer = setInterval(() => { void refreshContributions(); }, refreshIntervalMs);
+    contributionRefreshTimer.unref();
     const close = (): Promise<number> => {
       if (shutdownPromise) return shutdownPromise;
       shutdownPromise = (async () => {
         let failed = false;
+        if (contributionRefreshTimer !== undefined) clearInterval(contributionRefreshTimer);
+        contributionRefreshTimer = undefined;
         const serverClose = closeServer(server!);
         const replayStop = replay!.stop();
+        const contributionRefreshStop = contributionRefreshInFlight ?? Promise.resolve();
         let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
         const results = await Promise.race([
-          Promise.allSettled([serverClose, replayStop]).then(result => ({ timedOut: false as const, result })),
+          Promise.allSettled([serverClose, replayStop, contributionRefreshStop]).then(result => ({ timedOut: false as const, result })),
           new Promise<{ timedOut: true; result?: never }>(resolveTimeout => {
             deadlineTimer = setTimeout(() => {
               failed = true;
@@ -273,8 +295,10 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
           failed = true;
           server?.closeAllConnections();
         } else if (results.result.some(result => result.status === "rejected")) failed = true;
+        await contributionRefreshStop.catch(() => { failed = true; });
         try { service.close(); } catch { failed = true; }
         try { accountStore.close(); } catch { failed = true; }
+        try { contributionStore.close(); } catch { failed = true; }
         shutdownExitCode = failed ? 1 : 0;
         for (const [signal, handler] of signalHandlers) process.off(signal, handler);
         signalHandlers = [];
@@ -297,12 +321,16 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
       get shutdownExitCode() { return shutdownExitCode; },
     };
   } catch (error) {
+    if (contributionRefreshTimer !== undefined) clearInterval(contributionRefreshTimer);
+    contributionRefreshTimer = undefined;
     for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
     for (const [signal, handler] of signalHandlers) process.off(signal, handler);
     if (server?.listening) await closeServer(server).catch(() => undefined);
     try { await replay?.stop(); } catch { /* preserve startup error */ }
+    try { await contributionRefreshInFlight; } catch { /* preserve startup error */ }
     try { service.close(); } catch { /* preserve startup error */ }
     try { accountStore.close(); } catch { /* preserve startup error */ }
+    try { contributionStore.close(); } catch { /* preserve startup error */ }
     throw error;
   }
 }

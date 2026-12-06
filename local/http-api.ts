@@ -7,6 +7,7 @@ import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from ".
 import type { ApplicationPort, Campaign, RunStopCondition } from "../coordinator/core/contracts.ts";
 import type { AccountService } from "../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../shared/account-login.ts";
+import type { ContributionService } from "../shared/contribution.ts";
 
 const SESSION_COOKIE = "p18_guest";
 
@@ -22,6 +23,7 @@ export interface LocalApiOptions {
   staticDirectory?: string;
   campaigns?: Campaign[];
   accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
+  contributions?: Pick<ContributionService, "readSnapshot">;
 }
 
 class HttpError extends Error {
@@ -272,6 +274,22 @@ export function createLocalApiServer(
           const authenticated = !!accountToken && !!options.accountAuth &&
             !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken));
           json(response, authenticated ? 200 : 401, { authenticated });
+          return;
+        }
+
+        if (method === "GET" && path === "/api/leaderboard/contributions") {
+          if (!options.contributions) throw new HttpError(503, "contribution snapshot is unavailable");
+          const rawLimit = requestUrl.searchParams.get("limit");
+          let limit = 100;
+          if (rawLimit !== null) {
+            if (!/^[1-9][0-9]*$/.test(rawLimit)) throw new HttpError(400, "limit must be an integer from 1 through 500");
+            limit = Math.min(Number(rawLimit), 500);
+          }
+          try {
+            json(response, 200, await options.contributions.readSnapshot(limit) ?? { refreshedAtMs: 0, rows: [] });
+          } catch {
+            throw new HttpError(503, "contribution snapshot is temporarily unavailable");
+          }
           return;
         }
 

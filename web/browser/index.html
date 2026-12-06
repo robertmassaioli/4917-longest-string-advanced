@@ -140,13 +140,16 @@
       }
       try {
         const response = await fetch("/api/leaderboard/contributions?limit=20", { credentials: "same-origin", cache: "no-store" });
-        if (response.status === 503) {
-          showUnavailable("No public contribution snapshot is available yet.");
-        } else if (!response.ok) {
+        if (!response.ok) {
           showUnavailable("The public contribution snapshot is temporarily unavailable.");
         } else {
           const snapshot = await response.json();
-          if (!Array.isArray(snapshot?.rows)) throw new Error("Invalid contribution snapshot");
+          if (!Number.isSafeInteger(snapshot?.refreshedAtMs) || snapshot.refreshedAtMs < 0 || !Array.isArray(snapshot?.rows))
+            throw new Error("Invalid contribution snapshot");
+          if (snapshot.refreshedAtMs === 0 && snapshot.rows.length === 0) {
+            showUnavailable("No public contribution snapshot is available yet.");
+            return;
+          }
           const rendered = snapshot.rows.map(entry => {
             const amounts = [entry?.lifetime?.search, entry?.lifetime?.validation, entry?.lifetime?.total,
               entry?.last30Days?.total];
