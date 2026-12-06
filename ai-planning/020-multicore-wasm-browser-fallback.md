@@ -3,69 +3,24 @@
 **Status:** Proposed
 **Created:** 2026-12-06
 
-## Open questions
+## Accepted decisions
 
-### Q1. How many CPU workers should automatic mode start?
+### Q1. Automatic CPU worker count — accepted recommendation B
 
-**Why it matters:** More workers can increase candidate throughput, but they
-also compete with the browser, other applications, and the volunteer's
-foreground work. `navigator.hardwareConcurrency` is an estimate of logical
-processors exposed by the browser; it may be reduced, unavailable, or differ
-from the number of physical cores.
+Default Auto to `max(1, hardwareConcurrency - 2)` when the browser exposes a
+positive logical-processor count; otherwise use one worker. This is a
+conservative starting count, not a guarantee that two physical cores remain
+idle. The volunteer can select any supported worker count explicitly or return
+to Auto.
 
-**Worked example:** A browser reports eight logical processors. Using all
-eight may maximize an isolated benchmark but make the machine unpleasant to
-use. Reserving two gives six workers. A browser reporting two gives one worker
-under the same rule.
+### Q2. Partial-range persistence — accepted recommendation A
 
-**Options:**
-
-- **A — Use every reported logical processor.** Maximize default throughput,
-  with a higher risk of affecting interactive use and other workloads.
-- **B — Reserve two logical processors.** Set the automatic count to
-  `max(1, hardwareConcurrency - 2)`, with a safe fallback when the value is
-  missing. This leaves some reported capacity for the operating system and
-  interactive work, but it cannot guarantee two cores remain idle.
-- **C — Start one worker automatically.** Preserve responsiveness and let the
-  volunteer opt into more workers. This makes multicore acceleration less
-  discoverable and can leave available CPU idle.
-
-**Recommendation: B.** Use `max(1, reportedLogicalProcessors - 2)` when the
-browser exposes a positive value; otherwise use one worker. Treat this as a
-starting preference, not a promise about physical cores or reserved CPU time.
-Always allow the volunteer to choose an explicit worker count from one through
-the supported maximum, and allow returning to Auto.
-
-### Q2. Should the client checkpoint partial subranges when a run is paused or
-the page closes?
-
-**Why it matters:** The current server assignment and completion semantics
-are the unit of accepted coverage. Locally completed chunks could be retained
-to avoid repeating work, but safely resuming them across reloads requires
-durable browser storage, lease identity checks, expiry handling, and a protocol
-for submitting partial progress.
-
-**Worked example:** A client has completed 70% of its assigned nine-nibble
-range when the browser closes. If it only submits complete assignments, the
-server can reissue the whole range and some work is repeated. If partial
-results count as accepted coverage, both server and client must prove which
-non-overlapping subranges completed and prevent stale leases from claiming
-them twice.
-
-**Options:**
-
-- **A — Keep partial results in memory and submit only a fully completed
-  assignment.** Simple and compatible with current completion semantics;
-  a restart may repeat the assignment.
-- **B — Persist client checkpoints and add partial-range submission.** Saves
-  completed work across restarts, but expands storage, protocol, lease, and
-  recovery requirements.
-
-**Recommendation: A for the first implementation.** Pause and resume within
-the open page without losing completed subranges. On a page exit or worker
-failure that cannot be recovered locally, do not report the whole assignment
-complete. Keep durable checkpoints and partial server acknowledgements as a
-separately scoped follow-up.
+Keep completed chunk summaries in memory for the current page session. Pause
+and resume within that page preserves completed chunks; submit the server
+assignment only after every subrange is complete. Do not persist client
+checkpoints or submit partial coverage in this version. If the page closes,
+the lease expires, or a worker failure cannot be recovered locally, leave the
+assignment incomplete so the server may reissue it; some work may repeat.
 
 ## Summary
 
