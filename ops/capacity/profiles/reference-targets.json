@@ -1,0 +1,13 @@
+{
+  "schema": "p18-capacity-targets-v1",
+  "note": "Reference definitions only; convert one entry to a bounded profile and require --confirm-high-load before execution.",
+  "targets": [
+    { "name": "api-isolated-5000-rps", "ratePerSecond": 5000, "durationSeconds": 600 },
+    { "name": "api-isolated-10000-rps-burst", "ratePerSecond": 10000, "durationSeconds": 30 },
+    { "name": "active-session-staircase", "sessions": [10, 100, 500, 1000, 2500, 5000], "stageMinutes": 5 },
+    { "name": "mixed-5000-sessions", "sessions": 5000, "durationMinutes": 60, "resultMix": [{ "fraction": 0.5, "intervalSeconds": 5 }, { "fraction": 0.5, "intervalSeconds": 30 }], "statusIntervalSeconds": 30, "seededJitter": true },
+    { "name": "synchronized-arrival", "sessions": 5000, "arrivalSpreadSeconds": 0 },
+    { "name": "fault-scenarios", "cases": ["slow-lease", "stop-recovery", "storage-full", "storage-latency", "restart-during-load"] },
+    { "name": "illustrative-1420-rps", "definition": "illustrative-1420-rps.json", "classification": "proposal estimate; not current measured capacity" }
+  ]
+}

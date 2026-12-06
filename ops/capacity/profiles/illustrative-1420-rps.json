@@ -1,0 +1,14 @@
+{
+  "schema": "p18-illustrative-demand-v1",
+  "classification": "proposal estimate, not a measurement or capacity claim",
+  "source": "ai-planning/018-browser-volunteer-search-website.md, Capacity for 5,000 simultaneous sessions",
+  "totalRequestsPerSecond": 1418,
+  "roundedRequestsPerSecond": 1420,
+  "operations": [
+    { "name": "result-manifest-submission", "requestsPerSecond": 1000, "assumption": "one per 5 seconds across 5000 sessions" },
+    { "name": "next-reservation", "requestsPerSecond": 167, "assumption": "one per 30 seconds across 5000 sessions" },
+    { "name": "heartbeat", "requestsPerSecond": 84, "assumption": "one per 60 seconds for active outstanding leases" },
+    { "name": "private-run-status", "requestsPerSecond": 167, "assumption": "one per 30 seconds across 5000 sessions with jitter" }
+  ],
+  "excluded": ["login", "uploads", "retries", "bursts", "large tie manifests", "S3 pages", "actual per-route service cost"]
+}

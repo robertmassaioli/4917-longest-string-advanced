@@ -1,0 +1,17 @@
+{
+  "name": "loopback-smoke",
+  "seed": 180018,
+  "routes": [
+    {
+      "name": "health",
+      "method": "GET",
+      "path": "/health",
+      "ratePerSecond": 2,
+      "durationSeconds": 2,
+      "maxRequests": 4,
+      "maxScheduledRequests": 10,
+      "maxInFlight": 2,
+      "timeoutMs": 1000
+    }
+  ]
+}

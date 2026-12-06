@@ -1,0 +1,18 @@
+{
+  "name": "proposal18-api-reference-5000-rps",
+  "classification": "reference stress; explicit enable required",
+  "seed": 180018,
+  "routes": [
+    {
+      "name": "api-config-isolated",
+      "method": "GET",
+      "path": "/api/config",
+      "ratePerSecond": 5000,
+      "durationSeconds": 600,
+      "maxRequests": 3000000,
+      "maxScheduledRequests": 3000000,
+      "maxInFlight": 20000,
+      "timeoutMs": 5000
+    }
+  ]
+}
