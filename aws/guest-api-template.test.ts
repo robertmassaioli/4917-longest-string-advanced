@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const template = JSON.parse(readFileSync(new URL("./guest-api-template.yaml", import.meta.url), "utf8"));
+
+test("guest API SAM template routes HTTP API v2 to the composition Lambda", () => {
+  const api = template.Resources.GuestHttpApi;
+  const fn = template.Resources.GuestApiFunction;
+  assert.equal(api.Type, "AWS::Serverless::HttpApi");
+  assert.equal(fn.Type, "AWS::Serverless::Function");
+  assert.equal(fn.Properties.Handler, "http-api-lambda.guestApiHandler");
+  assert.equal(fn.Properties.Events.CatchAll.Properties.PayloadFormatVersion, "2.0");
+  assert.equal(fn.Properties.Events.Root.Properties.PayloadFormatVersion, "2.0");
+  assert.equal(fn.Properties.Events.CatchAll.Properties.ApiId.Ref, "GuestHttpApi");
+  assert.equal(fn.Properties.Environment.Variables.PUBLIC_ORIGIN.Ref, "PublicOrigin");
+  assert.deepEqual(api.Properties.CorsConfiguration.AllowOrigins, [{ Ref: "PublicOrigin" }]);
+});
+
+test("all composition tables and GSI key schemas are provisioned at bounded pilot capacity", () => {
+  const tables = Object.entries(template.Resources).filter(([, value]: [string, any]) => value.Type === "AWS::DynamoDB::Table");
+  assert.equal(tables.length, 16);
+  for (const [name, value] of tables as [string, any][]) {
+    const properties = value.Properties;
+    assert.equal(value.DeletionPolicy, "Retain", name);
+    assert.equal(properties.BillingMode, "PROVISIONED", name);
+    assert.deepEqual(properties.ProvisionedThroughput, { ReadCapacityUnits: 1, WriteCapacityUnits: 1 }, name);
+    for (const index of properties.GlobalSecondaryIndexes ?? [])
+      assert.deepEqual(index.ProvisionedThroughput, { ReadCapacityUnits: 1, WriteCapacityUnits: 1 }, `${name}/${index.IndexName}`);
+  }
+  const keys = (name: string) => template.Resources[name].Properties.GlobalSecondaryIndexes.map((i: any) => [i.IndexName, ...i.KeySchema.map((k: any) => k.AttributeName)]);
+  assert.deepEqual(keys("JobsTable"), [["by-run", "statusRunId", "statusJobSortKey"], ["by-lease-due", "leaseDueShard", "leaseDueAtMs"]]);
+  assert.deepEqual(keys("ReceiptsTable"), [["by-run", "receiptRunId", "receiptSortKey"]]);
+  assert.deepEqual(keys("ReportedCoverageTable"), [["by-run", "evidenceRunId", "evidenceSortKey"]]);
+  assert.deepEqual(keys("VerificationPlansTable"), [["pending-index", "pendingShard", "pendingDueAtMs"]]);
+  assert.deepEqual(keys("VerificationClaimsTable"), [["by-submission", "submissionId", "winnerSortKey"]]);
+  assert.deepEqual(keys("OutboxTable"), [["pending-index", "pendingShard", "pendingDueAtMs"]]);
+  assert.equal(template.Resources.OutboxTable.Properties.StreamSpecification.StreamViewType, "NEW_IMAGE");
+});
+
+test("campaign bootstrap and API config use the bounded digest-checked packaged asset", () => {
+  const asset = readFileSync(new URL("./guest-campaigns.json", import.meta.url));
+  const digest = createHash("sha256").update(asset).digest("hex");
+  assert.ok(asset.byteLength <= 4096);
+  assert.equal(template.Parameters.CampaignConfigSha256.Default, digest);
+  assert.equal(template.Resources.GuestApiFunction.Properties.Environment.Variables.CAMPAIGNS_SHA256.Ref, "CampaignConfigSha256");
+  assert.equal(template.Resources.GuestCampaignBootstrap.Properties.CampaignConfigSha256.Ref, "CampaignConfigSha256");
+  assert.equal(template.Resources.GuestCampaignBootstrapFunction.Properties.Environment.Variables.CAMPAIGNS_TABLE.Ref, "CampaignsTable");
+});
+
+test("API IAM only grants required DynamoDB operations against provisioned table and index ARNs", () => {
+  const statements = template.Resources.GuestApiRole.Properties.Policies[0].PolicyDocument.Statement;
+  assert.equal(statements.length, 1);
+  const statement = statements[0];
+  assert.equal(statement.Effect, "Allow");
+  assert.equal(statement.Resource.length, 22);
+  assert.ok(statement.Action.includes("dynamodb:TransactWriteItems"));
+  assert.ok(statement.Action.every((action: string) => action.startsWith("dynamodb:")));
+  assert.ok(statement.Resource.every((resource: unknown) => typeof resource === "object"));
+});

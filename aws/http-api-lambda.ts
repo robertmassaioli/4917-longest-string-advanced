@@ -1,6 +1,8 @@
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import type { Campaign } from "../coordinator/core/contracts.ts";
 import { createGuestApiComposition, validateGuestApiConfig, type GuestApiConfig } from "./guest-api-composition.ts";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 type Environment = Record<string, string | undefined>;
 const required = (env: Environment, key: string): string => {
@@ -18,11 +20,16 @@ const positiveInteger = (env: Environment, key: string, fallback?: number, max =
 
 /** Parse the complete public API configuration before creating any handlers. */
 export function loadGuestApiConfig(env: Environment): GuestApiConfig {
-  const campaignJson = required(env, "CAMPAIGNS_JSON");
-  if (Buffer.byteLength(campaignJson) > 16 * 1024) throw new RangeError("CAMPAIGNS_JSON exceeds 16 KiB");
+  const campaignPath = required(env, "CAMPAIGNS_FILE");
+  const campaignJson = readFileSync(campaignPath, "utf8");
+  if (Buffer.byteLength(campaignJson) > 4096) throw new RangeError("campaign configuration asset exceeds 4 KiB");
+  const expectedDigest = required(env, "CAMPAIGNS_SHA256");
+  const actualDigest = createHash("sha256").update(campaignJson).digest("hex");
+  if (!/^[a-f0-9]{64}$/.test(expectedDigest) || actualDigest !== expectedDigest)
+    throw new Error("campaign configuration digest does not match the packaged asset");
   let campaigns: Campaign[];
   try { campaigns = JSON.parse(campaignJson) as Campaign[]; }
-  catch { throw new TypeError("CAMPAIGNS_JSON must contain a JSON array"); }
+  catch { throw new TypeError("campaign configuration asset must contain a JSON array"); }
   const table = (key: string) => required(env, `${key}_TABLE`);
   const index = (key: string) => required(env, `${key}_INDEX`);
   const config: GuestApiConfig = {

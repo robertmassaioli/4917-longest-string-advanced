@@ -1,4 +1,4 @@
-# Proposal 18 AWS receipt adapter foundation
+# Proposal 18 AWS receipt and guest API foundation
 
 This package contains the Proposal 18 AWS adapters and bounded winner-replay runtime. `DynamoApplicationPort` composes the guest, lease, lifecycle, receipt, ingestion, and read adapters behind the portable coordinator interface. The receipt transaction conditionally changes `LEASED` to `SUBMITTED`, updates exact run reservation counters, writes an immutable receipt, and initializes one deterministic ingestion outbox row. The ingestion handler verifies that receipt against its immutable submitted job, atomically marks it reported, decrements the pending-ingestion counter once, creates coverage and a pending verification plan, and writes a deterministic planner notification. Reported coverage keeps assurance `unselected`; replay state records evidence without choosing the open assurance policy. Winner claims expand through bounded transactions of at most 20 winners, creating deduplicated replay jobs and deterministic ready notifications.
 
@@ -50,7 +50,7 @@ Older rows lack dispatch fields and are invisible to the pending GSI. Run `backf
 
 `createReceiptApiGatewayHandler` accepts a `ReceiptStore` and an `authorize(event)` callback. The callback must return an owner ID derived from the deployment’s verified identity, or `null`; request JSON cannot provide authority. The handler accepts only `POST /api/runs/{runId}/results`, caps the body, and returns `202` after the store resolves. Authentication configuration, API Gateway routing, table creation, and IAM policy remain deployment responsibilities.
 
-The tests use injected in-memory DynamoDB, SQS and S3 clients. They need no AWS credentials and do not claim deployed DynamoDB integration coverage. Fault tests cover claim fencing, lease recovery, ambiguous send duplicates with stable event IDs, bounded backoff, stale index entries, replay repair shard rotation, S3 corruption/interruption/size limits, relocatable Lambda bundles, legacy migration, and stream partial failures.
+The tests use injected in-memory DynamoDB, SQS and S3 clients. They need no AWS credentials and do not claim deployed DynamoDB integration coverage. Fault tests cover claim fencing, lease recovery, ambiguous send duplicates with stable event IDs, bounded backoff, stale index entries, replay repair shard rotation, S3 corruption/interruption/size limits, relocatable Lambda bundles, legacy migration, and stream partial failures. An optional DynamoDB Local integration test creates the tables and indexes from the guest SAM template and exercises the composed guest/run/lease/receipt/readback path with the real SDK.
 
 ## Replay-only Lambda package
 
@@ -69,8 +69,45 @@ The build creates `aws/dist/` with one ESM Lambda bundle, production AWS SDK dep
 Build and inspect the generated package before deployment:
 
 ```sh
+sam validate --template-file dist/template.yaml --region us-east-1 --lint
+sam build --template-file dist/template.yaml --region us-east-1
+```
+
+The template intentionally covers replay-only resources and handlers; it does not contain API Gateway, CloudFront, account, leaderboard, search allocation, or Droplet deployment resources. Deploying remains a separate operator action.
+
+## Guest campaign HTTP API package
+
+`aws/guest-api-template.yaml` is the bounded guest API slice. It routes root and catch-all HTTP API v2 payloads to `http-api-lambda.guestApiHandler`, provisions all 16 distinct tables and the six GSIs used by `guest-api-composition.ts`, and grants the API Lambda only the required DynamoDB operations on those table and index ARNs. Tables are retained and start at one read and one write capacity unit each (including each GSI); this is a low-volume pilot setting and should be changed deliberately after observing throttles and cost. The API Lambda has reserved concurrency 2.
+
+The packaged `guest-campaigns.json` is capped at 4 KiB and its SHA-256 is pinned in the template. Both the API Lambda and the CloudFormation bootstrap custom resource verify that digest. Bootstrap conditionally writes each campaign to the campaign table; a repeated create/update is idempotent only while the campaign definition is unchanged. Deletion does not remove campaign rows. Add a new campaign ID for a new immutable evaluator definition.
+
+Build and validate the package from `aws/`:
+
+```sh
+npm ci
+npm run build:guest-api-lambda
 sam validate --template-file dist/template.yaml
 sam build --template-file dist/template.yaml
 ```
 
-The template intentionally covers replay-only resources and handlers; it does not contain API Gateway, CloudFront, account, leaderboard, search allocation, or Droplet deployment resources. Deploying remains a separate operator action.
+For a later operator deployment, upload the SAM build artifacts and deploy the built template from `aws/`:
+
+```sh
+sam package --template-file .aws-sam/build/template.yaml --s3-bucket YOUR_ARTIFACT_BUCKET --output-template-file packaged.yaml
+sam deploy --template-file packaged.yaml --stack-name proposal18-guest-api --capabilities CAPABILITY_IAM --parameter-overrides PublicOrigin=https://YOUR_BROWSER_APP_ORIGIN
+```
+
+The campaign digest default matches the committed asset. If changing `guest-campaigns.json`, update `CampaignConfigSha256` to its lowercase SHA-256 before packaging. Do not deploy until `sam validate`, `sam build`, and the target account's API Gateway/CloudFormation behavior have been checked. The deployment template is not evidence of a live AWS deployment.
+
+The public API is not yet a complete end-to-end campaign runtime. It durably writes ingestion and planner events to the outbox, but this slice does not provision the SQS queues, stream dispatcher, ingestion consumer, verification planner, replay queue wiring, or scheduled outbox/plan recovery. Consequently receipts remain pending ingestion in this deployment until those durable consumers and retry paths are added in a follow-on infrastructure slice. The separately documented replay-only template does not close that gap or attach its worker to this API's outbox.
+
+### Optional DynamoDB Local integration
+
+With Docker available, start DynamoDB Local in one terminal and run the real-SDK integration from `aws/`:
+
+```sh
+docker run --rm --platform linux/arm64 --name proposal18-dynamodb-local -p 8000:8000 amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -sharedDb
+DYNAMODB_LOCAL_ENDPOINT=http://127.0.0.1:8000 node --experimental-strip-types --test dynamodb-local-integration.test.ts
+```
+
+The integration test creates uniquely named tables from the template schemas, seeds the configured campaign, runs the composed guest session/run/lease/receipt flow, reads the receipt back through its GSI, and removes only its own uniquely named tables. It is skipped by the normal `npm test` run unless `DYNAMODB_LOCAL_ENDPOINT` is set. This slice's local verification used the command above with DynamoDB Local image `amazon/dynamodb-local:latest` (linux/arm64); the integration test passed. This is local emulator evidence, not AWS integration evidence.

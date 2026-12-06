@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DeleteItemCommand, GetItemCommand, PutItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 import { canonicalUnitResultBytes, parseCanonicalUnitResult } from "../shared/domain.ts";
@@ -137,14 +138,19 @@ function apiEvent(method: string, rawPath: string, headers: Record<string, strin
 function tokenCookie(response: any) { return response.headers["set-cookie"].split(";", 1)[0]; }
 
 test("production config loader validates bounded campaign discovery and policy", () => {
-  const env: Record<string, string> = { PUBLIC_ORIGIN: config.publicOrigin, CAMPAIGNS_JSON: JSON.stringify(config.campaigns),
+  const campaignPath = new URL("./guest-campaigns.json", import.meta.url);
+  const campaignJson = readFileSync(campaignPath, "utf8");
+  const campaigns = JSON.parse(campaignJson);
+  const env: Record<string, string> = { PUBLIC_ORIGIN: config.publicOrigin, CAMPAIGNS_FILE: campaignPath.pathname,
+    CAMPAIGNS_SHA256: createHash("sha256").update(campaignJson).digest("hex"),
     LEASE_DURATION_MS: "60000", LEASE_RENEWAL_INTERVAL_MS: "20000", MAX_CANDIDATES_PER_UNIT: "2",
     MAX_OUTSTANDING_UNITS: "2", MAX_OUTSTANDING_CANDIDATES: "4" };
   for (const key of Object.keys(config.tables)) env[`${key.replace(/[A-Z]/g, m => `_${m}`).toUpperCase()}_TABLE`] = config.tables[key as keyof typeof config.tables];
   for (const [key, value] of Object.entries({ JOBS_BY_RUN: config.indexes.jobsByRun, JOBS_BY_LEASE_DUE: config.indexes.jobsByLeaseDue,
     RECEIPTS_BY_RUN: config.indexes.receiptsByRun, EVIDENCE_BY_RUN: config.indexes.evidenceByRun,
     CLAIMS_BY_SUBMISSION: config.indexes.claimsBySubmission, VERIFICATION_PLAN_PENDING: config.indexes.verificationPlanPending })) env[`${key}_INDEX`] = value;
-  assert.deepEqual(loadGuestApiConfig(env), { ...config, allocationChunkCandidates: "65536" });
+  assert.deepEqual(loadGuestApiConfig(env), { ...config, campaigns, allocationChunkCandidates: "65536" });
+  assert.throws(() => loadGuestApiConfig({ ...env, CAMPAIGNS_SHA256: "0".repeat(64) }), /digest/);
   assert.throws(() => validateGuestApiConfig({ ...config, campaigns: Array(101).fill(config.campaigns[0]) }), /between 1 and 100/);
 });
 

@@ -1,0 +1,1035 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Transform": "AWS::Serverless-2016-10-31",
+  "Description": "Proposal 18 bounded guest campaign HTTP API and DynamoDB stores",
+  "Parameters": {
+    "CampaignConfigSha256": {
+      "Type": "String",
+      "Default": "c9e00c7b314fc3d54177502b23f969e46a4f48283428179a760c0a330765a48b",
+      "AllowedPattern": "^[a-f0-9]{64}$",
+      "Description": "SHA-256 of the packaged guest-campaigns.json asset"
+    },
+    "PublicOrigin": {
+      "Type": "String",
+      "AllowedPattern": "^https://[^/]+$",
+      "Description": "HTTPS origin of the browser app allowed to call this API"
+    }
+  },
+  "Resources": {
+    "GuestsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "guestId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "guestId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "GuestSessionsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "tokenHash",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "tokenHash",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "CampaignsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "campaignId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "campaignId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "RunsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "runId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "runId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "AllocationShardsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "shardId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "shardId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "ReadyIntervalsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "campaignShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "readyKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "campaignShard",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "readyKey",
+            "KeyType": "RANGE"
+          }
+        ]
+      }
+    },
+    "JobsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "jobId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "statusRunId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "statusJobSortKey",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "leaseDueShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "leaseDueAtMs",
+            "AttributeType": "N"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "jobId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "by-run",
+            "KeySchema": [
+              {
+                "AttributeName": "statusRunId",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "statusJobSortKey",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          },
+          {
+            "IndexName": "by-lease-due",
+            "KeySchema": [
+              {
+                "AttributeName": "leaseDueShard",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "leaseDueAtMs",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ]
+      }
+    },
+    "LeaseRequestsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "requestKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "requestKey",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "OutboxTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "outboxId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingDueAtMs",
+            "AttributeType": "N"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "outboxId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "pending-index",
+            "KeySchema": [
+              {
+                "AttributeName": "pendingShard",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "pendingDueAtMs",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ],
+        "StreamSpecification": {
+          "StreamViewType": "NEW_IMAGE"
+        }
+      }
+    },
+    "LeaseRenewalsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "renewalKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "renewalKey",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "ReturnedJobsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "jobId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "jobId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "ReceiptsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "submissionId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "receiptRunId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "receiptSortKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "submissionId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "by-run",
+            "KeySchema": [
+              {
+                "AttributeName": "receiptRunId",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "receiptSortKey",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ]
+      }
+    },
+    "ReportedCoverageTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "jobId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "evidenceRunId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "evidenceSortKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "jobId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "by-run",
+            "KeySchema": [
+              {
+                "AttributeName": "evidenceRunId",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "evidenceSortKey",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ]
+      }
+    },
+    "VerificationPlansTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "planId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingShard",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "pendingDueAtMs",
+            "AttributeType": "N"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "planId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "pending-index",
+            "KeySchema": [
+              {
+                "AttributeName": "pendingShard",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "pendingDueAtMs",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ]
+      }
+    },
+    "VerificationClaimsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "claimId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "submissionId",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "winnerSortKey",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "claimId",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "by-submission",
+            "KeySchema": [
+              {
+                "AttributeName": "submissionId",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "winnerSortKey",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "ProvisionedThroughput": {
+              "ReadCapacityUnits": 1,
+              "WriteCapacityUnits": 1
+            }
+          }
+        ]
+      }
+    },
+    "ReplayJobsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 1,
+          "WriteCapacityUnits": 1
+        },
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "replayId",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "replayId",
+            "KeyType": "HASH"
+          }
+        ]
+      }
+    },
+    "GuestApiRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "GuestApiTableAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:Query",
+                    "dynamodb:TransactWriteItems",
+                    "dynamodb:ConditionCheckItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "GuestsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "GuestSessionsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "CampaignsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "RunsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "AllocationShardsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReadyIntervalsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "JobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "LeaseRequestsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "OutboxTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "LeaseRenewalsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReturnedJobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReceiptsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReportedCoverageTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationPlansTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "VerificationClaimsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "ReplayJobsTable",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::Sub": "${JobsTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${OutboxTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReceiptsTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${ReportedCoverageTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${VerificationPlansTable}/index/*"
+                    },
+                    {
+                      "Fn::Sub": "${VerificationClaimsTable}/index/*"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "GuestHttpApi": {
+      "Type": "AWS::Serverless::HttpApi",
+      "Properties": {
+        "StageName": "$default",
+        "CorsConfiguration": {
+          "AllowOrigins": [
+            {
+              "Ref": "PublicOrigin"
+            }
+          ],
+          "AllowMethods": [
+            "GET",
+            "POST",
+            "PATCH",
+            "OPTIONS"
+          ],
+          "AllowHeaders": [
+            "content-type"
+          ],
+          "AllowCredentials": true,
+          "MaxAge": 600
+        }
+      }
+    },
+    "GuestApiFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "http-api-lambda.guestApiHandler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 512,
+        "Timeout": 20,
+        "ReservedConcurrentExecutions": 2,
+        "Role": {
+          "Fn::GetAtt": [
+            "GuestApiRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "PUBLIC_ORIGIN": {
+              "Ref": "PublicOrigin"
+            },
+            "CAMPAIGNS_FILE": "/var/task/guest-campaigns.json",
+            "CAMPAIGNS_SHA256": {
+              "Ref": "CampaignConfigSha256"
+            },
+            "GUESTS_TABLE": {
+              "Ref": "GuestsTable"
+            },
+            "GUEST_SESSIONS_TABLE": {
+              "Ref": "GuestSessionsTable"
+            },
+            "CAMPAIGNS_TABLE": {
+              "Ref": "CampaignsTable"
+            },
+            "RUNS_TABLE": {
+              "Ref": "RunsTable"
+            },
+            "ALLOCATION_SHARDS_TABLE": {
+              "Ref": "AllocationShardsTable"
+            },
+            "READY_INTERVALS_TABLE": {
+              "Ref": "ReadyIntervalsTable"
+            },
+            "JOBS_TABLE": {
+              "Ref": "JobsTable"
+            },
+            "LEASE_REQUESTS_TABLE": {
+              "Ref": "LeaseRequestsTable"
+            },
+            "OUTBOX_TABLE": {
+              "Ref": "OutboxTable"
+            },
+            "LEASE_RENEWALS_TABLE": {
+              "Ref": "LeaseRenewalsTable"
+            },
+            "RETURNED_JOBS_TABLE": {
+              "Ref": "ReturnedJobsTable"
+            },
+            "RECEIPTS_TABLE": {
+              "Ref": "ReceiptsTable"
+            },
+            "REPORTED_COVERAGE_TABLE": {
+              "Ref": "ReportedCoverageTable"
+            },
+            "VERIFICATION_PLANS_TABLE": {
+              "Ref": "VerificationPlansTable"
+            },
+            "VERIFICATION_CLAIMS_TABLE": {
+              "Ref": "VerificationClaimsTable"
+            },
+            "REPLAY_JOBS_TABLE": {
+              "Ref": "ReplayJobsTable"
+            },
+            "JOBS_BY_RUN_INDEX": "by-run",
+            "JOBS_BY_LEASE_DUE_INDEX": "by-lease-due",
+            "RECEIPTS_BY_RUN_INDEX": "by-run",
+            "EVIDENCE_BY_RUN_INDEX": "by-run",
+            "CLAIMS_BY_SUBMISSION_INDEX": "by-submission",
+            "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
+            "LEASE_DURATION_MS": "120000",
+            "LEASE_RENEWAL_INTERVAL_MS": "40000",
+            "MAX_CANDIDATES_PER_UNIT": "65536",
+            "MAX_OUTSTANDING_UNITS": "2",
+            "MAX_OUTSTANDING_CANDIDATES": "131072",
+            "ALLOCATION_CHUNK_CANDIDATES": "65536"
+          }
+        },
+        "Events": {
+          "CatchAll": {
+            "Type": "HttpApi",
+            "Properties": {
+              "ApiId": {
+                "Ref": "GuestHttpApi"
+              },
+              "Path": "/{proxy+}",
+              "Method": "ANY",
+              "PayloadFormatVersion": "2.0"
+            }
+          },
+          "Root": {
+            "Type": "HttpApi",
+            "Properties": {
+              "ApiId": {
+                "Ref": "GuestHttpApi"
+              },
+              "Path": "/",
+              "Method": "ANY",
+              "PayloadFormatVersion": "2.0"
+            }
+          }
+        }
+      }
+    },
+    "GuestCampaignBootstrapRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": [
+                  "lambda.amazonaws.com"
+                ]
+              },
+              "Action": [
+                "sts:AssumeRole"
+              ]
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "SeedCampaignDefinitions",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "CampaignsTable",
+                        "Arn"
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "GuestCampaignBootstrapFunction": {
+      "Type": "AWS::Serverless::Function",
+      "Properties": {
+        "CodeUri": "dist/guest-api/",
+        "Handler": "guest-campaign-bootstrap.handler",
+        "Runtime": "nodejs22.x",
+        "Architectures": [
+          "x86_64"
+        ],
+        "MemorySize": 128,
+        "Timeout": 30,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "GuestCampaignBootstrapRole",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "CAMPAIGNS_TABLE": {
+              "Ref": "CampaignsTable"
+            },
+            "CAMPAIGNS_FILE": "/var/task/guest-campaigns.json",
+            "CAMPAIGNS_SHA256": {
+              "Ref": "CampaignConfigSha256"
+            }
+          }
+        }
+      }
+    },
+    "GuestCampaignBootstrap": {
+      "Type": "Custom::GuestCampaignBootstrap",
+      "Properties": {
+        "ServiceToken": {
+          "Fn::GetAtt": [
+            "GuestCampaignBootstrapFunction",
+            "Arn"
+          ]
+        },
+        "CampaignConfigSha256": {
+          "Ref": "CampaignConfigSha256"
+        },
+        "CampaignTable": {
+          "Ref": "CampaignsTable"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "GuestApiUrl": {
+      "Description": "HTTPS endpoint for the guest API",
+      "Value": {
+        "Fn::Sub": "https://${GuestHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+      }
+    },
+    "GuestApiTableCapacity": {
+      "Description": "Initial bounded provisioned capacity for each table and GSI",
+      "Value": "1 RCU and 1 WCU per table and GSI"
+    }
+  }
+}
