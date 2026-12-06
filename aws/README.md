@@ -1,6 +1,6 @@
 # Proposal 18 AWS receipt adapter foundation
 
-This package contains a transactional DynamoDB `ReceiptStore`, a thin API Gateway HTTP API handler, and injected outbox delivery/repair adapters. The receipt transaction conditionally changes `LEASED` to `SUBMITTED`, updates exact run reservation counters, writes an immutable receipt, and initializes one deterministic ingestion outbox row. The delivery adapter claims durable work, sends a versioned envelope to an injected trusted SQS queue URL, and marks/defer records with conditional lease fencing.
+This package contains a transactional DynamoDB `ReceiptStore`, a transactional ingestion adapter, an SQS ingestion handler, a thin API Gateway HTTP API handler, and injected outbox delivery/repair adapters. The receipt transaction conditionally changes `LEASED` to `SUBMITTED`, updates exact run reservation counters, writes an immutable receipt, and initializes one deterministic ingestion outbox row. The ingestion handler verifies that receipt against its immutable submitted job, atomically marks it reported and creates a coverage record plus a pending verification plan. Reported coverage keeps assurance `unselected`; only subsequent winner replay can advance validation. Winner claims expand through bounded transactions of at most 20 winners, using a durable cursor.
 
 ## DynamoDB item layout
 
@@ -12,6 +12,16 @@ Configure four distinct tables with these partition keys:
 | `jobs` | `jobId` | `runId`, `campaignId`, `length`, `startId`, `endId`, `state` (`LEASED`), `generation`, `leaseToken`, `leaseExpiresAtMs` (epoch milliseconds, `N`), `semanticsRevision`, `buildId`, `revision` |
 | `receipts` | `submissionId` | Written by this adapter: `ownerId`, `runId`, `jobId`, `generation`, `leaseTokenHash`, `contentHash`, `resultJson`, `receivedAt`, `state`, `validation` |
 | `outbox` | `outboxId` | Receipt transaction writes `eventId`, `kind`, `submissionId`, `jobId`, `payloadJson`, `createdAtMs`, `dispatchState`, `generation`, `dueAtMs`, `failureCount`, `pendingShard`, and `pendingDueAtMs`; delivery adds lease/failure/dispatched fields |
+
+`DynamoIngestionStore` additionally requires these distinct tables (the receipt and ingestion adapters may share the `jobs` and `receipts` tables):
+
+| Table option | Partition key | Required item fields |
+| --- | --- | --- |
+| `reportedCoverage` | `jobId` | `submissionId`, exact decimal `startId`/`endId`, `outcomesJson`, `bestScore`, `winnerCount`, `recordedAtMs`, and `assurance: "unselected"` |
+| `verificationPlans` | `planId` | `submissionId`, `jobId`, `winnerCount`, `nextWinnerIndex`, `state`, `createdAtMs`, `updatedAtMs` |
+| `verificationClaims` | `claimId` | `submissionId`, `jobId`, `winnerIndex`, exact decimal `candidateId` and `claimedScore`, `replayState` |
+
+The SQS handler consumes the existing version 1 `INGEST_SUBMISSION` envelope with partial-batch failure reporting. Missing/malformed receipt references are returned as failures so SQS retry and DLQ policy can expose them to operators. `expandVerificationPlan` persists claims in deterministic slices and may be invoked by a separate bounded worker/sweeper; wiring that worker and winner replay execution is outside this adapter slice.
 
 Candidate IDs, interval endpoints (including the `2^64` exclusive endpoint), generations, revisions, and candidate counters are canonical decimal strings. The adapter uses `BigInt` for their arithmetic and stores them as DynamoDB string attributes. `length` is a decimal string; timestamps are safe-integer epoch milliseconds. New run/job items must start with `revision: "0"`.
 
