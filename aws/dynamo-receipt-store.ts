@@ -222,11 +222,14 @@ export class DynamoReceiptStore implements ReceiptStore {
         ConditionExpression: "attribute_not_exists(submissionId)" },
     };
     const outboxId = `ingest:${command.submissionId}`;
-    const payloadJson = JSON.stringify({ submissionId: command.submissionId, jobId: a.jobId });
+    const eventId = outboxId;
+    const payloadJson = JSON.stringify({ version: 1, eventId, kind: "INGEST_SUBMISSION", submissionId: command.submissionId, jobId: a.jobId });
+    const pendingShard = String(createHash("sha256").update(eventId, "utf8").digest()[0] % 16).padStart(2, "0");
     const outboxPut: NonNullable<ConstructorParameters<typeof TransactWriteItemsCommand>[0]["TransactItems"]>[number] = {
       Put: { TableName: this.#tables.outbox,
         Item: { outboxId: s(outboxId), kind: s("INGEST_SUBMISSION"), submissionId: s(command.submissionId), jobId: s(a.jobId),
-          payloadJson: s(payloadJson), createdAtMs: n(now) },
+          eventId: s(eventId), payloadJson: s(payloadJson), createdAtMs: n(now), dispatchState: s("PENDING"), generation: s("0"),
+          dueAtMs: n(now), failureCount: n(0), pendingShard: s(pendingShard), pendingDueAtMs: n(now) },
         ConditionExpression: "attribute_not_exists(outboxId)" },
     };
     return new TransactWriteItemsCommand({

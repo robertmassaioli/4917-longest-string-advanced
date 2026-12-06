@@ -122,7 +122,14 @@ test("Dynamo transaction atomically submits the lease, decrements exact counters
   assert.equal(client.items.get(`${tables.runs}\0runId\0run-one`)!.submittedCandidates.S, "2");
   const outbox = client.items.get(`${tables.outbox}\0outboxId\0ingest:submission-one`)!;
   assert.equal(outbox.kind.S, "INGEST_SUBMISSION");
-  assert.equal(JSON.parse(outbox.payloadJson.S).submissionId, "submission-one");
+  const envelope = JSON.parse(outbox.payloadJson.S);
+  assert.deepEqual(envelope, { version: 1, eventId: "ingest:submission-one", kind: "INGEST_SUBMISSION", submissionId: "submission-one", jobId: "job-one" });
+  assert.equal(outbox.dispatchState.S, "PENDING");
+  assert.equal(outbox.generation.S, "0");
+  assert.equal(outbox.failureCount.N, "0");
+  assert.equal(outbox.dueAtMs.N, "10000");
+  assert.ok(outbox.pendingShard.S);
+  assert.equal(outbox.pendingDueAtMs.N, "10000");
   assert.equal(client.items.size, 4);
 });
 
