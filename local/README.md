@@ -30,3 +30,28 @@ failure exits nonzero while retaining database and object data.
 The runtime currently serves the local demo campaign and local browser client.
 It does not provide a production deployment profile or a guarantee that
 worst-case replay memory fits within 512 MiB.
+
+## Local backup and restore
+
+Back up the SQLite database and every referenced immutable replay checkpoint
+with `npm run backup -- <database.sqlite> <object-directory> <new-backup-dir>`.
+Verify it with `npm run backup:verify -- <backup-dir>`, and restore it into a
+new directory with `npm run backup:restore -- <backup-dir> <new-restore-dir>`.
+The restore result places `database.sqlite` and `objects/` in that directory.
+Both destination directories must be new. Backup publication writes and syncs
+the manifest last, then atomically publishes the completed directory. Restore
+verifies the backup first, copies into a staging directory, rechecks SQLite and
+checkpoint objects, and publishes only after those checks pass.
+
+The format contains `manifest.json`, `database.sqlite`, `objects.ndjson`, and
+only the referenced files under `objects/<digest-prefix>/<sha256>`. Database
+creation uses SQLite's backup API, so committed WAL state is included. Checks
+run read-only without constructing `LocalDomainService` or invoking its
+migrations. Legacy checkpoint BLOBs stay in the SQLite snapshot. The manifest
+records format/schema versions, evaluator identities, sizes and SHA-256 hashes;
+runtime binaries, browser assets, and secrets are excluded.
+
+This is a local durability and operations slice. It is not a canonical AWS
+migration, epoch fencing, retention policy, or proof that replay fits within a
+512 MiB host limit. Keep the database and object directory from the same
+runtime state when creating a backup.
