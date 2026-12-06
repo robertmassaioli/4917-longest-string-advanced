@@ -10,7 +10,7 @@ test("React volunteer page loads campaigns and leaderboard without auto-starting
   });
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
   await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [
-    { campaignId: "demo-length-2", length: 2 }, { campaignId: "demo-length-4", length: 4 },
+    { campaignId: "longest-program-search", length: 16 },
   ] }) }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     refreshedAtMs: 1_800_000_000_000,
@@ -19,7 +19,9 @@ test("React volunteer page loads campaigns and leaderboard without auto-starting
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /help search for the longest-running program/i })).toBeVisible();
-  await expect(page.locator("#solve-length option")).toHaveCount(2);
+  await expect(page.locator("#solve-length-label")).toBeHidden();
+  await expect(page.getByLabel("Campaign details")).toContainText("server-selected 7-nibble prefix");
+  await expect(page.getByLabel("Campaign details")).toContainText("remaining 9 nibbles");
   await expect(page.getByRole("cell", { name: "MintFox" })).toBeVisible();
   await expect(page.locator("#solve-output")).toContainText("Ready. Choose your contribution settings");
   await expect(page.locator("#pause-solve")).toBeDisabled();

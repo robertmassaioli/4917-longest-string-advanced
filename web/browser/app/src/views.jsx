@@ -15,19 +15,19 @@ export function AppShell({ account, onSignIn, onSignOut, children }) {
   </div>;
 }
 
-export function LandingView({ campaignCount = null, progressLabel = "Progress data is not available yet.", onGetStarted = () => {} }) {
+export function LandingView({ progressLabel = "Progress data is not available yet.", onGetStarted = () => {} }) {
   return <section className="hero-section">
     <div className="hero-copy">
       <p className="eyebrow"><span className="status-dot" /> OPEN COMPUTE CAMPAIGN</p>
       <h1>Help search for the <span>longest-running</span> program.</h1>
-      <p className="hero-lede">Your browser can take a small, exact piece of the search. Choose how much time or work to contribute, then pause or stop whenever you need.</p>
+      <p className="hero-lede">There is one shared search campaign. The server chooses a seven-nibble prefix and assigns your browser a range across the remaining nine nibbles to search.</p>
       <div className="hero-actions"><button className="button button-primary button-large" onClick={onGetStarted}>Volunteer my browser <span aria-hidden="true">↗</span></button><a className="text-link" href="#how-it-works">See how it works</a></div>
       <p className="guest-note">No account needed. Nothing runs until you choose to start.</p>
     </div>
     <div className="hero-card" aria-label="Campaign overview">
       <div className="card-topline"><span>SEARCH STATUS</span><span className="live-pill"><i /> LIVE</span></div>
       <div className="program-art" aria-hidden="true"><div className="program-grid"><span>8</span><span>F</span><span>3</span><span>B</span><span>1</span><span>7</span><span>C</span><span>2</span><span>9</span><span>A</span><span>4</span><span>E</span></div><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit-core">4917</div></div>
-      <div className="hero-stats"><div><strong>{campaignCount === null ? "—" : campaignCount}</strong><span>active campaigns</span></div><div><strong>1–16</strong><span>program lengths</span></div></div>
+      <div className="hero-stats"><div><strong>1</strong><span>shared campaign</span></div><div><strong>7 + 9</strong><span>server prefix + browser search</span></div></div>
       <p className="progress-note">{progressLabel}</p>
     </div>
   </section>;
@@ -38,8 +38,8 @@ export function HowItWorksView() {
     <div className="section-heading"><p className="eyebrow">A SMALL, CLEAR COMMITMENT</p><h2>Three steps. Your device stays in control.</h2></div>
     <div className="steps-grid">
       {[{ number: "01", title: "Check your device", copy: "Run a bounded test to see whether WebGPU works and measure a short CPU baseline." },
-        { number: "02", title: "Choose your limit", copy: "Set a candidate allowance or a time limit. The default contribution is 100 candidates." },
-        { number: "03", title: "Pause or stop", copy: "Your browser evaluates an assigned unit, then submits the complete result for checking." }]
+        { number: "02", title: "Choose your limit", copy: "Set a candidate count, a time limit, or stop manually. The server assigns a candidate range; no program length is selected." },
+        { number: "03", title: "Search your range", copy: "The server picks the first seven nibbles. Your browser iterates its assigned range across the remaining nine; candidate programs can have different lengths." }]
         .map(step => <article className="step-card" key={step.number}><span>{step.number}</span><h3>{step.title}</h3><p>{step.copy}</p></article>)}
     </div>
     <p className="battery-note"><span aria-hidden="true">↗</span> Search uses local computing power and may increase battery use, heat, and fan activity.</p>
@@ -65,9 +65,12 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", onC
   </section>;
 }
 
-export function AccountView({ state = "guest", error = "", onSignOut = () => {} }) {
+export function AccountView({ state = "guest", error = "", processedRanges = null, maxProgramLength = null, onSignOut = () => {} }) {
   if (state === "loading") return <section className="account-card"><p className="eyebrow">YOUR ACCOUNT</p><p id="account-status" role="status">Checking sign-in…</p></section>;
-  if (state === "signed-in") return <section className="account-card account-signed"><div><p className="eyebrow">YOUR ACCOUNT</p><h3>Signed in</h3><p id="account-status" role="status">Signed in. Your guest work can be linked to your account.</p></div><form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form></section>;
+  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p><h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null && maxProgramLength === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
+    <div><strong>{processedRanges === null ? "—" : processedRanges.toLocaleString()}</strong><span>candidate ranges processed</span></div>
+    <div><strong>{maxProgramLength === null ? "—" : `${maxProgramLength} nibbles`}</strong><span>longest program found</span></div>
+  </div></div><form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form></section>;
   if (state === "unavailable") return <section className="account-card"><p className="eyebrow">OPTIONAL ACCOUNT</p><h3>Guest solving is still available</h3><p id="account-status" role="status">{error || "Account status is temporarily unavailable."}</p></section>;
   return <section className="account-card"><div><p className="eyebrow">OPTIONAL ACCOUNT</p><h3>Keep your participation together</h3><p id="account-status" role="status">Not signed in. You can solve as a guest.</p><p>Sign in to link guest work. You can also contribute without an account.</p></div>
     <div id="account-sign-in" className="provider-actions"><form action="/api/account/google/start" method="post"><button className="button button-light" type="submit">Continue with Google</button></form><form action="/api/account/github/start" method="post"><button className="button button-dark" type="submit">Continue with GitHub</button></form></div>
@@ -81,7 +84,8 @@ export function SolveSetupView({ campaignState = "loading", onStart = () => {} }
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <div className="setup-grid">
-        <label className="field field-wide" id="solve-length-label">Campaign length <select id="solve-length" defaultValue=""><option value="">Loading campaigns…</option></select><small id="solve-length-help">Choose a campaign enabled by this server. Existing runs keep their declared length.</small></label>
+        <div className="campaign-summary field-wide" aria-label="Campaign details"><span className="campaign-mark" aria-hidden="true">16</span><div><strong>Longest-program search</strong><p>One campaign · server-selected 7-nibble prefix · browser searches assigned ranges across the remaining 9 nibbles.</p><small>Each range may contain programs with different lengths. You do not choose a length.</small></div></div>
+        <label className="field field-wide visually-hidden" id="solve-length-label" aria-hidden="true">Campaign<select id="solve-length" defaultValue=""><option value="">Loading campaign…</option></select><small id="solve-length-help">Campaign selected by server.</small></label>
         <label className="field">Stop condition <select id="solve-mode" defaultValue="count"><option value="count">After a candidate count</option><option value="duration">After a duration</option><option value="deadline">At a local deadline</option><option value="manual">When I stop</option></select></label>
         <label className="field" id="solve-count-label">Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Maximum work reserved for this run.</small></label>
         <label className="field" id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="256"/></label>
@@ -111,11 +115,11 @@ export function RunDashboardView({ state = "idle", message = "Automatic mode wil
 
 export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null, onRetry = () => {} }) {
   return <section id="leaderboard" className="leaderboard-section" aria-labelledby="credits-heading"><div id="credits-section">
-    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Contribution Credits</h2></div><span className="leaderboard-note">Public aliases only</span></div>
-    <p className="section-intro">Credit totals reflect accepted contribution records. They are not payments or a claim of exhaustive verification.</p>
+    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Public aliases only</span></div>
+    <p className="section-intro">See each person’s accepted candidate ranges, longest program found, and contribution credits. Ranks reflect accepted contribution credits.</p>
     <p id="credits-status" className="table-state" role="status" aria-live="polite">{state === "loading" ? "Loading the latest snapshot…" : state === "not-ready" ? "No public contribution snapshot is available yet." : state === "empty" ? "No public contributors are listed yet." : state === "error" ? "Leaderboard is temporarily unavailable." : "Current public contribution snapshot."}</p>
     {state === "error" && <div className="table-error"><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
-    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Search</th><th scope="col">Validation</th><th scope="col">All time</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.alias}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell">{row.alias}</td><td>{row.lifetime?.search}</td><td>{row.lifetime?.validation}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
+    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.alias}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell">{row.alias}</td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
   </div></section>;
 }
 
@@ -137,18 +141,18 @@ export function DiagnosticLabView() {
   </details>;
 }
 
-export function VolunteerPage({ account = { state: "guest" }, campaignState = "ready", campaignCount = 0,
+export function VolunteerPage({ account = { state: "guest" }, campaignState = "ready",
   leaderboard = { state: "not-ready", rows: [] }, device = { state: "idle" }, onGetStarted, onSignIn, onSignOut,
   onDeviceCheck, onDeviceCancel, onLeaderboardRetry, unsupported = false, children }) {
   return <AppShell account={account} onSignIn={onSignIn} onSignOut={onSignOut}>
-    <div className="page-container"><LandingView campaignCount={campaignCount} onGetStarted={onGetStarted}/>
+    <div className="page-container"><LandingView onGetStarted={onGetStarted}/>
       <CapabilityNotice state={unsupported ? "unsupported" : "supported"}/>
       <DeviceCheckView {...device} onCheck={onDeviceCheck} onCancel={onDeviceCancel}/>
       <HowItWorksView/>
       <SolveSetupView campaignState={campaignState} onStart={onGetStarted}/>
       <RunDashboardView/>
       <LeaderboardView {...leaderboard} onRetry={onLeaderboardRetry}/>
-      <div className="account-history-grid" id="account-options"><AccountView state={account.state} error={account.error} onSignOut={onSignOut}/><HistoryView state="unavailable"/></div>
+      <div className="account-history-grid" id="account-options"><AccountView state={account.state} error={account.error} processedRanges={account.processedRanges ?? null} maxProgramLength={account.maxProgramLength ?? null} onSignOut={onSignOut}/><HistoryView state="unavailable"/></div>
       {children}
       <DiagnosticLabView/>
     </div>

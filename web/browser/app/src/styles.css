@@ -4,3 +4,16 @@
 .setup-actions{display:flex;align-items:center;gap:10px}
 @media(max-width:760px){.setup-actions{width:100%;flex-direction:column}.setup-actions .button{width:100%}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important}}
+
+.campaign-summary{display:flex;align-items:flex-start;gap:14px;padding:17px;border:1px solid rgba(113,229,211,.2);border-radius:9px;background:rgba(16,49,57,.46)}
+.campaign-mark{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:8px;background:rgba(183,243,74,.1);color:var(--mint);font:500 13px var(--mono)}
+.campaign-summary strong{color:var(--ink);font-size:12px}
+.campaign-summary p{margin:4px 0;color:var(--muted);font-size:10px;font-weight:400;line-height:1.55}
+.campaign-summary small{color:var(--dim);font-size:9px;font-weight:400}
+.account-overview{flex:1}
+.account-metrics{display:flex;gap:32px;margin-top:17px}
+.account-metrics div{display:flex;flex-direction:column;gap:3px}
+.account-metrics strong{color:var(--mint);font:500 15px var(--mono)}
+.account-metrics span{color:var(--dim);font-size:9px}
+[hidden]{display:none!important}
+@media(max-width:760px){.account-metrics{gap:18px;flex-wrap:wrap}}

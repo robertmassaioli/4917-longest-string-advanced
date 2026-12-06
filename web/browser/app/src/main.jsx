@@ -18,11 +18,9 @@ function App() {
     void import(/* @vite-ignore */ "/ui.js");
     return () => controller.dispose();
   }, [controller]);
-  const campaignCount = state.campaigns.items.length;
   return <VolunteerPage
     account={state.account}
     campaignState={state.campaigns.state}
-    campaignCount={campaignCount}
     leaderboard={state.leaderboard}
     device={state.device}
     unsupported={state.unsupported}

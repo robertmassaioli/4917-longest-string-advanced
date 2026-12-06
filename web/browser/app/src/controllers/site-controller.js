@@ -28,9 +28,14 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const loadAccount = async () => {
     try {
       const { response, body } = await requestJson("/api/account/session");
-      return response.status === 401 || body?.authenticated === false
-        ? { state: "guest" }
-        : body?.authenticated === true ? { state: "signed-in" } : { state: "unavailable", error: "Unexpected account status." };
+      if (response.status === 401 || body?.authenticated === false) return { state: "guest" };
+      if (body?.authenticated !== true) return { state: "unavailable", error: "Unexpected account status." };
+      const stats = {};
+      if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
+        stats.processedRanges = body.processedRanges;
+      if (Number.isInteger(body.maxProgramLength) && body.maxProgramLength >= 1 && body.maxProgramLength <= 16)
+        stats.maxProgramLength = body.maxProgramLength;
+      return { state: "signed-in", ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest" };
       return { state: "unavailable", error: "Account status is temporarily unavailable." };
@@ -50,7 +55,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       if (!Number.isSafeInteger(body?.refreshedAtMs) || body.refreshedAtMs < 0 || !Array.isArray(body?.rows) ||
           !body.rows.every(row => Number.isSafeInteger(row?.rank) && row.rank > 0 && typeof row.alias === "string" &&
             exactUnits(row?.lifetime?.search) && exactUnits(row?.lifetime?.validation) && exactUnits(row?.lifetime?.total) &&
-            exactUnits(row?.last30Days?.total)))
+            exactUnits(row?.last30Days?.total) &&
+            (row.processedRanges === undefined || exactUnits(row.processedRanges)) &&
+            (row.maxProgramLength === undefined || (Number.isInteger(row.maxProgramLength) && row.maxProgramLength >= 1 && row.maxProgramLength <= 16))))
         throw new Error("Invalid leaderboard response");
       if (body.refreshedAtMs === 0 && body.rows.length === 0) return { state: "not-ready", rows: [] };
       return { state: body.rows.length ? "ready" : "empty", rows: body.rows, refreshedAt: body.refreshedAtMs };

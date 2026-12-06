@@ -458,9 +458,10 @@ async function loadSolveCampaigns() {
   if (saved?.campaignId && [...solveLength.options].some(option => option.value === saved.campaignId))
     solveLength.value = saved.campaignId;
   else if (solveCampaigns.length) solveLength.value = solveCampaigns[0].campaignId;
-  const hasLengthChoice = solveCampaigns.length > 1;
-  document.querySelector("#solve-length-label").hidden = !hasLengthChoice;
-  document.querySelector("#solve-length-help").hidden = !hasLengthChoice;
+  // Campaign length is an implementation detail; volunteers contribute to the
+  // single server-selected 7+9 search campaign, never choose a program length.
+  document.querySelector("#solve-length-label").hidden = true;
+  document.querySelector("#solve-length-help").hidden = true;
   solveLength.disabled = solveCampaigns.length < 2;
   solveButton.disabled = solveCampaigns.length === 0;
   newSolveRunButton.disabled = solveCampaigns.length === 0;
