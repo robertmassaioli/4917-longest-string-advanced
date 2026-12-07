@@ -13,6 +13,7 @@ import { AccountService, type AccountProvider } from "../shared/account.ts";
 import { AccountLoginService, type OAuthClientConfig } from "../shared/account-login.ts";
 import { SqliteAccountStore } from "./account-store.ts";
 import { SqliteContributionStore } from "./contribution-store.ts";
+import { SqliteWinnerReadStore } from "./winner-read-store.ts";
 import { ContributionService } from "../shared/contribution.ts";
 
 const REQUIRED_STATIC_ASSETS = [
@@ -218,6 +219,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory) });
   const accountStore = new SqliteAccountStore(paths.databasePath);
   const contributionStore = new SqliteContributionStore(paths.databasePath);
+  const winnerReadStore = new SqliteWinnerReadStore(paths.databasePath);
   const contributions = new ContributionService(contributionStore);
   const accounts = new AccountService(accountStore);
   const accountLogins = new Map<string, AccountLoginService>();
@@ -247,7 +249,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, contributions, campaigns: provisionedCampaigns,
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
@@ -299,6 +301,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         try { service.close(); } catch { failed = true; }
         try { accountStore.close(); } catch { failed = true; }
         try { contributionStore.close(); } catch { failed = true; }
+        try { winnerReadStore.close(); } catch { failed = true; }
         shutdownExitCode = failed ? 1 : 0;
         for (const [signal, handler] of signalHandlers) process.off(signal, handler);
         signalHandlers = [];
@@ -331,6 +334,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     try { service.close(); } catch { /* preserve startup error */ }
     try { accountStore.close(); } catch { /* preserve startup error */ }
     try { contributionStore.close(); } catch { /* preserve startup error */ }
+    try { winnerReadStore.close(); } catch { /* preserve startup error */ }
     throw error;
   }
 }

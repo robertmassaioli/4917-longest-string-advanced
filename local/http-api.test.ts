@@ -19,7 +19,10 @@ interface Harness {
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
     maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
     staticDirectory?: string;
-    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
+      readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
+    winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
+    accountAuth?: any }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -38,7 +41,10 @@ async function harness(context: TestContext): Promise<Harness> {
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
     maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
     staticDirectory?: string;
-    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined } } = {}) => {
+    contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
+      readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
+    winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
+    accountAuth?: any } = {}) => {
     const server = createLocalApiServer(service, {
       maxCandidatesPerUnit: "10",
       leaseDurationMs: 30_000,
@@ -110,6 +116,34 @@ test("public contribution route returns a cookie-free not-ready snapshot and bou
   assert.equal((await fetch(`${api.baseUrl}/api/leaderboard/contributions?limit=0`)).status, 400);
   const failingApi = await h.makeApi(service, { contributions: { readSnapshot: () => { throw new Error("storage unavailable"); } } });
   assert.equal((await fetch(`${failingApi.baseUrl}/api/leaderboard/contributions`)).status, 503);
+});
+
+test("winner routes bound responses, keep identities private and require account authentication", async context => {
+  const h = await harness(context), service = h.makeService();
+  const publicFields: Array<{accountId:string;rank:number}> = [];
+  const publicRows = Array.from({length:25}, (_,i) => ({ alias:`alias-${i}`, contributionRank:i+1, programLength:1, program:"0",
+    candidateId:"0", outputLength:"1", semanticsRevision:"machine-1", candidateRange:{startId:"0",endId:"1"} }));
+  const personal = [{ programLength:1, program:"0", candidateId:"0", outputLength:"1", semanticsRevision:"machine-1", candidateRange:{startId:"0",endId:"1"} }];
+  const api = await h.makeApi(service, {
+    contributions: { readSnapshot: () => ({refreshedAtMs:123,rows:[]}), readSnapshotMembership: () => [{accountId:"private-account",rank:1}] },
+    winnerReads: { readPublic: (memberships,limit) => { publicFields.push(...memberships); return publicRows.slice(0,limit); }, readAccount: (_accountId,limit) => personal.slice(0,limit) },
+    accountAuth: { accounts: { accountForSession: async (hash:string) => hash === accountSessionTokenHash("personal-token") ? "private-account" : undefined } },
+  });
+  const publicResponse = await fetch(`${api.baseUrl}/api/leaderboard/winners?limit=900`);
+  assert.equal(publicResponse.status,200);
+  const publicJson = await publicResponse.json() as {refreshedAtMs:number;rows:unknown[]};
+  assert.equal(publicJson.refreshedAtMs,123);
+  assert.equal(publicJson.rows.length,20);
+  assert.equal(JSON.stringify(publicJson).includes("private-account"),false);
+  assert.deepEqual(publicFields,[{accountId:"private-account",rank:1}]);
+  assert.equal((await fetch(`${api.baseUrl}/api/leaderboard/winners?limit=0`)).status,400);
+  assert.equal((await fetch(`${api.baseUrl}/api/account/winners`)).status,401);
+  const personalResponse = await fetch(`${api.baseUrl}/api/account/winners`, {headers:{Cookie:"p18_account=personal-token"}});
+  assert.equal(personalResponse.status,200);
+  const personalJson = await personalResponse.json() as {rows:Array<Record<string,unknown>>};
+  assert.deepEqual(personalJson,{rows:personal});
+  assert.equal("alias" in personalJson.rows[0]!,false);
+  assert.equal("contributionRank" in personalJson.rows[0]!,false);
 });
 
 test("evidence summary avoids winners and nested route pages a large tie set", async context => {

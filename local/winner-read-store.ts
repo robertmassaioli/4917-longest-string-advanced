@@ -1,0 +1,98 @@
+import Database from "better-sqlite3";
+
+export interface ValidatedWinner {
+  programLength: number;
+  program: string;
+  candidateId: string;
+  outputLength: string;
+  semanticsRevision: string;
+  candidateRange: { startId: string; endId: string };
+}
+export interface PublicValidatedWinner extends ValidatedWinner { alias: string; contributionRank: number; }
+
+type WinnerSource = {
+  account_id: string; guest_id: string; alias: string | null; opted_in: number; deleted: number;
+  rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
+  start_id: string; end_id: string;
+};
+
+/** Bounded, provenance-preserving winner examples reconstructed only from successful replay evidence. */
+export class SqliteWinnerReadStore {
+  readonly #db: Database.Database;
+  constructor(path: string) {
+    this.#db = new Database(path);
+    this.#db.pragma("busy_timeout = 5000");
+  }
+  close(): void { this.#db.close(); }
+
+  readPublic(memberships: Array<{accountId:string;rank:number}>, limit = 20): PublicValidatedWinner[] {
+    return this.#db.transaction(() => this.#readPublic(memberships, limit)).deferred();
+  }
+  #readPublic(memberships: Array<{accountId:string;rank:number}>, limit: number): PublicValidatedWinner[] {
+    const cap = Math.min(20, Math.max(0, Math.floor(limit)));
+    const rows: PublicValidatedWinner[] = [];
+    for (const member of memberships.slice(0, 20)) {
+      const current = this.#db.prepare(`SELECT alias FROM contribution_aliases WHERE account_id=? AND opted_in=1 AND deleted=0 AND alias IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed WHERE identity_key='account:'||? LIMIT 1)`).get(member.accountId, member.accountId) as {alias:string}|undefined;
+      if (!current) continue;
+      for (const winner of bestByLength(this.#readAccount(member.accountId, member.rank))) rows.push({ ...winner, alias: current.alias, contributionRank: member.rank });
+    }
+    rows.sort(compareWinners);
+    return rows.slice(0, cap);
+  }
+
+  readAccount(accountId: string, limit = 16): ValidatedWinner[] {
+    return this.#db.transaction(() => this.#readAccountPublicProjection(accountId, limit)).deferred();
+  }
+  #readAccountPublicProjection(accountId: string, limit: number): ValidatedWinner[] {
+    if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${accountId}`)) return [];
+    return bestByLength(this.#readAccount(accountId, 0)).sort((a,b) => a.programLength-b.programLength)
+      .slice(0, Math.min(16, Math.max(0, Math.floor(limit))));
+  }
+
+  #readAccount(accountId: string, rank: number): ValidatedWinner[] {
+    const source = this.#db.prepare(`SELECT ? AS account_id, r.guest_id, a.alias, a.opted_in, a.deleted, ? AS rank,
+        j.length, c.candidate_id, p.actual_score AS score, j.semantics_revision, j.start_id, j.end_id
+      FROM contribution_identity_links l
+      JOIN runs r ON l.identity_key='guest:'||r.guest_id AND l.account_id=?
+      JOIN jobs j ON j.run_id=r.run_id
+      JOIN submission_receipts receipt ON receipt.job_id=j.job_id
+      JOIN submission_replay_claims c ON c.submission_id=receipt.submission_id
+      JOIN replay_jobs p ON p.replay_id=c.replay_id
+      LEFT JOIN contribution_aliases a ON a.account_id=l.account_id
+      WHERE l.identity_kind='guest'
+        AND p.state='replayed' AND p.termination='halted' AND p.actual_score=p.claimed_score
+        AND c.claimed_score=p.claimed_score AND c.candidate_id=p.candidate_id
+        AND p.semantics_revision=j.semantics_revision AND p.length=j.length
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||l.account_id)
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='guest:'||r.guest_id)
+      ORDER BY j.length, j.start_id, j.end_id`)
+      .all(accountId, rank, accountId) as WinnerSource[];
+    return source.map(row => {
+      const id = BigInt(row.candidate_id), start = BigInt(row.start_id), end = BigInt(row.end_id);
+      if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << BigInt(4 * row.length))) return undefined;
+      const program = id.toString(16).toUpperCase().padStart(row.length, "0");
+      if (program.length !== row.length) return undefined;
+      return { programLength: row.length, program, candidateId: row.candidate_id, outputLength: row.score,
+        semanticsRevision: row.semantics_revision, candidateRange: { startId: row.start_id, endId: row.end_id } };
+    }).filter((row): row is ValidatedWinner => !!row);
+  }
+}
+
+function compareWinners(a: ValidatedWinner & Partial<PublicValidatedWinner>, b: ValidatedWinner & Partial<PublicValidatedWinner>): number {
+  const score = BigInt(b.outputLength) - BigInt(a.outputLength);
+  return score < 0n ? -1 : score > 0n ? 1 : (a.contributionRank ?? 0)-(b.contributionRank ?? 0) || a.programLength-b.programLength ||
+    (BigInt(a.candidateId)<BigInt(b.candidateId)?-1:BigInt(a.candidateId)>BigInt(b.candidateId)?1:0) ||
+    compareDecimal(a.candidateRange.startId,b.candidateRange.startId);
+}
+function bestByLength(rows: ValidatedWinner[]): ValidatedWinner[] {
+  rows.sort((a,b) => {
+    const score = BigInt(b.outputLength)-BigInt(a.outputLength);
+    return score < 0n ? -1 : score > 0n ? 1 : (BigInt(a.candidateId)<BigInt(b.candidateId)?-1:BigInt(a.candidateId)>BigInt(b.candidateId)?1:0) ||
+      compareDecimal(a.candidateRange.startId,b.candidateRange.startId);
+  });
+  const best = new Map<number, ValidatedWinner>();
+  for (const row of rows) if (!best.has(row.programLength)) best.set(row.programLength,row);
+  return [...best.values()];
+}
+function compareDecimal(a:string,b:string):number { const left=BigInt(a),right=BigInt(b); return left<right?-1:left>right?1:0; }

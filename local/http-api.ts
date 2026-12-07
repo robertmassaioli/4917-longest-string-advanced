@@ -8,6 +8,7 @@ import type { ApplicationPort, Campaign, RunStopCondition } from "../coordinator
 import type { AccountService } from "../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../shared/account-login.ts";
 import type { ContributionService } from "../shared/contribution.ts";
+import type { SqliteWinnerReadStore } from "./winner-read-store.ts";
 
 const SESSION_COOKIE = "p18_guest";
 const CLIENT_APP_ROUTES = new Set(["account", "login", "leaderboard", "run-configuration"]);
@@ -24,7 +25,8 @@ export interface LocalApiOptions {
   staticDirectory?: string;
   campaigns?: Campaign[];
   accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
-  contributions?: Pick<ContributionService, "readSnapshot">;
+  contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
+  winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
 
 class HttpError extends Error {
@@ -293,6 +295,38 @@ export function createLocalApiServer(
           } catch {
             throw new HttpError(503, "contribution snapshot is temporarily unavailable");
           }
+          return;
+        }
+
+        if (method === "GET" && path === "/api/leaderboard/winners") {
+          if (!options.contributions || !options.winnerReads) throw new HttpError(503, "validated winner examples are unavailable");
+          const rawLimit = requestUrl.searchParams.get("limit");
+          let limit = 20;
+          if (rawLimit !== null) {
+            if (!/^[1-9][0-9]*$/.test(rawLimit)) throw new HttpError(400, "limit must be an integer from 1 through 20");
+            limit = Math.min(Number(rawLimit), 20);
+          }
+          try {
+            const projection = options.contributions.readSnapshotWithMembership?.(20);
+            const snapshot = projection?.snapshot ?? await options.contributions.readSnapshot(20);
+            const memberships = projection?.memberships ?? options.contributions.readSnapshotMembership?.(20) ?? [];
+            json(response, 200, { refreshedAtMs: snapshot?.refreshedAtMs ?? 0,
+              rows: snapshot && memberships.length ? options.winnerReads.readPublic(memberships, limit) : [] });
+          } catch {
+            throw new HttpError(503, "validated winner examples are temporarily unavailable");
+          }
+          return;
+        }
+
+        if (method === "GET" && path === "/api/account/winners") {
+          if (!options.accountAuth || !options.winnerReads) throw new HttpError(503, "personal winners are unavailable");
+          const accountToken = cookieToken(request, "p18_account");
+          const accountId = accountToken
+            ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken))
+            : undefined;
+          if (!accountId) throw new HttpError(401, "account sign-in required");
+          try { json(response, 200, { rows: options.winnerReads.readAccount(accountId, 16) }); }
+          catch { throw new HttpError(503, "personal winners are temporarily unavailable"); }
           return;
         }
 

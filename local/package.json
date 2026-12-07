@@ -15,7 +15,7 @@
     "backup": "node --experimental-strip-types backup-cli.ts backup",
     "backup:verify": "node --experimental-strip-types backup-cli.ts verify",
     "backup:restore": "node --experimental-strip-types backup-cli.ts restore",
-    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test application-port.test.ts account-store.test.ts contribution-store.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts object-store.test.ts backup.test.ts runtime.test.ts"
+    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test application-port.test.ts account-store.test.ts contribution-store.test.ts winner-read-store.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts object-store.test.ts backup.test.ts runtime.test.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",

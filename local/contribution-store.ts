@@ -31,7 +31,8 @@ export class SqliteContributionStore implements ContributionStore {
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS contribution_snapshots (
-        snapshot_key TEXT PRIMARY KEY CHECK(snapshot_key = 'public'), refreshed_at_ms INTEGER NOT NULL, rows_json TEXT NOT NULL
+        snapshot_key TEXT PRIMARY KEY CHECK(snapshot_key = 'public'), refreshed_at_ms INTEGER NOT NULL, rows_json TEXT NOT NULL,
+        memberships_json TEXT NOT NULL DEFAULT '[]'
       );
       CREATE TABLE IF NOT EXISTS contribution_snapshot_build (
         build_key TEXT PRIMARY KEY CHECK(build_key='public'), phase TEXT NOT NULL, last_rowid INTEGER NOT NULL,
@@ -50,6 +51,15 @@ export class SqliteContributionStore implements ContributionStore {
       );
       INSERT OR IGNORE INTO contribution_snapshot_meta(meta_key,revision) VALUES('public',0);
     `);
+    const snapshotColumns = new Set((this.#db.pragma("table_info(contribution_snapshots)") as Array<{name:string}>).map(column => column.name));
+    if (!snapshotColumns.has("memberships_json")) {
+      this.#db.exec(`ALTER TABLE contribution_snapshots ADD COLUMN memberships_json TEXT NOT NULL DEFAULT '[]';
+        DELETE FROM contribution_snapshots;
+        DELETE FROM contribution_snapshot_build;
+        DELETE FROM contribution_snapshot_build_totals;
+        DELETE FROM contribution_snapshot_build_accounts;
+        UPDATE contribution_snapshot_meta SET revision=revision+1 WHERE meta_key='public';`);
+    }
     const ledgerColumns = new Set((this.#db.pragma("table_info(contribution_ledger)") as Array<{name:string}>).map(column => column.name));
     if (!ledgerColumns.has("job_id")) this.#db.exec("ALTER TABLE contribution_ledger ADD COLUMN job_id TEXT");
     if (!ledgerColumns.has("execution_id")) this.#db.exec("ALTER TABLE contribution_ledger ADD COLUMN execution_id TEXT");
@@ -190,7 +200,7 @@ export class SqliteContributionStore implements ContributionStore {
       if (!rows.length) { this.#publishBuild(build); build = undefined; break; }
       const top = JSON.parse(build.top_rows_json) as any[];
       for (const row of rows) {
-        top.push({ alias:row.alias, search:row.search, validation:row.validation, recentSearch:row.recent_search, recentValidation:row.recent_validation });
+        top.push({ accountId:row.account_id, alias:row.alias, search:row.search, validation:row.validation, recentSearch:row.recent_search, recentValidation:row.recent_validation });
         top.sort((a,b) => compareTotals(a,b)); if (top.length > build.limit_rows) top.pop();
       }
       this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=?,top_rows_json=? WHERE build_key='public'").run(rows.at(-1)!.account_id, JSON.stringify(top));
@@ -199,6 +209,25 @@ export class SqliteContributionStore implements ContributionStore {
     return await this.readSnapshot(options.limit ?? 100) ?? { refreshedAtMs: 0, rows: [] };
   }
   async readSnapshot(limit = 100): Promise<ContributionSnapshot | undefined> {
+    const row = this.#db.prepare("SELECT refreshed_at_ms,rows_json FROM contribution_snapshots WHERE snapshot_key='public'").get() as any;
+    if (!row) return undefined;
+    const rows = (JSON.parse(row.rows_json) as PublicContributionRow[]).slice(0, limit).map((r, i) => ({ ...r, rank: i + 1 }));
+    return { refreshedAtMs: row.refreshed_at_ms, rows };
+  }
+  /** Private identity membership for the exact published ranks; never expose through public snapshot JSON. */
+  readSnapshotMembership(limit = 20): Array<{ accountId: string; rank: number }> | undefined {
+    const row = this.#db.prepare("SELECT memberships_json FROM contribution_snapshots WHERE snapshot_key='public'").get() as {memberships_json:string}|undefined;
+    if (!row) return undefined;
+    return (JSON.parse(row.memberships_json) as Array<{accountId:string;rank:number}>).slice(0, limit);
+  }
+  readSnapshotWithMembership(limit = 20): { snapshot: ContributionSnapshot | undefined; memberships: Array<{accountId:string;rank:number}> | undefined } {
+    return this.#db.transaction(() => ({ snapshot: this.#readSnapshot(limit), memberships: this.#readSnapshotMembership(limit) })).deferred();
+  }
+  #readSnapshotMembership(limit: number): Array<{ accountId: string; rank: number }> | undefined {
+    const row = this.#db.prepare("SELECT memberships_json FROM contribution_snapshots WHERE snapshot_key='public'").get() as {memberships_json:string}|undefined;
+    return row ? (JSON.parse(row.memberships_json) as Array<{accountId:string;rank:number}>).slice(0, limit) : undefined;
+  }
+  #readSnapshot(limit: number): ContributionSnapshot | undefined {
     const row = this.#db.prepare("SELECT refreshed_at_ms,rows_json FROM contribution_snapshots WHERE snapshot_key='public'").get() as any;
     if (!row) return undefined;
     const rows = (JSON.parse(row.rows_json) as PublicContributionRow[]).slice(0, limit).map((r, i) => ({ ...r, rank: i + 1 }));
@@ -232,11 +261,12 @@ export class SqliteContributionStore implements ContributionStore {
   #publishBuild(build:any):void {
     const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,lifetime:values(BigInt(r.search),BigInt(r.validation)),
       last30Days:values(BigInt(r.recentSearch),BigInt(r.recentValidation))}));
+    const memberships=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({accountId:r.accountId,rank:i+1}));
     this.#db.transaction(()=>{
       const revision=(this.#db.prepare("SELECT revision FROM contribution_snapshot_meta WHERE meta_key='public'").get() as {revision:number}).revision;
       if(revision!==build.revision)return;
-      this.#db.prepare(`INSERT INTO contribution_snapshots(snapshot_key,refreshed_at_ms,rows_json) VALUES('public',?,?) ON CONFLICT(snapshot_key) DO UPDATE SET refreshed_at_ms=excluded.refreshed_at_ms,rows_json=excluded.rows_json`)
-        .run(build.now_ms,JSON.stringify(rows));
+      this.#db.prepare(`INSERT INTO contribution_snapshots(snapshot_key,refreshed_at_ms,rows_json,memberships_json) VALUES('public',?,?,?) ON CONFLICT(snapshot_key) DO UPDATE SET refreshed_at_ms=excluded.refreshed_at_ms,rows_json=excluded.rows_json,memberships_json=excluded.memberships_json`)
+        .run(build.now_ms,JSON.stringify(rows),JSON.stringify(memberships));
       this.#db.prepare("DELETE FROM contribution_snapshot_build_totals").run(); this.#db.prepare("DELETE FROM contribution_snapshot_build_accounts").run();
       this.#db.prepare("DELETE FROM contribution_snapshot_build WHERE build_key='public'").run();
     }).immediate();
