@@ -1,0 +1,5 @@
+# 4917 logo concepts
+
+Six independent SVG directions and a static preview gallery. Open `index.html` directly in a browser; each concept is shown beside the current product wordmark and at favicon scale. The SVGs use a shared deep teal, aqua, and lime palette drawn from `web/browser/app/src/styles.css`, while exploring distinct search, sequence, and collaboration metaphors.
+
+These are concept explorations only. They do not change the React app's active brand mark, page metadata, or favicon.
