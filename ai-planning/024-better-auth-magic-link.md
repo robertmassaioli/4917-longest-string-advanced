@@ -76,7 +76,7 @@ it does not reveal whether an address already has an account.
 - For existing AWS data, review the target table and run the one-off migration:
 
   ```sh
-  BETTER_AUTH_TABLE=<table> npm --prefix aws run auth:remove-passwords -- --apply
+  BETTER_AUTH_TABLE=<table> npm --prefix web/aws run auth:remove-passwords -- --apply
   ```
 
   It removes legacy password-hash attributes from Better Auth account records.
@@ -103,13 +103,13 @@ it does not reveal whether an address already has an account.
 
 ## Local workflow
 
-Start Mailpit with `npm --prefix local run mailpit`, enable email auth with
-`P18_EMAIL_AUTH_ENABLED=true npm --prefix local start`, and provision fixtures
-with `npm --prefix local run auth:seed-dev-users`. To get a link for a verified
+Start Mailpit with `npm --prefix web/local run mailpit`, enable email auth with
+`P18_EMAIL_AUTH_ENABLED=true npm --prefix web/local start`, and provision fixtures
+with `npm --prefix web/local run auth:seed-dev-users`. To get a link for a verified
 fixture, use:
 
 ```sh
-npm --prefix local run auth:magic-link -- --email new-volunteer@example.test
+npm --prefix web/local run auth:magic-link -- --email new-volunteer@example.test
 ```
 
 The command is restricted to the local profile and a database under this

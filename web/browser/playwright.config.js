@@ -3,8 +3,8 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
-const databasePath = resolve("../../local/data", `e2e-${randomUUID()}.sqlite`);
-mkdirSync(resolve("../../local/data"), { recursive: true });
+const databasePath = resolve("../local/data", `e2e-${randomUUID()}.sqlite`);
+mkdirSync(resolve("../local/data"), { recursive: true });
 const port = process.env.P18_TEST_PORT ?? "8000";
 const staticUiOnly = process.env.P18_STATIC_UI_TEST === "1";
 
@@ -21,7 +21,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: staticUiOnly ? `python3 -m http.server ${port} --bind 127.0.0.1` : "node --experimental-strip-types ../../local/start.ts",
+    command: staticUiOnly ? `python3 -m http.server ${port} --bind 127.0.0.1` : "node --experimental-strip-types ../local/start.ts",
     url: `http://127.0.0.1:${port}/index.html`,
     reuseExistingServer: false,
     timeout: 30_000,

@@ -38,8 +38,8 @@ contact allocation and receipt endpoints. Rebuild the WASM target after
 changing the C++ evaluator or its exports.
 
 ```sh
-npm --prefix local run build:runtime
-npm --prefix local start
+npm --prefix web/local run build:runtime
+npm --prefix web/local start
 ```
 
 In another terminal, start the React development server:

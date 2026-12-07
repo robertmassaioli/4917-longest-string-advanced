@@ -3,8 +3,8 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
-const databasePath = resolve("../../local/data", `e2e-gpu-${randomUUID()}.sqlite`);
-mkdirSync(resolve("../../local/data"), { recursive: true });
+const databasePath = resolve("../local/data", `e2e-gpu-${randomUUID()}.sqlite`);
+mkdirSync(resolve("../local/data"), { recursive: true });
 const port = process.env.P18_TEST_PORT ?? "8000";
 
 export default defineConfig({
@@ -20,7 +20,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "node --experimental-strip-types ../../local/start.ts",
+    command: "node --experimental-strip-types ../local/start.ts",
     url: `http://127.0.0.1:${port}/index.html`,
     reuseExistingServer: false,
     timeout: 30_000,

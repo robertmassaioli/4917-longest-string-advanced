@@ -329,7 +329,7 @@ schema generation against the shared SQLite file.
 Add a single command for predictable local sign-in fixtures:
 
 ```sh
-npm --prefix local run auth:seed-dev-users
+npm --prefix web/local run auth:seed-dev-users
 ```
 
 The command provisions a small documented set of reserved `.test` addresses,

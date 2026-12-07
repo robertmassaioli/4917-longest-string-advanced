@@ -1,0 +1,408 @@
+import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { type AssignedInterval } from "../../shared/domain.ts";
+import type { ObjectStore } from "../../coordinator/core/object-store.ts";
+import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { NativeReplayExecutor, ReplaySupervisor } from "./replay-supervisor.ts";
+import { FileObjectStore } from "./file-object-store.ts";
+
+const replayExecutable = resolve(dirname(fileURLToPath(import.meta.url)), "../../build/native-proposal18/4917-replay-worker");
+
+test("portable winner executor uses the same bounded native P18R framing as the local scheduler", async () => {
+  const executor = new NativeReplayExecutor({ executablePath: replayExecutable, semanticsRevision: "sem-v1", buildId: "native-build-test", instructionBudget: 100_000 });
+  const result = await executor.runSlice({ length: 1, candidateId: "8", checkpoint: null });
+  assert.equal(result.status, "halted");
+  assert.equal(result.actualScore, "1");
+  assert.match(result.steps, /^(0|[1-9][0-9]*)$/);
+  assert.equal(result.checkpoint, undefined);
+});
+
+async function fixture(context: test.TestContext, length = 1, allowance = "9", objectStore?: ObjectStore) {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-replay-"));
+  const path = join(directory, "campaign.sqlite");
+  let id = 0;
+  let now = 1_800_000_000_000;
+  const makeService = () => new LocalDomainService(path, {
+    clock: () => now,
+    idFactory: () => `replay-id-${++id}`,
+    ...(objectStore ? { objectStore } : {}),
+  });
+  let service = makeService();
+  service.createCampaign({ campaignId: "campaign-1", length, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  const guest = service.createGuest("guest-1");
+  const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
+  const supervisors: ReplaySupervisor[] = [];
+  const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number; maintenanceIntervalMs?: number; ingestionBurst?: number; onError?: (error: unknown) => void } = {}) => {
+    const supervisor = new ReplaySupervisor(target, { executablePath: options.executablePath ?? replayExecutable,
+      timeoutMs: options.timeoutMs, killGraceMs: options.killGraceMs, executionLeaseMs: options.executionLeaseMs,
+      maintenanceIntervalMs: options.maintenanceIntervalMs, ingestionBurst: options.ingestionBurst, onError: options.onError });
+    supervisors.push(supervisor);
+    return supervisor;
+  };
+  const supervisor = makeSupervisor(service);
+  context.after(async () => {
+    await Promise.all(supervisors.map(item => item.stop()));
+    try { service.close(); } catch { /* closed during reopen case */ }
+    await rm(directory, { recursive: true, force: true });
+  });
+  return {
+    path,
+    service: () => service,
+    supervisor,
+    makeSupervisor,
+    run,
+    replaceService: () => { service.close(); service = makeService(); return service; },
+    advance: (milliseconds: number) => { now += milliseconds; },
+  };
+}
+
+async function candidateEight(f: Awaited<ReturnType<typeof fixture>>, claimedScore = "1") {
+  const service = f.service();
+  service.lease({ runId: "run-1", requestId: "skip-first-eight", requestedCandidates: "8", leaseDurationMs: 60_000 });
+  const assignment = service.lease({ runId: "run-1", requestId: "candidate-eight", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  assert.ok(assignment);
+  assert.deepEqual(assignment.interval, { startId: "8", endId: "9" });
+  const result = {
+    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
+    bestScore: claimedScore, winners: [{ id: "8", score: claimedScore }],
+  };
+  const receipt = service.submit({ submissionId: "submission-8", assignment, result,
+    contentHash: hashUnitResult(result, assignment) });
+  return { assignment, result, receipt };
+}
+
+test("ingestion is idempotent and verified native replay publishes one exact best", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  assert.equal(f.service().reportEvidence("submission-8").intervalReported, false);
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(await f.supervisor.runOne(), "replayed");
+  const evidence = f.service().reportEvidence("submission-8");
+  assert.equal(evidence.intervalReported, true);
+  assert.equal(evidence.assurance, "unselected");
+  assert.deepEqual(evidence.winners, [{ candidateId: "8", claimedScore: "1", replayState: "replayed", actualScore: "1" }]);
+  assert.deepEqual(f.service().verifiedBest("sem-v1", 1), { candidateId: "8", score: "1" });
+  assert.equal(f.service().pendingIngestionCount("run-1"), 0);
+  assert.equal(f.service().pendingOutbox().length, 0);
+  assert.equal(f.service().ingestOne("submission-8").winners.length, 1);
+  assert.equal(f.service().pendingOutbox().length, 0);
+});
+
+test("hung, malformed, and oversized native frames defer replay without rejecting the candidate", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-bad-worker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const workerPath = join(directory, "fake-replay-worker");
+  const scripts = [
+    { name: "hang", source: "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n", timeoutMs: 100 },
+    { name: "malformed", source: "#!/usr/bin/env node\nprocess.stdout.write(Buffer.alloc(32));\n", timeoutMs: 2_000 },
+    { name: "oversized", source: "#!/usr/bin/env node\nconst b=Buffer.alloc(32); b.write('P18R'); b.writeUInt32LE(1,4); b.writeUInt32LE(2,8); b.writeUInt32LE(33554433,28); process.stdout.write(b); setInterval(() => {}, 1000);\n", timeoutMs: 2_000 },
+  ];
+  for (const fixtureCase of scripts) {
+    await writeFile(workerPath, fixtureCase.source);
+    await chmod(workerPath, 0o755);
+    const supervisor = f.makeSupervisor(f.service(), { executablePath: workerPath, timeoutMs: fixtureCase.timeoutMs,
+      killGraceMs: 100, executionLeaseMs: 2_500 });
+    await assert.rejects(supervisor.runOne());
+    assert.deepEqual(f.service().reportEvidence("submission-8").winners,
+      [{ candidateId: "8", claimedScore: "1", replayState: "queued", actualScore: null }], fixtureCase.name);
+    f.advance(60_000);
+  }
+});
+
+test("native replay rejects a false claimed score without publishing a best", async context => {
+  const f = await fixture(context);
+  await candidateEight(f, "2");
+  await f.supervisor.runOne();
+  assert.equal(await f.supervisor.runOne(), "rejected");
+  assert.deepEqual(f.service().reportEvidence("submission-8").winners,
+    [{ candidateId: "8", claimedScore: "2", replayState: "rejected", actualScore: "1" }]);
+  assert.equal(f.service().verifiedBest("sem-v1", 1), undefined);
+});
+
+test("semantic replay identity deduplicates the same claimed candidate across reports", async context => {
+  const f = await fixture(context);
+  const service = f.service();
+  service.createCampaign({ campaignId: "campaign-2", length: 1, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  const guest2 = service.createGuest("guest-2");
+  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-2", candidateAllowance: "1" });
+  for (const runId of ["run-1", "run-2"]) {
+    const assignment = service.lease({ runId, requestId: `lease-${runId}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
+    assert.ok(assignment);
+    const result = {
+      protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+      runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+      evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
+      bestScore: "1", winners: [{ id: "0", score: "1" }],
+    };
+    service.submit({ submissionId: `submission-${runId}`, assignment, result,
+      contentHash: hashUnitResult(result, assignment) });
+  }
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(service.pendingOutbox().filter(item => item.kind === "replay-winner").length, 1);
+  assert.equal(await f.supervisor.runOne(), "rejected");
+  for (const runId of ["run-1", "run-2"]) {
+    const [submission] = service.listRunReceipts(runId).items;
+    assert.ok(submission);
+    assert.equal(service.reportEvidence(submission.submissionId).winners.length, 1);
+    assert.equal(service.reportEvidence(submission.submissionId).winners[0]?.replayState, "rejected");
+  }
+});
+
+test("an empty claimed winner set records the interval but leaves assurance unselected", async context => {
+  const f = await fixture(context);
+  const assignment = f.service().lease({ runId: "run-1", requestId: "empty", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  assert.ok(assignment);
+  const result = {
+    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: "1", errors: "0" },
+    bestScore: null, winners: [],
+  };
+  f.service().submit({ submissionId: "empty-report", assignment, result,
+    contentHash: hashUnitResult(result, assignment) });
+  await f.supervisor.runOne();
+  assert.deepEqual(f.service().reportEvidence("empty-report"), {
+    submissionId: "empty-report", intervalReported: true, assurance: "unselected", winnerCount: 0, winners: [], winnersNextCursor: null,
+  });
+  assert.equal(await f.supervisor.runOne(), "idle");
+});
+
+test("healthy claims are not stolen; expired restart recovery preserves checkpoint and fences stale workers", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const oldWork = f.service().claimReplayOne(1_000);
+  assert.ok(oldWork);
+  assert.equal(f.service().recoverInterruptedReplays(), 0);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  assert.equal(await f.makeSupervisor(f.service()).runOne(), "idle");
+  const checkpoint = Buffer.from("trusted-versioned-checkpoint");
+  assert.equal(f.service().recordReplaySlice(oldWork, { status: "pending", actualScore: "0", steps: "100", checkpoint }), "pending");
+  const legacyWork = f.service().claimReplayOne(1_000);
+  assert.ok(legacyWork);
+  assert.deepEqual(await f.service().readReplayCheckpoint(legacyWork), checkpoint);
+  const checkpointV2 = Buffer.from("immutable-object-checkpoint-v2");
+  assert.equal(await f.service().recordReplaySliceDurable(legacyWork,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: checkpointV2 }), "pending");
+  const runningWork = f.service().claimReplayOne(1_000);
+  assert.ok(runningWork);
+  const reopened = f.replaceService();
+  assert.equal(reopened.recoverInterruptedReplays(), 0);
+  f.advance(1_001);
+  assert.equal(reopened.recoverInterruptedReplays(), 1);
+  assert.throws(() => reopened.recordReplaySlice(runningWork, { status: "halted", actualScore: "1", steps: "1" }), /stale/);
+  const recovered = reopened.claimReplayOne(1_000);
+  assert.ok(recovered);
+  assert.equal(recovered.checkpoint, null);
+  assert.ok(recovered.checkpointRef);
+  assert.deepEqual(await reopened.readReplayCheckpoint(recovered), checkpointV2);
+  assert.equal(reopened.retryReplay(runningWork), false);
+  const staleRevision = { ...recovered, checkpointRevision: recovered.checkpointRevision - 1 };
+  await assert.rejects(reopened.recordReplaySliceDurable(staleRevision,
+    { status: "pending", actualScore: "0", steps: "300", checkpoint: Buffer.from("stale revision object") }), /stale/);
+  assert.equal(reopened.recordReplaySlice(recovered, { status: "halted", actualScore: "1", steps: "1" }), "replayed");
+});
+
+test("failed object conversion leaves the legacy checkpoint authoritative", async context => {
+  const objectStore = {
+    async put(): Promise<never> { throw new Error("injected object-store failure"); },
+    async read(): Promise<Uint8Array> { throw new Error("read should not be attempted"); },
+  };
+  const f = await fixture(context, 1, "9", objectStore);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne();
+  assert.ok(first);
+  const checkpoint = Buffer.from("trusted-legacy-checkpoint");
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint });
+  const conversion = f.service().claimReplayOne();
+  assert.ok(conversion);
+  await assert.rejects(f.service().recordReplaySliceDurable(conversion,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: Buffer.from("new checkpoint") }), /injected/);
+  assert.equal(f.service().retryReplay(conversion), true);
+  f.advance(250);
+  const retry = f.service().claimReplayOne();
+  assert.ok(retry);
+  assert.equal(retry.checkpointRef, null);
+  assert.deepEqual(await f.service().readReplayCheckpoint(retry), checkpoint);
+});
+
+test("checkpoint object written before an expired fenced commit stays unreferenced and prior BLOB survives", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-stale-object-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const storage = new FileObjectStore(join(directory, "objects"));
+  let f: Awaited<ReturnType<typeof fixture>>;
+  const store: ObjectStore = {
+    async put(bytes) {
+      const ref = await storage.put(bytes);
+      f.advance(1_001);
+      return ref;
+    },
+    read(ref) { return storage.read(ref); },
+  };
+  f = await fixture(context, 1, "9", store);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne(1_000);
+  assert.ok(first);
+  const trusted = Buffer.from("last trusted sqlite checkpoint");
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint: trusted });
+  const stale = f.service().claimReplayOne(1_000);
+  assert.ok(stale);
+  await assert.rejects(f.service().recordReplaySliceDurable(stale,
+    { status: "pending", actualScore: "0", steps: "200", checkpoint: Buffer.from("orphan object bytes") }), /stale/);
+  assert.equal(f.service().recoverInterruptedReplays(), 1);
+  const recovered = f.service().claimReplayOne();
+  assert.ok(recovered);
+  assert.equal(recovered.checkpointRef, null);
+  assert.deepEqual(await f.service().readReplayCheckpoint(recovered), trusted);
+});
+
+test("healthy continuation slices do not increase infrastructure retry backoff", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  await f.supervisor.runOne();
+  const first = f.service().claimReplayOne();
+  assert.ok(first);
+  assert.equal(first.failureCount, 0);
+  f.service().recordReplaySlice(first, { status: "pending", actualScore: "0", steps: "100", checkpoint: Buffer.from("cp1") });
+  const continuation = f.service().claimReplayOne();
+  assert.ok(continuation);
+  assert.equal(continuation.attempts, first.attempts + 1);
+  assert.equal(continuation.failureCount, 0);
+  assert.equal(f.service().retryReplay(continuation), true);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(250);
+  const retry = f.service().claimReplayOne();
+  assert.ok(retry);
+  assert.equal(retry.failureCount, 1);
+  assert.equal(f.service().retryReplay(retry), true);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(499);
+  assert.equal(f.service().claimReplayOne(), undefined);
+  f.advance(1);
+  assert.ok(f.service().claimReplayOne());
+});
+
+test("ingestion retry is durable and respects exponential not-before time", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const item = f.service().nextPendingIngestion();
+  assert.ok(item);
+  assert.equal(f.service().retryIngestion(item.outboxId, "temporary storage failure"), true);
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.replaceService();
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.advance(249);
+  assert.equal(f.service().nextPendingIngestion(), undefined);
+  f.advance(1);
+  assert.deepEqual(f.service().nextPendingIngestion(), item);
+});
+
+test("replay claims follow durable ready order and a failed job yields to later work", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const service = f.service();
+  service.createCampaign({ campaignId: "campaign-length-2", length: 2,
+    evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  const guest = service.createGuest("guest-length-2");
+  service.createRun({ runId: "run-length-2", guestId: guest.guestId,
+    campaignId: "campaign-length-2", candidateAllowance: "1" });
+  const assignment = service.lease({ runId: "run-length-2", requestId: "length-2-zero",
+    requestedCandidates: "1", leaseDurationMs: 60_000 });
+  assert.ok(assignment);
+  const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+    campaignId: assignment.campaignId, runId: assignment.runId, length: 2, interval: assignment.interval,
+    leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
+    winners: [{ id: "0", score: "1" }] };
+  service.submit({ submissionId: "submission-length-2", assignment, result,
+    contentHash: hashUnitResult(result, assignment) });
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(await f.supervisor.runOne(), "ingested");
+
+  const first = service.claimReplayOne();
+  assert.ok(first);
+  assert.equal(first.length, 1);
+  assert.equal(first.candidateId, "8");
+  assert.equal(service.retryReplay(first), true);
+  const second = service.claimReplayOne();
+  assert.ok(second);
+  assert.equal(second.length, 2);
+  assert.equal(second.candidateId, "0");
+});
+
+test("ingestion bursts yield to ready replay work", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  const service = f.service();
+  for (let index = 0; index < 2; index++) {
+    const guestId = `empty-guest-${index}`;
+    const runId = `empty-run-${index}`;
+    const guest = service.createGuest(guestId);
+    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "1" });
+    const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
+      requestedCandidates: "1", leaseDurationMs: 60_000 });
+    assert.ok(assignment);
+    const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+      campaignId: assignment.campaignId, runId, length: 1, interval: assignment.interval,
+      leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+      outcomes: { halted: "0", cycled: "0", pruned: "1", errors: "0" }, bestScore: null, winners: [] };
+    service.submit({ submissionId: `empty-submission-${index}`, assignment, result,
+      contentHash: hashUnitResult(result, assignment) });
+  }
+  const scheduler = f.makeSupervisor(service, { ingestionBurst: 2 });
+  assert.equal(await scheduler.runOne(), "ingested");
+  assert.equal(await scheduler.runOne(), "ingested");
+  assert.equal(await scheduler.runOne(), "replayed");
+  assert.equal(service.pendingIngestionCount("empty-run-1"), 1);
+  assert.equal(service.reportEvidence("submission-8").winners[0]?.replayState, "replayed");
+});
+
+test("maintenance timer progresses while a native replay child is awaiting output", async context => {
+  const f = await fixture(context);
+  await candidateEight(f);
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  const service = f.service();
+  const originalSweep = service.sweepExpiredRuns.bind(service);
+  let sweeps = 0;
+  service.sweepExpiredRuns = limit => { sweeps++; return originalSweep(limit); };
+  const directory = await mkdtemp(join(tmpdir(), "proposal18-maintenance-worker-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const markerPath = join(directory, "child-started");
+  const workerPath = join(directory, "hanging-worker");
+  await writeFile(workerPath, `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "started"); setInterval(() => {}, 1000);\n`);
+  await chmod(workerPath, 0o755);
+  const scheduler = f.makeSupervisor(service, { executablePath: workerPath, timeoutMs: 5_000,
+    killGraceMs: 100, executionLeaseMs: 6_000, maintenanceIntervalMs: 10, onError: () => {} });
+  scheduler.start();
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      await import("node:fs/promises").then(fs => fs.access(markerPath));
+      if (sweeps > 1) break;
+    } catch { /* child has not started yet */ }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.ok(sweeps > 1, "periodic maintenance ran while the child was still alive");
+  await scheduler.stop();
+});
+
+test("native instruction budget is bounded and validated", () => {
+  assert.throws(() => new ReplaySupervisor({} as LocalDomainService, {
+    executablePath: replayExecutable, instructionBudget: 0x1_0000_0000,
+  }), /instructionBudget must fit uint32/);
+  const invalid = spawnSync(replayExecutable, ["1", "8", "0"], { input: Buffer.alloc(0) });
+  assert.equal(invalid.status, 2);
+});

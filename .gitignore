@@ -22,8 +22,8 @@ program_cache.json
 *.cache
 web/browser/node_modules/
 shared/node_modules/
-local/node_modules/
-local/data/
+web/local/node_modules/
+web/local/data/
 build/
 web/browser/wasm/
 web/browser/test-results/
@@ -32,7 +32,7 @@ web/browser/dist/
 web/browser/storybook-static/
 web/browser/app/test-results/
 web/browser/app/playwright-report/
-aws/dist/
+web/aws/dist/
 
 # Scratch files
 Scratch Prompts.md

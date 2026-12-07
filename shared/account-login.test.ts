@@ -6,8 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { AccountService } from "./account.ts";
 import { AccountLoginService, accountSessionTokenHash, callbackUri } from "./account-login.ts";
-import { LocalDomainService } from "../local/local-service.ts";
-import { SqliteAccountStore } from "../local/account-store.ts";
+import { LocalDomainService } from "../web/local/local-service.ts";
+import { SqliteAccountStore } from "../web/local/account-store.ts";
 
 const origin = "https://example.test";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");

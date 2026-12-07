@@ -1,0 +1,379 @@
+import assert from "node:assert/strict";
+import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import test from "node:test";
+import { parseEvaluatorManifest, startLocalRuntime } from "./runtime.ts";
+import { writeEvaluatorManifest } from "./write-evaluator-manifest.ts";
+import { connect, createServer } from "node:net";
+import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { SqliteContributionStore } from "./contribution-store.ts";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
+
+async function fixture(context: { after(callback: () => void): void }, campaigns?: Array<{ campaignId: string; length: number }>) {
+  const directory = await mkdtemp(join(tmpdir(), "p18-runtime-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, "evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath, campaigns });
+  return { directory, manifestPath };
+}
+
+async function contributionRuntimeFixture(context: { after(callback: () => void): void }) {
+  const directory = await mkdtemp(join(tmpdir(), "p18-contribution-runtime-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const staticDirectory = join(directory, "static");
+  const wasmDirectory = join(staticDirectory, "wasm");
+  await mkdir(wasmDirectory, { recursive: true });
+  for (const asset of ["index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js",
+    "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
+    "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl"]) {
+    const sourceRoot = ["index.html", "app.js"].includes(asset)
+      ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");
+    const sourcePath = asset === "brand-mark.svg"
+      ? join(ROOT, "web/browser/app/public", asset)
+      : join(sourceRoot, asset);
+    await copyFile(sourcePath, join(staticDirectory, asset));
+  }
+  await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
+  await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
+  const nativeWorkerPath = join(directory, "fixture-worker");
+  await writeFile(nativeWorkerPath, "#!/bin/sh\nexit 0\n");
+  await chmod(nativeWorkerPath, 0o755);
+  const manifestPath = join(directory, "evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory, nativeWorkerPath, outputPath: manifestPath });
+  return { directory, staticDirectory, nativeWorkerPath, manifestPath };
+}
+
+function bareManifest(extra: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    campaignId: "custom-length-4",
+    length: 4,
+    semanticsRevision: "canonical-4917-v1",
+    buildId: "custom-build",
+    wasmModule: "wasm/machine.js",
+    wasmBinary: "wasm/machine.wasm",
+    artifacts: Object.fromEntries(["nativeWorker", "wasmModule", "wasmBinary"].map(key =>
+      [key, { sha256: "a".repeat(64), bytes: 1 }])),
+    ...extra,
+  };
+}
+
+test("manifest parsing keeps legacy single-campaign manifests and validates explicit campaigns", () => {
+  const legacy = parseEvaluatorManifest(bareManifest());
+  assert.deepEqual(legacy.campaigns, [{ campaignId: "custom-length-4", length: 4 }]);
+
+  const campaigns = Array.from({ length: 6 }, (_, index) => ({ campaignId: `demo-length-${index + 1}`, length: index + 1 }));
+  const multi = parseEvaluatorManifest(bareManifest({ campaignId: "demo-length-2", length: 2, campaigns }));
+  assert.deepEqual(multi.campaigns, campaigns);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: [...campaigns, campaigns[0]] })), /IDs must be unique/);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: campaigns.slice(1) })), /include its primary campaign/);
+  assert.throws(() => parseEvaluatorManifest(bareManifest({ campaigns: [{ campaignId: "fake", length: 17 }] })), /invalid identity or length/);
+});
+
+test("runtime provisions and advertises exactly the campaigns in its manifest", async context => {
+  const campaigns = Array.from({ length: 6 }, (_, index) => ({ campaignId: `demo-length-${index + 1}`, length: index + 1 }));
+  const f = await fixture(context, campaigns);
+  const databasePath = join(f.directory, "multi-campaign.sqlite");
+  const priorDatabase = new LocalDomainService(databasePath);
+  priorDatabase.createCampaign({ campaignId: "stale-unclaimed-length-7", length: 7,
+    evaluator: { semanticsRevision: "old-revision", buildId: "old-build" } });
+  priorDatabase.close();
+  const runtime = await startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath,
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+    replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }),
+  });
+  context.after(async () => { await runtime.close(); });
+  const origin = `http://127.0.0.1:${runtime.address.port}`;
+  const page = await fetch(`${origin}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /4917 · Search volunteers/);
+  for (const asset of ["app.js", "brand-mark.svg", "ui.js", "cpu-worker-pool.js"]) {
+    const response = await fetch(`${origin}/${asset}`);
+    assert.equal(response.status, 200, `${asset} is part of the published client bundle`);
+  }
+  const response = await fetch(`${origin}/api/campaigns`);
+  assert.equal(response.status, 200);
+  const body = await response.json() as { items: Array<{ campaignId: string; length: number; evaluator: { semanticsRevision: string; buildId: string } }> };
+  assert.deepEqual(body.items.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
+  assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-demo-v1"));
+  const guestResponse = await fetch(`${origin}/api/guest-session`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(guestResponse.status, 201);
+  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+  const unsupportedRun = await fetch(`${origin}/api/runs`, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie!, "Content-Type": "application/json" },
+    body: JSON.stringify({ campaignId: "stale-unclaimed-length-7", candidateAllowance: "1" }),
+  });
+  assert.equal(unsupportedRun.status, 401);
+  assert.deepEqual(await unsupportedRun.json(), { error: "account sign-in required" });
+});
+
+test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {
+  const f = await contributionRuntimeFixture(context);
+  let releaseRefresh!: () => void;
+  let markRefreshStarted!: () => void;
+  const refreshStarted = new Promise<void>(resolveStarted => { markRefreshStarted = resolveStarted; });
+  let refreshCalls = 0;
+  let contributionStoreClosed = false;
+  const originalRefresh = SqliteContributionStore.prototype.refreshSnapshot;
+  const originalClose = SqliteContributionStore.prototype.close;
+  SqliteContributionStore.prototype.refreshSnapshot = function () {
+    refreshCalls++;
+    markRefreshStarted();
+    return new Promise(resolveRefresh => { releaseRefresh = () => resolveRefresh({ refreshedAtMs: 1, rows: [] }); });
+  };
+  SqliteContributionStore.prototype.close = function () {
+    contributionStoreClosed = true;
+    originalClose.call(this);
+  };
+  let runtime: Awaited<ReturnType<typeof startLocalRuntime>> | undefined;
+  try {
+    runtime = await startLocalRuntime({
+      databasePath: join(f.directory, "contributions.sqlite"),
+      objectDirectory: join(f.directory, "objects"),
+      staticDirectory: f.staticDirectory,
+      evaluatorManifestPath: f.manifestPath,
+      nativeWorkerPath: f.nativeWorkerPath,
+      port: 0,
+      replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }),
+    });
+    await refreshStarted;
+    assert.equal(refreshCalls, 1, "startup starts one immediate refresh");
+    const closing = runtime.close();
+    await new Promise<void>(resolveTurn => setImmediate(resolveTurn));
+    assert.equal(contributionStoreClosed, false, "SQLite stays open while refresh is active");
+    releaseRefresh();
+    assert.equal(await closing, 0);
+    assert.equal(contributionStoreClosed, true, "contribution store closes after refresh finishes");
+  } finally {
+    releaseRefresh?.();
+    if (runtime) await runtime.close();
+    SqliteContributionStore.prototype.refreshSnapshot = originalRefresh;
+    SqliteContributionStore.prototype.close = originalClose;
+  }
+});
+
+test("runtime preflight refuses missing build artifacts without invoking a build", async context => {
+  const f = await fixture(context);
+  const absentRoot = join(f.directory, "no-build-happened");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: join(absentRoot, "worker"),
+    port: 0,
+  }), /native replay worker is missing/);
+  await assert.rejects(import("node:fs/promises").then(fs => fs.access(absentRoot)));
+
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db2.sqlite"),
+    objectDirectory: join(f.directory, "objects2"),
+    evaluatorManifestPath: join(f.directory, "missing-manifest.json"),
+    nativeWorkerPath: NATIVE,
+    port: 0,
+  }), /evaluator\/build manifest is missing/);
+
+  const tamperedWorker = join(f.directory, "tampered-worker");
+  await copyFile(NATIVE, tamperedWorker);
+  await chmod(tamperedWorker, 0o755);
+  await writeFile(tamperedWorker, "tampered executable bytes");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db3.sqlite"),
+    objectDirectory: join(f.directory, "objects3"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: tamperedWorker,
+    port: 0,
+  }), /native replay worker size does not match/);
+});
+
+test("runtime rejects unwritable persistence before becoming ready", async context => {
+  const f = await fixture(context);
+  const blocker = join(f.directory, "not-a-directory");
+  await writeFile(blocker, "file");
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(blocker, "campaign.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+  }), /database directory is not writable|EEXIST/);
+});
+
+test("occupied loopback port never starts the replay supervisor", async context => {
+  const f = await fixture(context);
+  const occupied = createServer();
+  await new Promise<void>((resolveListen, reject) => {
+    occupied.once("error", reject);
+    occupied.listen(0, "127.0.0.1", resolveListen);
+  });
+  context.after(() => new Promise<void>(resolveClose => occupied.close(() => resolveClose())));
+  const port = (occupied.address() as { port: number }).port;
+  let starts = 0;
+  let stops = 0;
+  await assert.rejects(startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "db.sqlite"),
+    objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port,
+    replaySupervisorFactory: () => ({ start: () => { starts++; }, stop: async () => { stops++; } }),
+  }), /EADDRINUSE/);
+  assert.equal(starts, 0);
+  assert.equal(stops, 0);
+});
+
+function readyLine(output: string): number | undefined {
+  const match = output.match(/Proposal 18 local demo listening at http:\/\/127\.0\.0\.1:(\d+)/);
+  return match ? Number(match[1]) : undefined;
+}
+
+async function launchRuntime(env: NodeJS.ProcessEnv) {
+  const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "web/local/start.ts")], {
+    cwd: ROOT,
+    env: { ...process.env, ...env, P18_PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", data => { output += data; });
+  child.stderr.setEncoding("utf8").on("data", data => { output += data; });
+  const deadline = Date.now() + 10_000;
+  while (readyLine(output) === undefined && Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`runtime exited before readiness: ${output}`);
+    await new Promise(resolveWait => setTimeout(resolveWait, 20));
+  }
+  const port = readyLine(output);
+  if (port === undefined) { child.kill("SIGKILL"); throw new Error(`runtime did not become ready: ${output}`); }
+  return { child, port, get output() { return output; } };
+}
+
+async function stopTwice(child: ReturnType<typeof spawn>): Promise<number> {
+  child.kill("SIGTERM");
+  child.kill("SIGTERM");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exit = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+  const [code, signal] = await Promise.race([
+    exit,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("runtime shutdown exceeded 5 seconds")), 5_000); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  assert.equal(signal, null);
+  return code ?? -1;
+}
+
+test("repeated SIGTERM shuts down cleanly and guest session remains non-participating after runtime restart", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "persistent.sqlite");
+  const env = {
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: f.manifestPath,
+    P18_REPLAY_EXECUTABLE: NATIVE,
+  };
+  const first = await launchRuntime(env);
+  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/guest-session`, {
+    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, "Content-Type": "application/json" }, body: "{}",
+  });
+  assert.equal(guestResponse.status, 201);
+  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
+  assert.ok(cookie);
+  assert.equal(await stopTwice(first.child), 0);
+
+  const second = await launchRuntime(env);
+  const create = await fetch(`http://127.0.0.1:${second.port}/api/runs`, {
+    method: "POST",
+    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, "Content-Type": "application/json" },
+    body: JSON.stringify({ campaignId: "demo-length-2", candidateAllowance: "1" }),
+  });
+  const createBody = await create.json();
+  assert.equal(create.status, 401, JSON.stringify(createBody));
+  assert.deepEqual(createBody, { error: "account sign-in required" });
+  assert.equal(await stopTwice(second.child), 0);
+});
+
+test("shutdown deadline bounds an active incomplete HTTP request", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "active-request.sqlite");
+  const runtime = await launchRuntime({
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: f.manifestPath,
+    P18_REPLAY_EXECUTABLE: NATIVE,
+    P18_SHUTDOWN_DEADLINE_MS: "250",
+  });
+  const socket = connect(runtime.port, "127.0.0.1");
+  context.after(() => socket.destroy());
+  await once(socket, "connect");
+  socket.write(`POST /api/guest-session HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{`);
+  const started = Date.now();
+  runtime.child.kill("SIGTERM");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exit = once(runtime.child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+  const [code] = await Promise.race([
+    exit,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("active request prevented bounded shutdown")), 3_000); }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  assert.equal(code, 1);
+  assert.ok(Date.now() - started < 2_500);
+});
+
+test("SIGTERM stops an active replay child before closing durable state", async context => {
+  const f = await fixture(context);
+  const db = join(f.directory, "active-child.sqlite");
+  const service = new LocalDomainService(db);
+  service.createCampaign({ campaignId: "demo-length-2", length: 2,
+    evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-demo-v1" } });
+  const guest = service.createGuest("runtime-replay-guest");
+  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "demo-length-2", candidateAllowance: "139" });
+  service.lease({ runId: "runtime-replay-run", requestId: "skip-138", requestedCandidates: "138", leaseDurationMs: 120_000 });
+  const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-138", requestedCandidates: "1", leaseDurationMs: 120_000 });
+  assert.ok(assignment);
+  const result = {
+    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 2, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
+    bestScore: "2", winners: [{ id: "138", score: "2" }],
+  };
+  service.submit({ submissionId: "runtime-replay-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  service.close();
+
+  const sentinel = join(f.directory, "child-started");
+  const fakeWorker = join(f.directory, "fake-replay-worker");
+  await writeFile(fakeWorker, `#!/bin/sh\nprintf started > '${sentinel}'\nexec /bin/sleep 60\n`);
+  await chmod(fakeWorker, 0o755);
+  const manifestPath = join(f.directory, "fake-evaluator-manifest.json");
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: fakeWorker, outputPath: manifestPath });
+  const runtime = await launchRuntime({
+    P18_DATABASE_PATH: db,
+    P18_OBJECT_DIRECTORY: `${db}.objects`,
+    P18_EVALUATOR_MANIFEST: manifestPath,
+    P18_REPLAY_EXECUTABLE: fakeWorker,
+  });
+  const deadline = Date.now() + 5_000;
+  let childStarted = false;
+  while (Date.now() < deadline) {
+    try { await import("node:fs/promises").then(fs => fs.access(sentinel)); childStarted = true; break; }
+    catch { await new Promise(resolveWait => setTimeout(resolveWait, 25)); }
+  }
+  assert.equal(childStarted, true, "replay worker was dispatched after HTTP readiness");
+  assert.equal(await stopTwice(runtime.child), 0);
+
+  const reopened = new LocalDomainService(db);
+  context.after(() => { try { reopened.close(); } catch { /* already closed */ } });
+  assert.deepEqual(reopened.reportEvidence("runtime-replay-submission").winners,
+    [{ candidateId: "138", claimedScore: "2", replayState: "queued", actualScore: null }]);
+});
