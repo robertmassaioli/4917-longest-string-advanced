@@ -16,6 +16,14 @@ function ErrorDiagnosticCopy({ diagnostic }) {
   }}>Copy diagnostic hex</button><span role="status" aria-live="polite">{copyStatus}</span>{copyStatus.includes("Select the diagnostic") && <code className="error-diagnostic-value" tabIndex="0">{diagnostic}</code>}</div>;
 }
 
+function GeneralizationInfo({ title, children }) {
+  const id = `generalization-info-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  return <details className="generalization-info">
+    <summary aria-label={`Explain ${title}`} aria-controls={id}><span aria-hidden="true">i</span></summary>
+    <span id={id} className="generalization-info-content" role="tooltip">{children}</span>
+  </details>;
+}
+
 function KeepScreenOnControl() {
   const [status, setStatus] = React.useState({ active: false, message: "" });
   const sentinel = React.useRef(null);
@@ -744,19 +752,19 @@ export function GeneralizationPageView() {
     </form>
 
     {analysis && <section className="generalization-results" aria-live="polite">
-      <div className="generalization-result-heading"><div><p className="eyebrow">REPRESENTATIVE RESULT</p><h2>{labelFor(analysis.termination)}</h2></div><span className={`generalization-status ${analysis.termination}`}>{labelFor(analysis.termination)}</span></div>
+      <div className="generalization-result-heading"><div><p className="eyebrow">REPRESENTATIVE RESULT</p><h2 className="generalization-result-title">{labelFor(analysis.termination)}<GeneralizationInfo title={labelFor(analysis.termination)}>This is how the canonical evaluator finished this one input program. It does not describe the whole campaign.</GeneralizationInfo></h2></div><span className={`generalization-status ${analysis.termination}`}>{labelFor(analysis.termination)}</span></div>
       <div className="generalization-metrics">
-        <div><span>Candidate ID</span><strong>{analysis.id}</strong></div>
-        <div><span>Declared length</span><strong>{analysis.length} nibbles</strong></div>
-        <div><span>Output score</span><strong>{BigInt(analysis.outputCharacters).toLocaleString()} chars</strong></div>
-        <div><span>Steps</span><strong>{BigInt(analysis.steps).toLocaleString()}</strong></div>
-        <div><span>Full-range cells</span><strong>{analysis.wildcardCount}</strong></div>
-        <div><span>Score-preserving ranges</span><strong>{analysis.rangeCount}</strong></div>
-        <div><span>Represented candidates</span><strong>{analysis.familySize === null ? "Unavailable" : BigInt(analysis.familySize).toLocaleString()}</strong></div>
+        <div><div className="generalization-metric-title"><span>Candidate ID</span><GeneralizationInfo title="Candidate ID">The decimal number that encodes this program's nibble sequence at the declared length.</GeneralizationInfo></div><strong>{analysis.id}</strong></div>
+        <div><div className="generalization-metric-title"><span>Declared length</span><GeneralizationInfo title="Declared length">How many leading nibbles belong to the program. Trailing zero nibbles count when included in this length.</GeneralizationInfo></div><strong>{analysis.length} nibbles</strong></div>
+        <div><div className="generalization-metric-title"><span>Output score</span><GeneralizationInfo title="Output score">The number of characters emitted by this evaluation. A score-preserving range keeps this count, though the emitted text can differ.</GeneralizationInfo></div><strong>{BigInt(analysis.outputCharacters).toLocaleString()} chars</strong></div>
+        <div><div className="generalization-metric-title"><span>Steps</span><GeneralizationInfo title="Steps">The number of instruction steps the evaluator executed before it halted, detected a cycle, or reached another stopping condition.</GeneralizationInfo></div><strong>{BigInt(analysis.steps).toLocaleString()}</strong></div>
+        <div><div className="generalization-metric-title"><span>Full-range cells</span><GeneralizationInfo title="Full-range cells">Declared memory cells the evaluator never accessed. Each can vary freely from 0 through F, shown as * in the pattern.</GeneralizationInfo></div><strong>{analysis.wildcardCount}</strong></div>
+        <div><div className="generalization-metric-title"><span>Score-preserving ranges</span><GeneralizationInfo title="Score-preserving ranges">Output-only cells that can vary within the displayed digit range while keeping the output character count the same. The output text may change.</GeneralizationInfo></div><strong>{analysis.rangeCount}</strong></div>
+        <div><div className="generalization-metric-title"><span>Represented candidates</span><GeneralizationInfo title="Represented candidates">The number of programs described by the generalized pattern: multiply the available choices in every * cell and score-preserving range. It is not a count of verified winners.</GeneralizationInfo></div><strong>{analysis.familySize === null ? "Unavailable" : BigInt(analysis.familySize).toLocaleString()}</strong></div>
       </div>
       <div className="generalization-layout">
         <section className="generalization-panel">
-          <div className="generalization-panel-heading"><h3>16-cell memory access map</h3><span>Access mask from the full evaluator trace</span></div>
+          <div className="generalization-panel-heading"><h3>16-cell memory access map<GeneralizationInfo title="16-cell memory access map">Each tile is one of the evaluator's 16 memory cells. The colors and border styles show whether its value is fixed, can vary within a score-preserving range, is untouched and fully variable, or lies outside the declared length.</GeneralizationInfo></h3><span>Access mask from the full evaluator trace</span></div>
           <div className="generalization-memory" aria-label="Memory access map">
             {analysis.cells.map(cell => <div key={cell.index} className={`generalization-cell ${cell.kind} ${cell.accessed ? "accessed" : ""}`} aria-label={`Cell ${cell.index.toString(16).toUpperCase()}: ${cell.kind === "wildcard" ? "any nibble 0 through F" : cell.kind === "range" ? `score-preserving range ${cell.range}` : cell.kind === "padding" ? "zero padding" : `fixed at ${cell.value.toString(16).toUpperCase()}`}${cell.accessed ? ", accessed" : ", untouched"}`}>
               <small>{cell.index.toString(16).toUpperCase().padStart(2, "0")}</small><strong>{cell.kind === "wildcard" ? "*" : cell.kind === "range" ? cell.range : cell.value.toString(16).toUpperCase()}</strong><span>{cell.kind === "wildcard" ? "0–F" : cell.kind === "range" ? "SCORE" : cell.kind === "padding" ? "PAD" : cell.accessed ? "USED" : "FIXED"}</span>
@@ -766,7 +774,7 @@ export function GeneralizationPageView() {
           <p className="generalization-access-summary">Accessed {analysis.cells.filter(cell => cell.index < analysis.length && cell.accessed).length} of {analysis.length} declared cells. Padding remains zero, even when the evaluator also reads it.</p>
         </section>
         <section className="generalization-panel generalization-pattern-panel">
-          <div className="generalization-panel-heading"><h3>Generalized pattern</h3><button className="button button-quiet" type="button" onClick={copyPattern}>Copy pattern</button></div>
+          <div className="generalization-panel-heading"><h3>Generalized pattern<GeneralizationInfo title="Generalized pattern">Fixed cells keep their exact nibble. [0–9] or [A–F] marks an output-only cell with the same output width. * marks an untouched declared cell that can be any nibble from 0 through F.</GeneralizationInfo></h3><button className="button button-quiet" type="button" onClick={copyPattern}>Copy pattern</button></div>
           <code className="generalization-pattern">{patternText(analysis.cells)}</code>
           <p className="generalization-family">{analysis.canGeneralize ? `${analysis.wildcardCount} wildcard cells · ${BigInt(analysis.familySize).toLocaleString()} represented candidates` : "No family claim: this execution did not produce a complete usable access trace."}</p>
           {copyStatus && <p className="inline-status" role="status">{copyStatus}</p>}
