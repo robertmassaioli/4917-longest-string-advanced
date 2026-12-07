@@ -9,6 +9,8 @@
     "start": "node --experimental-strip-types src/server/start.ts",
     "auth:seed-dev-users": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/seed-dev-users.ts",
     "auth:magic-link": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/magic-link-cli.ts",
+    "auth:magic-link:new-volunteer": "npm run auth:magic-link -- --email new-volunteer@example.test",
+    "auth:magic-link:returning-volunteer": "npm run auth:magic-link -- --email returning-volunteer@example.test",
     "mailpit": "docker compose -f docker-compose.mailpit.yml up -d",
     "build:replay": "cmake -S ../../c-impl -B ../../build/native-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/native-proposal18 --target 4917-replay-worker -j4",
     "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm -j4",
@@ -27,6 +29,8 @@
     "openid-client": "^6.9.1"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.7",
     "@types/nodemailer": "^7.0.4"
   }
 }
