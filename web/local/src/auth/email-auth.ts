@@ -1,5 +1,4 @@
 import { betterAuth } from "better-auth";
-import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { magicLink } from "better-auth/plugins";
 import Database from "better-sqlite3";
 import nodemailer from "nodemailer";
@@ -78,13 +77,13 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
   }
   return {
     auth,
-    handler: toNodeHandler(auth),
-    accountForRequest: async (request: import("node:http").IncomingMessage) => {
-      const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    handler: (request: Request) => auth.handler(request),
+    accountForRequest: async (headers: Headers) => {
+      const session = await auth.api.getSession({ headers });
       return session?.user.emailVerified ? options.accounts.accountForBetterAuthUser(session.user.id) : undefined;
     },
-    profileForRequest: async (request: import("node:http").IncomingMessage) => {
-      const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    profileForRequest: async (headers: Headers) => {
+      const session = await auth.api.getSession({ headers });
       return session?.user.emailVerified
         ? { name: session.user.name, email: session.user.email }
         : undefined;
