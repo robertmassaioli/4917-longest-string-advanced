@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">Program 4917</title>
+  <desc id="desc">The digits 4917 in a four-cell instruction grid, with the final instruction highlighted as the next execution step.</desc>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#0b252b" stroke="#71e5d3" stroke-opacity=".32" stroke-width="2"/>
+  <g fill="#12353b" stroke="#71e5d3" stroke-opacity=".22" stroke-width="1">
+    <rect x="10" y="10" width="20" height="20" rx="5"/>
+    <rect x="34" y="10" width="20" height="20" rx="5"/>
+    <rect x="10" y="34" width="20" height="20" rx="5"/>
+  </g>
+  <rect x="34" y="34" width="20" height="20" rx="5" fill="#b7f34a"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="800" text-anchor="middle" dominant-baseline="central">
+    <text x="20" y="20" fill="#dcece7">4</text>
+    <text x="44" y="20" fill="#dcece7">9</text>
+    <text x="20" y="44" fill="#dcece7">1</text>
+    <text x="44" y="44" fill="#17251a">7</text>
+  </g>
+  <path d="M29 20h4M44 29v4M35 44h-4" fill="none" stroke="#71e5d3" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="m32 18 2 2-2 2M46 32l-2 2-2-2M32 42l-2 2 2 2" fill="none" stroke="#71e5d3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
