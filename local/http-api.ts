@@ -155,7 +155,7 @@ async function serveStatic(directory: string, pathname: string, response: Server
   const routePath = normalized.replace(/\/+$/, "");
   const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
-    "index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js",
+    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
     "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
   ]);
   if (assetPath.startsWith("wasm/")) {

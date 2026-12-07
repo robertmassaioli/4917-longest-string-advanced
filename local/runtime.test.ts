@@ -29,12 +29,15 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   const staticDirectory = join(directory, "static");
   const wasmDirectory = join(staticDirectory, "wasm");
   await mkdir(wasmDirectory, { recursive: true });
-  for (const asset of ["index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js",
-    "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js",
+  for (const asset of ["index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js",
+    "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
     "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl"]) {
-    const sourceRoot = ["index.html", "app.js", "app.css"].includes(asset)
+    const sourceRoot = ["index.html", "app.js"].includes(asset)
       ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");
-    await copyFile(join(sourceRoot, asset), join(staticDirectory, asset));
+    const sourcePath = asset === "brand-mark.svg"
+      ? join(ROOT, "web/browser/app/public", asset)
+      : join(sourceRoot, asset);
+    await copyFile(sourcePath, join(staticDirectory, asset));
   }
   await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
   await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
@@ -95,7 +98,7 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   const page = await fetch(`${origin}/`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /4917 · Search volunteers/);
-  for (const asset of ["app.js", "app.css", "ui.js"]) {
+  for (const asset of ["app.js", "brand-mark.svg", "ui.js", "cpu-worker-pool.js"]) {
     const response = await fetch(`${origin}/${asset}`);
     assert.equal(response.status, 200, `${asset} is part of the published client bundle`);
   }

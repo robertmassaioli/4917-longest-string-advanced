@@ -17,7 +17,7 @@ import { SqliteWinnerReadStore } from "./winner-read-store.ts";
 import { ContributionService } from "../shared/contribution.ts";
 
 const REQUIRED_STATIC_ASSETS = [
-  "index.html", "app.js", "app.css", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "upload-queue.js",
+  "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
   "lease-renewal-controller.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
   "solver.wgsl", "solver-search.wgsl",

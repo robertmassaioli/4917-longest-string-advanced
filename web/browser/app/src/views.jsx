@@ -3,7 +3,6 @@ import { Link, NavLink } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
 import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
-import "./keep-screen-on.css";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -111,10 +110,63 @@ function KeepScreenOnControl() {
   </div>;
 }
 
+function useWakeLockWhile(active) {
+  const activeRef = React.useRef(active);
+  const lockRef = React.useRef(null);
+  const pendingRef = React.useRef(false);
+  const release = React.useCallback(() => {
+    activeRef.current = false;
+    const lock = lockRef.current;
+    lockRef.current = null;
+    if (lock) void lock.release().catch(() => {});
+  }, []);
+  const acquire = React.useCallback(async () => {
+    if (!activeRef.current || pendingRef.current || lockRef.current ||
+        document.visibilityState !== "visible" || typeof navigator.wakeLock?.request !== "function") return;
+    pendingRef.current = true;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (!activeRef.current || document.visibilityState !== "visible") {
+        await lock.release();
+        return;
+      }
+      lockRef.current = lock;
+      lock.addEventListener("release", () => {
+        if (lockRef.current === lock) lockRef.current = null;
+        if (activeRef.current && document.visibilityState === "visible") void acquire();
+      }, { once: true });
+    } catch {
+      // Wake lock is optional. The speed test continues if the browser refuses it.
+    } finally {
+      pendingRef.current = false;
+    }
+  }, []);
+  const begin = React.useCallback(() => {
+    activeRef.current = true;
+    void acquire();
+  }, [acquire]);
+  React.useEffect(() => {
+    activeRef.current = active;
+    if (active) void acquire();
+    else release();
+  }, [active, acquire, release]);
+  React.useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && activeRef.current) void acquire();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      release();
+    };
+  }, [acquire, release]);
+  return begin;
+}
+
 export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
-      <Link className="brand" to="/" aria-label="4917 volunteer search home"><span className="brand-mark">49</span><span>Search volunteers</span></Link>
+      <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>
       <nav aria-label="Main navigation">
         <NavLink to="/" end>Campaign</NavLink>
         <NavLink to="/run-configuration">Run setup</NavLink>
@@ -142,31 +194,50 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   const [selected, setSelected] = React.useState(0);
   const [running, setRunning] = React.useState(false);
   const [output, setOutput] = React.useState([]);
+  const [cycle, setCycle] = React.useState(null);
+  const [cyclePointers, setCyclePointers] = React.useState({ tortoiseIndex: 0, hareIndex: 0 });
   const [tab, setTab] = React.useState("trace");
   const [history, setHistory] = React.useState(() => readDebugHistory());
   const [saveMessage, setSaveMessage] = React.useState("");
   const [error, setError] = React.useState("");
   const worker = React.useRef(null);
-  const currentRef = React.useRef(null), traceRef = React.useRef([]), seenRef = React.useRef(new Set()), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
+  const currentRef = React.useRef(null), traceRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
   const parsed = parseProgram(input);
   const snapshots = [state?.initial, ...trace.map(row => row.after)].filter(Boolean);
   const shown = snapshots[Math.min(selected, snapshots.length - 1)] || null;
+  const tortoiseSnapshot = snapshots[cyclePointers.tortoiseIndex] || null;
+  const hareSnapshot = snapshots[cyclePointers.hareIndex] || null;
   const resetRun = (program, source = null) => {
     const p = typeof program === "string" ? parseProgram(program) : program;
     if (p.error) { setError(p.error); return; }
     worker.current?.terminate(); worker.current = null; busyRef.current=false; runningRef.current=false;
     const initial = initialSnapshot(p.memory);
-    currentRef.current = initial; traceRef.current = []; seenRef.current = new Set();
-    setInput(p.nibbles); setLoaded({ ...p, source }); setState({ initial, current: initial, source }); setTrace([]); setSelected(0); setOutput([]); setError(""); setRunning(false);
+    currentRef.current = initial; traceRef.current = [];
+    setInput(p.nibbles); setLoaded({ ...p, source }); setState({ initial, current: initial, source }); setTrace([]); setSelected(0); setOutput([]); setCycle(null); setCyclePointers({ tortoiseIndex: 0, hareIndex: 0 }); setError(""); setRunning(false);
     const activeWorker = new Worker(new URL("./controllers/program-emulator.worker.js", import.meta.url), { type: "module" });
     worker.current = activeWorker;
     activeWorker.onmessage = ({ data }) => {
       if (worker.current !== activeWorker) return;
       busyRef.current = false;
       if (data.error) { const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(data.error); runningRef.current=false; setRunning(false); return; }
-      const rows = traceRef.current; currentRef.current=data.after; traceRef.current=[...rows,data.row];
-      setTrace(traceRef.current); setState(s => ({ ...s, current: data.after })); setSelected(rows.length + 1);
+      const nextRows = [...traceRef.current, data.row];
+      traceRef.current = nextRows;
+      const hareIndex = nextRows.length;
+      const pointers = { tortoiseIndex: Math.floor(hareIndex / 2), hareIndex };
+      setCyclePointers(pointers);
+      setTrace(nextRows); setSelected(hareIndex);
       if (data.row.emitted !== null) setOutput(values => [...values, data.row.emitted]);
+      const snapshotsAfterStep = [initial, ...nextRows.map(row => row.after)];
+      const tortoise = snapshotsAfterStep[pointers.tortoiseIndex];
+      const hare = snapshotsAfterStep[pointers.hareIndex];
+      const sameMachineState = tortoise && hare && tortoise.pc === hare.pc && tortoise.r0 === hare.r0 && tortoise.r1 === hare.r1 && tortoise.memory.every((value, index) => value === hare.memory[index]);
+      if (data.after.status === "running" && hareIndex >= 2 && hareIndex % 2 === 0 && sameMachineState) {
+        const cycleMatch = { tortoiseIndex: pointers.tortoiseIndex, hareIndex };
+        setCycle(cycleMatch);
+        const cycled = { ...data.after, status: "cycled" };
+        currentRef.current = cycled; setState(s => ({ ...s, current: cycled })); runningRef.current=false; setRunning(false); return;
+      }
+      currentRef.current = data.after; setState(s => ({ ...s, current: data.after }));
       if (data.after.status !== "running") { runningRef.current=false; setRunning(false); }
       else if (runningRef.current) window.setTimeout(() => stepRef.current?.(), 0);
     };
@@ -176,9 +247,6 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
     const current = currentRef.current, rows = traceRef.current;
     if (!current || current.status !== "running" || busyRef.current) { runningRef.current=false; setRunning(false); return; }
     if (rows.length >= EMULATOR_TRACE_LIMIT) { const limited={...current,status:"step-limit"}; currentRef.current=limited; setState(s=>({...s,current:limited})); setError(`Step limit reached (${EMULATOR_TRACE_LIMIT} retained snapshots). Reset to start a new trace.`); runningRef.current=false; setRunning(false); return; }
-    const key = `${current.pc}:${current.r0}:${current.r1}:${current.memory.join("")}`;
-    if (seenRef.current.has(key)) { const cycled = { ...current, status: "cycled" }; currentRef.current = cycled; setState(s => ({ ...s, current: cycled })); setRunning(false); return; }
-    seenRef.current.add(key);
     if (!rows.length) { const ok = saveDebugHistory(loaded.nibbles, loaded.source); setHistory(readDebugHistory()); setSaveMessage(ok ? "Saved locally on this device." : "Local history could not be saved; execution is unaffected."); }
     busyRef.current=true; worker.current?.postMessage({ type: "step", id: rows.length + 1, current });
   };
@@ -187,14 +255,62 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   React.useEffect(() => () => { runningRef.current=false; worker.current?.terminate(); }, []);
   const loadHistory = item => resetRun(item.nibbles, item.source ?? { label: "Recently debugged on this device" });
   return <section className="page-section emulator-page"><p className="eyebrow">INSPECT A 4917 PROGRAM</p><h1>Program emulator</h1>
-    <div className="emulator-editor"><label htmlFor="emulator-program">Program nibbles</label><textarea id="emulator-program" value={input} onChange={e => { const value=e.target.value; setInput(value); const edited=parseProgram(value); if (loaded && edited.nibbles && edited.nibbles !== loaded.nibbles) resetRun(edited,{ label: "Edited copy" }); }} placeholder="8A 30" rows="2"/><div className="emulator-input-meta"><span>{parsed.nibbles ? `${parsed.length} nibbles · ${parsed.nibbles}` : "Enter 1–16 hexadecimal nibbles"}</span><button className="button button-primary" disabled={!!parsed.error} onClick={() => resetRun(parsed, { label: "Custom program" })}>Load program</button></div>{parsed.error && <p className="inline-error" role="alert">{parsed.error}</p>}</div>
+    <div className="emulator-editor"><label htmlFor="emulator-program">Program nibbles</label><textarea id="emulator-program" value={input} onChange={e => { const value=e.target.value; setInput(value); const edited=parseProgram(value); if (loaded && edited.nibbles && edited.nibbles !== loaded.nibbles) resetRun(edited,{ label: "Edited copy" }); }} placeholder="8A 30" rows="2"/><div className="emulator-input-meta"><span>{parsed.nibbles ? `${parsed.length} nibbles · ${parsed.nibbles}` : "Enter 1–16 hexadecimal nibbles"}</span><button className="button button-primary" disabled={!!parsed.error} onClick={() => resetRun(parsed, { label: "Custom program" })}>Load program</button></div>{parsed.error && input.length > 0 && <p className="inline-error" role="alert">{parsed.error}</p>}</div>
     {loaded && <p className="emulator-provenance"><strong>{loaded.source?.label ?? "Custom program"}</strong> · {loaded.length} nibbles{loaded.source?.outputScore ? ` · score ${loaded.source.outputScore}` : ""}{loaded.source?.alias ? ` · ${loaded.source.alias}` : ""}{loaded.source?.candidateRange ? ` · range ${loaded.source.candidateRange}` : ""}</p>}
     <div className="emulator-layout"><div className="emulator-machine"><div className="emulator-controls"><button className="button button-primary" onClick={step} disabled={!state || state.current.status !== "running" || running}>Step</button><button className="button" onClick={() => {runningRef.current=true;setRunning(true);}} disabled={!state || state.current.status !== "running" || running}>Run</button><button className="button" onClick={() => {runningRef.current=false;setRunning(false);}} disabled={!running}>Pause</button><button className="button button-quiet" onClick={() => loaded && resetRun(loaded, loaded.source)} disabled={!loaded}>Reset</button><span role="status">{running ? "Running" : state?.current.status ?? "Ready"}</span></div>
+      {state && <div className="cycle-watch" aria-label="Tortoise and hare cycle detection pointers">
+        <div><span className="cycle-pointer tortoise">T</span><strong>Tortoise</strong><span>State #{cyclePointers.tortoiseIndex} · PC {tortoiseSnapshot?.pc.toString(16).toUpperCase().padStart(2,"0") ?? "—"}</span></div>
+        <div><span className="cycle-pointer hare">H</span><strong>Hare</strong><span>State #{cyclePointers.hareIndex} · PC {hareSnapshot?.pc.toString(16).toUpperCase().padStart(2,"0") ?? "—"}</span></div>
+        <p>Each step moves the hare forward one instruction. The tortoise moves forward every second step; their full machine states are compared as the hare advances.</p>
+      </div>}
       <div className="emulator-registers"><div><small>PROGRAM COUNTER</small><strong>{shown ? shown.pc.toString(16).toUpperCase().padStart(2,"0") : "—"}</strong></div><div><small>R0</small><strong>{shown?.r0 ?? "—"}</strong></div><div><small>R1</small><strong>{shown?.r1 ?? "—"}</strong></div><div><small>OUTPUT CHARS</small><strong>{shown?.outputCount ?? 0}</strong></div></div>
       <h2>Memory inspector</h2><div className="emulator-memory">{shown?.memory.map((v,i) => <div key={i} className={`${i === shown.pc ? "active" : ""} ${i === ((shown.pc+1)&15) && shown.memory[shown.pc] >= 8 ? "operand" : ""}`}><small>{i.toString(16).toUpperCase().padStart(2,"0")}</small><strong>{v.toString(16).toUpperCase()}</strong></div>)}</div>
       </div><aside className="emulator-history"><h2>Recently debugged on this device</h2><p>Stored locally in this browser. Your history is not synced to your account.</p>{saveMessage && <p role="status">{saveMessage}</p>}{history.length ? <ul>{history.map(item => <li key={item.nibbles}><button className="text-link" onClick={() => loadHistory(item)}><code>{item.nibbles}</code> · {item.length} nibbles</button><button aria-label={`Remove ${item.nibbles} from history`} onClick={() => { const next=history.filter(x=>x.nibbles!==item.nibbles); try { localStorage.setItem("p18-debugged-programs-v1",JSON.stringify(next)); setHistory(next); } catch { setSaveMessage("Local history could not be updated."); } }}>Remove</button></li>)}</ul> : <p>No programs debugged yet.</p>}<button className="button button-quiet" onClick={() => { try { localStorage.removeItem("p18-debugged-programs-v1"); setHistory([]); setSaveMessage("Local history cleared."); } catch { setSaveMessage("Local history could not be cleared."); } }}>Clear history</button></aside></div>
     <div className="emulator-tabs"><button aria-selected={tab === "trace"} onClick={() => setTab("trace")}>Full trace ({trace.length})</button><button aria-selected={tab === "output"} onClick={() => setTab("output")}>Output ({output.length})</button></div>
-    {tab === "output" ? <section className="emulator-output"><h2>Output stream</h2><p>{state?.current.outputCount ?? 0} characters</p><code>{output.map(x => String(x)).join(", ") || "No output yet"}</code></section> : <section className="emulator-trace"><h2>Execution trace</h2><p>Initial snapshot, then one complete state transition per executed instruction.</p>{state && <button className="emulator-trace-row" onClick={() => setSelected(0)}><strong>Initial state</strong><span>PC {state.initial.pc} · R0 {state.initial.r0} · R1 {state.initial.r1} · output 0 chars · memory [{state.initial.memory.join(" ")}]</span></button>}{trace.map((row,i) => { const delta=(row.after.pc-row.before.pc+16)&15; const movement=delta===1?"advance-one":delta===2?"advance-two":"jump"; const explanation=delta===1?"Program counter advanced by one":delta===2?"Program counter advanced by two":"Program counter jumped to a target"; return <button key={i} className={`emulator-trace-row ${selected===i+1?"selected":""}`} onClick={() => setSelected(i+1)}><strong>Step {i+1} · @{row.address.toString(16).toUpperCase().padStart(2,"0")} · {row.mnemonic} <small>opcode {row.opcode.toString(16).toUpperCase()}{row.operand===null?"":`, operand ${row.operand.toString(16).toUpperCase()}`}</small></strong><span>PC <b className={movement} title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`} tabIndex="0">{delta===1||delta===2?row.after.pc:`${row.before.pc} → ${row.after.pc}`}</b> · R0 {row.before.r0===row.after.r0?<i>{row.after.r0}</i>:<em>{row.before.r0} → {row.after.r0}</em>} · R1 {row.before.r1===row.after.r1?<i>{row.after.r1}</i>:<em>{row.before.r1} → {row.after.r1}</em>} · memory {row.changedMemory?`[${row.after.memory.join(" ")}]`:"—"} · output {row.after.outputCount} chars · {row.after.status}</span></button>; })}{trace.length >= EMULATOR_TRACE_LIMIT && <p role="alert">Trace limit reached ({EMULATOR_TRACE_LIMIT} snapshots). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}</section>}
+    {tab === "output" ? <section className="emulator-output"><h2>Output stream</h2><p>{state?.current.outputCount ?? 0} characters</p><code>{output.map(x => String(x)).join(", ") || "No output yet"}</code></section> : <section className="emulator-trace">
+      <h2>Full execution trace</h2>
+      <p>Every instruction is retained in order. Select a row to restore that state in the registers and memory inspector. Output shows the cumulative character count; use the Output tab to inspect emitted values.</p>
+      <p className="trace-key">PC movement: <span className="pc-step-one">+1 forward</span> · <span className="pc-step-two">+2 forward</span> · <span className="pc-jump">jump</span>. Cycle pointers: <span className="cycle-pointer tortoise">T</span> tortoise · <span className="cycle-pointer hare">H</span> hare. Hover a PC value for its movement type.</p>
+      <div className="trace-scroll" role="region" aria-label="Full execution trace table" tabIndex="0"><table className="trace-table">
+        <thead><tr><th scope="col">Step</th><th scope="col">Address</th><th scope="col">Instruction</th><th scope="col">Operand</th><th scope="col">R0<br/><small>before / after</small></th><th scope="col">R1<br/><small>before / after</small></th><th scope="col">PC</th><th scope="col">Cumulative output length</th><th scope="col">Memory / event</th></tr></thead>
+        <tbody>
+          {state && <tr data-cycle-state="0" className={`emulator-trace-row ${selected === 0 ? "selected" : ""} ${cyclePointers.tortoiseIndex === 0 ? "cycle-tortoise" : ""} ${cyclePointers.hareIndex === 0 ? "cycle-hare" : ""} ${cycle && (cycle.tortoiseIndex === 0 || cycle.hareIndex === 0) ? "cycle-match" : ""}`} role="button" tabIndex="0" aria-label={`Initial state · ${cyclePointers.tortoiseIndex === 0 ? "Tortoise · " : ""}${cyclePointers.hareIndex === 0 ? "Hare · " : ""}restore snapshot`} aria-current={selected === 0 ? "step" : undefined} onClick={() => setSelected(0)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(0); } }}>
+            <td>Initial{cyclePointers.tortoiseIndex === 0 && <> <span className="cycle-marker tortoise">T</span></>}{cyclePointers.hareIndex === 0 && <> <span className="cycle-marker hare">H</span></>}</td><td className="trace-unchanged">—</td><td className="trace-unchanged">—</td><td className="trace-unchanged">—</td><td className="trace-unchanged">{state.initial.r0.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-unchanged">{state.initial.r1.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-unchanged">{state.initial.pc.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-output">0 chars</td><td className="trace-memory">[{state.initial.memory.map(value => value.toString(16).toUpperCase()).join(",")}]</td>
+          </tr>}
+          {trace.map((row,i) => {
+            const delta=(row.after.pc-row.before.pc+16)&15;
+            const movement=delta===1?"advance-one":delta===2?"advance-two":"jump";
+            const explanation=delta===1?"Program counter incremented forward by one address":delta===2?"Program counter advanced forward by two addresses":"Program counter jumped to a target";
+            const changedCells=row.after.memory.flatMap((value,address)=>value===row.before.memory[address]?[]:[`${address.toString(16).toUpperCase()}:${value.toString(16).toUpperCase()}`]);
+            const memoryEvent=changedCells.length?changedCells.join(" · "):row.after.status==="halted"?"HALT":"—";
+            const hex=value=>value.toString(16).toUpperCase().padStart(2,"0");
+            const stateIndex = i + 1;
+            return <tr key={i} data-cycle-state={stateIndex} className={`emulator-trace-row ${selected===stateIndex?"selected":""} ${cyclePointers.tortoiseIndex === stateIndex ? "cycle-tortoise" : ""} ${cyclePointers.hareIndex === stateIndex ? "cycle-hare" : ""} ${cycle && (cycle.tortoiseIndex === stateIndex || cycle.hareIndex === stateIndex) ? "cycle-match" : ""}`} role="button" tabIndex="0" aria-label={`Step ${String(i+1).padStart(2,"0")}: ${row.mnemonic} at ${hex(row.address)}${cyclePointers.tortoiseIndex === stateIndex ? " · Tortoise pointer" : ""}${cyclePointers.hareIndex === stateIndex ? " · Hare pointer" : ""} · restore state after instruction`} aria-current={selected===stateIndex?"step":undefined} onClick={() => setSelected(stateIndex)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(stateIndex); } }}>
+              <td>{String(i+1).padStart(2,"0")}{cyclePointers.tortoiseIndex === stateIndex && <> <span className="cycle-marker tortoise">T</span></>}{cyclePointers.hareIndex === stateIndex && <> <span className="cycle-marker hare">H</span></>}</td><td>{hex(row.address)}</td><td className="trace-instruction">{row.mnemonic}</td><td className={row.operand===null?"trace-unchanged":"trace-operand"}>{row.operand===null?"—":hex(row.operand)}</td>
+              <td>{row.before.r0===row.after.r0?<span className="trace-unchanged">{hex(row.after.r0)}</span>:<><span className="trace-before">{hex(row.before.r0)}</span> <span className="trace-after changed">{hex(row.after.r0)}</span></>}</td>
+              <td>{row.before.r1===row.after.r1?<span className="trace-unchanged">{hex(row.after.r1)}</span>:<><span className="trace-before">{hex(row.before.r1)}</span> <span className="trace-after changed">{hex(row.after.r1)}</span></>}</td>
+              <td>{delta===1||delta===2?<span className={`trace-pc ${movement}`} title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`}>{hex(row.after.pc)}</span>:<span className="trace-pc pc-jump" title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`}><span className="trace-before">{hex(row.before.pc)}</span> → {hex(row.after.pc)}</span>}</td>
+              <td className="trace-output">{row.after.outputCount.toLocaleString()} chars</td><td className={memoryEvent==="—"?"trace-unchanged":"trace-memory"}>{memoryEvent}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table></div>
+      <div className="trace-status"><span>Initial snapshot + every executed instruction</span><span>{trace.length} executed steps · {(state?.current.status ?? "READY").toUpperCase()}</span></div>
+      {cycle && <section className="cycle-detection" role="status" aria-label="Detected cycle">
+        <h3>Cycle detected</h3>
+        <p>The tortoise and hare met: their full machine states are equal. Output count does not affect cycle detection.</p>
+        <div className="cycle-states">
+          {[{ label: `Tortoise · state #${cycle.tortoiseIndex}`, snapshot: snapshots[cycle.tortoiseIndex] }, { label: `Hare · state #${cycle.hareIndex}`, snapshot: snapshots[cycle.hareIndex] }].map(({ label, snapshot }, index) => <React.Fragment key={label}>
+            {index === 1 && <span className="cycle-equals" aria-label="equals">=</span>}
+            <article className="cycle-state">
+              <h4>{label}</h4><code>PC {snapshot.pc.toString(16).toUpperCase().padStart(2,"0")} · R0 {snapshot.r0.toString(16).toUpperCase().padStart(2,"0")} · R1 {snapshot.r1.toString(16).toUpperCase().padStart(2,"0")}</code>
+              <small>Memory: {snapshot.memory.map(value => value.toString(16).toUpperCase()).join("")}</small>
+            </article>
+          </React.Fragment>)}
+        </div>
+      </section>}
+      {trace.length >= EMULATOR_TRACE_LIMIT && <p role="alert">Trace limit reached ({EMULATOR_TRACE_LIMIT} snapshots). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}
+    </section>}
     <details><summary>Load example</summary><h2>Notable published examples</h2><p>These are a bounded selection of validated public winner records, not a full archive. <Link to="/leaderboard">Browse the contribution leaderboard</Link>.</p>{publicWinners.state === "loading" && <p role="status">Loading published examples…</p>}{publicWinners.state === "not-ready" && <p>Public winner examples are not available yet.</p>}{["error","unavailable"].includes(publicWinners.state) && <p role="alert">Public examples could not be loaded. <button className="text-link" onClick={onRetryPublicWinners}>Retry</button></p>}{publicWinners.state === "empty" && <p>No validated public winner examples are available.</p>}{publicWinners.state === "ready" && <ul>{publicWinners.rows.map((record,i) => <li key={`${record.alias}-${record.programLength}-${record.candidateId}`}><button className="text-link" onClick={() => resetRun(record.program,{label:"Public leaderboard",alias:record.alias,outputScore:record.outputLength,contributionRank:record.contributionRank,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · {record.alias} (rank {record.contributionRank}) · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}{account.state === "signed-in" ? <><h2>My best programs</h2>{personalWinners.state === "loading" && <p role="status">Loading your best programs…</p>}{personalWinners.state === "unavailable" && <p>Your personal winner records are not available right now. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "error" && <p role="alert">Your personal best programs could not be loaded. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "empty" && <p>No personal best programs have been recorded yet.</p>}{personalWinners.state === "ready" && <ul>{personalWinners.rows.map(record => <li key={record.programLength}><button className="text-link" onClick={() => resetRun(record.program,{label:"Personal best",outputScore:record.outputLength,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}</> : account.state !== "loading" && <p><Link to="/login">Sign in</Link> to view personal best programs.</p>}</details>
   </section>;
 }
@@ -253,6 +369,7 @@ function SpeedRateChart({ title, history = [] }) {
 export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
   const speedRunning = speedTest.state === "running";
+  const beginSpeedTestWakeLock = useWakeLockWhile(speedRunning);
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds measured` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
@@ -272,7 +389,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
         {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.min(30, Math.floor(speedTest.progress.measuredSeconds))} of 30 seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}</div></>}
         {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Recommended default: <strong>Automatic · WebGPU first when available, then WASM CPU · {speedResult.cpuWorkers} workers</strong>. This device's speed test found {recommendation === "gpu" ? "WebGPU usable" : "WASM CPU to be the available recommended path"}; run configuration is set to Automatic and saved on this device.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so the saved compute method was not changed.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
-        <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={onSpeedTest}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
+        <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
       </div>
     </div>
     <div className="device-actions">{checking ? <button className="button button-secondary" onClick={onCancel}>Cancel check</button> :

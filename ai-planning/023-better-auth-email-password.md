@@ -3,46 +3,177 @@
 **Status:** Proposed
 **Created:** 2026-12-07
 
-## Open questions
+## Accepted decisions
 
-### Q1. How should local development deliver verification and password-reset email?
+### Q2. Existing provider identity mapping — accepted option A
 
-**Why it matters:** Email/password accounts need email verification and a
-recovery path. Local development should exercise those flows without sending
-real messages to users or requiring production email credentials.
+Preserve each existing `(provider, issuer, subject) -> account_id` mapping and
+require an authenticated, explicit link before associating a Better Auth user
+or provider identity. Never merge accounts based only on matching email
+addresses or profile data. Keep stable app account IDs, guest memberships,
+and contribution identities unchanged. The person must prove control of the
+existing account with a recent session and control of the new identity through
+email verification or fresh provider authorization.
 
-**Worked example:** A developer registers `dev@example.test`, receives a
-verification link, and resets the password. The flow should be testable on a
-local runtime without delivering a real email.
+#### Q2 sequence: link email/password to an existing provider account
 
-- **A — Capture mail locally and use a transactional provider in production.**
-  Configure Better Auth with Mailpit as a local SMTP sink for development and
-  an explicitly configured sender for deployed environments. Run Mailpit on
-  loopback ports `1025` (SMTP) and `8025` (web inbox); open the inbox, inspect
-  the captured verification or reset message, and follow its local link.
-- **B — Use the production email provider in every environment.** This tests
-  deliverability more closely, but risks sending test messages and requires
-  credentials on developer machines.
+An existing Google/GitHub login first resolves through its exact provider
+identity tuple to the existing stable app account ID. To add email/password,
+the person must still have that authenticated account session and prove
+control of the new email address through Better Auth verification. The
+one-use link intent binds the pending identity to the initiating account and
+session. The final mapping is committed only after both proofs pass.
 
-**Recommendation: A.** The developer starts Mailpit with one local Docker
-command, configures the local runtime's SMTP host as `127.0.0.1:1025`, and
-views captured messages at `http://127.0.0.1:8025`. Better Auth's
-`sendVerificationEmail` and `sendResetPassword` callbacks use the same
-templates and generated URLs as deployed environments, but Mailpit intercepts
-the SMTP delivery. Bind both ports to loopback and do not configure a local
-fallback that forwards to a real sender. Select and configure the production
-sender separately. Mailpit documents these default SMTP and web UI ports in
-its [Docker setup](https://mailpit.axllent.org/docs/install/docker/); Better
-Auth documents the [verification callback](https://better-auth.com/docs/concepts/email)
+```mermaid
+sequenceDiagram
+    actor Person
+    participant Browser as Browser / React
+    participant OAuth as Existing Google or GitHub
+    participant API as App API and identity-link service
+    participant Auth as Better Auth
+    participant Email as Email delivery
+    participant DB as Account and identity database
+
+    Person->>Browser: Sign in with existing Google or GitHub login
+    Browser->>OAuth: Complete provider authorization
+    OAuth-->>API: Return provider, issuer, and subject
+    API->>DB: Resolve exact provider identity tuple to stable account_id
+    DB-->>API: Return existing account_id and legacy session
+    API-->>Browser: Establish authenticated app session
+    Person->>Browser: Choose Add email and password
+    Browser->>API: Request an email identity link
+    API->>DB: Confirm recent authenticated session and account_id
+    API->>DB: Create short-lived, one-use link intent bound to account_id and session
+    Person->>Browser: Submit new email and password
+    Browser->>Auth: Create pending email user
+    Auth->>DB: Store password hash and unverified Better Auth user
+    Auth->>Email: Send verification link with link-intent state
+    Person->>Email: Open verification email
+    Email-->>Person: Show one-use verification link
+    Person->>Browser: Follow link in the same browser session
+    Browser->>Auth: Verify email token
+    Auth->>DB: Consume token and mark Better Auth email verified
+    Auth-->>API: Return verified user and link-intent state
+    API->>DB: Recheck current session, intent, and verified user
+    alt Intent is valid and email identity is unclaimed
+        API->>DB: Atomically attach verified user to the same account_id
+        DB-->>API: Preserve legacy provider mapping and guest memberships
+        API-->>Browser: Confirm email login is linked to the existing account
+    else Email identity is already linked to this same account
+        API->>DB: Treat retry as idempotent success
+        API-->>Browser: Confirm email login is linked to the existing account
+    else Email identity is linked to a different account
+        API->>DB: Make no changes and record a link conflict
+        API-->>Browser: Ask person to sign into the other account to resolve explicitly
+    else Session or link intent expired or invalid
+        API->>DB: Make no changes and consume or expire the intent
+        API-->>Browser: Require fresh sign-in and restart the link flow
+    end
+```
+
+During the later Google/GitHub migration, apply the same rule to each external
+provider identity: require a recent Better Auth session and a fresh provider
+authorization, then compare the exact `(provider, issuer, subject)` tuple
+with the preserved legacy mapping in a transaction. Attach it only if it is
+unclaimed or already resolves to that same stable `account_id`; if it resolves
+to another account, stop without merging or moving history.
+
+### Q1. Local email delivery — accepted option A
+
+Use Mailpit as the local SMTP sink and a separately configured transactional
+sender in deployed environments. Better Auth's `sendVerificationEmail` and
+`sendResetPassword` callbacks send the same messages and generated URLs in
+both environments; local SMTP delivery is intercepted by Mailpit and never
+falls back to a real sender. Bind Mailpit to loopback only. Mailpit documents
+its default ports in its [Docker setup](https://mailpit.axllent.org/docs/install/docker/);
+Better Auth documents the [verification callback](https://better-auth.com/docs/concepts/email)
 and [password-reset callback](https://better-auth.com/docs/authentication/email-password).
+
+Start the local mail sink in a terminal:
 
 ```sh
 docker run --rm --name proposal18-mailpit \
   -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
 ```
 
-Leave this process running while using the local service; stop it with
-Ctrl-C. Open the captured inbox in a browser at `http://127.0.0.1:8025`.
+Leave it running while testing. Local API SMTP settings point to
+`127.0.0.1:1025`; view captured messages at `http://127.0.0.1:8025`. Stop
+Mailpit with Ctrl-C. The React app runs at `http://localhost:5174`; Vite
+forwards its same-origin `/api/auth/*` requests to the local API at
+`http://127.0.0.1:8000`. Configure Better Auth's public base URL to the
+browser-visible Vite origin in development so email links return through that
+proxy and preserve the app's local cookies.
+
+With `requireEmailVerification` and `autoSignInAfterVerification` enabled, the
+registration and verification sequence is:
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant Browser as Browser / React
+    participant Vite as Vite proxy :5174
+    participant API as Local API + Better Auth :8000
+    participant DB as Local SQLite
+    participant SMTP as Mailpit SMTP :1025
+    participant Inbox as Mailpit web inbox :8025
+
+    Person->>Browser: Open sign-up and enter email/password
+    Browser->>Vite: POST /api/auth/sign-up/email
+    Vite->>API: Forward same-origin auth request and guest cookie
+    API->>DB: Store unverified user, password hash, and one-use verification token
+    API->>SMTP: Send verification email with public Vite callback URL
+    SMTP->>Inbox: Capture message, without external delivery
+    API-->>Browser: Sign-up accepted and show check-your-email state
+    Person->>Inbox: Open http://127.0.0.1:8025
+    Inbox-->>Person: Display captured verification message and link
+    Person->>Browser: Click link to http://localhost:5174/api/auth/verify-email?token=...
+    Browser->>Vite: GET verification URL with local cookies
+    Vite->>API: Forward verification request
+    API->>DB: Validate and consume token, then mark email verified
+    API->>DB: Create or find stable app account and Better Auth user mapping
+    API->>DB: Link current guest if its cookie is valid, then create authenticated session
+    API-->>Browser: Set HttpOnly session cookie and redirect to React app
+    Browser->>Vite: GET /api/auth/get-session
+    Vite->>API: Forward session request
+    API->>DB: Resolve session and app-account mapping
+    API-->>Browser: Return minimal signed-in account state
+```
+
+The one-use verification token is the only credential in the email link; the
+password is never placed in a URL or email. The app account mapping and guest
+membership operation must be idempotent. In production, the same Better Auth
+callbacks target the configured sender and the callback URL uses the deployed
+trusted origin; Mailpit is not enabled there.
+
+Password reset uses the same capture path:
+
+```mermaid
+sequenceDiagram
+    actor Person
+    participant Browser as Browser / React
+    participant Vite as Vite proxy :5174
+    participant API as Local API + Better Auth :8000
+    participant DB as Local SQLite
+    participant SMTP as Mailpit SMTP :1025
+    participant Inbox as Mailpit web inbox :8025
+
+    Person->>Browser: Enter email on forgot-password form
+    Browser->>Vite: POST /api/auth/request-password-reset
+    Vite->>API: Forward reset request
+    API->>DB: Create short-lived, one-use reset token
+    API->>SMTP: Send reset email with public Vite callback URL
+    SMTP->>Inbox: Capture message, without external delivery
+    API-->>Browser: Show generic confirmation
+    Person->>Inbox: Open captured reset email
+    Inbox-->>Person: Display reset link
+    Person->>Browser: Click link to http://localhost:5174/reset-password?token=...
+    Browser-->>Person: Show React reset-password form with one-use token
+    Person->>Browser: Enter a new password
+    Browser->>Vite: POST /api/auth/reset-password with token and new password
+    Vite->>API: Forward reset request
+    API->>DB: Consume token, hash new password, apply session-revocation policy
+    API-->>Browser: Confirm reset and return to sign-in
+```
 
 For ordinary UI testing, add a project command that seeds a small set of
 verified local fixture accounts with documented test-only passwords; this
@@ -50,56 +181,15 @@ does not send mail. Keep at least one end-to-end test that registers a fresh
 account, reads the actual verification email from Mailpit, and follows its
 link, so the captured-email path is still covered.
 
-### Q2. How should existing Google and GitHub identities map during migration?
+### Q3. Deployment profile scope — accepted option A
 
-**Why it matters:** Existing provider accounts own stable `account_id` values
-and guest-history memberships. Better Auth user IDs must not silently create a
-second app account for someone who already signed in with Google or GitHub.
-
-**Worked example:** A person has guest history linked to the current Google
-identity and later creates an email/password login with the same email address.
-Matching the email automatically could link identities without proving
-control of both logins.
-
-- **A — Preserve the existing provider-to-account mapping and require an
-  authenticated, explicit link.** Keep the stable app account ID; link the new
-  Better Auth user or provider only after the person proves control of both
-  identities.
-- **B — Merge accounts automatically when verified email addresses match.**
-  This is convenient, but identity providers may differ in email verification
-  guarantees and matching can grant access to another account's history.
-- **C — Create a separate app account for every Better Auth user.** This keeps
-  the migration simple but strands history and contribution attribution unless
-  accounts are linked later.
-
-**Recommendation: A.** Never use email equality alone to merge app accounts.
-Retain and test the current provider identity mapping until the social-login
-migration is complete.
-
-### Q3. Which deployment profiles must support Better Auth in the first release?
-
-**Why it matters:** The local service stores account data in SQLite. The AWS
-profile uses separate persistence adapters, so using Better Auth's SQLite
-adapter does not automatically provide deployment parity.
-
-**Worked example:** Email/password sign-in works against the local SQLite
-runtime, while the AWS deployment still only accepts existing provider
-sessions. The project would then have different account capabilities by
-deployment.
-
-- **A — Require both local and AWS profiles in the first release.** Select or
-  implement a Better Auth persistence integration for each profile before
-  enabling the feature. This preserves deployment parity but may expand the
-  work substantially.
-- **B — Ship local support first behind an explicit deployment capability.**
-  Keep AWS behavior unchanged until its persistence integration is designed
-  and validated. This delivers incrementally but temporarily exposes
-  different login capabilities.
-
-**Recommendation: B.** Do not claim parity until it is demonstrated. Use the
-local SQLite profile as the first integration target; keep AWS accounts and
-sessions working through their current adapter until a supported Better Auth
-storage design is selected.
+Both the local and AWS deployment profiles must support Better Auth in the
+first release of email/password login. Use the existing SQLite database for
+local development and DynamoDB for AWS. Select or implement a Better Auth
+persistence integration for each store before enabling the feature. Preserve
+equivalent account, session, email-verification, password-reset, and
+guest-linking semantics across both profiles. Do not enable email/password
+on only one profile as a temporary rollout state.
 
 ## Summary
 
@@ -115,11 +205,10 @@ Google and GitHub sign-in onto Better Auth, with an explicit identity-linking
 flow that preserves existing account IDs and guest history. Never merge
 accounts merely because their email strings match.
 
-The first implementation target is the local Node.js service and SQLite
-database. Keep the AWS profile operational on its current account adapter
-until its Better Auth persistence integration is designed. Do not silently
-disable an existing login provider or claim identical capabilities across
-profiles during that interval.
+Implement the local Node.js/SQLite and AWS/DynamoDB persistence integrations
+as one feature slice. Do not silently disable an existing login provider;
+enable the new email/password flow only after both profiles pass the same
+account and session behavior checks.
 
 ## Existing account model
 
@@ -157,8 +246,8 @@ schema generation against the shared SQLite file.
   guest histories or administrative actions.
 - Add Google and GitHub to Better Auth in a later milestone, with explicit
   linking and migration from existing provider identities.
-- Keep local and AWS account capabilities clearly documented while their
-  persistence integrations differ.
+- Provide Better Auth persistence integrations for local SQLite and AWS
+  DynamoDB, with equivalent observable authentication and account behavior.
 
 ## Non-goals
 
@@ -172,22 +261,28 @@ schema generation against the shared SQLite file.
   multi-factor authentication in the first milestone.
 - Removing Google/GitHub login before the Better Auth social-provider
   migration is complete.
-- Claiming local and AWS profile parity before both integrations have been
-  exercised.
+- Introducing profile-specific user-visible differences in registration,
+  verification, sign-in, reset, session, or guest-history behavior.
 
 ## Milestone 1: email and password
 
 ### Server and storage
 
 1. Pin and configure Better Auth as an ESM server dependency. Mount its
-   handler under a same-origin `/api/auth/*` route in the local runtime's HTTP
-   routing layer. The current service is not Express; adapt the documented
-   handler to the existing server rather than introducing a second server or
-   forwarding authentication through Vite in production.
-2. Use Better Auth's SQLite integration for its authentication tables. Apply
-   an additive migration and retain the existing account and guest tables.
-   Inspect the generated schema and names first; Better Auth's `account`
-   table must not conflict with or replace the app's plural `accounts` table.
+   handler under a same-origin `/api/auth/*` route in both deployment
+   profiles. The local service is not Express; adapt the documented handler
+   to its existing HTTP routing layer rather than introducing a second local
+   server or forwarding authentication through Vite in production. Provide an
+   equivalent AWS handler using the existing API/runtime boundary.
+2. Use Better Auth's SQLite integration for local authentication tables and
+   select or implement a Better Auth persistence integration for AWS
+   DynamoDB. Apply additive, profile-appropriate storage changes: inspect
+   generated SQLite schema and names first, and define the DynamoDB table,
+   key, index, conditional-write, and item-versioning strategy. Better Auth's
+   SQLite `account` table must not conflict with or replace the app's plural
+   `accounts` table. Both integrations must pass the same behavioral contract
+   for user creation, credential verification, verification tokens, reset
+   tokens, sessions, and retries.
 3. Add a mapping table from Better Auth user ID to stable application
    `account_id`. Create the app account and mapping transactionally when an
    email identity is verified and first accepted. Ensure retries are
@@ -320,6 +415,10 @@ same trusted origin where practical.
   fixture can sign in with its documented password, verify its email state
   and app-account mapping, and confirm it refuses AWS/production/ambiguous
   profiles without changing data.
+- Run the same authentication contract suite against the local SQLite and
+  AWS DynamoDB persistence integrations. Cover duplicate signup, verification-token
+  consumption, password reset, session expiry/revocation, mapping idempotency,
+  guest-history authorization, and concurrent retries.
 - Verify password hashes are not plaintext, not returned through APIs, and
   not logged. Verify cookies have the intended HttpOnly, Secure, and
   SameSite attributes in each deployment profile.
@@ -334,18 +433,19 @@ same trusted origin where practical.
   contribution links. Confirm current account IDs and history remain intact.
 - Before Milestone 2, test both current provider identities and Better Auth
   social identities against explicit linking and duplicate-account cases.
-- For AWS, document the existing behavior until its Better Auth storage
-  integration is approved and tested. Do not report feature parity while it
-  differs.
+- Validate the AWS DynamoDB Better Auth persistence integration against the existing
+  account/runtime contract before enabling email/password there. A missing or
+  incompatible adapter blocks release of this feature on both profiles.
 
 ## Rollout
 
 Ship Milestone 1 behind an account-authentication capability/configuration
-flag. The local profile enables Better Auth email/password after migrations
-and mail capture are available. The AWS profile keeps its current provider
-session behavior until Q3 is resolved and an integration is ready. Guest
-work continues if Better Auth, email delivery, or a social provider is
-unavailable.
+flag that is enabled only when both local and AWS persistence integrations,
+migrations, email delivery, and shared contract tests are ready. The local
+profile uses SQLite and Mailpit for development; AWS uses DynamoDB and its
+configured email sender. If either integration
+is not ready, keep the new email/password feature disabled in both profiles;
+existing guest participation and current provider login continue to work.
 
 After the first milestone has operated without account/history regressions,
 implement the Google/GitHub migration as Milestone 2. Keep both login paths

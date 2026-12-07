@@ -84,6 +84,7 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   const staticDirectory = await mkdtemp(join(tmpdir(), "proposal18-spa-"));
   context.after(() => rm(staticDirectory, { recursive: true, force: true }));
   await writeFile(join(staticDirectory, "index.html"), "<main>4917 app shell</main>");
+  await writeFile(join(staticDirectory, "cpu-worker-pool.js"), "export const pool = true;");
   const api = await h.makeApi(service, { staticDirectory });
 
   for (const route of ["/account", "/account/", "/login", "/leaderboard", "/run-configuration"]) {
@@ -91,6 +92,9 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
     assert.equal(response.status, 200, `${route} should load the client-side app shell`);
     assert.match(await response.text(), /4917 app shell/);
   }
+  const workerPool = await fetch(`${api.baseUrl}/cpu-worker-pool.js`);
+  assert.equal(workerPool.status, 200);
+  assert.match(await workerPool.text(), /pool = true/);
   assert.equal((await fetch(`${api.baseUrl}/not-a-client-route`)).status, 404);
 });
 

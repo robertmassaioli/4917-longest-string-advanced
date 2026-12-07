@@ -18,6 +18,9 @@ test("React volunteer page explains the campaign and requires an account before 
   }) }));
 
   await page.goto("/");
+  await expect(page.locator(".brand-mark")).toHaveAttribute("src", "/brand-mark.svg");
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "/brand-mark.svg");
+  expect((await page.request.get("/brand-mark.svg")).status()).toBe(200);
   await expect(page.getByRole("heading", { name: /help search for the longest-running program/i })).toBeVisible();
   await expect(page.getByText("An account is required to reserve a search range.")).toBeVisible();
   await expect(page.locator("#solve-length-label")).toBeHidden();
@@ -111,6 +114,45 @@ test("run type and schedule settings save locally and stay separate from the cam
   await expect(page.locator(".run-configuration-page")).toBeHidden();
 });
 
+test("scheduled run options show, save, and restore selected days, hours, and local time zone", async ({ page }) => {
+  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
+  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+
+  await page.goto("/run-configuration");
+  const scheduleFields = page.locator("#solve-schedule-fields");
+  await expect(scheduleFields).toBeHidden();
+  await page.locator('input[name="run-type"][value="schedule"]').check();
+  await expect(scheduleFields).toBeVisible();
+
+  for (const day of ["mon", "wed", "fri"]) await page.locator(`input[name="schedule-day"][value="${day}"]`).uncheck();
+  await page.locator('input[name="schedule-day"][value="sat"]').check();
+  await page.locator("#solve-schedule-start").fill("06:15");
+  await page.locator("#solve-schedule-end").fill("08:45");
+
+  const localTimeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  await expect(page.locator("#schedule-time-zone-label")).toHaveText(localTimeZone);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({
+    mode: "schedule",
+    scheduleStart: "06:15",
+    scheduleEnd: "08:45",
+    scheduleWeekdays: ["tue", "thu", "sat"],
+    scheduleTimeZone: localTimeZone,
+  });
+
+  await page.locator('input[name="run-type"][value="manual"]').check();
+  await expect(scheduleFields).toBeHidden();
+  await page.locator('input[name="run-type"][value="schedule"]').check();
+  await expect(scheduleFields).toBeVisible();
+  await page.reload();
+  await expect(page.locator('input[name="run-type"][value="schedule"]')).toBeChecked();
+  await expect(page.locator("#solve-schedule-start")).toHaveValue("06:15");
+  await expect(page.locator("#solve-schedule-end")).toHaveValue("08:45");
+  await expect(page.locator("#schedule-time-zone-label")).toHaveText(localTimeZone);
+  for (const day of ["tue", "thu", "sat"]) await expect(page.locator(`input[name="schedule-day"][value="${day}"]`)).toBeChecked();
+  for (const day of ["mon", "wed", "fri", "sun"]) await expect(page.locator(`input[name="schedule-day"][value="${day}"]`)).not.toBeChecked();
+});
+
 test("configured multicore WASM searches disjoint real worker ranges and submits one complete result", async ({ page }) => {
   let leased = false;
   let submitted;
@@ -193,7 +235,7 @@ test("account sign-in prepares a guest identity for account linking before OAuth
     return route.fulfill({ status: 200, contentType: "text/plain", body: "OAuth flow started" });
   });
   await page.goto("/");
-  await page.getByRole("link", { name: "Sign in", exact: true }).click();
+  await page.getByRole("link", { name: "Sign in / create account", exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await expect.poll(() => requestOrder).toEqual(["guest-session", "oauth-start"]);

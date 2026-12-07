@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
+import { AppStyles } from "./app-styles.jsx";
 import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
-import "./styles.css";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -79,7 +79,7 @@ function RoutedApp() {
 }
 
 function App() {
-  return <BrowserRouter><RoutedApp /></BrowserRouter>;
+  return <><AppStyles /><BrowserRouter><RoutedApp /></BrowserRouter></>;
 }
 
 createRoot(document.getElementById("app")).render(<App />);
