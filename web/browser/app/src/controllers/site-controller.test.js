@@ -2,6 +2,41 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSiteController } from "./site-controller.js";
 
+test("winner reads validate provenance and keep personal API reads behind authentication", async () => {
+  const calls=[];
+  const publicRecord={alias:"MintFox",contributionRank:1,programLength:2,program:"8A",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"0",endId:"16"}};
+  const personalRecord={programLength:2,program:"8A",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"0",endId:"16"}};
+  const makeFetch=authenticated=>async url=>{
+    calls.push(url);
+    let status=200, body={};
+    if(url==="/api/account/session"){status=authenticated?200:401;body={authenticated};}
+    else if(url==="/api/campaigns")body={items:[]};
+    else if(url==="/api/leaderboard/contributions?limit=20")body={refreshedAtMs:1,rows:[]};
+    else if(url==="/api/leaderboard/winners?limit=20")body={refreshedAtMs:1,rows:[publicRecord]};
+    else if(url==="/api/account/winners")body={rows:[personalRecord]};
+    return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+  };
+  class WorkerStub { postMessage() {} terminate() {} }
+  const guest=createSiteController({fetchImpl:makeFetch(false),WorkerImpl:WorkerStub}); await guest.initialize();
+  assert.equal(guest.getSnapshot().publicWinners.rows[0].program,"8A");
+  assert.equal(guest.getSnapshot().personalWinners.state,"hidden");
+  assert.equal(calls.includes("/api/account/winners"),false); guest.dispose();
+  const account=createSiteController({fetchImpl:makeFetch(true),WorkerImpl:WorkerStub}); await account.initialize();
+  assert.equal(account.getSnapshot().personalWinners.rows[0].candidateRange.endId,"16");
+  account.dispose();
+});
+
+test("winner read rejects invalid program length and candidate provenance", async () => {
+  const routes={
+    "/api/account/session":{authenticated:false}, "/api/campaigns":{items:[]},
+    "/api/leaderboard/contributions?limit=20":{refreshedAtMs:1,rows:[]},
+    "/api/leaderboard/winners?limit=20":{refreshedAtMs:1,rows:[{alias:"MintFox",contributionRank:1,programLength:2,program:"8",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"9",endId:"4"}}]},
+  };
+  class WorkerStub { postMessage() {} terminate() {} }
+  const controller=createSiteController({fetchImpl:async url=>new Response(JSON.stringify(routes[url]??{}),{status:200}),WorkerImpl:WorkerStub});
+  await controller.initialize(); assert.equal(controller.getSnapshot().publicWinners.state,"error"); controller.dispose();
+});
+
 test("speed test saves Automatic with WebGPU first as the preferred path", async () => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ mode: "manual", intensity: "low", cpuWorkers: "1" })]]);
   const storage = {

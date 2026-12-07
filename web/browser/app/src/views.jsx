@@ -2,6 +2,7 @@ import React from "react";
 import { Link, NavLink } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
+import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
 import "./keep-screen-on.css";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
@@ -120,6 +121,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/device">Device &amp; speed</NavLink>
         {liveRun.available && <NavLink to="/live-run">{liveRun.state === "paused" ? "Run paused" : liveRun.state === "scheduled" ? "Scheduled run" : "Live run"}</NavLink>}
         <NavLink to="/leaderboard">Leaderboard</NavLink>
+        <NavLink to="/emulator">Program emulator</NavLink>
         {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
       </nav>
       <div className="account-nav">
@@ -130,6 +132,71 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
     <main id="top">{children}</main>
     <footer className="footer"><span>4917 volunteer search</span><span>Work stays in your browser until a complete unit is ready to submit.</span></footer>
   </div>;
+}
+
+export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWinners = { state: "loading", rows: [] }, personalWinners = { state: "hidden", rows: [] }, onRetryPersonalWinners = () => {}, onRetryPublicWinners = () => {} }) {
+  const [input, setInput] = React.useState("");
+  const [loaded, setLoaded] = React.useState(null);
+  const [state, setState] = React.useState(null);
+  const [trace, setTrace] = React.useState([]);
+  const [selected, setSelected] = React.useState(0);
+  const [running, setRunning] = React.useState(false);
+  const [output, setOutput] = React.useState([]);
+  const [tab, setTab] = React.useState("trace");
+  const [history, setHistory] = React.useState(() => readDebugHistory());
+  const [saveMessage, setSaveMessage] = React.useState("");
+  const [error, setError] = React.useState("");
+  const worker = React.useRef(null);
+  const currentRef = React.useRef(null), traceRef = React.useRef([]), seenRef = React.useRef(new Set()), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
+  const parsed = parseProgram(input);
+  const snapshots = [state?.initial, ...trace.map(row => row.after)].filter(Boolean);
+  const shown = snapshots[Math.min(selected, snapshots.length - 1)] || null;
+  const resetRun = (program, source = null) => {
+    const p = typeof program === "string" ? parseProgram(program) : program;
+    if (p.error) { setError(p.error); return; }
+    worker.current?.terminate(); worker.current = null; busyRef.current=false; runningRef.current=false;
+    const initial = initialSnapshot(p.memory);
+    currentRef.current = initial; traceRef.current = []; seenRef.current = new Set();
+    setInput(p.nibbles); setLoaded({ ...p, source }); setState({ initial, current: initial, source }); setTrace([]); setSelected(0); setOutput([]); setError(""); setRunning(false);
+    const activeWorker = new Worker(new URL("./controllers/program-emulator.worker.js", import.meta.url), { type: "module" });
+    worker.current = activeWorker;
+    activeWorker.onmessage = ({ data }) => {
+      if (worker.current !== activeWorker) return;
+      busyRef.current = false;
+      if (data.error) { const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(data.error); runningRef.current=false; setRunning(false); return; }
+      const rows = traceRef.current; currentRef.current=data.after; traceRef.current=[...rows,data.row];
+      setTrace(traceRef.current); setState(s => ({ ...s, current: data.after })); setSelected(rows.length + 1);
+      if (data.row.emitted !== null) setOutput(values => [...values, data.row.emitted]);
+      if (data.after.status !== "running") { runningRef.current=false; setRunning(false); }
+      else if (runningRef.current) window.setTimeout(() => stepRef.current?.(), 0);
+    };
+    activeWorker.onerror = event => { if(worker.current!==activeWorker)return;const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(event.message||"Emulator worker failed.");runningRef.current=false;setRunning(false); };
+  };
+  const step = () => {
+    const current = currentRef.current, rows = traceRef.current;
+    if (!current || current.status !== "running" || busyRef.current) { runningRef.current=false; setRunning(false); return; }
+    if (rows.length >= EMULATOR_TRACE_LIMIT) { const limited={...current,status:"step-limit"}; currentRef.current=limited; setState(s=>({...s,current:limited})); setError(`Step limit reached (${EMULATOR_TRACE_LIMIT} retained snapshots). Reset to start a new trace.`); runningRef.current=false; setRunning(false); return; }
+    const key = `${current.pc}:${current.r0}:${current.r1}:${current.memory.join("")}`;
+    if (seenRef.current.has(key)) { const cycled = { ...current, status: "cycled" }; currentRef.current = cycled; setState(s => ({ ...s, current: cycled })); setRunning(false); return; }
+    seenRef.current.add(key);
+    if (!rows.length) { const ok = saveDebugHistory(loaded.nibbles, loaded.source); setHistory(readDebugHistory()); setSaveMessage(ok ? "Saved locally on this device." : "Local history could not be saved; execution is unaffected."); }
+    busyRef.current=true; worker.current?.postMessage({ type: "step", id: rows.length + 1, current });
+  };
+  stepRef.current=step;
+  React.useEffect(() => { runningRef.current=running; if(running) stepRef.current?.(); }, [running]);
+  React.useEffect(() => () => { runningRef.current=false; worker.current?.terminate(); }, []);
+  const loadHistory = item => resetRun(item.nibbles, item.source ?? { label: "Recently debugged on this device" });
+  return <section className="page-section emulator-page"><p className="eyebrow">INSPECT A 4917 PROGRAM</p><h1>Program emulator</h1>
+    <div className="emulator-editor"><label htmlFor="emulator-program">Program nibbles</label><textarea id="emulator-program" value={input} onChange={e => { const value=e.target.value; setInput(value); const edited=parseProgram(value); if (loaded && edited.nibbles && edited.nibbles !== loaded.nibbles) resetRun(edited,{ label: "Edited copy" }); }} placeholder="8A 30" rows="2"/><div className="emulator-input-meta"><span>{parsed.nibbles ? `${parsed.length} nibbles · ${parsed.nibbles}` : "Enter 1–16 hexadecimal nibbles"}</span><button className="button button-primary" disabled={!!parsed.error} onClick={() => resetRun(parsed, { label: "Custom program" })}>Load program</button></div>{parsed.error && <p className="inline-error" role="alert">{parsed.error}</p>}</div>
+    {loaded && <p className="emulator-provenance"><strong>{loaded.source?.label ?? "Custom program"}</strong> · {loaded.length} nibbles{loaded.source?.outputScore ? ` · score ${loaded.source.outputScore}` : ""}{loaded.source?.alias ? ` · ${loaded.source.alias}` : ""}{loaded.source?.candidateRange ? ` · range ${loaded.source.candidateRange}` : ""}</p>}
+    <div className="emulator-layout"><div className="emulator-machine"><div className="emulator-controls"><button className="button button-primary" onClick={step} disabled={!state || state.current.status !== "running" || running}>Step</button><button className="button" onClick={() => {runningRef.current=true;setRunning(true);}} disabled={!state || state.current.status !== "running" || running}>Run</button><button className="button" onClick={() => {runningRef.current=false;setRunning(false);}} disabled={!running}>Pause</button><button className="button button-quiet" onClick={() => loaded && resetRun(loaded, loaded.source)} disabled={!loaded}>Reset</button><span role="status">{running ? "Running" : state?.current.status ?? "Ready"}</span></div>
+      <div className="emulator-registers"><div><small>PROGRAM COUNTER</small><strong>{shown ? shown.pc.toString(16).toUpperCase().padStart(2,"0") : "—"}</strong></div><div><small>R0</small><strong>{shown?.r0 ?? "—"}</strong></div><div><small>R1</small><strong>{shown?.r1 ?? "—"}</strong></div><div><small>OUTPUT CHARS</small><strong>{shown?.outputCount ?? 0}</strong></div></div>
+      <h2>Memory inspector</h2><div className="emulator-memory">{shown?.memory.map((v,i) => <div key={i} className={`${i === shown.pc ? "active" : ""} ${i === ((shown.pc+1)&15) && shown.memory[shown.pc] >= 8 ? "operand" : ""}`}><small>{i.toString(16).toUpperCase().padStart(2,"0")}</small><strong>{v.toString(16).toUpperCase()}</strong></div>)}</div>
+      </div><aside className="emulator-history"><h2>Recently debugged on this device</h2><p>Stored locally in this browser. Your history is not synced to your account.</p>{saveMessage && <p role="status">{saveMessage}</p>}{history.length ? <ul>{history.map(item => <li key={item.nibbles}><button className="text-link" onClick={() => loadHistory(item)}><code>{item.nibbles}</code> · {item.length} nibbles</button><button aria-label={`Remove ${item.nibbles} from history`} onClick={() => { const next=history.filter(x=>x.nibbles!==item.nibbles); try { localStorage.setItem("p18-debugged-programs-v1",JSON.stringify(next)); setHistory(next); } catch { setSaveMessage("Local history could not be updated."); } }}>Remove</button></li>)}</ul> : <p>No programs debugged yet.</p>}<button className="button button-quiet" onClick={() => { try { localStorage.removeItem("p18-debugged-programs-v1"); setHistory([]); setSaveMessage("Local history cleared."); } catch { setSaveMessage("Local history could not be cleared."); } }}>Clear history</button></aside></div>
+    <div className="emulator-tabs"><button aria-selected={tab === "trace"} onClick={() => setTab("trace")}>Full trace ({trace.length})</button><button aria-selected={tab === "output"} onClick={() => setTab("output")}>Output ({output.length})</button></div>
+    {tab === "output" ? <section className="emulator-output"><h2>Output stream</h2><p>{state?.current.outputCount ?? 0} characters</p><code>{output.map(x => String(x)).join(", ") || "No output yet"}</code></section> : <section className="emulator-trace"><h2>Execution trace</h2><p>Initial snapshot, then one complete state transition per executed instruction.</p>{state && <button className="emulator-trace-row" onClick={() => setSelected(0)}><strong>Initial state</strong><span>PC {state.initial.pc} · R0 {state.initial.r0} · R1 {state.initial.r1} · output 0 chars · memory [{state.initial.memory.join(" ")}]</span></button>}{trace.map((row,i) => { const delta=(row.after.pc-row.before.pc+16)&15; const movement=delta===1?"advance-one":delta===2?"advance-two":"jump"; const explanation=delta===1?"Program counter advanced by one":delta===2?"Program counter advanced by two":"Program counter jumped to a target"; return <button key={i} className={`emulator-trace-row ${selected===i+1?"selected":""}`} onClick={() => setSelected(i+1)}><strong>Step {i+1} · @{row.address.toString(16).toUpperCase().padStart(2,"0")} · {row.mnemonic} <small>opcode {row.opcode.toString(16).toUpperCase()}{row.operand===null?"":`, operand ${row.operand.toString(16).toUpperCase()}`}</small></strong><span>PC <b className={movement} title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`} tabIndex="0">{delta===1||delta===2?row.after.pc:`${row.before.pc} → ${row.after.pc}`}</b> · R0 {row.before.r0===row.after.r0?<i>{row.after.r0}</i>:<em>{row.before.r0} → {row.after.r0}</em>} · R1 {row.before.r1===row.after.r1?<i>{row.after.r1}</i>:<em>{row.before.r1} → {row.after.r1}</em>} · memory {row.changedMemory?`[${row.after.memory.join(" ")}]`:"—"} · output {row.after.outputCount} chars · {row.after.status}</span></button>; })}{trace.length >= EMULATOR_TRACE_LIMIT && <p role="alert">Trace limit reached ({EMULATOR_TRACE_LIMIT} snapshots). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}</section>}
+    <details><summary>Load example</summary><h2>Notable published examples</h2><p>These are a bounded selection of validated public winner records, not a full archive. <Link to="/leaderboard">Browse the contribution leaderboard</Link>.</p>{publicWinners.state === "loading" && <p role="status">Loading published examples…</p>}{publicWinners.state === "not-ready" && <p>Public winner examples are not available yet.</p>}{["error","unavailable"].includes(publicWinners.state) && <p role="alert">Public examples could not be loaded. <button className="text-link" onClick={onRetryPublicWinners}>Retry</button></p>}{publicWinners.state === "empty" && <p>No validated public winner examples are available.</p>}{publicWinners.state === "ready" && <ul>{publicWinners.rows.map((record,i) => <li key={`${record.alias}-${record.programLength}-${record.candidateId}`}><button className="text-link" onClick={() => resetRun(record.program,{label:"Public leaderboard",alias:record.alias,outputScore:record.outputLength,contributionRank:record.contributionRank,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · {record.alias} (rank {record.contributionRank}) · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}{account.state === "signed-in" ? <><h2>My best programs</h2>{personalWinners.state === "loading" && <p role="status">Loading your best programs…</p>}{personalWinners.state === "unavailable" && <p>Your personal winner records are not available right now. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "error" && <p role="alert">Your personal best programs could not be loaded. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "empty" && <p>No personal best programs have been recorded yet.</p>}{personalWinners.state === "ready" && <ul>{personalWinners.rows.map(record => <li key={record.programLength}><button className="text-link" onClick={() => resetRun(record.program,{label:"Personal best",outputScore:record.outputLength,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}</> : account.state !== "loading" && <p><Link to="/login">Sign in</Link> to view personal best programs.</p>}</details>
+  </section>;
 }
 
 export function LandingView({ progressLabel = "Progress data is not available yet.", accountState = "guest", onGetStarted = () => {} }) {

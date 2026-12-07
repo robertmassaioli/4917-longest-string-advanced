@@ -1,10 +1,13 @@
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
+import { parseProgram } from "./program-emulator.js";
 
 const initialState = {
   account: { state: "loading" },
   campaigns: { state: "loading", items: [] },
   leaderboard: { state: "loading", rows: [] },
+  publicWinners: { state: "loading", rows: [] },
+  personalWinners: { state: "loading", rows: [] },
   device: { state: "idle", result: null, error: "" },
   speedTest: { state: "idle", result: null, error: "" },
   unsupported: false,
@@ -75,23 +78,72 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       return { state: body.rows.length ? "ready" : "empty", rows: body.rows, refreshedAt: body.refreshedAtMs };
     } catch { return { state: "error", rows: [] }; }
   };
+  const validateWinners = (rows, { publicRecords, limit }) => {
+    const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+    if (!Array.isArray(rows) || rows.length > limit) return null;
+    const identities = new Set();
+    const valid = rows.map(record => {
+      if ((publicRecords && (typeof record?.alias !== "string" || !record.alias.trim() || record.alias.length > 40 || /[<>\u0000-\u001f]/.test(record.alias) || !Number.isSafeInteger(record.contributionRank) || record.contributionRank < 1)) ||
+          !Number.isInteger(record?.programLength) || record.programLength < 1 || record.programLength > 16 ||
+          typeof record.semanticsRevision !== "string" || !record.semanticsRevision || record.semanticsRevision.length > 128 || !decimal(record.candidateId) || !decimal(record.outputLength) ||
+          typeof record.candidateRange?.startId !== "string" || typeof record.candidateRange?.endId !== "string" || !decimal(record.candidateRange.startId) || !decimal(record.candidateRange.endId) ||
+          BigInt(record.candidateRange.startId) >= BigInt(record.candidateRange.endId) || BigInt(record.candidateId) < BigInt(record.candidateRange.startId) || BigInt(record.candidateId) >= BigInt(record.candidateRange.endId)) return null;
+      const program = parseProgram(record.program);
+      if (program.error || program.length !== record.programLength) return null;
+      const identity = publicRecords ? `${record.alias}\0${record.programLength}` : String(record.programLength);
+      if (identities.has(identity)) return null;
+      identities.add(identity);
+      return { ...record, program: program.nibbles, candidateRange: { startId: record.candidateRange.startId, endId: record.candidateRange.endId } };
+    });
+    return valid.every(Boolean) ? valid : null;
+  };
+  const loadPublicWinners = async () => {
+    try {
+      const { body } = await requestJson("/api/leaderboard/winners?limit=20");
+      if (!Number.isSafeInteger(body?.refreshedAtMs) || body.refreshedAtMs < 0) throw new Error("Invalid winner snapshot");
+      const rows = validateWinners(body.rows, { publicRecords: true, limit: 20 });
+      if (!rows) throw new Error("Invalid public winner records");
+      return { state: body.refreshedAtMs === 0 ? "not-ready" : rows.length ? "ready" : "empty", rows, refreshedAt: body.refreshedAtMs };
+    } catch (error) { return { state: error.status === 404 || error.status === 503 ? "not-ready" : "error", rows: [] }; }
+  };
+  const loadPersonalWinners = async accountState => {
+    if (accountState !== "signed-in") return { state: "hidden", rows: [] };
+    try {
+      const { body } = await requestJson("/api/account/winners");
+      const rows = validateWinners(body?.rows, { publicRecords: false, limit: 16 });
+      if (!rows) throw new Error("Invalid personal winner records");
+      return { state: rows.length ? "ready" : "empty", rows };
+    } catch (error) { return { state: error.status === 404 || error.status === 503 ? "unavailable" : "error", rows: [] }; }
+  };
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot() { return state; },
     async initialize() {
-      const [account, campaigns, leaderboard] = await Promise.all([loadAccount(), loadCampaigns(), loadLeaderboard()]);
+      const [account, campaigns, leaderboard, publicWinners] = await Promise.all([loadAccount(), loadCampaigns(), loadLeaderboard(), loadPublicWinners()]);
       if (cancelled) return;
-      update({ account, campaigns, leaderboard });
+      const personalWinners = await loadPersonalWinners(account.state);
+      if (cancelled) return;
+      update({ account, campaigns, leaderboard, publicWinners, personalWinners });
     },
     async refreshLeaderboard() {
       update({ leaderboard: { ...state.leaderboard, state: "loading" } });
       const leaderboard = await loadLeaderboard();
       if (!cancelled) update({ leaderboard });
     },
+    async refreshPersonalWinners() {
+      update({ personalWinners: { ...state.personalWinners, state: "loading" } });
+      const personalWinners = await loadPersonalWinners(state.account.state);
+      if (!cancelled) update({ personalWinners });
+    },
+    async refreshPublicWinners() {
+      update({ publicWinners: { ...state.publicWinners, state: "loading" } });
+      const publicWinners = await loadPublicWinners();
+      if (!cancelled) update({ publicWinners });
+    },
     async signOut() {
       try {
         await requestJson("/api/account/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        update({ account: { state: "guest" } });
+        update({ account: { state: "guest" }, personalWinners: { state: "hidden", rows: [] } });
       } catch { update({ account: { state: "unavailable", error: "Sign out failed. Please try again." } }); }
     },
     async checkDevice() {
