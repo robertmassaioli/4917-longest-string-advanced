@@ -12,7 +12,11 @@ function evaluate(Module, length, id) {
     if (!Module._i4917_evaluate_candidate_with_accesses(
       length, Number(value & 0xffff_ffffn), Number((value >> 32n) & 0xffff_ffffn), outputPtr,
     )) throw new Error("The canonical evaluator rejected this candidate ID or declared length.");
-    const words = Array.from(Module.HEAPU32.subarray(outputPtr >>> 2, (outputPtr >>> 2) + 11));
+    const heap = Module.HEAPU8;
+    if (!(heap instanceof Uint8Array) || outputPtr + 44 > heap.byteLength)
+      throw new Error("The evaluator returned an invalid generalization result buffer.");
+    const resultView = new DataView(heap.buffer, heap.byteOffset + outputPtr, 44);
+    const words = Array.from({ length: 11 }, (_, index) => resultView.getUint32(index * 4, true));
     if (words[0] !== 1 || words[1] > 3) throw new Error("The evaluator returned an unsupported generalization ABI result.");
     return {
       termination: TERMINATION[words[1]],
