@@ -265,7 +265,7 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
         !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(token));
       const email = options.emailAuth ? await options.emailAuth.accountForRequest(emailRequest(event, publicOrigin)) : undefined;
       const authenticated = legacy || !!email;
-      return reply(authenticated ? 200 : 401, { authenticated, emailAuthEnabled: !!options.emailAuth });
+      return reply(authenticated ? 200 : 401, { authenticated, ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
     }
 
     if (method === "GET" && path === "/api/leaderboard/contributions") {

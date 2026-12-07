@@ -278,7 +278,7 @@ export function createLocalApiServer(
             if (await options.accountAuth.accounts.accountForSession(tokenHash) !== result.accountId) throw new Error("new account session did not persist");
             response.statusCode = 303;
             response.setHeader("Location", "/");
-            response.setHeader("Set-Cookie", `p18_account=${result.sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`);
+            response.setHeader("Set-Cookie", `p18_account=${result.sessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`);
             response.end(); return;
           } catch (error) {
             if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, "account sign-in could not be completed");
@@ -297,7 +297,7 @@ export function createLocalApiServer(
             ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken)) : undefined;
           const emailAccount = options.emailAuth ? await options.emailAuth.accountForRequest(request) : undefined;
           const authenticated = !!(legacyAccount ?? emailAccount);
-          json(response, authenticated ? 200 : 401, { authenticated, emailAuthEnabled: !!options.emailAuth });
+          json(response, authenticated ? 200 : 401, { authenticated, ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
           return;
         }
 

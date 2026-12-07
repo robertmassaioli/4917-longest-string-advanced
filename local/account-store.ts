@@ -182,8 +182,6 @@ export class SqliteAccountStore implements AccountStore {
     return this.#db.transaction(() => {
       const guest = this.#db.prepare("SELECT guest_id FROM guests WHERE guest_id = ?").get(guestId);
       if (!guest) throw new RangeError("guest does not exist");
-      if (!this.#db.prepare("SELECT 1 AS found FROM app_accounts WHERE account_id = ?").get(accountId))
-        throw new RangeError("account does not exist");
       const prior = this.#db.prepare("SELECT account_id FROM app_guest_account_memberships WHERE guest_id = ?")
         .get(guestId) as { account_id: string } | undefined;
       if (prior) {
