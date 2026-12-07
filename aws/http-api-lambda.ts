@@ -60,6 +60,17 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
       maxOutstandingCandidates: required(env, "MAX_OUTSTANDING_CANDIDATES") },
     allocationChunkCandidates: env.ALLOCATION_CHUNK_CANDIDATES?.trim() || "65536",
   };
+  config.tables.betterAuth = table("BETTER_AUTH");
+  config.tables.betterAuthAccountMappings = table("BETTER_AUTH_ACCOUNT_MAPPINGS");
+  const emailAuthEnabled = env.EMAIL_AUTH_ENABLED ?? "false";
+  if (emailAuthEnabled !== "true" && emailAuthEnabled !== "false") throw new Error("EMAIL_AUTH_ENABLED must be true or false");
+  if (emailAuthEnabled === "true") {
+    const smtpUser = env.SMTP_USER?.trim(), smtpPassword = env.SMTP_PASSWORD;
+    if (!!smtpUser !== !!smtpPassword) throw new Error("SMTP_USER and SMTP_PASSWORD must be configured together");
+    config.emailAuth = { secret: required(env, "BETTER_AUTH_SECRET"), emailFrom: required(env, "EMAIL_FROM"),
+      smtpHost: required(env, "SMTP_HOST"), smtpPort: positiveInteger(env, "SMTP_PORT", 587, 65_535),
+      ...(smtpUser ? { smtpUser, smtpPassword } : {}) };
+  }
   const google = providerConfig(env, "GOOGLE"), github = providerConfig(env, "GITHUB");
   if (google || github) config.providers = { ...(google ? { google } : {}), ...(github ? { github } : {}) } as Partial<Record<AccountProvider, OAuthClientConfig>>;
   validateGuestApiConfig(config);

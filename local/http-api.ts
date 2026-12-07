@@ -23,8 +23,11 @@ export interface LocalApiOptions {
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
+  /** Exact HTTPS origin exposed by a trusted local tunnel such as ngrok. */
+  publicOrigin?: string;
   campaigns?: Campaign[];
   accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
+  emailAuth?: { handler(request: IncomingMessage, response: ServerResponse): Promise<void>; accountForRequest(request: IncomingMessage): Promise<string | undefined> };
   contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
@@ -110,25 +113,33 @@ async function requireEmptyForm(request: IncomingMessage, limit: number): Promis
   if (size !== 0) throw new HttpError(400, "account sign-in form must be empty");
 }
 
-function requestHostUrl(request: IncomingMessage, listeningPort: number): URL {
+function requestHostUrl(request: IncomingMessage, listeningPort: number, publicOrigin?: string): URL {
   const host = request.headers.host;
   if (!host) throw new HttpError(400, "Host header is required");
   let hostUrl: URL;
   try { hostUrl = new URL(`http://${host}`); } catch { throw new HttpError(400, "invalid Host header"); }
   const hostname = hostUrl.hostname.toLowerCase();
-  if (!new Set(["127.0.0.1", "localhost"]).has(hostname) || Number(hostUrl.port || "80") !== listeningPort) {
+  const hostPort = Number(hostUrl.port || "80");
+  const acceptedPorts = listeningPort === 8000 ? new Set([8000, 5174]) : new Set([listeningPort]);
+  if (publicOrigin) {
+    const configured = new URL(publicOrigin);
+    if (hostname === configured.hostname.toLowerCase() && hostUrl.host.toLowerCase() === configured.host.toLowerCase() &&
+        request.headers["x-forwarded-proto"] === "https") return configured;
+  }
+  if (!new Set(["127.0.0.1", "localhost"]).has(hostname) || !acceptedPorts.has(hostPort)) {
     throw new HttpError(403, "local API accepts loopback Host headers only");
   }
   return hostUrl;
 }
 
-function enforceSameOrigin(request: IncomingMessage, listeningPort: number): void {
-  const hostUrl = requestHostUrl(request, listeningPort);
+function enforceSameOrigin(request: IncomingMessage, listeningPort: number, publicOrigin?: string): void {
+  const hostUrl = requestHostUrl(request, listeningPort, publicOrigin);
   const origin = request.headers.origin;
   if (!origin) throw new HttpError(403, "Origin header is required for writes");
   let originUrl: URL;
   try { originUrl = new URL(origin); } catch { throw new HttpError(403, "invalid Origin header"); }
-  if (originUrl.protocol !== "http:" || originUrl.origin !== origin || originUrl.origin !== hostUrl.origin) {
+  if (originUrl.origin !== origin || originUrl.origin !== hostUrl.origin ||
+      (hostUrl.protocol === "https:" ? originUrl.protocol !== "https:" : originUrl.protocol !== "http:")) {
     throw new HttpError(403, "cross-origin writes are not allowed");
   }
 }
@@ -212,15 +223,21 @@ export function createLocalApiServer(
     setPrivateHeaders(response);
     void (async () => {
       try {
+        const method = request.method ?? "";
+        const path = new URL(request.url ?? "/", "http://localhost").pathname;
         const address = response.socket.address();
         if (typeof address === "string" || !address) throw new HttpError(500, "server is not listening on TCP");
         const port = (address as AddressInfo).port;
-        requestHostUrl(request, port);
-        const method = request.method ?? "";
-        const requestUrl = new URL(request.url ?? "/", `http://${request.headers.host}`);
-        const path = requestUrl.pathname;
+        const requestOrigin = requestHostUrl(request, port, options.publicOrigin);
+        if (path.startsWith("/api/auth/")) {
+          if (!options.emailAuth) throw new HttpError(503, "email sign-in is disabled in this runtime profile");
+          await options.emailAuth.handler(request, response);
+          return;
+        }
+        const requestUrl = new URL(request.url ?? "/", requestOrigin);
+        const routePath = requestUrl.pathname;
 
-        if (method === "POST") enforceSameOrigin(request, port);
+        if (method === "POST") enforceSameOrigin(request, port, options.publicOrigin);
 
         if (method === "POST" && path === "/api/guest-session") {
           parseObject(await readJson(request, maxRequestBytes), []);
@@ -242,7 +259,7 @@ export function createLocalApiServer(
             if (contentType === "application/x-www-form-urlencoded") await requireEmptyForm(request, maxRequestBytes);
             else parseObject(await readJson(request, maxRequestBytes), []);
             const guest = await localGuestBinding(request, service);
-            const authorizationUrl = await options.accountAuth.loginForOrigin(`http://${request.headers.host}`).begin(accountStart[1] as "google" | "github", guest);
+            const authorizationUrl = await options.accountAuth.loginForOrigin(requestOrigin.origin).begin(accountStart[1] as "google" | "github", guest);
             response.statusCode = 303; response.setHeader("Location", authorizationUrl.toString()); response.end(); return;
           } catch (error) {
             if (error instanceof HttpError || error instanceof TypeError || error instanceof RangeError) throw error;
@@ -252,7 +269,7 @@ export function createLocalApiServer(
         const accountCallback = /^\/api\/account\/callback\/(google|github)$/.exec(path);
         if (method === "GET" && accountCallback) {
           if (!options.accountAuth) throw new HttpError(503, "account sign-in is not configured");
-          const callbackUrl = new URL(request.url ?? path, `http://${request.headers.host}`);
+          const callbackUrl = new URL(request.url ?? path, requestOrigin);
           const guest = await localGuestBinding(request, service);
           try {
             const login = options.accountAuth.loginForOrigin(callbackUrl.origin);
@@ -261,7 +278,7 @@ export function createLocalApiServer(
             if (await options.accountAuth.accounts.accountForSession(tokenHash) !== result.accountId) throw new Error("new account session did not persist");
             response.statusCode = 303;
             response.setHeader("Location", "/");
-            response.setHeader("Set-Cookie", `p18_account=${result.sessionToken}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000`);
+            response.setHeader("Set-Cookie", `p18_account=${result.sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`);
             response.end(); return;
           } catch (error) {
             if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, "account sign-in could not be completed");
@@ -271,14 +288,16 @@ export function createLocalApiServer(
         if (method === "POST" && path === "/api/account/logout") {
           const accountToken = cookieToken(request, "p18_account");
           if (accountToken && options.accountAuth) await options.accountAuth.accounts.revokeSession(accountSessionTokenHash(accountToken)).catch(() => false);
-          response.setHeader("Set-Cookie", "p18_account=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0");
+          response.setHeader("Set-Cookie", "p18_account=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
           json(response, 204); return;
         }
-        if (method === "GET" && path === "/api/account/session") {
+        if (method === "GET" && routePath === "/api/account/session") {
           const accountToken = cookieToken(request, "p18_account");
-          const authenticated = !!accountToken && !!options.accountAuth &&
-            !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken));
-          json(response, authenticated ? 200 : 401, { authenticated });
+          const legacyAccount = accountToken && options.accountAuth
+            ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken)) : undefined;
+          const emailAccount = options.emailAuth ? await options.emailAuth.accountForRequest(request) : undefined;
+          const authenticated = !!(legacyAccount ?? emailAccount);
+          json(response, authenticated ? 200 : 401, { authenticated, emailAuthEnabled: !!options.emailAuth });
           return;
         }
 
@@ -318,12 +337,12 @@ export function createLocalApiServer(
           return;
         }
 
-        if (method === "GET" && path === "/api/account/winners") {
+        if (method === "GET" && routePath === "/api/account/winners") {
           if (!options.accountAuth || !options.winnerReads) throw new HttpError(503, "personal winners are unavailable");
           const accountToken = cookieToken(request, "p18_account");
-          const accountId = accountToken
+          const accountId = (accountToken
             ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken))
-            : undefined;
+            : undefined) ?? (options.emailAuth ? await options.emailAuth.accountForRequest(request) : undefined);
           if (!accountId) throw new HttpError(401, "account sign-in required");
           try { json(response, 200, { rows: options.winnerReads.readAccount(accountId, 16) }); }
           catch { throw new HttpError(503, "personal winners are temporarily unavailable"); }
@@ -341,8 +360,8 @@ export function createLocalApiServer(
           return;
         }
 
-        if (method === "GET" && options.staticDirectory && !path.startsWith("/api/")) {
-          if (await serveStatic(options.staticDirectory, path, response)) return;
+        if (method === "GET" && options.staticDirectory && !routePath.startsWith("/api/")) {
+          if (await serveStatic(options.staticDirectory, routePath, response)) return;
           throw new HttpError(404, "file not found");
         }
 
@@ -354,8 +373,9 @@ export function createLocalApiServer(
           const accountId = accountToken
             ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken))
             : undefined;
-          if (!accountId) throw new HttpError(401, "account sign-in required");
-          if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId }, guestId))
+          const resolvedAccountId = accountId ?? (options.emailAuth ? await options.emailAuth.accountForRequest(request) : undefined);
+          if (!resolvedAccountId) throw new HttpError(401, "account sign-in required");
+          if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId: resolvedAccountId }, guestId))
             throw new HttpError(403, "guest session is not linked to the signed-in account");
         }
 

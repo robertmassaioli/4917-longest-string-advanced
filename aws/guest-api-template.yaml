@@ -35,7 +35,19 @@
       "Default": "",
       "NoEcho": true,
       "Description": "Optional GitHub OAuth App client secret"
-    }
+    },
+    "BetterAuthSecret": {
+      "Type": "String",
+      "Default": "",
+      "NoEcho": true,
+      "Description": "Secret used by Better Auth to sign sessions and verification tokens"
+    },
+    "EmailAuthEnabled": { "Type": "String", "AllowedValues": ["true", "false"], "Default": "false", "Description": "Enable Better Auth passwordless email magic-link routes after email delivery is configured" },
+    "EmailFrom": { "Type": "String", "Default": "", "Description": "Verified sender address for sign-in links" },
+    "SmtpHost": { "Type": "String", "Default": "", "Description": "Transactional SMTP endpoint" },
+    "SmtpPort": { "Type": "Number", "Default": 587, "MinValue": 1, "MaxValue": 65535 },
+    "SmtpUser": { "Type": "String", "Default": "", "Description": "Optional SMTP username" },
+    "SmtpPassword": { "Type": "String", "Default": "", "NoEcho": true, "Description": "Optional SMTP password" }
   },
   "Resources": {
     "GuestsTable": {
@@ -95,6 +107,29 @@
         "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
         "AttributeDefinitions": [{ "AttributeName": "providerKey", "AttributeType": "S" }],
         "KeySchema": [{ "AttributeName": "providerKey", "KeyType": "HASH" }]
+      }
+    },
+    "BetterAuthTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 5, "WriteCapacityUnits": 5 },
+        "AttributeDefinitions": [{ "AttributeName": "pk", "AttributeType": "S" }, { "AttributeName": "sk", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "pk", "KeyType": "HASH" }, { "AttributeName": "sk", "KeyType": "RANGE" }],
+        "TimeToLiveSpecification": { "AttributeName": "ttl", "Enabled": true }
+      }
+    },
+    "BetterAuthAccountMappingsTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PROVISIONED",
+        "ProvisionedThroughput": { "ReadCapacityUnits": 1, "WriteCapacityUnits": 1 },
+        "AttributeDefinitions": [{ "AttributeName": "betterAuthUserId", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "betterAuthUserId", "KeyType": "HASH" }]
       }
     },
     "AccountSessionsTable": {
@@ -847,6 +882,7 @@
                     "dynamodb:GetItem",
                     "dynamodb:PutItem",
                     "dynamodb:UpdateItem",
+                    "dynamodb:DeleteItem",
                     "dynamodb:Query",
                     "dynamodb:TransactWriteItems",
                     "dynamodb:ConditionCheckItem"
@@ -867,6 +903,8 @@
                     {
                       "Fn::GetAtt": ["AccountsTable", "Arn"]
                     },
+                    { "Fn::GetAtt": ["BetterAuthTable", "Arn"] },
+                    { "Fn::GetAtt": ["BetterAuthAccountMappingsTable", "Arn"] },
                     {
                       "Fn::GetAtt": ["AccountSessionsTable", "Arn"]
                     },
@@ -1234,6 +1272,15 @@
             "GOOGLE_CLIENT_SECRET": { "Ref": "GoogleClientSecret" },
             "GITHUB_CLIENT_ID": { "Ref": "GitHubClientId" },
             "GITHUB_CLIENT_SECRET": { "Ref": "GitHubClientSecret" },
+            "BETTER_AUTH_SECRET": { "Ref": "BetterAuthSecret" },
+            "EMAIL_AUTH_ENABLED": { "Ref": "EmailAuthEnabled" },
+            "BETTER_AUTH_TABLE": { "Ref": "BetterAuthTable" },
+            "BETTER_AUTH_ACCOUNT_MAPPINGS_TABLE": { "Ref": "BetterAuthAccountMappingsTable" },
+            "EMAIL_FROM": { "Ref": "EmailFrom" },
+            "SMTP_HOST": { "Ref": "SmtpHost" },
+            "SMTP_PORT": { "Ref": "SmtpPort" },
+            "SMTP_USER": { "Ref": "SmtpUser" },
+            "SMTP_PASSWORD": { "Ref": "SmtpPassword" },
             "CAMPAIGNS_FILE": "/var/task/guest-campaigns.json",
             "CAMPAIGNS_SHA256": {
               "Ref": "CampaignConfigSha256"

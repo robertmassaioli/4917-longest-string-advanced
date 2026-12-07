@@ -44,6 +44,7 @@ export interface GuestRunGatewayOptions {
   };
   accountAuth?: { login: AccountLoginService; accounts: AccountService; guestForTokenHash(tokenHash: string): Promise<string | undefined> | string | undefined;
     cookieName?: string; };
+  emailAuth?: { handler(request: Request): Promise<Response>; accountForRequest(request: Request): Promise<string | undefined> };
   contributions?: Pick<ContributionService, "readSnapshot">;
 }
 
@@ -149,6 +150,17 @@ function sameOrigin(event: GuestRunGatewayEvent, publicOrigin: string): boolean 
   try { const parsed = new URL(origin); return parsed.origin === origin && parsed.origin === publicOrigin; }
   catch { return false; }
 }
+function emailRequest(event: GuestRunGatewayEvent, publicOrigin: string): Request {
+  const requestHeaders = headers(event);
+  const path = pathOf(event);
+  const query = event.rawQueryString ? `?${event.rawQueryString}` : "";
+  if (event.cookies?.length && !requestHeaders.cookie) requestHeaders.cookie = event.cookies.join("; ");
+  const method = methodOf(event).toUpperCase();
+  const body = event.body === undefined || event.body === null ? undefined : event.isBase64Encoded
+    ? Buffer.from(event.body, "base64") : event.body;
+  return new Request(`${publicOrigin}${path}${query}`, { method, headers: requestHeaders,
+    ...(body !== undefined && method !== "GET" && method !== "HEAD" ? { body } : {}) });
+}
 function eventOrigin(event: GuestRunGatewayEvent): string | undefined {
   const requestHeaders = headers(event);
   const host = event.requestContext?.domainName ?? requestHeaders.host;
@@ -190,6 +202,20 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(accountCookieName)) throw new TypeError("account cookieName is invalid");
   return async (event: GuestRunGatewayEvent) => {
     const method = methodOf(event), path = pathOf(event);
+    if (path.startsWith("/api/auth/")) {
+      if (!options.emailAuth) return reply(503, { error: "email sign-in is not configured" });
+      try {
+        const request = emailRequest(event, publicOrigin);
+        const response = await options.emailAuth.handler(request);
+        const responseHeaders: Record<string, string> = {};
+        response.headers.forEach((value, key) => { if (key.toLowerCase() !== "set-cookie") responseHeaders[key] = value; });
+        const cookies = response.headers.getSetCookie();
+        const body = method === "HEAD" ? "" : await response.text();
+        return { statusCode: response.status, headers: responseHeaders, ...(cookies.length ? { cookies } : {}), body };
+      } catch {
+        return reply(500, { error: "authentication request failed" });
+      }
+    }
     if (method === "POST" && (path === "/api/guest-session" || path === "/api/account/logout" || /^\/api\/account\/(google|github)\/start$/.test(path) ||
         path === "/api/runs" || /^\/api\/runs\/[^/]+\/(lease|renew|results|pause|resume|stop)$/.test(path))) {
       if (!sameOrigin(event, publicOrigin)) return reply(403, { error: "same-origin request required" });
@@ -235,9 +261,11 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
     }
     if (method === "GET" && path === "/api/account/session") {
       const token = options.accountAuth ? cookieToken(event, accountCookieName) : undefined;
-      const authenticated = !!token && !!options.accountAuth &&
+      const legacy = !!token && !!options.accountAuth &&
         !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(token));
-      return reply(authenticated ? 200 : 401, { authenticated });
+      const email = options.emailAuth ? await options.emailAuth.accountForRequest(emailRequest(event, publicOrigin)) : undefined;
+      const authenticated = legacy || !!email;
+      return reply(authenticated ? 200 : 401, { authenticated, emailAuthEnabled: !!options.emailAuth });
     }
 
     if (method === "GET" && path === "/api/leaderboard/contributions") {

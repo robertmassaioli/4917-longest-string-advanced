@@ -52,6 +52,8 @@ export interface OAuthLoginAttemptBinding {
 export interface AccountStore {
   accountForProvider(identity: ProviderIdentity): Promise<Account | undefined>;
   createAccount(identity: ProviderIdentity, accountId: string): Promise<Account>;
+  ensureBetterAuthAccount(userId: string, accountId: string): Promise<string>;
+  accountForBetterAuthUser(userId: string): Promise<string | undefined>;
   createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession>;
   accountForSessionHash(tokenHash: string, nowMs: number): Promise<string | undefined>;
   revokeAccountSession(tokenHash: string, nowMs: number): Promise<boolean>;
@@ -90,6 +92,17 @@ export class AccountService {
       if (raced) return raced;
       throw error;
     }
+  }
+
+  /** Create an application account mapping once a Better Auth user is verified. */
+  async ensureBetterAuthAccount(userId: string): Promise<string> {
+    required(userId, "userId");
+    return this.#store.ensureBetterAuthAccount(userId, this.#idFactory());
+  }
+
+  async accountForBetterAuthUser(userId: string): Promise<string | undefined> {
+    required(userId, "userId");
+    return this.#store.accountForBetterAuthUser(userId);
   }
 
   async createSession(tokenHash: string, accountId: string, lifetimeMs: number): Promise<AccountSession> {

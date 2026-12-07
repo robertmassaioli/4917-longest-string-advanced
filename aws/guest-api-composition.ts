@@ -13,6 +13,7 @@ import { AccountLoginService, type OAuthClientConfig } from "../shared/account-l
 import { DynamoAccountStore } from "./dynamo-account-store.ts";
 import { DynamoContributionStore } from "./dynamo-contribution-store.ts";
 import { ContributionService } from "../shared/contribution.ts";
+import { createAwsEmailAuth } from "./email-auth.ts";
 
 export interface GuestApiTables {
   accounts: string; accountSessions: string; guestAccountClaims: string; oauthLoginAttempts: string;
@@ -21,6 +22,7 @@ export interface GuestApiTables {
   guests: string; guestSessions: string; campaigns: string; runs: string; allocationShards: string; readyIntervals: string;
   jobs: string; leaseRequests: string; outbox: string; leaseRenewals: string; returnedJobs: string; receipts: string;
   reportedCoverage: string; verificationPlans: string; verificationClaims: string; replayJobs: string;
+  betterAuth?: string; betterAuthAccountMappings?: string;
 }
 export interface GuestApiIndexes {
   jobsByRun: string; jobsByLeaseDue: string; receiptsByRun: string; evidenceByRun: string;
@@ -37,6 +39,7 @@ export interface GuestApiConfig {
   /** Test/deployment override; production defaults to the fixed sixteen-shard layout. */
   allocationShardCount?: number;
   providers?: Partial<Record<AccountProvider, OAuthClientConfig>>;
+  emailAuth?: { secret: string; emailFrom: string; smtpHost: string; smtpPort: number; smtpUser?: string; smtpPassword?: string };
 }
 export interface GuestApiCompositionOptions {
   client: { send(command: unknown): Promise<any> };
@@ -53,7 +56,8 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
     campaigns: config.tables.campaigns, runs: config.tables.runs }, clock: options.clock });
   const accountStore = new DynamoAccountStore({ client, tables: { accounts: config.tables.accounts, accountSessions: config.tables.accountSessions,
     guestAccountClaims: config.tables.guestAccountClaims, guests: config.tables.guests, oauthLoginAttempts: config.tables.oauthLoginAttempts,
-    contributionIdentityLinks: config.tables.contributionIdentityLinks, contributionSnapshots: config.tables.contributionSnapshots }, clock: options.clock });
+    contributionIdentityLinks: config.tables.contributionIdentityLinks, contributionSnapshots: config.tables.contributionSnapshots,
+    ...(config.tables.betterAuthAccountMappings ? { betterAuthAccountMappings: config.tables.betterAuthAccountMappings } : {}) }, clock: options.clock });
   const accounts = new AccountService(accountStore, { idFactory: options.idFactory, clock: options.clock });
   const contributionStore = new DynamoContributionStore({ client, tables: { ledger: config.tables.contributionLedger,
     aliases: config.tables.contributionAliases, identityLinks: config.tables.contributionIdentityLinks,
@@ -62,6 +66,10 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
   const contributions = new ContributionService(contributionStore);
   const accountLogin = new AccountLoginService({ store: accountStore, accounts,
     config: { publicOrigin: config.publicOrigin, ...config.providers }, clock: options.clock });
+  const emailAuth = config.emailAuth && config.tables.betterAuth
+    ? createAwsEmailAuth({ client: client as DynamoDBClient, tableName: config.tables.betterAuth, ...config.emailAuth,
+      publicOrigin: config.publicOrigin, accounts, guestForTokenHash: tokenHash => guests.guestForTokenHash(tokenHash) })
+    : undefined;
   const leases = new DynamoRangeLeaseStore({ client, tables: { campaigns: config.tables.campaigns, runs: config.tables.runs,
     allocationShards: config.tables.allocationShards, readyIntervals: config.tables.readyIntervals, jobs: config.tables.jobs,
     leaseRequests: config.tables.leaseRequests, outbox: config.tables.outbox }, clock: options.clock,
@@ -86,21 +94,26 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
     leasePort: leases, lifecyclePort: lifecycle, receiptStore: receipts, readPort: reads,
     leasePolicy: config.leasePolicy, listCampaigns: () => config.campaigns,
     accountAuth: { login: accountLogin, accounts, guestForTokenHash: tokenHash => guests.guestForTokenHash(tokenHash) },
+    ...(emailAuth ? { emailAuth } : {}),
     contributions,
     idFactory: options.idFactory, tokenFactory: options.tokenFactory });
-  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads, accountStore, contributionStore }, accounts, accountLogin, contributions };
+  return { handler, application, stores: { guests, leases, lifecycle, receipts, ingestion, reads, accountStore, contributionStore }, accounts, accountLogin, emailAuth, contributions };
 }
 
 export function validateGuestApiConfig(config: GuestApiConfig): void {
   const origin = new URL(config.publicOrigin);
   if (origin.protocol !== "https:" || origin.origin !== config.publicOrigin || origin.pathname !== "/" || origin.search || origin.hash)
     throw new TypeError("PUBLIC_ORIGIN must be an HTTPS origin without path, query, or fragment");
-  if (!config.tables || Object.values(config.tables).some(value => typeof value !== "string" || !value.trim()))
+  if (!config.tables || Object.values(config.tables).some(value => value !== undefined && (typeof value !== "string" || !value.trim())))
     throw new TypeError("all DynamoDB table names are required");
   if (!config.indexes || Object.values(config.indexes).some(value => typeof value !== "string" || !value.trim()))
     throw new TypeError("all DynamoDB index names are required");
-  if (new Set(Object.values(config.tables)).size !== Object.values(config.tables).length)
+  const tableNames = Object.values(config.tables).filter((value): value is string => typeof value === "string");
+  if (new Set(tableNames).size !== tableNames.length)
     throw new RangeError("DynamoDB table names must be distinct");
+  if (config.emailAuth && (config.emailAuth.secret.length < 32 || !config.emailAuth.emailFrom.trim() ||
+      !config.emailAuth.smtpHost.trim() || !Number.isSafeInteger(config.emailAuth.smtpPort) || config.emailAuth.smtpPort < 1 || config.emailAuth.smtpPort > 65_535))
+    throw new TypeError("email authentication requires a 32-character secret, sender, SMTP host, and valid port");
   if (!Array.isArray(config.campaigns) || config.campaigns.length < 1 || config.campaigns.length > 100)
     throw new RangeError("campaign discovery must contain between 1 and 100 configured campaigns");
   const seen = new Set<string>();

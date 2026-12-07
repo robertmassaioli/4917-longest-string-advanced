@@ -199,7 +199,9 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   const [tab, setTab] = React.useState("trace");
   const [history, setHistory] = React.useState(() => readDebugHistory());
   const [saveMessage, setSaveMessage] = React.useState("");
-  const [error, setError] = React.useState("");
+  const [error, setError] = React.useState(() => new URLSearchParams(window.location.search).has("error")
+    ? "That sign-in link is invalid, expired, or already used. Request a new link and try again."
+    : "");
   const worker = React.useRef(null);
   const currentRef = React.useRef(null), traceRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
   const parsed = parseProgram(input);
@@ -545,11 +547,41 @@ export function AccountPageView({ account = { state: "guest" } }) {
   </div>;
 }
 
+function EmailAccountForm() {
+  const [busy, setBusy] = React.useState(false);
+  const [notice, setNotice] = React.useState("");
+  const [error, setError] = React.useState("");
+  const submit = async event => {
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    const form = new FormData(event.currentTarget);
+    const email = String(form.get("email") ?? "").trim();
+    try {
+      const response = await fetch("/api/auth/sign-in/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, name: email.split("@")[0], callbackURL: `${window.location.origin}/` }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || result.error || "The request could not be completed.");
+      setNotice("If this address can sign in, a sign-in link is on its way. Check your email.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The request could not be completed.");
+    }
+    finally { setBusy(false); }
+  };
+  return <section className="account-card auth-card">
+    <div><p className="eyebrow">EMAIL ACCOUNT</p><h2>Sign in with email</h2>
+      <p>We’ll email you a one-time link. New accounts are created when you open it.</p>
+      {notice && <p className="auth-notice" role="status">{notice}</p>}{error && <p className="inline-error" role="alert">{error}</p>}</div>
+    <form className="auth-form" onSubmit={submit}>
+      <label className="field">Email<input name="email" type="email" autoComplete="email" required/></label>
+      <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Please wait…" : "Email me a sign-in link"}</button>
+    </form>
+  </section>;
+}
+
 export function LoginPageView({ account = { state: "guest" } }) {
   return <div className="page-container route-page login-page">
     <header className="route-heading"><p className="eyebrow">JOIN THE SEARCH</p><h1>Sign in to participate</h1><p>An account is required to reserve candidate ranges and receive credit for your results.</p></header>
     {account.state === "signed-in" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ALREADY SIGNED IN</p><h2>Your account is ready</h2><p>View your processed ranges and personal bests.</p></div><Link className="button button-primary" to="/account">View account</Link></section> :
-      <AccountView state={account.state} error={account.error}/>}
+      <>{account.emailAuthEnabled ? <EmailAccountForm/> : <p className="inline-status">Email account sign-in is not enabled in this runtime.</p>}<div className="legacy-provider-auth"><p className="eyebrow">EXISTING PROVIDER ACCOUNTS</p><p>Google and GitHub sign-in remain available for accounts created with those providers.</p><AccountView state={account.state} error={account.error}/></div></>}
   </div>;
 }
 

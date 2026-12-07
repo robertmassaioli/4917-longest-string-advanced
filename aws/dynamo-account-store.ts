@@ -3,7 +3,7 @@ import { GetItemCommand, PutItemCommand, QueryCommand, TransactWriteItemsCommand
 import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../shared/account.ts";
 
-export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; oauthLoginAttempts?: string; contributionIdentityLinks: string; contributionSnapshots: string; }
+export interface DynamoAccountTables { accounts: string; accountSessions: string; guestAccountClaims: string; guests: string; oauthLoginAttempts?: string; betterAuthAccountMappings?: string; contributionIdentityLinks: string; contributionSnapshots: string; }
 export interface DynamoAccountStoreOptions { client: { send(command: unknown): Promise<any> }; tables: DynamoAccountTables; clock?: () => number; }
 type Item = Record<string, { S?: string; N?: string }>;
 const s = (S: string) => ({ S });
@@ -19,7 +19,7 @@ export class DynamoAccountStore implements AccountStore {
   readonly #clock: () => number;
   constructor(options: DynamoAccountStoreOptions) {
     const tableNames = Object.values(options.tables).filter((value): value is string => typeof value === "string");
-    if (new Set(tableNames).size !== tableNames.length || ![6, 7].includes(tableNames.length)) throw new RangeError("account, session, claim, guest, contribution projection, and optional OAuth tables must be distinct");
+    if (new Set(tableNames).size !== tableNames.length || tableNames.length < 6 || tableNames.length > 8) throw new RangeError("account, session, claim, guest, contribution projection, and optional auth mapping tables must be distinct");
     this.#client = options.client; this.#tables = options.tables; this.#clock = options.clock ?? Date.now;
   }
 
@@ -50,6 +50,36 @@ export class DynamoAccountStore implements AccountStore {
       throw error;
     }
     return account(item);
+  }
+
+  async ensureBetterAuthAccount(userId: string, accountId: string): Promise<string> {
+    required(userId, "userId"); required(accountId, "accountId");
+    const table = this.#betterAuthMappingsTable();
+    const existing = await this.accountForBetterAuthUser(userId);
+    if (existing) return existing;
+    const now = checkedNow(this.#clock());
+    try {
+      await this.#client.send(new TransactWriteItemsCommand({ TransactItems: [
+        { Put: { TableName: this.#tables.accounts, Item: { providerKey: s(`account:${accountId}`), accountId: s(accountId),
+          recordKind: s("account-id-reservation"), createdAtMs: n(now) }, ConditionExpression: "attribute_not_exists(providerKey)" } },
+        { Put: { TableName: table, Item: { betterAuthUserId: s(userId), accountId: s(accountId), createdAtMs: n(now) },
+          ConditionExpression: "attribute_not_exists(betterAuthUserId)" } },
+      ] }));
+      return accountId;
+    } catch (error) {
+      const raced = await this.accountForBetterAuthUser(userId);
+      if (raced) return raced;
+      if (conflict(error)) throw new RangeError("application account ID or Better Auth user mapping already exists", { cause: error });
+      throw error;
+    }
+  }
+
+  async accountForBetterAuthUser(userId: string): Promise<string | undefined> {
+    required(userId, "userId");
+    const table = this.#betterAuthMappingsTable();
+    const item = (await this.#client.send(new GetItemCommand({ TableName: table,
+      Key: { betterAuthUserId: s(userId) }, ConsistentRead: true }))).Item as Item | undefined;
+    return string(item, "accountId");
   }
 
   async createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession> {
@@ -209,6 +239,10 @@ export class DynamoAccountStore implements AccountStore {
   #oauthTable(): string {
     if (!this.#tables.oauthLoginAttempts) throw new Error("OAuth login attempt storage is not configured");
     return this.#tables.oauthLoginAttempts;
+  }
+  #betterAuthMappingsTable(): string {
+    if (!this.#tables.betterAuthAccountMappings) throw new Error("Better Auth account mapping storage is not configured");
+    return this.#tables.betterAuthAccountMappings;
   }
 }
 

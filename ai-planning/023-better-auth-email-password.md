@@ -3,6 +3,14 @@
 **Status:** Proposed
 **Created:** 2026-12-07
 
+## Superseding decision
+
+Implementation follows [proposal 24](024-better-auth-magic-link.md): email
+accounts use passwordless magic links, and the app does not retain password
+hashes. The accepted identity-mapping and explicit account-linking constraints
+below still apply; references in this proposal to creating or storing an email
+password are superseded.
+
 ## Accepted decisions
 
 ### Q2. Existing provider identity mapping — accepted option A

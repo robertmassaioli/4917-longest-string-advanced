@@ -44,6 +44,38 @@ persistence writeability before binding `127.0.0.1`. HTTP starts before replay
 scheduling. SIGINT/SIGTERM use ordered, bounded shutdown; a shutdown deadline
 failure exits nonzero while retaining database and object data.
 
+## Email accounts in local development
+
+The local profile stores Better Auth records in the same SQLite database as
+the runtime. Magic-link messages go to Mailpit; the
+development SMTP endpoint is `127.0.0.1:1025` and its inbox is
+<http://127.0.0.1:8025>. Start Mailpit with `npm --prefix local run mailpit`.
+When using Vite (`npm --prefix web/browser run dev:app`), `/api` requests proxy
+to the local API at port 8000.
+Email magic-link routes are disabled by default. Enable them for local development
+after Mailpit is running with `P18_EMAIL_AUTH_ENABLED=true npm --prefix local start`.
+
+To provision the predictable, verified fixtures, run:
+
+```sh
+npm --prefix local run auth:seed-dev-users
+```
+
+The command provisions and verifies the local-only identities
+`new-volunteer@example.test` and `returning-volunteer@example.test` through
+Better Auth's magic-link flow, and creates stable application account mappings.
+It can be rerun safely. The app stores no password hashes for these users.
+
+To print a five-minute sign-in link for an existing verified fixture, run:
+
+```sh
+npm --prefix local run auth:magic-link -- --email new-volunteer@example.test
+```
+
+The helper is restricted to the local profile and database. Its output is a
+bearer link; open it in the browser using the same origin configured for the
+runtime. Normal browser requests send links to Mailpit.
+
 The runtime currently serves the local demo campaign and local browser client.
 It does not provide a production deployment profile or a guarantee that
 worst-case replay memory fits within 512 MiB.

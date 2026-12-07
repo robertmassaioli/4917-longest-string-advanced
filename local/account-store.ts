@@ -22,6 +22,17 @@ export class SqliteAccountStore implements AccountStore {
         created_at_ms INTEGER NOT NULL,
         UNIQUE (provider, issuer, subject)
       );
+      CREATE TABLE IF NOT EXISTS app_accounts (
+        account_id TEXT PRIMARY KEY,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS better_auth_account_mappings (
+        better_auth_user_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS better_auth_account_mappings_by_account
+        ON better_auth_account_mappings(account_id, better_auth_user_id);
       CREATE TABLE IF NOT EXISTS account_sessions (
         token_hash TEXT PRIMARY KEY CHECK (length(token_hash) = 64),
         account_id TEXT NOT NULL REFERENCES accounts(account_id),
@@ -42,6 +53,13 @@ export class SqliteAccountStore implements AccountStore {
       );
       CREATE INDEX IF NOT EXISTS guest_account_memberships_by_account
         ON guest_account_memberships(account_id, guest_id);
+      CREATE TABLE IF NOT EXISTS app_guest_account_memberships (
+        guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
+        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        claimed_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS app_guest_account_memberships_by_account
+        ON app_guest_account_memberships(account_id, guest_id);
       CREATE TABLE IF NOT EXISTS oauth_login_attempts (
         state_hash TEXT PRIMARY KEY CHECK (length(state_hash) = 64),
         provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
@@ -59,11 +77,15 @@ export class SqliteAccountStore implements AccountStore {
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL CHECK(identity_kind = 'guest'), account_id TEXT NOT NULL
       );
     `);
+    this.#db.exec(`INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms)
+      SELECT account_id, created_at_ms FROM accounts`);
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
       SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
     this.#db.exec(`INSERT OR IGNORE INTO contribution_identity_links(identity_key,identity_kind,account_id)
       SELECT 'guest:' || guest_id, 'guest', account_id FROM guest_account_memberships`);
+    this.#db.exec(`INSERT OR IGNORE INTO app_guest_account_memberships (guest_id, account_id, claimed_at_ms)
+      SELECT guest_id, account_id, claimed_at_ms FROM guest_account_memberships`);
   }
 
   close(): void { this.#db.close(); }
@@ -80,14 +102,45 @@ export class SqliteAccountStore implements AccountStore {
     text(accountId, "accountId");
     const now = checkedNow(this.#clock());
     try {
-      this.#db.prepare("INSERT INTO accounts (account_id, provider, issuer, subject, created_at_ms) VALUES (?, ?, ?, ?, ?)")
-        .run(accountId, identity.provider, identity.issuer, identity.subject, now);
+      this.#db.transaction(() => {
+        this.#db.prepare("INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, provider, issuer, subject, created_at_ms) VALUES (?, ?, ?, ?, ?)")
+          .run(accountId, identity.provider, identity.issuer, identity.subject, now);
+      }).immediate();
     } catch (error) {
       const existing = await this.accountForProvider(identity);
       if (existing) return existing;
       throw error;
     }
     return { accountId, identity: structuredClone(identity), createdAt: new Date(now).toISOString() };
+  }
+
+  async ensureBetterAuthAccount(userId: string, accountId: string): Promise<string> {
+    text(userId, "userId"); text(accountId, "accountId");
+    const now = checkedNow(this.#clock());
+    try {
+      return this.#db.transaction(() => {
+        const prior = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
+          .get(userId) as { account_id: string } | undefined;
+        if (prior) return prior.account_id;
+        this.#db.prepare("INSERT INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO better_auth_account_mappings (better_auth_user_id, account_id, created_at_ms) VALUES (?, ?, ?)")
+          .run(userId, accountId, now);
+        return accountId;
+      }).immediate();
+    } catch (error) {
+      const prior = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
+        .get(userId) as { account_id: string } | undefined;
+      if (prior) return prior.account_id;
+      throw error;
+    }
+  }
+
+  async accountForBetterAuthUser(userId: string): Promise<string | undefined> {
+    text(userId, "userId");
+    const row = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
+      .get(userId) as { account_id: string } | undefined;
+    return row?.account_id;
   }
 
   async createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession> {
@@ -129,7 +182,9 @@ export class SqliteAccountStore implements AccountStore {
     return this.#db.transaction(() => {
       const guest = this.#db.prepare("SELECT guest_id FROM guests WHERE guest_id = ?").get(guestId);
       if (!guest) throw new RangeError("guest does not exist");
-      const prior = this.#db.prepare("SELECT account_id FROM guest_account_memberships WHERE guest_id = ?")
+      if (!this.#db.prepare("SELECT 1 AS found FROM app_accounts WHERE account_id = ?").get(accountId))
+        throw new RangeError("account does not exist");
+      const prior = this.#db.prepare("SELECT account_id FROM app_guest_account_memberships WHERE guest_id = ?")
         .get(guestId) as { account_id: string } | undefined;
       if (prior) {
         if (prior.account_id === accountId) {
@@ -142,7 +197,7 @@ export class SqliteAccountStore implements AccountStore {
         }
         throw new RangeError("guest is already linked to another account");
       }
-      this.#db.prepare("INSERT INTO guest_account_memberships (guest_id, account_id, claimed_at_ms) VALUES (?, ?, ?)")
+      this.#db.prepare("INSERT INTO app_guest_account_memberships (guest_id, account_id, claimed_at_ms) VALUES (?, ?, ?)")
         .run(guestId, accountId, now);
       this.#db.prepare("INSERT INTO contribution_identity_links(identity_key,identity_kind,account_id) VALUES (?, 'guest', ?)")
         .run(`guest:${guestId}`, accountId);
@@ -155,15 +210,15 @@ export class SqliteAccountStore implements AccountStore {
     text(accountId, "accountId"); validatePageLimit(limit);
     const afterGuestId = cursor === undefined ? undefined : decodeMembershipCursor(cursor, accountId);
     const rows = (afterGuestId === undefined
-      ? this.#db.prepare(`SELECT guest_id FROM guest_account_memberships WHERE account_id = ? ORDER BY guest_id LIMIT ?`).all(accountId, limit + 1)
-      : this.#db.prepare(`SELECT guest_id FROM guest_account_memberships WHERE account_id = ? AND guest_id > ? ORDER BY guest_id LIMIT ?`).all(accountId, afterGuestId, limit + 1)) as Array<{ guest_id: string }>;
+      ? this.#db.prepare(`SELECT guest_id FROM app_guest_account_memberships WHERE account_id = ? ORDER BY guest_id LIMIT ?`).all(accountId, limit + 1)
+      : this.#db.prepare(`SELECT guest_id FROM app_guest_account_memberships WHERE account_id = ? AND guest_id > ? ORDER BY guest_id LIMIT ?`).all(accountId, afterGuestId, limit + 1)) as Array<{ guest_id: string }>;
     const hasMore = rows.length > limit;
     const guestIds = rows.slice(0, limit).map(row => row.guest_id);
     return { guestIds, nextCursor: hasMore ? encodeMembershipCursor(accountId, guestIds.at(-1)!) : null };
   }
 
   async accountForGuest(guestId: string): Promise<string | undefined> {
-    const row = this.#db.prepare("SELECT account_id FROM guest_account_memberships WHERE guest_id = ?").get(guestId) as { account_id: string } | undefined;
+    const row = this.#db.prepare("SELECT account_id FROM app_guest_account_memberships WHERE guest_id = ?").get(guestId) as { account_id: string } | undefined;
     return row?.account_id;
   }
 

@@ -27,6 +27,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
     if (!response.ok) {
       const error = new Error(body?.error || `Server returned ${response.status}`);
       error.status = response.status;
+      error.emailAuthEnabled = body?.emailAuthEnabled === true;
       throw error;
     }
     return { response, body };
@@ -34,7 +35,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const loadAccount = async () => {
     try {
       const { response, body } = await requestJson("/api/account/session");
-      if (response.status === 401 || body?.authenticated === false) return { state: "guest" };
+      if (response.status === 401 || body?.authenticated === false) return { state: "guest", emailAuthEnabled: body?.emailAuthEnabled === true };
       if (body?.authenticated !== true) return { state: "unavailable", error: "Unexpected account status." };
       const stats = {};
       if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
@@ -50,9 +51,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         if (validRecords && lengths.size === records.length)
           stats.bestByProgramLength = [...records].sort((left, right) => left.programLength - right.programLength);
       }
-      return { state: "signed-in", ...stats };
+      return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true, ...stats };
     } catch (error) {
-      if (error.status === 401) return { state: "guest" };
+      if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true };
       return { state: "unavailable", error: "Account status is temporarily unavailable." };
     }
   };
@@ -142,6 +143,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
     },
     async signOut() {
       try {
+        await requestJson("/api/auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => undefined);
         await requestJson("/api/account/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         update({ account: { state: "guest" }, personalWinners: { state: "hidden", rows: [] } });
       } catch { update({ account: { state: "unavailable", error: "Sign out failed. Please try again." } }); }

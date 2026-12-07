@@ -15,6 +15,7 @@ import { SqliteAccountStore } from "./account-store.ts";
 import { SqliteContributionStore } from "./contribution-store.ts";
 import { SqliteWinnerReadStore } from "./winner-read-store.ts";
 import { ContributionService } from "../shared/contribution.ts";
+import { createLocalEmailAuth } from "./email-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
@@ -63,6 +64,8 @@ export interface LocalRuntimeOptions {
   apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
     "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
+  emailAuthEnabled?: boolean;
+  publicOrigin?: string;
   installSignalHandlers?: boolean;
   replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath">>;
   /** Test seam; production startup uses ReplaySupervisor directly. */
@@ -232,6 +235,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     return login;
   };
   let server: Server | undefined;
+  let emailAuth: Awaited<ReturnType<typeof createLocalEmailAuth>> | undefined;
   let contributionRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let contributionRefreshInFlight: Promise<void> | undefined;
   let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
@@ -246,10 +250,13 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const startupSignalHandlers: Array<[NodeJS.Signals, () => void]> = options.installSignalHandlers
     ? [["SIGINT", onStartupSignal], ["SIGTERM", onStartupSignal]] : [];
   try {
+    if (options.emailAuthEnabled ?? process.env.P18_EMAIL_AUTH_ENABLED === "true")
+      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, guests: service });
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
+      publicOrigin: options.publicOrigin,
       staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "100",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
@@ -302,6 +309,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         try { accountStore.close(); } catch { failed = true; }
         try { contributionStore.close(); } catch { failed = true; }
         try { winnerReadStore.close(); } catch { failed = true; }
+        try { emailAuth?.close(); } catch { failed = true; }
         shutdownExitCode = failed ? 1 : 0;
         for (const [signal, handler] of signalHandlers) process.off(signal, handler);
         signalHandlers = [];
@@ -335,6 +343,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     try { accountStore.close(); } catch { /* preserve startup error */ }
     try { contributionStore.close(); } catch { /* preserve startup error */ }
     try { winnerReadStore.close(); } catch { /* preserve startup error */ }
+    try { emailAuth?.close(); } catch { /* preserve startup error */ }
     throw error;
   }
 }
@@ -345,6 +354,8 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     ? { clientId: process.env.GOOGLE_CLIENT_ID.trim(), clientSecret: process.env.GOOGLE_CLIENT_SECRET.trim() } : undefined;
   const github = process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()
     ? { clientId: process.env.GITHUB_CLIENT_ID.trim(), clientSecret: process.env.GITHUB_CLIENT_SECRET.trim() } : undefined;
+  const emailAuthEnabled = process.env.P18_EMAIL_AUTH_ENABLED ?? "false";
+  if (emailAuthEnabled !== "true" && emailAuthEnabled !== "false") throw new Error("P18_EMAIL_AUTH_ENABLED must be true or false");
   return {
     projectRoot: resolvedRoot,
     ...(process.env.P18_DATABASE_PATH ? { databasePath: process.env.P18_DATABASE_PATH } : {}),
@@ -353,6 +364,8 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     ...(process.env.P18_REPLAY_EXECUTABLE ? { nativeWorkerPath: process.env.P18_REPLAY_EXECUTABLE } : {}),
     ...(process.env.P18_EVALUATOR_MANIFEST ? { evaluatorManifestPath: process.env.P18_EVALUATOR_MANIFEST } : {}),
     port: Number(process.env.P18_PORT ?? "8000"),
+    emailAuthEnabled: emailAuthEnabled === "true",
+    ...(process.env.P18_PUBLIC_ORIGIN ? { publicOrigin: process.env.P18_PUBLIC_ORIGIN } : {}),
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
     apiOptions: {
       ...(process.env.P18_LEASE_DURATION_MS ? { leaseDurationMs: Number(process.env.P18_LEASE_DURATION_MS) } : {}),
