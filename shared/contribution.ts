@@ -52,6 +52,8 @@ export interface ContributionStore {
   suppressContributor(identity: ContributionIdentity): Promise<void>;
   refreshSnapshot(options: SnapshotOptions): Promise<ContributionSnapshot>;
   readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined>;
+  readSnapshotMembership?(limit?: number): Array<{ accountId: string; rank: number }> | undefined;
+  readSnapshotWithMembership?(limit?: number): { snapshot: ContributionSnapshot | undefined; memberships: Array<{accountId:string;rank:number}> | undefined };
 }
 
 /** Only explicitly accepted assurance policies can finalize an award. Empty by default. */
@@ -94,6 +96,8 @@ export class ContributionService {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("snapshot limit must be between 1 and 500");
     return this.#store.readSnapshot(limit);
   }
+  readSnapshotMembership(limit = 20) { return this.#store.readSnapshotMembership?.(limit); }
+  readSnapshotWithMembership(limit = 20) { return this.#store.readSnapshotWithMembership?.(limit); }
 }
 
 export function validateEvidence(e: ContributionEvidence): void {
