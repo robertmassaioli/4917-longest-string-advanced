@@ -11,7 +11,7 @@ import type { ContributionService } from "../shared/contribution.ts";
 import type { SqliteWinnerReadStore } from "./winner-read-store.ts";
 
 const SESSION_COOKIE = "p18_guest";
-const CLIENT_APP_ROUTES = new Set(["account", "login", "leaderboard", "run-configuration"]);
+const CLIENT_APP_ROUTES = new Set(["account", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
