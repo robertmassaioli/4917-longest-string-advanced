@@ -1,5 +1,14 @@
 # Local Proposal 18 runtime
 
+## Directory layout
+
+- `src/server/` contains the HTTP API, local service, runtime composition, and start entrypoint.
+- `src/auth/`, `src/stores/`, and `src/replay/` contain the local persistence and execution adapters.
+- `src/backup/`, `src/dev/`, and `src/artifacts/` contain operator commands, development account helpers, and artifact-manifest generation.
+- `test/` groups tests by server, auth, stores, replay, and backup responsibility.
+
+Use the package scripts from the repository root; for example, `npm --prefix web/local start`.
+
 The native replay supervisor uses SQLite execution leases with per-claim tokens and generations. Only expired claims are recovered, in bounded pages. A worker timeout, malformed frame, or checkpoint that exceeds the 32 MiB transport/persistence cap is deferred with its last trusted checkpoint intact; these conditions do not reject a claimed mathematical result.
 
 The 32 MiB cap bounds checkpoint input/output and the supervisor's retained frame buffer. It does **not** cap the evaluator's live visited-state memory or other process overhead. Large replay states may therefore still consume substantial memory before serialization fails. This implementation makes no claim that native replay is safe within a 512 MiB host limit.

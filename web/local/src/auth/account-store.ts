@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
-import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../../shared/account.ts";
-import { checkedNow, validateIdentity, validateTokenHash } from "../../shared/account.ts";
+import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../../../../shared/account.ts";
+import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
 
 /** SQLite account adapter sharing the local campaign database and guest table. */
 export class SqliteAccountStore implements AccountStore {

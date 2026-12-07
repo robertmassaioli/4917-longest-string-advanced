@@ -4,8 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../shared/domain.ts";
-import { hashUnitResult, LocalDomainService } from "./local-service.ts";
+import { UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
+import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 
 interface Harness {
   directory: string;

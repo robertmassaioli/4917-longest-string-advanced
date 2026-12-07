@@ -6,19 +6,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node --experimental-strip-types start.ts",
-    "auth:seed-dev-users": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types seed-dev-users.ts",
-    "auth:magic-link": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types magic-link-cli.ts",
+    "start": "node --experimental-strip-types src/server/start.ts",
+    "auth:seed-dev-users": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/seed-dev-users.ts",
+    "auth:magic-link": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/magic-link-cli.ts",
     "mailpit": "docker compose -f docker-compose.mailpit.yml up -d",
     "build:replay": "cmake -S ../../c-impl -B ../../build/native-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/native-proposal18 --target 4917-replay-worker -j4",
     "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm -j4",
-    "build:manifest": "node --experimental-strip-types write-evaluator-manifest.ts",
+    "build:manifest": "node --experimental-strip-types src/artifacts/write-evaluator-manifest.ts",
     "build:ui": "npm --prefix ../browser run build:ui",
     "build:runtime": "npm run build:replay && npm run build:wasm && npm run build:ui && npm run build:manifest",
-    "backup": "node --experimental-strip-types backup-cli.ts backup",
-    "backup:verify": "node --experimental-strip-types backup-cli.ts verify",
-    "backup:restore": "node --experimental-strip-types backup-cli.ts restore",
-    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test application-port.test.ts account-store.test.ts contribution-store.test.ts winner-read-store.test.ts local-service.test.ts http-api.test.ts ingestion-replay.test.ts object-store.test.ts backup.test.ts runtime.test.ts"
+    "backup": "node --experimental-strip-types src/backup/backup-cli.ts backup",
+    "backup:verify": "node --experimental-strip-types src/backup/backup-cli.ts verify",
+    "backup:restore": "node --experimental-strip-types src/backup/backup-cli.ts restore",
+    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test test/server/application-port.test.ts test/auth/account-store.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
   },
   "dependencies": {
     "better-auth": "1.7.29",

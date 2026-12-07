@@ -20,7 +20,7 @@ function runLocalAuthCommand(script, args = []) {
 }
 
 test("magic-link volunteer can complete one candidate run", async ({ page }) => {
-  runLocalAuthCommand("web/local/seed-dev-users.ts");
+  runLocalAuthCommand("web/local/src/dev/seed-dev-users.ts");
 
   // Requesting a magic link first establishes the guest session that the
   // callback associates with this account.
@@ -33,7 +33,7 @@ test("magic-link volunteer can complete one candidate run", async ({ page }) => 
   await guestSessionCreated;
   await expect(page.locator(".auth-notice")).toContainText("a sign-in link is on its way");
 
-  const magicLinkOutput = runLocalAuthCommand("web/local/magic-link-cli.ts", ["--email", email]);
+  const magicLinkOutput = runLocalAuthCommand("web/local/src/dev/magic-link-cli.ts", ["--email", email]);
   const magicLink = magicLinkOutput.split(/\s+/).find(value => value.startsWith(`${origin}/api/auth/magic-link/verify?`));
   expect(magicLink, "the local magic-link helper should print a URL for the verified fixture").toBeTruthy();
 

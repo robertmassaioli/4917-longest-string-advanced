@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { ContributionService, type ContributionEvidence } from "../../shared/contribution.ts";
-import { SqliteContributionStore } from "./contribution-store.ts";
+import { ContributionService, type ContributionEvidence } from "../../../../shared/contribution.ts";
+import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 
 test("ledger keeps work pending without accepted Q2 policy and awards idempotently with preassigned integer weight", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const store = new SqliteContributionStore(join(dir, "db.sqlite"));

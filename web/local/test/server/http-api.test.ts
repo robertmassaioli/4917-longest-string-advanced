@@ -4,14 +4,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { canonicalUnitResultBytes, type AssignedInterval } from "../../shared/domain.ts";
-import { AccountService } from "../../shared/account.ts";
-import { AccountLoginService, accountSessionTokenHash } from "../../shared/account-login.ts";
-import type { ContributionSnapshot } from "../../shared/contribution.ts";
-import { hashUnitResult, LocalDomainService } from "./local-service.ts";
-import { SqliteAccountStore } from "./account-store.ts";
-import { createLocalApiServer, listenLocalApi } from "./http-api.ts";
-import { canonicalUnitResultBytes as browserCanonicalBytes } from "../browser/canonical-result.js";
+import { canonicalUnitResultBytes, type AssignedInterval } from "../../../../shared/domain.ts";
+import { AccountService } from "../../../../shared/account.ts";
+import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
+import type { ContributionSnapshot } from "../../../../shared/contribution.ts";
+import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { SqliteAccountStore } from "../../src/auth/account-store.ts";
+import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
+import { canonicalUnitResultBytes as browserCanonicalBytes } from "../../../browser/canonical-result.js";
 
 interface Harness {
   now: { value: number };

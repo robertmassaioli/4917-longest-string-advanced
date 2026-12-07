@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { AccountService } from "../../shared/account.ts";
-import { LocalDomainService } from "./local-service.ts";
-import { SqliteAccountStore } from "./account-store.ts";
-import { registerAccountStoreContract } from "../../coordinator/testing/account-store.contract.ts";
+import { AccountService } from "../../../../shared/account.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
+import { SqliteAccountStore } from "../../src/auth/account-store.ts";
+import { registerAccountStoreContract } from "../../../../coordinator/testing/account-store.contract.ts";
 
 registerAccountStoreContract("SQLite", async () => {
   const directory = mkdtempSync(join(tmpdir(), "account-contract-"));

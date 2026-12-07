@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { createLocalBackup, restoreLocalBackup, verifyLocalBackup } from "./backup.ts";
-import { FileObjectStore } from "./file-object-store.ts";
-import { LocalDomainService } from "./local-service.ts";
+import { createLocalBackup, restoreLocalBackup, verifyLocalBackup } from "../../src/backup/backup.ts";
+import { FileObjectStore } from "../../src/stores/file-object-store.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 
 interface Fixture { root: string; databasePath: string; objectDirectory: string; service: LocalDomainService }
 

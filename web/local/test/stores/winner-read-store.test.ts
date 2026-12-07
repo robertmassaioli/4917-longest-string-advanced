@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
-import { SqliteContributionStore } from "./contribution-store.ts";
-import { SqliteWinnerReadStore } from "./winner-read-store.ts";
+import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
+import { SqliteWinnerReadStore } from "../../src/stores/winner-read-store.ts";
 
 test("winner reads use linked identity, fresh opt-in, validated replay, exact provenance and bounded projections", async () => {
   const directory = await mkdtemp(join(tmpdir(), "p18-winner-read-"));

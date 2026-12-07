@@ -13,7 +13,7 @@ try {
     const result = await restoreLocalBackup({ directory: args[0]!, destination: args[1]! });
     process.stdout.write(`database: ${result.databasePath}\nobjects: ${result.objectDirectory}\n`);
   } else {
-    process.stderr.write("Usage: node --experimental-strip-types backup-cli.ts backup <database> <objects> <backup-dir>\n       node --experimental-strip-types backup-cli.ts verify <backup-dir>\n       node --experimental-strip-types backup-cli.ts restore <backup-dir> <new-destination-dir>\n");
+    process.stderr.write("Usage: node --experimental-strip-types src/backup/backup-cli.ts backup <database> <objects> <backup-dir>\n       node --experimental-strip-types src/backup/backup-cli.ts verify <backup-dir>\n       node --experimental-strip-types src/backup/backup-cli.ts restore <backup-dir> <new-destination-dir>\n");
     process.exitCode = 2;
   }
 } catch (error) {

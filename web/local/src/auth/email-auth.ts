@@ -3,8 +3,8 @@ import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { magicLink } from "better-auth/plugins";
 import Database from "better-sqlite3";
 import nodemailer from "nodemailer";
-import type { AccountService } from "../../shared/account.ts";
-import type { ApplicationPort } from "../../coordinator/core/contracts.ts";
+import type { AccountService } from "../../../../shared/account.ts";
+import type { ApplicationPort } from "../../../../coordinator/core/contracts.ts";
 
 export interface LocalEmailAuthOptions {
   databasePath: string;

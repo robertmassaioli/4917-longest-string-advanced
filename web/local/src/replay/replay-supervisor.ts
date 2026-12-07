@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { ReplayPort } from "./replay-port.ts";
-import type { ReplayWorkItem, ReplayResultSlice } from "./local-service.ts";
+import type { ReplayWorkItem, ReplayResultSlice } from "../server/local-service.ts";
 import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
-import type { WinnerReplayExecutor } from "../../coordinator/core/winner-replay.ts";
+import type { WinnerReplayExecutor } from "../../../../coordinator/core/winner-replay.ts";
 
 const HEADER_BYTES = 32;
 const MAX_STDERR_BYTES = 64 * 1024;

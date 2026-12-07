@@ -5,13 +5,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { type AssignedInterval } from "../../shared/domain.ts";
-import type { ObjectStore } from "../../coordinator/core/object-store.ts";
-import { hashUnitResult, LocalDomainService } from "./local-service.ts";
-import { NativeReplayExecutor, ReplaySupervisor } from "./replay-supervisor.ts";
-import { FileObjectStore } from "./file-object-store.ts";
+import { type AssignedInterval } from "../../../../shared/domain.ts";
+import type { ObjectStore } from "../../../../coordinator/core/object-store.ts";
+import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { NativeReplayExecutor, ReplaySupervisor } from "../../src/replay/replay-supervisor.ts";
+import { FileObjectStore } from "../../src/stores/file-object-store.ts";
 
-const replayExecutable = resolve(dirname(fileURLToPath(import.meta.url)), "../../build/native-proposal18/4917-replay-worker");
+const replayExecutable = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../build/native-proposal18/4917-replay-worker");
 
 test("portable winner executor uses the same bounded native P18R framing as the local scheduler", async () => {
   const executor = new NativeReplayExecutor({ executablePath: replayExecutable, semanticsRevision: "sem-v1", buildId: "native-build-test", instructionBudget: 100_000 });

@@ -1,11 +1,11 @@
 import Database from "better-sqlite3";
 import { resolve, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AccountService } from "../../shared/account.ts";
-import { SqliteAccountStore } from "./account-store.ts";
-import { createLocalEmailAuth } from "./email-auth.ts";
+import { AccountService } from "../../../../shared/account.ts";
+import { SqliteAccountStore } from "../auth/account-store.ts";
+import { createLocalEmailAuth } from "../auth/email-auth.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const databasePath = resolve(root, process.env.P18_DATABASE_PATH ?? "web/local/data/campaign.sqlite");
 const relativeDatabase = relative(root, databasePath);
 if (!relativeDatabase || relativeDatabase.startsWith("..") || relativeDatabase.startsWith("/")) {

@@ -3,12 +3,12 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
-import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../shared/domain.ts";
-import type { ApplicationPort, Campaign, RunStopCondition } from "../../coordinator/core/contracts.ts";
-import type { AccountService } from "../../shared/account.ts";
-import { AccountLoginService, accountSessionTokenHash } from "../../shared/account-login.ts";
-import type { ContributionService } from "../../shared/contribution.ts";
-import type { SqliteWinnerReadStore } from "./winner-read-store.ts";
+import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
+import type { ApplicationPort, Campaign, RunStopCondition } from "../../../../coordinator/core/contracts.ts";
+import type { AccountService } from "../../../../shared/account.ts";
+import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
+import type { ContributionService } from "../../../../shared/contribution.ts";
+import type { SqliteWinnerReadStore } from "../stores/winner-read-store.ts";
 
 const SESSION_COOKIE = "p18_guest";
 const CLIENT_APP_ROUTES = new Set(["account", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);

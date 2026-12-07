@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
-import { FileObjectStore } from "./file-object-store.ts";
-import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
-import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../coordinator/core/object-store.ts";
+import { FileObjectStore } from "../stores/file-object-store.ts";
+import { MAX_REPLAY_CHECKPOINT_BYTES } from "../replay/replay-limits.ts";
+import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../../../coordinator/core/object-store.ts";
 import {
   candidateSpaceSize,
   candidatePrefixRangeEnd,
@@ -15,7 +15,7 @@ import {
   UINT64_MAX,
   type AssignedInterval,
   type CanonicalUnitResult,
-} from "../../shared/domain.ts";
+} from "../../../../shared/domain.ts";
 import type {
   ApplicationPort,
   Campaign,
@@ -37,10 +37,10 @@ import type {
   RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
-} from "../../coordinator/core/contracts.ts";
-import type { ReceiptCommand, ReceiptStore } from "../../coordinator/core/receipt-store.ts";
-import { normalizeRunCreateInput } from "../../coordinator/core/run-input.ts";
-import { generalizeCertifiedSuffixRange } from "../../coordinator/core/certified-suffix-generalizer.ts";
+} from "../../../../coordinator/core/contracts.ts";
+import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
+import { normalizeRunCreateInput } from "../../../../coordinator/core/run-input.ts";
+import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
 
 export type {
   Campaign,
@@ -56,7 +56,7 @@ export type {
   RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
-} from "../../coordinator/core/contracts.ts";
+} from "../../../../coordinator/core/contracts.ts";
 
 export interface LocalServiceOptions {
   clock?: () => number;

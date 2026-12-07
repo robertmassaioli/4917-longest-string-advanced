@@ -1,11 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerApplicationPortContract } from "../../coordinator/testing/application-port.contract.ts";
-import { registerGuestRunContract } from "../../coordinator/testing/guest-run.contract.ts";
-import { registerGuestLeaseContract } from "../../coordinator/testing/guest-lease.contract.ts";
-import { registerReceiptStoreContract } from "../../coordinator/testing/receipt-store.contract.ts";
-import { LocalDomainService } from "./local-service.ts";
+import { registerApplicationPortContract } from "../../../../coordinator/testing/application-port.contract.ts";
+import { registerGuestRunContract } from "../../../../coordinator/testing/guest-run.contract.ts";
+import { registerGuestLeaseContract } from "../../../../coordinator/testing/guest-lease.contract.ts";
+import { registerReceiptStoreContract } from "../../../../coordinator/testing/receipt-store.contract.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 
 registerApplicationPortContract("SQLite local adapter", async () => {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-port-contract-"));

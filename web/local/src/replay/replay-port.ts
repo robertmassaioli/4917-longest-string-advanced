@@ -1,4 +1,4 @@
-import type { ReplayResultSlice, ReplayWorkItem } from "./local-service.ts";
+import type { ReplayResultSlice, ReplayWorkItem } from "../server/local-service.ts";
 
 /** Internal supervisor boundary. This intentionally stays separate from the public ApplicationPort. */
 export interface ReplayPort {

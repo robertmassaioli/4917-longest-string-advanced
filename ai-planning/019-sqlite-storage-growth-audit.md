@@ -15,41 +15,41 @@ The code bounds individual requests, outstanding leases, replay slices, and snap
 
 | Stored data | Current lifecycle | Evidence |
 |---|---|---|
-| Guests and guest session hashes | Created with guest sessions; no expiry field or deletion path | `web/local/local-service.ts:237,241,530` |
-| Runs and lifecycle records | Marked stopped, expired, or completed; rows remain | `web/local/local-service.ts:246,276,1340` |
-| Jobs and lease requests | One job/request per allocation; retained after submission or return | `web/local/local-service.ts:801,821` |
-| Lease renewals | Each distinct successful renewal is retained | `web/local/local-service.ts:841,886` |
-| Submission receipts and canonical result JSON | Full result manifest remains after ingestion and replay | `web/local/local-service.ts:916,967` |
-| Ingestion outbox | Marked dispatched; never deleted | `web/local/local-service.ts:982,1053` |
-| Reported interval summaries | Retained after receipt ingestion | `web/local/local-service.ts:1028` |
-| Replay jobs, claims, outbox records, and witnesses | Terminal rows remain; replay identities are deduplicated | `web/local/local-service.ts:1035,1046,1049,1288` |
-| Account sessions | Expiry/revocation blocks authentication, but rows remain | `web/local/account-store.ts:104,114,119` |
-| Account memberships/provider identities | Durable rows; no account deletion workflow is present | `web/local/account-store.ts:17,38,145` |
-| Contribution pending evidence and ledger | Pending row is removed on award; awarded ledger is append-only | `web/local/contribution-store.ts:63,97,100,120` |
+| Guests and guest session hashes | Created with guest sessions; no expiry field or deletion path | `web/local/src/server/local-service.ts:237,241,530` |
+| Runs and lifecycle records | Marked stopped, expired, or completed; rows remain | `web/local/src/server/local-service.ts:246,276,1340` |
+| Jobs and lease requests | One job/request per allocation; retained after submission or return | `web/local/src/server/local-service.ts:801,821` |
+| Lease renewals | Each distinct successful renewal is retained | `web/local/src/server/local-service.ts:841,886` |
+| Submission receipts and canonical result JSON | Full result manifest remains after ingestion and replay | `web/local/src/server/local-service.ts:916,967` |
+| Ingestion outbox | Marked dispatched; never deleted | `web/local/src/server/local-service.ts:982,1053` |
+| Reported interval summaries | Retained after receipt ingestion | `web/local/src/server/local-service.ts:1028` |
+| Replay jobs, claims, outbox records, and witnesses | Terminal rows remain; replay identities are deduplicated | `web/local/src/server/local-service.ts:1035,1046,1049,1288` |
+| Account sessions | Expiry/revocation blocks authentication, but rows remain | `web/local/src/auth/account-store.ts:104,114,119` |
+| Account memberships/provider identities | Durable rows; no account deletion workflow is present | `web/local/src/auth/account-store.ts:17,38,145` |
+| Contribution pending evidence and ledger | Pending row is removed on award; awarded ledger is append-only | `web/local/src/stores/contribution-store.ts:63,97,100,120` |
 
-The initial audit commit did not construct the contribution store. The current runtime now constructs it and refreshes the public projection (`web/local/runtime.ts:217,258`), but accepted search results are not yet wired to automatically record contribution evidence. The ledger has no cumulative retention policy if/when those writes are connected.
+The initial audit commit did not construct the contribution store. The current runtime now constructs it and refreshes the public projection (`web/local/src/server/runtime.ts:217,258`), but accepted search results are not yet wired to automatically record contribution evidence. The ledger has no cumulative retention policy if/when those writes are connected.
 
 For a successful unit with no winners, the normal path retains at least a job row, lease-request row, receipt with result JSON, dispatched ingestion outbox row, and reported-interval row, plus indexes. Winner reports add replay claims and may add replay jobs, replay outbox records, and witnesses. Idempotency prevents duplicate writes for the same identifiers; it does not cap legitimate unique work.
 
-Expired or stopped leases do not reclaim storage. Returning work retains its old job, inserts a `returned_jobs` row, and queues a ready interval; reallocation creates a new job/request (`web/local/local-service.ts:1386`). Repeated abandonments therefore grow metadata without advancing campaign coverage. The maintenance supervisor expires runs and recovers interrupted replays, but has no history-retention task (`web/local/replay-supervisor.ts:255`).
+Expired or stopped leases do not reclaim storage. Returning work retains its old job, inserts a `returned_jobs` row, and queues a ready interval; reallocation creates a new job/request (`web/local/src/server/local-service.ts:1386`). Repeated abandonments therefore grow metadata without advancing campaign coverage. The maintenance supervisor expires runs and recovers interrupted replays, but has no history-retention task (`web/local/src/replay/replay-supervisor.ts:255`).
 
 ## Existing cleanup and its limits
 
-- One verified best is upserted per evaluator revision and length (`web/local/local-service.ts:1292`).
-- Replay completion clears the current checkpoint reference/BLOB, but not its immutable object (`web/local/local-service.ts:1263,1282`).
-- The public contribution snapshot is a single row; temporary build rows are deleted after publication or invalidation (`web/local/contribution-store.ts:33,209,232`).
-- OAuth login attempts are opportunistically cleaned in batches of up to 50 during new attempt creation (`web/local/account-store.ts:174`). A burst can remain until subsequent login traffic.
-- Repeated identical replay identities share a row (`web/local/local-service.ts:364`).
+- One verified best is upserted per evaluator revision and length (`web/local/src/server/local-service.ts:1292`).
+- Replay completion clears the current checkpoint reference/BLOB, but not its immutable object (`web/local/src/server/local-service.ts:1263,1282`).
+- The public contribution snapshot is a single row; temporary build rows are deleted after publication or invalidation (`web/local/src/stores/contribution-store.ts:33,209,232`).
+- OAuth login attempts are opportunistically cleaned in batches of up to 50 during new attempt creation (`web/local/src/auth/account-store.ts:174`). A burst can remain until subsequent login traffic.
+- Repeated identical replay identities share a row (`web/local/src/server/local-service.ts:364`).
 
 None of these mechanisms bounds permanent per-unit history.
 
 ## Database, WAL, and object storage are separate risks
 
-The SQLite adapters enable WAL (`web/local/local-service.ts:225`, `web/local/account-store.ts:13`, `web/local/contribution-store.ts:10`). The inspected code does not configure a WAL size ceiling, an explicit checkpoint policy, a retention sweep, `auto_vacuum`, or `VACUUM`. Source review cannot establish a hard peak WAL bound. Monitor the WAL separately from the main database; a small pending queue does not imply a small WAL.
+The SQLite adapters enable WAL (`web/local/src/server/local-service.ts:225`, `web/local/src/auth/account-store.ts:13`, `web/local/src/stores/contribution-store.ts:10`). The inspected code does not configure a WAL size ceiling, an explicit checkpoint policy, a retention sweep, `auto_vacuum`, or `VACUUM`. Source review cannot establish a hard peak WAL bound. Monitor the WAL separately from the main database; a small pending queue does not imply a small WAL.
 
-The replay supervisor writes every pending replay checkpoint to the immutable object store before committing its fenced database update (`web/local/replay-supervisor.ts:215`, `web/local/local-service.ts:1235`). A stale write may be orphaned; the database replaces the previous reference without deleting the previous object. Terminal completion also clears the reference without deleting that file. `FileObjectStore` deduplicates identical content but offers only `put` and `read` (`web/local/file-object-store.ts:22`, `coordinator/core/object-store.ts:8`). The 32 MiB limit is per checkpoint, not a total storage limit. For scale only, 100 unique 1 MiB checkpoints per second would total about 8.24 TiB/day; this is arithmetic, not an observed or expected replay rate.
+The replay supervisor writes every pending replay checkpoint to the immutable object store before committing its fenced database update (`web/local/src/replay/replay-supervisor.ts:215`, `web/local/src/server/local-service.ts:1235`). A stale write may be orphaned; the database replaces the previous reference without deleting the previous object. Terminal completion also clears the reference without deleting that file. `FileObjectStore` deduplicates identical content but offers only `put` and `read` (`web/local/src/stores/file-object-store.ts:22`, `coordinator/core/object-store.ts:8`). The 32 MiB limit is per checkpoint, not a total storage limit. For scale only, 100 unique 1 MiB checkpoints per second would total about 8.24 TiB/day; this is arithmetic, not an observed or expected replay rate.
 
-Backups copy objects referenced by the captured database snapshot (`web/local/backup.ts:102`), so a restored destination may omit unreferenced objects. Backups do not clean the live object directory and preserve all retained database history.
+Backups copy objects referenced by the captured database snapshot (`web/local/src/backup/backup.ts:102`), so a restored destination may omit unreferenced objects. Backups do not clean the live object directory and preserve all retained database history.
 
 ## Growth model and illustrative scenarios
 
@@ -73,7 +73,7 @@ At an **illustrative, unmeasured** 2 KiB per accepted unit:
 | 10 | 1.65 GiB |
 | 100 | 16.48 GiB |
 
-The default local unit limit is 100 candidates (`web/local/runtime.ts:244`); candidate-space size is `16^length` (`shared/domain.ts:110-114`). Assuming full raw-domain coverage, no retries, and 100 candidates per unit except the final unit:
+The default local unit limit is 100 candidates (`web/local/src/server/runtime.ts:244`); candidate-space size is `16^length` (`shared/domain.ts:110-114`). Assuming full raw-domain coverage, no retries, and 100 candidates per unit except the final unit:
 
 | Length | Raw candidate domain | Minimum accepted units |
 |---:|---:|---:|
@@ -86,7 +86,7 @@ At the same illustrative 2 KiB/unit, this is about **81.92 GiB** for length 8 an
 
 The source proves the cumulative bound is missing but cannot provide reliable bytes per unit, bytes per day, peak WAL, or checkpoint growth. Those require representative measurements of result/tie manifests, retries and renewals, replay slices and checkpoint sizes, database/WAL/object-directory growth under sustained load, and backup/restore size and duration.
 
-The HTTP body limit is 16 KiB (`web/local/http-api.ts:186`), and the default outstanding-unit limit is two per run (`web/local/http-api.ts:190`). These cap individual uploads and concurrent work, not the number of retained uploads over the service lifetime.
+The HTTP body limit is 16 KiB (`web/local/src/server/http-api.ts:186`), and the default outstanding-unit limit is two per run (`web/local/src/server/http-api.ts:190`). These cap individual uploads and concurrent work, not the number of retained uploads over the service lifetime.
 
 ## Recommended follow-up
 

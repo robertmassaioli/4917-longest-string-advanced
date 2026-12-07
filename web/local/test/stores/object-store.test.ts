@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { FileObjectStore } from "./file-object-store.ts";
-import { validateObjectRef } from "../../coordinator/core/object-store.ts";
+import { FileObjectStore } from "../../src/stores/file-object-store.ts";
+import { validateObjectRef } from "../../../../coordinator/core/object-store.ts";
 
 test("local object store is immutable, content addressed, and verifies every read", async context => {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-objects-"));

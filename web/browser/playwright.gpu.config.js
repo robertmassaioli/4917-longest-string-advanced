@@ -20,7 +20,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "node --experimental-strip-types ../local/start.ts",
+    command: "node --experimental-strip-types ../local/src/server/start.ts",
     url: `http://127.0.0.1:${port}/index.html`,
     reuseExistingServer: false,
     timeout: 30_000,

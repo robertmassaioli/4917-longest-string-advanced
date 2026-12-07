@@ -6,16 +6,16 @@ import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./http-api.ts";
-import { FileObjectStore } from "./file-object-store.ts";
+import { FileObjectStore } from "../stores/file-object-store.ts";
 import { LocalDomainService } from "./local-service.ts";
-import { ReplaySupervisor, type ReplaySupervisorOptions } from "./replay-supervisor.ts";
-import { AccountService, type AccountProvider } from "../../shared/account.ts";
-import { AccountLoginService, type OAuthClientConfig } from "../../shared/account-login.ts";
-import { SqliteAccountStore } from "./account-store.ts";
-import { SqliteContributionStore } from "./contribution-store.ts";
-import { SqliteWinnerReadStore } from "./winner-read-store.ts";
-import { ContributionService } from "../../shared/contribution.ts";
-import { createLocalEmailAuth } from "./email-auth.ts";
+import { ReplaySupervisor, type ReplaySupervisorOptions } from "../replay/replay-supervisor.ts";
+import { AccountService, type AccountProvider } from "../../../../shared/account.ts";
+import { AccountLoginService, type OAuthClientConfig } from "../../../../shared/account-login.ts";
+import { SqliteAccountStore } from "../auth/account-store.ts";
+import { SqliteContributionStore } from "../stores/contribution-store.ts";
+import { SqliteWinnerReadStore } from "../stores/winner-read-store.ts";
+import { ContributionService } from "../../../../shared/contribution.ts";
+import { createLocalEmailAuth } from "../auth/email-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
@@ -189,7 +189,7 @@ async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
 }
 
 export function resolveLocalRuntimePaths(options: LocalRuntimeOptions = {}): LocalRuntimePaths {
-  const projectRoot = resolve(options.projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
+  const projectRoot = resolve(options.projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "../../../.."));
   const databasePath = resolveFromRoot(projectRoot, options.databasePath ?? "web/local/data/campaign.sqlite");
   const staticDirectory = resolveFromRoot(projectRoot, options.staticDirectory ?? "web/browser/dist");
   return {
@@ -350,7 +350,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
 }
 
 export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalRuntimeOptions {
-  const resolvedRoot = resolve(projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
+  const resolvedRoot = resolve(projectRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), "../../../.."));
   const google = process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
     ? { clientId: process.env.GOOGLE_CLIENT_ID.trim(), clientSecret: process.env.GOOGLE_CLIENT_SECRET.trim() } : undefined;
   const github = process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()

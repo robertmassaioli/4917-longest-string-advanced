@@ -3,8 +3,8 @@ import Database from "better-sqlite3";
 import { createReadStream } from "node:fs";
 import { access, copyFile, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { FileObjectStore } from "./file-object-store.ts";
-import { validateObjectRef, type ObjectRef } from "../../coordinator/core/object-store.ts";
+import { FileObjectStore } from "../stores/file-object-store.ts";
+import { validateObjectRef, type ObjectRef } from "../../../../coordinator/core/object-store.ts";
 
 const FORMAT_VERSION = 1;
 const SCHEMA_VERSION = 1;

@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import type { ContributionAlias, ContributionEvidence, ContributionIdentity, ContributionLedgerEvent, ContributionSnapshot,
-  ContributionStore, PublicContributionRow, SnapshotOptions } from "../../shared/contribution.ts";
-import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, integerAmount, validateEvidence, validateIdentity } from "../../shared/contribution.ts";
+  ContributionStore, PublicContributionRow, SnapshotOptions } from "../../../../shared/contribution.ts";
+import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, integerAmount, validateEvidence, validateIdentity } from "../../../../shared/contribution.ts";
 
 /** Append-only contribution ledger and bounded public snapshot projection on the local SQLite database. */
 export class SqliteContributionStore implements ContributionStore {

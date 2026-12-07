@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, mkdir, open, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
-import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../coordinator/core/object-store.ts";
+import { MAX_REPLAY_CHECKPOINT_BYTES } from "../replay/replay-limits.ts";
+import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../../../coordinator/core/object-store.ts";
 
 function sha256(bytes: Uint8Array): string { return createHash("sha256").update(bytes).digest("hex"); }
 

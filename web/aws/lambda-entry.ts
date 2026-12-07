@@ -9,7 +9,7 @@ import { DynamoWinnerReplayStore } from "./dynamo-winner-replay-store.ts";
 import { createSqsWinnerReplayHandler } from "./sqs-winner-replay-handler.ts";
 import { S3WinnerReplayObjectStore } from "./s3-winner-replay-object-store.ts";
 import { runPersistentReplayOutboxRepair, runPersistentWinnerReplayRepair } from "./winner-replay-repair-state.ts";
-import { NativeReplayExecutor } from "../local/replay-supervisor.ts";
+import { NativeReplayExecutor } from "../local/src/replay/replay-supervisor.ts";
 import { lambdaArtifactPaths } from "./lambda-artifact.ts";
 
 const env = (key: string): string => { const value = process.env[key]; if (!value?.trim()) throw new Error(`missing required environment variable ${key}`); return value; };

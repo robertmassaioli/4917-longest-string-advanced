@@ -6,13 +6,13 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
-import { parseEvaluatorManifest, startLocalRuntime } from "./runtime.ts";
-import { writeEvaluatorManifest } from "./write-evaluator-manifest.ts";
+import { parseEvaluatorManifest, startLocalRuntime } from "../../src/server/runtime.ts";
+import { writeEvaluatorManifest } from "../../src/artifacts/write-evaluator-manifest.ts";
 import { connect, createServer } from "node:net";
-import { hashUnitResult, LocalDomainService } from "./local-service.ts";
-import { SqliteContributionStore } from "./contribution-store.ts";
+import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
 
 async function fixture(context: { after(callback: () => void): void }, campaigns?: Array<{ campaignId: string; length: number }>) {
@@ -244,7 +244,7 @@ function readyLine(output: string): number | undefined {
 }
 
 async function launchRuntime(env: NodeJS.ProcessEnv) {
-  const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "web/local/start.ts")], {
+  const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "web/local/src/server/start.ts")], {
     cwd: ROOT,
     env: { ...process.env, ...env, P18_PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
