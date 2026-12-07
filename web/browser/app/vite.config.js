@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 
-const backend = "http://127.0.0.1:8000";
+const backend = process.env.P18_API_TARGET ?? "http://127.0.0.1:8000";
 const backendAssets = [
   "/ui.js",
   "/candidate-range.js",
@@ -39,6 +39,7 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 5174,
     strictPort: true,
+    allowedHosts: [".ngrok-free.app"],
     proxy: localServiceProxy(),
   },
 });

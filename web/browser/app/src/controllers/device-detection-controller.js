@@ -1,46 +1,269 @@
+import { encodeErrorDiagnostic } from "./error-diagnostic.js";
+import { partitionCandidateInterval, resolveCpuWorkerCount } from "../../../cpu-worker-pool.js";
+
 const CALIBRATION_LENGTH = 4;
 const CALIBRATION_TIMEOUT_MS = 15_000;
+const SPEED_TEST_LENGTH = 6;
+const SPEED_TEST_BACKEND_SECONDS = 30;
+const SPEED_TEST_FAST_RUN_RATIO = 0.75;
+const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
+const SPEED_TEST_RATE_SMOOTHING = 0.35;
 
-function runBenchmark({ backend, WorkerImpl, onProgress, signal }) {
+function workerErrorFromMessage(message) {
+  const raw = String(message || "Worker failed");
+  const firstLine = raw.split("\n", 1)[0].replace(/^Error:\s*/, "").trim();
+  const frame = raw.match(/(?:at\s+[^\n(]*\s*\()?((?:https?:\/\/[^\s)]+)?\/evaluator-worker\.js):(\d+):(\d+)\)?/);
+  const error = new Error(firstLine || "Worker failed");
+  if (frame) {
+    const file = frame[1].startsWith("http") ? new URL(frame[1]).pathname.split("/").pop() : frame[1];
+    error.diagnosticDetail = { message: firstLine, file, line: Number(frame[2]), column: Number(frame[3]) };
+  }
+  return error;
+}
+
+function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, timeoutMs = CALIBRATION_TIMEOUT_MS, WorkerImpl, onProgress, signal }) {
   return new Promise((resolve, reject) => {
-    const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
-    const timeout = setTimeout(() => {
-      worker.terminate();
-      reject(new Error(`${backend} check exceeded ${CALIBRATION_TIMEOUT_MS / 1000} seconds`));
-    }, CALIBRATION_TIMEOUT_MS);
-    const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
+    const workers = [];
+    const progress = new Map();
+    const results = new Map();
+    let settled = false;
+    const concurrency = backend === "cpu-multicore" ? workerCount : 1;
+    let timeout;
     const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener("abort", abort);
-      worker.terminate();
+      for (const worker of workers) worker.terminate();
       callback(value);
     };
+    const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
-    worker.onmessage = ({ data }) => {
-      if (data.type === "search-progress") onProgress?.(backend, data);
-      else if (data.type === "search-result") finish(resolve, {
-        backend: data.result.backend, rate: data.result.candidateIdsPerSecond,
-        elapsedSeconds: data.result.elapsedSeconds, candidates: data.result.candidateIdsVisited,
-      });
-      else if (data.type === "error") finish(reject, new Error(data.message));
-    };
-    worker.onerror = event => finish(reject, new Error(event.message || `${backend} worker failed`));
-    worker.postMessage({ type: "search", length: CALIBRATION_LENGTH, backend, chunkSize: 65_536 });
+    try {
+      const firstNonzero = 1n << BigInt(4 * (length - 1));
+      const domainEnd = 1n << BigInt(4 * length);
+      const intervals = partitionCandidateInterval(firstNonzero.toString(), domainEnd.toString(), concurrency);
+      timeout = setTimeout(() => finish(reject, new Error(`${backend} check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
+      for (let index = 0; index < concurrency; index++) {
+        const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
+        workers.push(worker);
+        worker.onmessage = ({ data }) => {
+          if (data.type === "search-progress") {
+            progress.set(index, data);
+            const elapsedSeconds = Math.max(...[...progress.values()].map(item => item.elapsedSeconds ?? 0));
+            const processed = [...progress.values()].reduce((sum, item) => sum + (item.processed ?? 0), 0);
+            const total = [...progress.values()].reduce((sum, item) => sum + (item.total ?? 0), 0);
+            onProgress?.(backend, { ...data, backend, elapsedSeconds, processed, total,
+              rate: elapsedSeconds > 0 ? Math.round(processed / elapsedSeconds) : 0 });
+          } else if (data.type === "search-result") {
+            results.set(index, data.result);
+            if (results.size === concurrency) {
+              const elapsedSeconds = Math.max(...[...results.values()].map(result => result.elapsedSeconds));
+              const candidates = [...results.values()].reduce((sum, result) => sum + result.candidateIdsVisited, 0);
+              finish(resolve, { backend: data.result.backend, rate: Math.round(candidates / elapsedSeconds),
+                elapsedSeconds, candidates });
+            }
+          } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
+        };
+        worker.onerror = event => {
+          event.preventDefault?.();
+          const error = event.error instanceof Error ? event.error : new Error(event.message || `${backend} worker failed`);
+          error.diagnosticDetail = { message: error.message || event.message,
+            file: event.filename ? new URL(event.filename, globalThis.location?.href).pathname.split("/").pop() : "/evaluator-worker.js",
+            line: event.lineno, column: event.colno };
+          finish(reject, error);
+        };
+        worker.postMessage({ type: "search", length, backend: backend === "webgpu" ? "webgpu" : "cpu",
+          chunkSize: 65_536, ...(concurrency > 1 ? { range: intervals[index] } : {}) });
+      }
+    } catch (error) {
+      error.diagnosticDetail ??= { message: error.message, file: "/evaluator-worker.js", line: 0, column: 0 };
+      finish(reject, error);
+    }
   });
 }
 
+async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1 }) {
+  // Exercise module loading, pipeline setup and the evaluator once before timing.
+  await runBenchmark({ backend, workerCount, length: 1, timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal });
+  let measuredSeconds = 0;
+  let candidates = 0;
+  let evaluator = "";
+  let latestRate = 0;
+  let searchLength = SPEED_TEST_LENGTH;
+  let highestSearchLength = searchLength;
+  const maxSearchLength = 8;
+  // Keep a separate, fixed-cadence graph buffer for the whole timed phase.
+  // Worker progress is irregular (and restarts when the search length grows),
+  // so store the latest interval rate on a stable 100 ms timeline instead of
+  // drawing directly from worker messages or trimming older points.
+  const graphBuffer = [];
+  let nextGraphSampleSeconds = SPEED_TEST_GRAPH_SAMPLE_SECONDS;
+  const recordPoint = (elapsedSeconds, rate) => {
+    if (!Number.isFinite(rate) || rate <= 0) return;
+    const through = Math.min(durationSeconds, elapsedSeconds);
+    while (nextGraphSampleSeconds <= through + 1e-9) {
+      graphBuffer.push({ elapsedSeconds: Number(nextGraphSampleSeconds.toFixed(2)), candidatesPerSecond: rate });
+      nextGraphSampleSeconds += SPEED_TEST_GRAPH_SAMPLE_SECONDS;
+    }
+  };
+  const report = (extra = {}) => onProgress?.({ backend, evaluator, measuredSeconds,
+    durationSeconds, candidates, rate: latestRate, history: [...graphBuffer], ...extra });
+  let smoothedSampleRate = null;
+  while (measuredSeconds < durationSeconds) {
+    if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
+    const sampleAbort = new AbortController();
+    const abortFromCaller = () => sampleAbort.abort();
+    signal?.addEventListener("abort", abortFromCaller, { once: true });
+    let latestProgress = null;
+    let previousProgress = null;
+    let reachedDuration = false;
+    try {
+      highestSearchLength = Math.max(highestSearchLength, searchLength);
+      const sample = await runBenchmark({
+        backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
+        workerCount, WorkerImpl, signal: sampleAbort.signal,
+        onProgress: (_workerBackend, progress) => {
+          latestProgress = progress;
+          if (previousProgress) {
+            const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
+            const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
+            if (elapsedDelta > 0 && candidateDelta >= 0) {
+              const intervalRate = candidateDelta / elapsedDelta;
+              smoothedSampleRate = smoothedSampleRate === null ? intervalRate
+                : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
+              latestRate = Math.round(smoothedSampleRate);
+            }
+          }
+          previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
+          const totalProgressSeconds = measuredSeconds + (progress.elapsedSeconds ?? 0);
+          evaluator = progress.backend ?? evaluator;
+          if (smoothedSampleRate !== null) recordPoint(totalProgressSeconds, latestRate);
+          report({ measuredSeconds: Math.min(totalProgressSeconds, durationSeconds),
+            candidates: candidates + (progress.processed ?? 0), rate: latestRate });
+          if (totalProgressSeconds >= durationSeconds) {
+            reachedDuration = true;
+            sampleAbort.abort();
+          }
+        },
+      });
+      evaluator = sample.backend;
+      const remaining = durationSeconds - measuredSeconds;
+      const measured = Math.min(sample.elapsedSeconds, remaining);
+      measuredSeconds += measured;
+      candidates += sample.elapsedSeconds > remaining ? Math.round(sample.rate * measured) : sample.candidates;
+      if (!latestProgress) latestRate = sample.rate;
+    recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
+    if (measuredSeconds >= durationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(durationSeconds.toFixed(2))) {
+      graphBuffer.push({ elapsedSeconds: Number(durationSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
+    }
+      report();
+      if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
+        searchLength++;
+    } catch (error) {
+      if (!reachedDuration) throw error;
+      const remaining = durationSeconds - measuredSeconds;
+      const elapsed = latestProgress?.elapsedSeconds ?? 0;
+      measuredSeconds += Math.min(elapsed, remaining);
+      candidates += elapsed > remaining
+        ? Math.round((latestProgress?.rate ?? 0) * remaining)
+        : latestProgress?.processed ?? 0;
+      evaluator = latestProgress?.backend ?? evaluator;
+      recordPoint(measuredSeconds, latestRate);
+      if (measuredSeconds >= durationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(durationSeconds.toFixed(2))) {
+        graphBuffer.push({ elapsedSeconds: Number(durationSeconds.toFixed(2)), candidatesPerSecond: latestRate });
+      }
+      report();
+    } finally {
+      signal?.removeEventListener("abort", abortFromCaller);
+    }
+  }
+  return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
+    candidates, length: highestSearchLength, history: graphBuffer };
+}
+
+/** Measures each backend serially for 30 seconds of active search work, excluding startup. */
+export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, durationSeconds = SPEED_TEST_BACKEND_SECONDS,
+  cpuWorkerSetting = "auto", hardwareConcurrency = globalThis.navigator?.hardwareConcurrency,
+  secureContext = globalThis.isSecureContext === true } = {}) {
+  if (typeof WorkerImpl !== "function") throw new Error("Web Workers are not available in this browser");
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 30)
+    throw new RangeError("Speed test duration per backend must be between 1 and 30 seconds");
+  const results = {};
+  const histories = {};
+  const cpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
+  const backends = cpuWorkers > 1 ? ["cpu", "cpu-multicore", "webgpu"] : ["cpu", "webgpu"];
+  for (const backend of backends) {
+    if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
+    try {
+      results[backend] = await measureBackend(backend, { WorkerImpl, signal, durationSeconds,
+        workerCount: backend === "cpu-multicore" ? cpuWorkers : 1, onProgress: progress => {
+        histories[backend] = progress.history;
+        onProgress?.({ ...progress, workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
+          histories: { ...histories } });
+      } });
+    }
+    catch (error) {
+      if (error.name === "AbortError") throw error;
+      const insecureContext = backend === "webgpu" && !secureContext;
+      const reason = insecureContext
+        ? "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration."
+        : backend === "webgpu" && /webgpu unavailable in this worker/i.test(error.message)
+          ? "WebGPU isn’t available in this browser’s compute worker."
+        : `${backend === "cpu-multicore" ? "Multicore WASM CPU" : backend === "cpu" ? "WASM CPU" : "WebGPU"} speed test could not complete.`;
+      results[backend] = { backend, history: histories[backend] ?? [], reason, diagnostic: encodeErrorDiagnostic(insecureContext ? new Error(reason) : error, {
+        code: insecureContext ? "INSECURE_CONTEXT" : backend.startsWith("cpu") ? "CPU_SPEED_TEST" : "WEBGPU_SPEED_TEST",
+        detail: { ...error.diagnosticDetail, message: reason },
+      }) };
+    }
+  }
+  const cpuChoices = [results.cpu, results["cpu-multicore"]].filter(result => result?.rate > 0);
+  const fastestCpu = cpuChoices.sort((left, right) => right.rate - left.rate)[0];
+  // Auto is a preference order, not a fastest-backend selector: use WebGPU
+  // whenever the measured path is usable, then the configured CPU worker pool.
+  const recommendedBackend = results.webgpu?.rate > 0 ? "gpu" : fastestCpu ? "cpu" : null;
+  return {
+    cpu: results.cpu, cpuMulticore: results["cpu-multicore"] ?? null, cpuWorkers,
+    fastestCpuBackend: fastestCpu === results["cpu-multicore"] ? "cpu-multicore" : fastestCpu ? "cpu" : null,
+    gpu: results.webgpu, recommendedBackend, length: SPEED_TEST_LENGTH,
+    environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration.",
+  };
+}
+
 /** Runs a short known-size range through the same evaluator workers used for real work. */
-export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, signal } = {}) {
+export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, signal,
+  secureContext = globalThis.isSecureContext === true } = {}) {
   if (typeof WorkerImpl !== "function") throw new Error("Web Workers are not available in this browser");
   const cpu = await runBenchmark({ backend: "cpu", WorkerImpl, onProgress, signal }).catch(error => {
     if (error.name === "AbortError") throw error;
-    return { reason: error.message };
+    return { available: false, reason: error.message, cause: error };
   });
-  if (!cpu.rate) throw new Error(`The WASM CPU evaluator is unavailable: ${cpu.reason ?? "no results were returned"}`);
   const gpu = await runBenchmark({ backend: "webgpu", WorkerImpl, onProgress, signal }).catch(error => {
     if (error.name === "AbortError") throw error;
-    return { reason: error.message };
+    const unavailableInWorker = /webgpu unavailable in this worker/i.test(error.message);
+    const insecureContext = !secureContext;
+    const reason = insecureContext
+      ? "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration."
+      : unavailableInWorker
+        ? "WebGPU isn’t available in this browser’s compute worker."
+        : "The WebGPU device check could not complete.";
+    return {
+      available: false,
+      reason,
+      diagnostic: encodeErrorDiagnostic(insecureContext ? new Error(reason) : error, {
+        code: insecureContext ? "INSECURE_CONTEXT" : "WEBGPU_CHECK",
+        detail: { ...error.diagnosticDetail, message: reason },
+      }),
+    };
   });
-  return { cpu, gpu, testedCandidates: cpu.candidates, length: CALIBRATION_LENGTH };
+  const cpuReason = cpu.reason ? "The WASM CPU evaluator could not start in this browser." : "";
+  return {
+    cpu: { available: Boolean(cpu.rate), ...(!cpu.rate ? { reason: cpuReason,
+      diagnostic: encodeErrorDiagnostic(cpu.cause ?? new Error(cpuReason), {
+        code: "CPU_CHECK", detail: { ...cpu.cause?.diagnosticDetail, message: cpuReason },
+      }) } : {}) },
+    gpu: { available: Boolean(gpu.rate), ...(!gpu.rate ? { reason: gpu.reason, diagnostic: gpu.diagnostic } : {}) },
+    environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS.",
+  };
 }

@@ -157,6 +157,30 @@ test("WASM exhaustive range totals match native C search goldens for lengths one
   }
 });
 
+test("WASM CPU accepts length-seven and eight batches for sustained speed testing", async ({ page }) => {
+  await page.goto("/");
+  const progress = await page.evaluate(() => Promise.all([7, 8].map(length => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
+    const timeout = setTimeout(() => { worker.terminate(); reject(new Error(`length-${length} batch did not start`)); }, 15_000);
+    worker.onmessage = ({ data }) => {
+      if (data.type === "search-progress") {
+        clearTimeout(timeout);
+        worker.postMessage({ type: "cancel" });
+        worker.terminate();
+        resolve(data);
+      } else if (data.type === "error") {
+        clearTimeout(timeout); worker.terminate(); reject(new Error(data.message));
+      }
+    };
+    worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
+    worker.postMessage({ type: "search", backend: "cpu", length, chunkSize: 256 });
+  }))));
+  expect(progress.map(({ total, processed, backend }) => ({ total, hasProgress: processed > 0, backend }))).toEqual([
+    { total: 251_658_240, hasProgress: true, backend: "wasm-cpu-packed-aggregate" },
+    { total: 4_026_531_840, hasProgress: true, backend: "wasm-cpu-packed-aggregate" },
+  ]);
+});
+
 test("assigned CPU preserves every tied winner in a two-ID interval", async ({ page }) => {
   await page.goto("/");
   const assignment = syntheticAssignment(2, 128n, 130n);

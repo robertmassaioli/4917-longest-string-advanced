@@ -1,10 +1,12 @@
-import { runDeviceDetection } from "./device-detection-controller.js";
+import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
+import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 
 const initialState = {
   account: { state: "loading" },
   campaigns: { state: "loading", items: [] },
   leaderboard: { state: "loading", rows: [] },
   device: { state: "idle", result: null, error: "" },
+  speedTest: { state: "idle", result: null, error: "" },
   unsupported: false,
 };
 
@@ -13,6 +15,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   let listeners = new Set();
   let cancelled = false;
   let deviceCheckAbort;
+  let speedTestAbort;
   const notify = () => { for (const listener of listeners) listener(); };
   const update = patch => { state = { ...state, ...patch }; notify(); };
   const requestJson = async (url, init) => {
@@ -92,21 +95,68 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       } catch { update({ account: { state: "unavailable", error: "Sign out failed. Please try again." } }); }
     },
     async checkDevice() {
-      if (state.device.state === "checking") return;
+      if (state.device.state === "checking" || state.speedTest.state === "running") return;
       update({ device: { state: "checking", result: null, error: "" } });
       const abortController = new AbortController();
       deviceCheckAbort = abortController;
       try {
         const result = await runDeviceDetection({ WorkerImpl, onProgress: onDeviceProgress, signal: abortController.signal });
-        if (!cancelled) update({ device: { state: "complete", result, error: "" } });
+        if (!cancelled) update({ device: { state: "complete", result, error: "" },
+          unsupported: !result.cpu.available && !result.gpu.available });
       } catch (error) {
-        if (!cancelled && error.name !== "AbortError") update({ device: { state: "error", result: null, error: error.message }, unsupported: true });
+        if (!cancelled && error.name !== "AbortError") update({ device: {
+          state: "error", result: null, error: error.message,
+          diagnostic: encodeErrorDiagnostic(error, { code: "EVALUATOR_START", detail: error.diagnosticDetail }),
+        }, unsupported: true });
       } finally { if (deviceCheckAbort === abortController) deviceCheckAbort = undefined; }
     },
     cancelDeviceCheck() {
       deviceCheckAbort?.abort();
       update({ device: { state: "idle", result: null, error: "" } });
     },
-    dispose() { cancelled = true; deviceCheckAbort?.abort(); listeners.clear(); },
+    async runSpeedTest() {
+      if (state.speedTest.state === "running" || state.device.state === "checking") return;
+      update({ speedTest: { state: "running", result: null, error: "", progress: null, histories: {} } });
+      const abortController = new AbortController();
+      speedTestAbort = abortController;
+      try {
+        const result = await runSpeedTest({
+          WorkerImpl, signal: abortController.signal,
+          cpuWorkerSetting: (() => {
+            try { return JSON.parse(globalThis.localStorage?.getItem("p18-run-configuration-v1") ?? "null")?.cpuWorkers ?? "auto"; }
+            catch { return "auto"; }
+          })(),
+          onProgress: progress => { if (!cancelled) update({ speedTest: {
+            ...state.speedTest, state: "running", result: null, error: "", progress,
+            histories: progress.histories ?? { ...state.speedTest.histories, [progress.backend]: progress.history },
+          } }); },
+        });
+        if (!cancelled) {
+          if (result.recommendedBackend) {
+            try {
+              const key = "p18-run-configuration-v1";
+              const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
+              saved.backend = "auto";
+              saved.recommendedBackend = result.recommendedBackend;
+              globalThis.localStorage?.setItem(key, JSON.stringify(saved));
+              const select = globalThis.document?.querySelector("#solve-backend");
+              if (select) { select.value = "auto"; select.dispatchEvent(new Event("change", { bubbles: true })); }
+            } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
+          }
+          update({ speedTest: { state: "complete", result, error: "", progress: null,
+            histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
+        }
+      } catch (error) {
+        if (!cancelled && error.name !== "AbortError") update({ speedTest: {
+          state: "error", result: null, error: error.message,
+          diagnostic: encodeErrorDiagnostic(error, { code: "SPEED_TEST", detail: error.diagnosticDetail }),
+        } });
+      } finally { if (speedTestAbort === abortController) speedTestAbort = undefined; }
+    },
+    cancelSpeedTest() {
+      speedTestAbort?.abort();
+      update({ speedTest: { state: "idle", result: null, error: "", progress: null } });
+    },
+    dispose() { cancelled = true; deviceCheckAbort?.abort(); speedTestAbort?.abort(); listeners.clear(); },
   };
 }

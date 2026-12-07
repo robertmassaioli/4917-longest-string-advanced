@@ -81,6 +81,15 @@ test("run type and schedule settings save locally and stay separate from the cam
   await expect(page.locator(".run-configuration-page")).toBeHidden();
   await page.getByRole("link", { name: "Run setup" }).click();
   await expect(page).toHaveURL(/\/run-configuration$/);
+  await expect(page.locator("#solve-cpu-workers")).toHaveValue("auto");
+  await page.locator("#solve-backend").selectOption("cpu");
+  await page.locator("#solve-cpu-workers").selectOption("3");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({
+    backend: "cpu", cpuWorkers: "3",
+  });
+  await page.reload();
+  await expect(page.locator("#solve-backend")).toHaveValue("cpu");
+  await expect(page.locator("#solve-cpu-workers")).toHaveValue("3");
   await page.locator('input[name="run-type"][value="schedule"]').check();
   await page.locator("#solve-schedule-start").fill("07:30");
   await page.locator("#solve-schedule-end").fill("11:45");
@@ -100,6 +109,52 @@ test("run type and schedule settings save locally and stay separate from the cam
   await page.getByRole("link", { name: "Campaign", exact: true }).click();
   await expect(page.getByRole("button", { name: "Start run" })).toBeVisible();
   await expect(page.locator(".run-configuration-page")).toBeHidden();
+});
+
+test("configured multicore WASM searches disjoint real worker ranges and submits one complete result", async ({ page }) => {
+  let leased = false;
+  let submitted;
+  await page.addInitScript(() => localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
+    mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
+  })));
+  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
+  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/guest-session", route => route.fulfill({ status: 201, contentType: "application/json", body: "{}" }));
+  await page.route("**/api/config", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ leaseRenewalIntervalMs: 60_000 }) }));
+  await page.route("**/api/runs", route => {
+    if (route.request().method() === "POST") return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ run: { runId: "run-multicore", state: "created" } }) });
+    return route.fallback();
+  });
+  await page.route("**/api/runs/run-multicore", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+    run: { runId: "run-multicore", state: "active", candidateAllowance: "10", allocatedCandidates: "2" },
+    submittedCandidates: "0", outstandingCandidates: "0", receipts: [], evidence: [],
+  }) }));
+  await page.route("**/api/runs/run-multicore/lease", route => {
+    if (leased) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "exhausted" }) });
+    leased = true;
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "leased", assignment: {
+      protocolVersion: 1, jobId: "job-multicore", campaignId: "longest-program-search", runId: "run-multicore", length: 1,
+      interval: { startId: "8", endId: "10" }, lease: { generation: "1", token: "test-token" },
+      evaluator: { semanticsRevision: "test-v1", buildId: "test-build" },
+    } }) });
+  });
+  await page.route("**/api/runs/run-multicore/results", async route => {
+    submitted = route.request().postDataJSON();
+    const payload = submitted;
+    return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ receipt: {
+      state: "received", validation: "pending", submissionId: payload.submissionId,
+      contentHash: payload.contentHash, jobId: payload.assignment.jobId, result: payload.result,
+    } }) });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect.poll(() => submitted, { timeout: 15_000 }).not.toBeUndefined();
+  expect(submitted.result.interval).toEqual({ startId: "8", endId: "10" });
+  expect(BigInt(submitted.result.outcomes.halted) + BigInt(submitted.result.outcomes.cycled) +
+    BigInt(submitted.result.outcomes.pruned) + BigInt(submitted.result.outcomes.errors)).toBe(2n);
+  await expect(page.locator("#solve-backend-status")).toContainText("multicore WASM CPU (2 workers)");
 });
 
 test("scheduled run does not request work outside its selected window", async ({ page }) => {

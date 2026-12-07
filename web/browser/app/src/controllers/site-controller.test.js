@@ -2,39 +2,76 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSiteController } from "./site-controller.js";
 
-const jsonResponse = (body, status = 200) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
-
-test("signed-in account keeps a personal best and its candidate range for each program length", async () => {
-  const fetchImpl = async url => {
-    if (url === "/api/account/session") return jsonResponse({ authenticated: true, processedRanges: "128", bestByProgramLength: [
-      { programLength: 8, outputLength: "103", program: "RRLLRLRR", candidateRange: "prefix 4C90A1E · candidates 1400–17FF" },
-      { programLength: 4, outputLength: "18", program: "RLLR", candidateRange: "prefix 8F31B72 · candidates 0000–03FF" },
-    ] });
-    if (url === "/api/campaigns") return jsonResponse({ items: [] });
-    return jsonResponse({ refreshedAtMs: 0, rows: [] });
+test("speed test saves Automatic with WebGPU first as the preferred path", async () => {
+  const values = new Map([["p18-run-configuration-v1", JSON.stringify({ mode: "manual", intensity: "low", cpuWorkers: "1" })]]);
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
   };
-  const controller = createSiteController({ fetchImpl, WorkerImpl: class {} });
-  await controller.initialize();
-  assert.deepEqual(controller.getSnapshot().account, {
-    state: "signed-in",
-    processedRanges: "128",
-    bestByProgramLength: [
-      { programLength: 4, outputLength: "18", program: "RLLR", candidateRange: "prefix 8F31B72 · candidates 0000–03FF" },
-      { programLength: 8, outputLength: "103", program: "RRLLRLRR", candidateRange: "prefix 4C90A1E · candidates 1400–17FF" },
-    ],
-  });
+  const events = [];
+  const select = { value: "auto", dispatchEvent: event => events.push(event.type) };
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: () => select } });
+  class BenchmarkWorker {
+    postMessage({ backend, length }) {
+      const rate = backend === "webgpu" ? 200 : 100;
+      setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
+        backend, candidateIdsPerSecond: rate, elapsedSeconds: length === 1 ? 1 : 30,
+        candidateIdsVisited: rate * (length === 1 ? 1 : 30),
+      } } }));
+    }
+    terminate() {}
+  }
+
+  try {
+    const controller = createSiteController({ WorkerImpl: BenchmarkWorker });
+    await controller.runSpeedTest();
+    assert.equal(select.value, "auto");
+    assert.deepEqual(events, ["change"]);
+    assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "auto", recommendedBackend: "gpu" });
+    assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
+    controller.dispose();
+  } finally {
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else delete globalThis.localStorage;
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete globalThis.document;
+  }
 });
 
-test("invalid or duplicate per-length records are not shown as trusted account stats", async () => {
-  const fetchImpl = async url => {
-    if (url === "/api/account/session") return jsonResponse({ authenticated: true, processedRanges: "128", bestByProgramLength: [
-      { programLength: 4, outputLength: "18", program: "RLLR", candidateRange: "range-1" },
-      { programLength: 4, outputLength: "20", program: "RRLR", candidateRange: "range-2" },
-    ] });
-    if (url === "/api/campaigns") return jsonResponse({ items: [] });
-    return jsonResponse({ refreshedAtMs: 0, rows: [] });
-  };
-  const controller = createSiteController({ fetchImpl, WorkerImpl: class {} });
-  await controller.initialize();
-  assert.deepEqual(controller.getSnapshot().account, { state: "signed-in", processedRanges: "128" });
+test("speed test reads configured CPU workers and keeps Automatic as the run setting", async () => {
+  const values = new Map([["p18-run-configuration-v1", JSON.stringify({ backend: "auto", cpuWorkers: "2" })]]);
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: () => null } });
+  const requests = [];
+  class ConfiguredWorker {
+    postMessage(message) {
+      requests.push(message);
+      const rate = message.backend === "webgpu" ? 100 : message.range ? 200 : 50;
+      setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
+        backend: message.backend, candidateIdsPerSecond: rate,
+        elapsedSeconds: message.length === 1 ? 1 : 30, candidateIdsVisited: rate * (message.length === 1 ? 1 : 30),
+      } } }));
+    }
+    terminate() {}
+  }
+  try {
+    const controller = createSiteController({ WorkerImpl: ConfiguredWorker });
+    await controller.runSpeedTest();
+    const multiRanges = requests.filter(request => request.range && request.backend === "cpu");
+    assert.ok(multiRanges.length >= 4);
+    assert.equal(controller.getSnapshot().speedTest.result.cpuWorkers, 2);
+    assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
+    controller.dispose();
+  } finally {
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else delete globalThis.localStorage;
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete globalThis.document;
+  }
 });

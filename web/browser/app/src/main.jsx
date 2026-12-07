@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
-import { AccountPageView, AppShell, CampaignPageView, LeaderboardPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
+import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
 import "./styles.css";
 
 function useSiteController(controller) {
@@ -14,15 +14,21 @@ function RoutedApp() {
   const navigate = useNavigate();
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
+  const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
   useEffect(() => {
     void controller.initialize();
+    const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
+    window.addEventListener("p18:live-run-state", onLiveRunState);
     // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
     // It binds only after React has committed the matching controls to the document.
     // This module is served by the local service (and proxied by Vite during
     // development), not bundled from the React app's source tree.
     const legacyUiModuleUrl = "/ui.js";
-    void import(/* @vite-ignore */ legacyUiModuleUrl);
-    return () => controller.dispose();
+    void import(/* @vite-ignore */ legacyUiModuleUrl).then(() => window.dispatchEvent(new Event("p18:request-live-run-state")));
+    return () => {
+      window.removeEventListener("p18:live-run-state", onLiveRunState);
+      controller.dispose();
+    };
   }, [controller]);
   const onGetStarted = () => {
     if (state.account.state !== "signed-in") {
@@ -32,23 +38,35 @@ function RoutedApp() {
     navigate("/run-configuration");
   };
   const onSignOut = () => void controller.signOut();
-  return <AppShell account={state.account} onSignOut={onSignOut}>
+  return <AppShell account={state.account} onSignOut={onSignOut} liveRun={liveRun}>
     <div hidden={location.pathname !== "/"}>
       <CampaignPageView
         account={state.account}
         campaignState={state.campaigns.state}
-        device={state.device}
-        unsupported={state.unsupported}
         onConfigureRun={onGetStarted}
+      />
+    </div>
+    <div hidden={location.pathname !== "/device"}>
+      <DevicePerformancePageView
+        device={state.device}
+        speedTest={state.speedTest}
+        unsupported={state.unsupported}
         onDeviceCheck={() => void controller.checkDevice()}
         onDeviceCancel={() => controller.cancelDeviceCheck()}
+        onSpeedTest={() => void controller.runSpeedTest()}
+        onSpeedTestCancel={() => controller.cancelSpeedTest()}
       />
+    </div>
+    <div hidden={location.pathname !== "/live-run"}>
+      <LiveRunPageView state={liveRun.state} />
     </div>
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
     </div>
     <Routes>
       <Route path="/" element={null} />
+      <Route path="/device" element={null} />
+      <Route path="/live-run" element={null} />
       <Route path="/run-configuration" element={null} />
       <Route path="/account" element={<AccountPageView account={state.account} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />

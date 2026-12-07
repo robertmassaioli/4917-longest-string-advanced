@@ -1,5 +1,5 @@
 import React from "react";
-import { AccountPageView, AppShell, LeaderboardPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
+import { AccountPageView, AppShell, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
 
 const meta = { title: "Volunteer experience/Site pages", parameters: { controls: { disable: true } } };
 export default meta;
@@ -23,3 +23,5 @@ export const AccountRequiresSignIn = { render: () => <AppShell account={{ state:
 export const Login = { render: () => <AppShell account={{ state: "guest" }}><LoginPageView account={{ state: "guest" }} /></AppShell> };
 export const Leaderboard = { render: () => <AppShell account={{ state: "guest" }}><LeaderboardPageView leaderboard={leaderboard} /></AppShell> };
 export const RunConfiguration = { render: () => <AppShell account={signedInAccount}><RunConfigurationView accountState="signed-in" campaignState="ready" /></AppShell> };
+export const DeviceCheckAndSpeed = { render: () => <AppShell account={signedInAccount}><DevicePerformancePageView device={{ state: "idle" }} /></AppShell> };
+export const LiveRun = { render: () => <AppShell account={signedInAccount} liveRun={{ available: true, state: "running" }}><LiveRunPageView state="running" message="WebGPU is evaluating the assigned candidate range." /></AppShell> };

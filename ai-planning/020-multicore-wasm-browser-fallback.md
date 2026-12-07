@@ -1,7 +1,25 @@
-# 020: Use multicore WASM when browser GPU search is unavailable
+# 020: Add multicore WASM and choose the fastest browser search backend
 
-**Status:** Proposed
+**Status:** Implemented locally; representative-device performance validation pending
 **Created:** 2026-12-06
+
+## Implementation record
+
+- Added bounded multicore WASM execution with disjoint candidate chunks,
+  worker-local evaluator instances, exact result aggregation, and in-memory
+  completed-chunk retention across pause/resume in the current page session.
+- Added a saved CPU worker selector (Auto or 1–8 workers). Auto uses
+  `max(1, hardwareConcurrency - 2)` capped at eight, with one worker when the
+  browser does not expose a usable logical-processor count.
+- Updated the device speed test to compare single-worker WASM, the configured
+  multicore WASM count when greater than one, and usable WebGPU. Each available
+  phase measures 30 seconds after warm-up; Auto recommends the fastest measured
+  backend regardless of WebGPU availability.
+- Added unit coverage for worker-count selection, exact interval partitioning,
+  result merging, speed-test recommendations, and Playwright coverage that
+  evaluates and submits a real two-worker WASM assignment.
+- Representative mobile-device throughput, thermal behavior, and battery cost
+  still require measurement on physical devices.
 
 ## Accepted decisions
 
@@ -24,12 +42,19 @@ assignment incomplete so the server may reissue it; some work may repeat.
 
 ## Summary
 
-When WebGPU is unavailable or the volunteer selects CPU mode, evaluate the
-assigned nine-nibble candidate range with a bounded pool of Web Workers running
-the existing single-worker WASM evaluator. Each worker owns an independent
-WASM instance and evaluates disjoint candidate-ID subranges. The coordinator
-in the browser assigns chunks, aggregates exact results, and reports progress
-for the original server assignment.
+Evaluate an assigned nine-nibble candidate range with one of three backends:
+WebGPU, single-worker WASM, or a bounded pool of Web Workers running the
+existing single-worker WASM evaluator. Multicore WASM is available whenever
+the browser supports the CPU worker path, including when WebGPU is present.
+WebGPU support is a capability, not evidence that it is the fastest choice;
+mobile devices in particular may run this workload faster on multicore CPU.
+
+Each CPU worker owns an independent WASM instance and evaluates disjoint
+candidate-ID subranges. The browser coordinator assigns chunks, aggregates
+exact results, and reports progress for the original server assignment. Auto
+selects from backends that pass capability checks using measured throughput
+from the same device. Volunteers can choose a backend and CPU worker count
+manually.
 
 This adds multicore CPU throughput without requiring WASM shared memory,
 `SharedArrayBuffer`, or cross-origin isolation. It does not change the
@@ -38,8 +63,10 @@ assignment is complete only after every candidate in it has been resolved.
 
 ## Goals
 
-- Use more than one CPU core for WASM search when the GPU backend is not
-  selected or available.
+- Make single-worker WASM, multicore WASM, and usable WebGPU independently
+  selectable; WebGPU availability must not hide or disable CPU modes.
+- Let Auto recommend the fastest tested backend on the current device rather
+  than preferring WebGPU by presence alone.
 - Keep the default worker count conservative and let volunteers choose a
   different concurrency, including one worker.
 - Partition every assigned candidate range into disjoint subranges that
@@ -55,7 +82,9 @@ assignment is complete only after every candidate in it has been resolved.
 
 - Changing the server's prefix selection, lease model, or nine-nibble
   candidate domain.
-- Running CPU workers alongside an active WebGPU search in the first version.
+- Splitting one assignment between CPU workers and WebGPU simultaneously in
+  the first version. A run uses one selected backend at a time; benchmark
+  phases compare backends sequentially.
 - Using WASM pthreads or shared linear memory.
 - Claiming that the selected worker count equals the number of physical cores
   or that the browser guarantees CPU reservations.
@@ -130,8 +159,11 @@ in-flight results.
 
 Lifecycle behavior:
 
-1. Before assignment execution, determine the backend and requested worker
-   count. If WebGPU is active, leave the WASM pool stopped.
+1. Before assignment execution, resolve the backend selection. In Auto mode,
+   use the latest valid device speed-test result; if none exists, start with
+   single-worker WASM and offer a speed test. A manually selected backend takes
+   precedence over the recommendation. Starting a WebGPU run does not prevent
+   the volunteer from selecting CPU WASM or multicore WASM on the next run.
 2. Load and initialize up to the bounded number of workers. Report startup
    and compilation separately from candidate throughput.
 3. Assign distinct chunks from the browser-owned queue. Each worker handles
@@ -158,11 +190,14 @@ collecting a full per-candidate result array in the main thread.
 ## User experience and resource control
 
 Show the active backend, concurrency choice, and number of workers currently
-running. In Auto mode, explain that the browser's logical-processor estimate
-is used and that one or two cores may remain available according to the
-browser report. Provide a one-worker option for low-impact background work and
-an explicit higher-concurrency option for users who want maximum CPU
-throughput.
+running. Provide Auto, WebGPU (when usable), CPU WASM (one worker), and CPU WASM
+(multiple workers) choices. Auto uses measured candidates per second for each
+available backend and stores the recommendation for this device/browser; it
+must not infer that WebGPU is faster from adapter availability. Provide a
+one-worker option for low-impact background work and explicit higher
+concurrency options for users who want more CPU throughput. In Auto worker
+mode, explain that the browser's logical-processor estimate is used and that
+one or two cores may remain available according to the browser report.
 
 Pause, Resume, and Stop apply to the whole worker pool. Aggregate progress
 from completed candidates plus safe progress within current chunks; label
@@ -189,6 +224,10 @@ explicit worker selection.
 - Test worker-count selection for missing, invalid, one, two, and larger
   `hardwareConcurrency` values, plus explicit user settings and the maximum
   worker cap.
+- Test backend selection with WebGPU both unavailable and available. With
+  WebGPU available, verify that CPU single-worker and multicore choices remain
+  enabled, and that Auto chooses whichever backend has the higher valid
+  measured rate (including multicore WASM over WebGPU).
 - Differentially compare one-worker WASM and worker-pool result fields for
   the same small exhaustive ranges, including all outcome totals, best score,
   tied winners, and deterministic candidate ordering.
@@ -200,11 +239,24 @@ explicit worker selection.
 - Run browser integration tests with CPU mode in Playwright; use a real
   browser with WASM Worker support and collect console errors, result parity,
   memory behavior, and responsive UI interactions.
-- Benchmark one worker and the automatic count, plus selected counts on
-  representative desktop and mobile devices. Record browser/OS, CPU model if
-  available, exposed logical-processor count, worker count, WASM build, warmup,
-  startup time, candidate count, wall time, median candidates/second, peak
-  memory, and whether the tab was foregrounded.
+- Extend the device speed test to measure single-worker WASM, multicore WASM
+  at the Auto worker count, and WebGPU when each backend is usable. Separate
+  warmup from measured intervals, retain a throughput graph/result per backend,
+  and persist the recommendation with the device configuration. If a backend
+  is unavailable or fails its execution check, skip only that phase and still
+  measure the other available options.
+- Benchmark single-worker WASM, automatic multicore WASM, selected CPU worker
+  counts, and WebGPU when usable on representative desktop and mobile devices.
+  Use equivalent candidate workloads and exclude compilation/startup warmup
+  from timed throughput. Run CPU and GPU phases independently, repeat them
+  enough to reduce ordering and thermal bias, and retain per-backend throughput
+  graphs/results. Record browser/OS, CPU/GPU model if available, exposed
+  logical-processor count, worker count, WASM build, warmup, startup time,
+  candidate count, wall time, median candidates/second, peak memory, and
+  whether the tab was foregrounded.
+- Verify that Auto recommends multicore CPU when its measured throughput beats
+  WebGPU, even though WebGPU capability checks pass; verify the inverse on
+  devices where WebGPU is faster. The user can always override Auto.
 - Compare against the existing one-worker baseline on identical candidate
   ranges. Report speedup and responsiveness cost; do not use the local Metal
   result as a direct same-device browser comparison unless hardware and
@@ -213,11 +265,14 @@ explicit worker selection.
 ## Rollout
 
 Keep the existing one-worker backend available as a correctness oracle and
-fallback. Ship multicore mode behind a CPU concurrency selector, defaulting
-to Auto after differential tests and browser benchmarks pass. Keep one worker
-as the safe fallback when worker creation, WASM initialization, or capability
-detection fails. Record backend and worker count with performance samples so
-the nine-nibble completion estimate reflects the selected configuration.
+fallback. Ship multicore mode behind a CPU concurrency selector. After
+differential tests and representative device benchmarks pass, make Auto choose
+the fastest successfully measured backend (including multicore WASM when it
+beats WebGPU). Keep one worker as the safe CPU fallback when worker creation,
+WASM initialization, or CPU capability detection fails. If WebGPU fails its
+real shader execution check, exclude it from Auto while retaining CPU modes.
+Record backend and worker count with performance samples so the nine-nibble
+completion estimate reflects the selected configuration.
 
 Do not change server coverage accounting in this proposal. If a browser exits
 before every subrange completes, the assignment remains incomplete under the

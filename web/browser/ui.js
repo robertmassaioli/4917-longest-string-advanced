@@ -1,9 +1,11 @@
 import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
-import { findLocalTimeCandidates, parsePositiveElapsedMinutes, resolveFutureLocalTime } from "./local-time-resolver.js";
+import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-resolver.js";
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 import { createBrowserLeaseRenewalController } from "./lease-renewal-controller.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
+import { hashUnitResult } from "./canonical-result.js";
+import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -24,8 +26,11 @@ const solveCount = document.querySelector("#solve-count");
 const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
 const solveBackend = document.querySelector("#solve-backend");
+const solveCpuWorkers = document.querySelector("#solve-cpu-workers");
 const solveIntensity = document.querySelector("#solve-intensity");
 const solveDuration = document.querySelector("#solve-duration");
+const solveDurationUnit = document.querySelector("#solve-duration-unit");
+const solveUntilCondition = document.querySelector("#solve-until-condition");
 const solveDeadlineDate = document.querySelector("#solve-deadline-date");
 const solveDeadlineTime = document.querySelector("#solve-deadline-time");
 const solveTimeZone = document.querySelector("#solve-time-zone");
@@ -46,6 +51,7 @@ let solveCampaigns = [];
 let worker;
 let workerMode;
 let solveWorker;
+const solvePoolSessions = new Map();
 let solveRunning = false;
 let solvePauseRequested = false;
 let solveStopRequested = false;
@@ -126,9 +132,16 @@ function readSavedRunConfiguration() {
   } catch { return null; }
 }
 
+function resolveConfiguredBackend(backend) {
+  // Keep Auto as a policy, rather than resolving it from a stale speed-test
+  // result. runSolveWorker tries WebGPU first and then the configured CPU pool.
+  return backend;
+}
+
 function syncRunTypeOptions() {
+  const runType = solveMode.value === "deadline" ? "count" : solveMode.value;
   for (const radio of document.querySelectorAll('input[name="run-type"]'))
-    radio.checked = radio.value === solveMode.value;
+    radio.checked = radio.value === runType;
 }
 
 function restoreRunConfiguration() {
@@ -137,9 +150,14 @@ function restoreRunConfiguration() {
   if (["manual", "schedule", "count", "duration", "deadline"].includes(saved.mode)) solveMode.value = saved.mode;
   if (typeof saved.count === "string") solveCount.value = saved.count;
   if (typeof saved.allowance === "string") solveAllowance.value = saved.allowance;
-  if (typeof saved.durationMinutes === "string") solveDuration.value = saved.durationMinutes;
+  if (typeof saved.durationValue === "string") solveDuration.value = saved.durationValue;
+  else if (typeof saved.durationMinutes === "string") solveDuration.value = saved.durationMinutes;
+  if (["minutes", "hours", "days", "weeks"].includes(saved.durationUnit)) solveDurationUnit.value = saved.durationUnit;
+  solveUntilCondition.value = solveMode.value === "deadline" ? "deadline" : "count";
   if (typeof saved.unitSize === "string") solveUnitSize.value = saved.unitSize;
   if (["auto", "gpu", "cpu"].includes(saved.backend)) solveBackend.value = saved.backend;
+  if (saved.cpuWorkers === "auto" || (Number.isInteger(Number(saved.cpuWorkers)) && Number(saved.cpuWorkers) >= 1 && Number(saved.cpuWorkers) <= MAX_CPU_WORKERS))
+    solveCpuWorkers.value = String(saved.cpuWorkers);
   if (["low", "balanced", "high"].includes(saved.intensity)) solveIntensity.value = saved.intensity;
   if (typeof saved.deadlineDate === "string") solveDeadlineDate.value = saved.deadlineDate;
   if (typeof saved.deadlineTime === "string") solveDeadlineTime.value = saved.deadlineTime;
@@ -158,9 +176,13 @@ function persistRunConfiguration() {
     mode: solveMode.value,
     count: solveCount.value,
     allowance: solveAllowance.value,
-    durationMinutes: solveDuration.value,
+    durationValue: solveDuration.value,
+    durationUnit: solveDurationUnit.value,
+    durationMinutes: solveDurationUnit.value === "minutes" ? solveDuration.value : undefined,
+    untilCondition: ["count", "deadline"].includes(solveMode.value) ? solveMode.value : solveUntilCondition.value,
     unitSize: solveUnitSize.value,
     backend: solveBackend.value,
+    cpuWorkers: solveCpuWorkers.value,
     intensity: solveIntensity.value,
     deadlineDate: solveDeadlineDate.value,
     deadlineTime: solveDeadlineTime.value,
@@ -170,6 +192,8 @@ function persistRunConfiguration() {
     scheduleWeekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
     scheduleTimeZone: localTimeZone,
   };
+  const prior = readSavedRunConfiguration();
+  if (["cpu", "gpu"].includes(prior?.recommendedBackend)) value.recommendedBackend = prior.recommendedBackend;
   try {
     localStorage.setItem(solveConfigurationStorageKey, JSON.stringify(value));
     document.dispatchEvent(new CustomEvent("p18:run-configuration-saved", { detail: value }));
@@ -294,6 +318,8 @@ function updateSolveMode() {
   document.querySelector("#solve-duration-label").hidden = solveMode.value !== "duration";
   document.querySelector("#solve-deadline-fields").hidden = solveMode.value !== "deadline";
   document.querySelector("#solve-schedule-fields").hidden = solveMode.value !== "schedule";
+  document.querySelector("#solve-until-fields").hidden = !["count", "deadline"].includes(solveMode.value);
+  if (["count", "deadline"].includes(solveMode.value)) solveUntilCondition.value = solveMode.value;
   syncRunTypeOptions();
 }
 solveMode.addEventListener("change", () => { updateSolveMode(); persistRunConfiguration(); });
@@ -304,6 +330,10 @@ for (const radio of document.querySelectorAll('input[name="run-type"]')) {
     solveMode.dispatchEvent(new Event("change"));
   });
 }
+solveUntilCondition.addEventListener("change", () => {
+  solveMode.value = solveUntilCondition.value;
+  solveMode.dispatchEvent(new Event("change"));
+});
 updateSolveMode();
 
 function initializeDeadlineInputs() {
@@ -359,7 +389,7 @@ for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveO
   input.addEventListener("change", () => { updateDeadlinePreview(); persistRunConfiguration(); });
   input.addEventListener("input", () => { updateDeadlinePreview(); persistRunConfiguration(); });
 }
-for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveAllowance, solveDuration, solveUnitSize, solveBackend, solveIntensity])
+for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveAllowance, solveDuration, solveDurationUnit, solveUnitSize, solveBackend, solveCpuWorkers, solveIntensity])
   for (const eventName of ["change", "input"]) input.addEventListener(eventName, persistRunConfiguration);
 for (const day of document.querySelectorAll('input[name="schedule-day"]')) day.addEventListener("change", persistRunConfiguration);
 scheduleTimeZoneLabel.textContent = readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "your local time";
@@ -372,7 +402,7 @@ function buildSolveConfig() {
   if (!campaign) throw new RangeError("Choose a campaign enabled by this server");
   const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
   const execution = { campaignId: campaign.campaignId, length: campaign.length,
-    backend: solveBackend.value, intensity: solveIntensity.value };
+    backend: solveBackend.value, cpuWorkers: solveCpuWorkers.value, intensity: solveIntensity.value };
   if (mode === "count") return { ...execution, mode,
     allowance: validPositiveInput(solveCount, domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n,
       "Candidate count").toString(), unitSize: unitSize.toString() };
@@ -387,8 +417,12 @@ function buildSolveConfig() {
     return { ...execution, mode, allowance, unitSize: unitSize.toString(), schedule };
   }
   if (mode === "duration") {
-    const { durationMs } = parsePositiveElapsedMinutes(solveDuration.value.trim());
+    const unitMs = { minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 604_800_000 }[solveDurationUnit.value];
+    if (!unitMs) throw new RangeError("Choose a valid duration unit");
+    const durationValue = parsePositiveWholeNumber(solveDuration.value, Math.floor(Number.MAX_SAFE_INTEGER / unitMs), "Duration");
+    const durationMs = Number(durationValue) * unitMs;
     return { ...execution, mode, allowance, unitSize: unitSize.toString(), durationMs,
+      durationValue: durationValue.toString(), durationUnit: solveDurationUnit.value,
       clientDeadlineAt: new Date(Date.now() + durationMs).toISOString(),
       localDeadlineMono: performance.now() + durationMs };
   }
@@ -442,13 +476,23 @@ async function checkLocalDeadline() {
 function setSolveControls(state) {
   solveButton.disabled = solveRunning || !accountIsSignedIn();
   solveBackend.disabled = solveRunning;
+  solveCpuWorkers.disabled = solveRunning;
   solveIntensity.disabled = solveRunning;
   solveLength.disabled = solveRunning || solveCampaigns.length < 2;
   pauseSolveButton.disabled = solvePauseRequested || solveStopRequested || !(solveRunning || state === "active");
   resumeSolveButton.disabled = !accountIsSignedIn() || solveRunning || state !== "paused" || remainingTimeBudgetMs() <= 0;
   stopSolveButton.disabled = !solveRunning && !["created", "active", "paused"].includes(state);
   newSolveRunButton.disabled = !accountIsSignedIn() || solveRunning;
+  publishLiveRunState(state);
 }
+
+function publishLiveRunState(state = solveRunInfo?.state ?? "idle") {
+  const available = scheduledRunActive || solveRunning || state === "paused";
+  const displayState = scheduledRunActive && !solveRunning ? "scheduled" : solveRunning ? "running" : state;
+  window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: { available, state: displayState } }));
+}
+
+window.addEventListener("p18:request-live-run-state", () => publishLiveRunState());
 
 async function refreshSolveStatus() {
   if (!solveRunInfo) return null;
@@ -494,10 +538,16 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
       if (saved.mode) solveMode.value = saved.mode;
       if (saved.unitSize) solveUnitSize.value = saved.unitSize;
       solveBackend.value = saved.backend ?? "auto";
+      solveCpuWorkers.value = saved.cpuWorkers ?? "auto";
       solveIntensity.value = saved.intensity ?? "balanced";
       if (saved.mode === "count" && saved.allowance) solveCount.value = saved.allowance;
       if (saved.mode && saved.mode !== "count" && saved.allowance) solveAllowance.value = saved.allowance;
-      if (saved.mode === "duration" && saved.durationMs) solveDuration.value = String(Math.ceil(saved.durationMs / 60_000));
+      if (saved.mode === "duration" && saved.durationMs) {
+        const unit = ["minutes", "hours", "days", "weeks"].includes(saved.durationUnit) ? saved.durationUnit : "minutes";
+        const unitMs = { minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 604_800_000 }[unit];
+        solveDurationUnit.value = unit;
+        solveDuration.value = String(saved.durationValue ?? Math.ceil(saved.durationMs / unitMs));
+      }
       if (saved.mode === "deadline") {
         solveDeadlineDate.value = saved.deadlineLocalDate ?? solveDeadlineDate.value;
         solveDeadlineTime.value = saved.deadlineLocalTime ?? solveDeadlineTime.value;
@@ -533,6 +583,7 @@ async function createSolveRun(config) {
     stopCondition,
   });
   solveRunInfo = { runId: run.runId, ...config, backend: config.backend ?? solveBackend.value,
+    cpuWorkers: config.cpuWorkers ?? solveCpuWorkers.value,
     intensity: config.intensity ?? solveIntensity.value, expiresAt: run.expiresAt, completedLocal: "0" };
   delete solveRunInfo.localDeadlineMono;
   localTimeDeadlineMono = config.localDeadlineMono ?? null;
@@ -540,10 +591,14 @@ async function createSolveRun(config) {
   solveLength.value = config.campaignId;
   solveUnitSize.value = config.unitSize;
   solveBackend.value = solveRunInfo.backend;
+  solveCpuWorkers.value = solveRunInfo.cpuWorkers;
   solveIntensity.value = solveRunInfo.intensity;
   if (config.mode === "count") solveCount.value = allowance.toString();
   else solveAllowance.value = allowance.toString();
-  if (config.mode === "duration") solveDuration.value = String(Math.round(config.durationMs / 60_000));
+  if (config.mode === "duration") {
+    solveDurationUnit.value = config.durationUnit ?? "minutes";
+    solveDuration.value = String(config.durationValue ?? Math.round(config.durationMs / 60_000));
+  }
   if (config.mode === "deadline") updateDeadlinePreview();
   updateSolveMode();
   localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
@@ -558,7 +613,7 @@ function nextRunConfiguration() {
 }
 
 function runSettingsMatch(existing, requested) {
-  const keys = ["campaignId", "mode", "allowance", "unitSize", "backend", "intensity", "durationMs", "deadlineAt"];
+  const keys = ["campaignId", "mode", "allowance", "unitSize", "backend", "cpuWorkers", "intensity", "durationMs", "deadlineAt"];
   return keys.every(key => existing[key] === requested[key]) &&
     JSON.stringify(existing.schedule ?? null) === JSON.stringify(requested.schedule ?? null);
 }
@@ -619,7 +674,163 @@ function updateSolveAllowanceLimit() {
 
 solveLength.addEventListener("change", updateSolveAllowanceLimit);
 
-async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null, backend = "auto", intensity = "balanced") {
+function cpuPoolSessionKey(assignment) {
+  return `${assignment.runId}:${assignment.jobId}:${assignment.lease.generation}`;
+}
+
+async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, intensity, requestedWorkers) {
+  const key = cpuPoolSessionKey(assignment);
+  let session = solvePoolSessions.get(key);
+  if (!session) {
+    const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+    const workerCount = resolveCpuWorkerCount(requestedWorkers);
+    const desiredChunks = (total + 63n) / 64n;
+    const chunkCount = total < BigInt(workerCount) ? Number(total)
+      : desiredChunks > BigInt(workerCount * 4) ? workerCount * 4 : Math.max(workerCount, Number(desiredChunks));
+    session = { chunks: partitionCandidateInterval(assignment.interval.startId, assignment.interval.endId, chunkCount),
+      completed: new Map(), failures: new Map() };
+    solvePoolSessions.set(key, session);
+  }
+  const queue = session.chunks.map((_, index) => index).filter(index => !session.completed.has(index));
+  const workers = new Set();
+  const active = new Map();
+  let settled = false;
+  let resolveRun;
+  let rejectRun;
+  const completion = new Promise((resolve, reject) => { resolveRun = resolve; rejectRun = reject; });
+  const maxWorkers = Math.min(resolveCpuWorkerCount(requestedWorkers), queue.length);
+  const stopRequested = () => solvePauseRequested || solveStopRequested || solveLeaseLost;
+  const resultCount = () => [...session.completed.keys()].reduce((sum, index) => {
+    const chunk = session.chunks[index]; return sum + BigInt(chunk.endId) - BigInt(chunk.startId);
+  }, 0n);
+  const finish = async value => {
+    if (settled) return;
+    settled = true;
+    for (const current of workers) current.terminate();
+    workers.clear(); active.clear();
+    if (solveWorker === poolControl) solveWorker = undefined;
+    if (value?.partialResults) {
+      const result = mergeUnitResults(assignment, value.partialResults);
+      const contentHash = await hashUnitResult(result);
+      solvePoolSessions.delete(key);
+      resolveRun({ result, contentHash, backendUsed: maxWorkers > 1 ? "cpu-multicore" : "cpu",
+        cpuWorkers: maxWorkers, fallbackReason: null });
+    } else resolveRun(value);
+  };
+  const fail = error => {
+    if (settled) return;
+    settled = true;
+    for (const current of workers) current.terminate();
+    workers.clear(); active.clear();
+    if (solveWorker === poolControl) solveWorker = undefined;
+    rejectRun(error);
+  };
+  const poolControl = {
+    postMessage(message) { for (const current of workers) current.postMessage(message); },
+    terminate() { for (const current of workers) current.terminate(); workers.clear(); active.clear(); },
+  };
+  solveWorker = poolControl;
+  const maybeFinish = () => {
+    if (settled) return;
+    if (stopRequested() && active.size === 0) { void finish(null); return; }
+    if (session.completed.size === session.chunks.length) {
+      void finish({ partialResults: [...session.completed.values()] }).catch(error => rejectRun(error));
+    }
+  };
+  const updateProgress = () => {
+    const completed = resultCount();
+    let inFlight = 0n;
+    for (const [current, chunkIndex] of active) {
+      const progress = current.__progress;
+      if (progress) inFlight += BigInt(progress.completed ?? "0");
+    }
+    solveOutput.textContent = `CPU WASM · ${workers.size} workers · ${completed + inFlight} / ${BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)} IDs evaluated locally (not yet submitted)…\n${solveRunInfo.state}`;
+  };
+  const dispatch = current => {
+    if (settled || stopRequested()) { maybeFinish(); return; }
+    const index = queue.shift();
+    if (index === undefined) { maybeFinish(); return; }
+    active.set(current, index);
+    current.__progress = null;
+    const chunkAssignment = { ...assignment, interval: session.chunks[index] };
+    current.postMessage({ type: "solve-unit", assignment: chunkAssignment,
+      poolProtocolVersion: 1, chunkId: index,
+      remainingMs: Number.isFinite(remainingMs) ? remainingMs : null, deadlineEpochMs,
+      backend: "cpu", intensity });
+  };
+  const makeWorker = () => {
+    const current = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
+    workers.add(current);
+    current.onmessage = ({ data }) => {
+      const index = active.get(current);
+      if (data.type === "solve-progress") { current.__progress = data; updateProgress(); return; }
+      if (["solve-result", "solve-cancelled", "solve-time-expired"].includes(data.type) &&
+          (index === undefined || data.poolProtocolVersion !== 1 || data.chunkId !== index)) return;
+      if (data.type === "solve-result") {
+        const expected = session.chunks[index];
+        if (data.result?.interval?.startId !== expected.startId || data.result?.interval?.endId !== expected.endId) {
+          fail(new Error("CPU worker returned a result for the wrong candidate chunk"));
+          return;
+        }
+        if (index !== undefined) session.completed.set(index, data);
+        active.delete(current);
+        updateProgress();
+        if (session.completed.size === session.chunks.length) { maybeFinish(); return; }
+        dispatch(current);
+      } else if (data.type === "solve-cancelled") {
+        if (index !== undefined && !session.completed.has(index)) queue.unshift(index);
+        active.delete(current);
+        if (stopRequested()) maybeFinish(); else dispatch(current);
+      } else if (data.type === "solve-time-expired") {
+        for (const target of workers) target.postMessage({ type: "cancel" });
+        active.delete(current);
+        void finish({ expired: true });
+      } else if (data.type === "error") {
+        if (index !== undefined) {
+          const failures = (session.failures.get(index) ?? 0) + 1;
+          session.failures.set(index, failures);
+          if (failures < 2) queue.unshift(index);
+        }
+        active.delete(current);
+        current.terminate(); workers.delete(current);
+        if (stopRequested()) maybeFinish();
+        else if (index !== undefined && session.failures.get(index) >= 2) fail(new Error(data.message));
+        else if (queue.length || active.size) {
+          try { const replacement = makeWorker(); dispatch(replacement); }
+          catch (error) { fail(error); }
+        } else maybeFinish();
+      }
+    };
+    current.onerror = event => {
+      const index = active.get(current);
+      if (index !== undefined) {
+        const failures = (session.failures.get(index) ?? 0) + 1;
+        session.failures.set(index, failures);
+        if (failures < 2) queue.unshift(index);
+      }
+      active.delete(current);
+      current.terminate(); workers.delete(current);
+      if (stopRequested()) maybeFinish();
+      else if (index !== undefined && session.failures.get(index) >= 2) fail(new Error(event.message || "CPU evaluator worker failed twice"));
+      else {
+        try { const replacement = makeWorker(); dispatch(replacement); }
+        catch (error) { fail(error); }
+      }
+    };
+    return current;
+  };
+  try {
+    for (let index = 0; index < maxWorkers; index++) {
+      const current = makeWorker();
+      dispatch(current);
+    }
+  } catch (error) {
+    fail(error);
+  }
+  return completion;
+}
+
+async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, backend, intensity) {
   solveWorker?.terminate();
   solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
   return new Promise((resolve, reject) => {
@@ -653,6 +864,26 @@ async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochM
     current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null,
       deadlineEpochMs, backend, intensity });
   });
+}
+
+async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null, backend = "auto", intensity = "balanced", cpuWorkers = "auto") {
+  if (backend === "cpu") {
+    if (resolveCpuWorkerCount(cpuWorkers) > 1)
+      return runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, intensity, cpuWorkers);
+    return runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, "cpu", intensity);
+  }
+  if (backend === "auto") {
+    try {
+      // Explicit GPU mode makes an unavailable or failed GPU reject here,
+      // allowing Auto to move the complete assignment to the CPU pool.
+      return await runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, "gpu", intensity);
+    } catch (error) {
+      if (resolveCpuWorkerCount(cpuWorkers) > 1)
+        return runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, intensity, cpuWorkers);
+      return runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, "cpu", intensity);
+    }
+  }
+  return runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, backend, intensity);
 }
 
 async function solveLoop(config) {
@@ -734,7 +965,8 @@ async function solveLoop(config) {
         break;
       }
       const evaluated = await runSolveWorker(assignment, remaining, solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : null,
-        solveRunInfo.backend ?? solveBackend.value, solveRunInfo.intensity ?? solveIntensity.value);
+        resolveConfiguredBackend(solveRunInfo.backend ?? solveBackend.value), solveRunInfo.intensity ?? solveIntensity.value,
+        solveRunInfo.cpuWorkers ?? solveCpuWorkers.value);
       stopLeaseRenewal("complete");
       if (solveLeaseLost) {
         delete solveRunInfo.activeRequestId;
@@ -755,7 +987,7 @@ async function solveLoop(config) {
       }
       solveBackendStatus.textContent = evaluated.fallbackReason
         ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the entire assigned unit was recomputed on CPU.`
-        : `Unit completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : "WASM CPU"}.`;
+        : `Unit completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.`;
 
       solveCompletedLocal += to - from;
       solveRunInfo.completedLocal = solveCompletedLocal.toString();
@@ -803,6 +1035,7 @@ function cancelScheduledRun(message = "Schedule cancelled.") {
   scheduledRunTimer = undefined;
   if (!solveRunning) solveButton.textContent = "Start run";
   solveOutput.textContent = message;
+  publishLiveRunState();
 }
 
 async function pauseScheduledRun() {
@@ -851,15 +1084,17 @@ function startScheduledRun(config) {
   if (scheduledRunActive) return;
   scheduledRunActive = true;
   scheduledRunConfig = config;
+  publishLiveRunState();
   solveOutput.textContent = "Schedule activated. Work will start in the next selected time window while this page is visible.";
   void scheduledRunTick();
 }
 
-for (const control of [solveBackend, solveIntensity]) {
+for (const control of [solveBackend, solveCpuWorkers, solveIntensity]) {
   control.addEventListener("change", () => {
     switchSolveCpuButton.hidden = true;
     if (!solveRunInfo || solveRunning) return;
     solveRunInfo.backend = solveBackend.value;
+    solveRunInfo.cpuWorkers = solveCpuWorkers.value;
     solveRunInfo.intensity = solveIntensity.value;
     localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
   });

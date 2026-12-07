@@ -23,22 +23,40 @@ async function machine() {
   return machinePromise;
 }
 
-async function searchRangeCpu(length, chunkSize, extra = {}) {
-  if (length > 6) throw new RangeError("WASM CPU range search supports lengths 1 through 6; use WebGPU for lengths 7 or 8");
+async function searchRangeCpu(length, chunkSize, extra = {}, requestedInterval = null) {
+  if (length > 8) throw new RangeError("WASM CPU range search supports lengths 1 through 8");
   const Module = await machine();
-  const domain = 1 << (4 * length);
-  const firstNonzero = 1 << (4 * (length - 1));
-  const total = domain - firstNonzero;
+  const domain = 1n << BigInt(4 * length);
+  const firstNonzero = 1n << BigInt(4 * (length - 1));
+  const intervalStart = requestedInterval ? BigInt(requestedInterval.startId) : firstNonzero;
+  const intervalEnd = requestedInterval ? BigInt(requestedInterval.endId) : domain;
+  if (intervalStart < firstNonzero || intervalEnd <= intervalStart || intervalEnd > domain)
+    throw new RangeError("WASM search interval is invalid for the declared program length");
+  const total = intervalEnd - intervalStart;
   const outputPtr = Module._malloc(40);
   const totals = { processed: 0, staticallyPruned: 0, halted: 0, cycled: 0, errors: 0,
     best: 1n, winners: 0, firstWinner: null };
   const started = performance.now();
   try {
-    for (let start = firstNonzero; start < domain;) {
+    for (let start = intervalStart; start < intervalEnd;) {
       if (cancelled) return;
-      const count = Math.min(chunkSize, domain - start);
-      if (!Module._i4917_search_range(length, start, count, outputPtr))
-        throw new Error("WASM search rejected the candidate range");
+      const count = Math.min(chunkSize, Number(intervalEnd - start));
+      if (length <= 6) {
+        if (!Module._i4917_search_range(length, Number(start), count, outputPtr))
+          throw new Error("WASM search rejected the candidate range");
+      } else {
+        // Seven-nibble IDs still fit uint32, while the native contiguous-range
+        // entry point is limited to six. Feed equivalent batches through the
+        // exact arbitrary-ID aggregate evaluator instead.
+        const ids = new Uint32Array(count);
+        for (let offset = 0; offset < count; offset++) ids[offset] = Number(start + BigInt(offset));
+        const idsPtr = Module._malloc(ids.byteLength);
+        try {
+          Module.HEAPU8.set(new Uint8Array(ids.buffer), idsPtr);
+          if (!Module._i4917_search_ids(length, idsPtr, count, outputPtr))
+            throw new Error("WASM search rejected the candidate batch");
+        } finally { Module._free(idsPtr); }
+      }
       const values = new Uint32Array(Module.HEAPU8.buffer, outputPtr, 10);
       totals.processed += values[0];
       totals.staticallyPruned += values[1];
@@ -56,11 +74,12 @@ async function searchRangeCpu(length, chunkSize, extra = {}) {
         totals.winners += winners;
         if (totals.firstWinner === null) totals.firstWinner = firstWinner;
       }
-      start += count;
-      if (totals.processed % (chunkSize * 8) < count || start === domain) {
+      start += BigInt(count);
+      if (totals.processed % (chunkSize * 8) < count || start === intervalEnd) {
         const seconds = Math.max((performance.now() - started) / 1000, 0.001);
         self.postMessage({ type: "search-progress", processed: totals.processed,
-          total, rate: Math.round(totals.processed / seconds) });
+          total: Number(total), backend: "wasm-cpu-packed-aggregate", elapsedSeconds: seconds,
+          rate: Math.round(totals.processed / seconds) });
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
@@ -70,14 +89,14 @@ async function searchRangeCpu(length, chunkSize, extra = {}) {
       backend: "wasm-cpu-packed-aggregate",
       ...extra,
       length,
-      searchSpaceSize: String(domain),
+      searchSpaceSize: total.toString(),
       candidateIdsVisited: totals.processed,
       candidateIdsPerSecond: Math.round(totals.processed / seconds),
       elapsedSeconds: Number(seconds.toFixed(6)),
       candidateIdsEvaluated: totals.processed - totals.staticallyPruned,
       candidateEvaluationsPerSecond: Math.round((totals.processed - totals.staticallyPruned) / seconds),
       staticallyPruned: totals.staticallyPruned,
-      skippedZeroLeadingIds: firstNonzero,
+      skippedZeroLeadingIds: requestedInterval ? 0 : Number(firstNonzero),
       halted: totals.halted,
       cycled: totals.cycled,
       errors: totals.errors,
@@ -263,6 +282,7 @@ async function searchRangeGpu(length, chunkSize, diagnosticsEnabled = false) {
       if (totals.processed % (chunkSize * 8) < batch.count || totals.processed === total) {
         const seconds = Math.max((performance.now() - started) / 1000, 0.001);
         self.postMessage({ type: "search-progress", processed: totals.processed, total,
+          backend: "webgpu+wasm-completion", elapsedSeconds: seconds,
           rate: Math.round(totals.processed / seconds) });
       }
       if (completionError) throw completionError;
@@ -610,7 +630,7 @@ self.onmessage = async ({ data }) => {
       if (!Number.isInteger(data.length) || data.length < 1 || data.length > 8)
         throw new RangeError("search length must be from 1 through 8");
       const chunkSize = Math.max(256, Math.min(1_048_576, data.chunkSize | 0));
-      if (data.backend === "cpu") await searchRangeCpu(data.length, chunkSize);
+      if (data.backend === "cpu") await searchRangeCpu(data.length, chunkSize, {}, data.range ?? null);
       else {
         try { await searchRangeGpu(data.length, data.length > 6 ? 1_048_576 : Math.min(chunkSize, 8192), data.diagnostics === true); }
         catch (error) {
@@ -624,9 +644,9 @@ self.onmessage = async ({ data }) => {
       const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs,
         data.backend ?? "auto", data.intensity ?? "balanced");
       if (result.cancelled)
-        self.postMessage({ type: "solve-cancelled" });
-      else if (result.expired) self.postMessage({ type: "solve-time-expired" });
-      else self.postMessage({ type: "solve-result", ...result });
+        self.postMessage({ type: "solve-cancelled", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });
+      else if (result.expired) self.postMessage({ type: "solve-time-expired", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });
+      else self.postMessage({ type: "solve-result", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId, ...result });
       return;
     }
     let gpu = null;

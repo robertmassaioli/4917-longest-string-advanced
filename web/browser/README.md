@@ -11,6 +11,14 @@ through the exact packed WASM aggregate evaluator. CPU-only search remains
 available for comparison. The React client connects this evaluator surface to
 the local campaign service without starting compute on page load.
 
+Run configuration supports Auto or an explicit CPU worker count from one to
+eight. Auto uses `max(1, navigator.hardwareConcurrency - 2)`, capped at eight;
+if the browser does not report a count, it uses one worker. Multicore WASM
+remains selectable even when WebGPU is available. The speed test measures
+single-worker WASM, the configured multicore WASM count when greater than one,
+and WebGPU when available, then saves the fastest measured backend as the
+device's default. Each phase measures 30 seconds after warm-up.
+
 ## Build and run
 
 The React app composes the view components in `app/src/views.jsx` and loads
@@ -29,6 +37,10 @@ In another terminal, start the React development server:
 ```sh
 npm --prefix web/browser run dev:app
 ```
+
+The Vite proxy targets `127.0.0.1:8000` by default. If another local service
+uses that port, set `P18_PORT` for the local runtime and `P18_API_TARGET` for
+Vite to the same alternate port.
 
 Open <http://localhost:5174>. React view and stylesheet edits hot reload in
 the page; changes to the local evaluator/runtime require rebuilding or

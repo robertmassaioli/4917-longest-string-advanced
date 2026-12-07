@@ -1,16 +1,126 @@
 import React from "react";
 import { Link, NavLink } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
+import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
+import "./keep-screen-on.css";
 
-export function AppShell({ account, onSignOut, children }) {
+function ErrorDiagnosticCopy({ diagnostic }) {
+  const [copyStatus, setCopyStatus] = React.useState("");
+  if (!diagnostic) return null;
+  return <div className="error-diagnostic-copy"><button className="button button-quiet" type="button" onClick={async () => {
+    const copied = await copyTextToClipboard(diagnostic);
+    setCopyStatus(copied ? "Diagnostic hex copied." : "Copy was blocked. Select the diagnostic below to copy it.");
+  }}>Copy diagnostic hex</button><span role="status" aria-live="polite">{copyStatus}</span>{copyStatus.includes("Select the diagnostic") && <code className="error-diagnostic-value" tabIndex="0">{diagnostic}</code>}</div>;
+}
+
+function KeepScreenOnControl() {
+  const [status, setStatus] = React.useState({ active: false, message: "" });
+  const sentinel = React.useRef(null);
+  const requested = React.useRef(false);
+  const wasHidden = React.useRef(false);
+  const secureContext = typeof window !== "undefined" && window.isSecureContext;
+  const supported = typeof navigator !== "undefined" && typeof navigator.wakeLock?.request === "function";
+  const canRequest = secureContext && supported;
+
+  React.useEffect(() => {
+    if (!canRequest) return undefined;
+    let mounted = true;
+    const acquire = async () => {
+      if (!requested.current || document.visibilityState !== "visible" || sentinel.current) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        if (!requested.current || !mounted) {
+          await lock.release();
+          return;
+        }
+        sentinel.current = lock;
+        setStatus({ active: true, message: "The screen will stay on while this page is visible." });
+        lock.addEventListener("release", () => {
+          if (sentinel.current === lock) sentinel.current = null;
+          if (mounted) setStatus({ active: false, message: requested.current
+            ? "The browser released the screen lock. It will be requested again if you return to this page."
+            : "The screen lock is off." });
+        }, { once: true });
+      } catch {
+        if (mounted) setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        wasHidden.current = true;
+        return;
+      }
+      if (requested.current && wasHidden.current) {
+        wasHidden.current = false;
+        void acquire();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      mounted = false;
+      requested.current = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      const lock = sentinel.current;
+      sentinel.current = null;
+      if (lock) void lock.release();
+    };
+  }, [canRequest]);
+
+  const toggle = async () => {
+    if (!canRequest) return;
+    if (requested.current) {
+      requested.current = false;
+      const lock = sentinel.current;
+      sentinel.current = null;
+      if (lock) await lock.release();
+      setStatus({ active: false, message: "The screen lock is off." });
+    } else {
+      requested.current = true;
+      wasHidden.current = false;
+      if (document.visibilityState !== "visible") {
+        setStatus({ active: false, message: "Return to this page to keep the screen on." });
+      } else {
+        try {
+          const lock = await navigator.wakeLock.request("screen");
+          if (!requested.current) { await lock.release(); return; }
+          sentinel.current = lock;
+          setStatus({ active: true, message: "The screen will stay on while this page is visible." });
+          lock.addEventListener("release", () => {
+            if (sentinel.current === lock) sentinel.current = null;
+            setStatus({ active: false, message: requested.current
+              ? "The browser released the screen lock. It will be requested again if you return to this page."
+              : "The screen lock is off." });
+          }, { once: true });
+        } catch {
+          requested.current = false;
+          setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
+        }
+      }
+    }
+  };
+
+  const unavailableMessage = !secureContext
+    ? "Open this site over HTTPS to request screen wake lock."
+    : "This browser does not support screen wake lock. The run can continue while the page is open.";
+  return <div className="keep-screen-on-control">
+    <button className="button button-light" type="button" onClick={toggle} disabled={!canRequest} aria-pressed={requested.current}>
+      {status.active ? "Screen on · Turn off" : requested.current ? "Screen lock paused · Turn off" : "Keep screen on"}
+    </button>
+    <small role="status" aria-live="polite">{status.message || (canRequest ? "Prevents the screen from dimming during a run." : unavailableMessage)} This may use more battery.</small>
+  </div>;
+}
+
+export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><span className="brand-mark">49</span><span>Search volunteers</span></Link>
       <nav aria-label="Main navigation">
         <NavLink to="/" end>Campaign</NavLink>
         <NavLink to="/run-configuration">Run setup</NavLink>
+        <NavLink to="/device">Device &amp; speed</NavLink>
+        {liveRun.available && <NavLink to="/live-run">{liveRun.state === "paused" ? "Run paused" : liveRun.state === "scheduled" ? "Scheduled run" : "Live run"}</NavLink>}
         <NavLink to="/leaderboard">Leaderboard</NavLink>
-        <NavLink to={account?.state === "signed-in" ? "/account" : "/login"}>{account?.state === "signed-in" ? "Account" : "Sign in"}</NavLink>
+        {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
       </nav>
       <div className="account-nav">
         {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span><button className="button button-quiet" onClick={onSignOut}>Sign out</button></> :
@@ -53,22 +163,54 @@ export function HowItWorksView() {
   </section>;
 }
 
-export function DeviceCheckView({ state = "idle", result = null, error = "", onCheck = () => {}, onCancel = () => {} }) {
+function SpeedRateChart({ title, history = [] }) {
+  const points = history.filter(point => Number.isFinite(point.elapsedSeconds) && Number.isFinite(point.candidatesPerSecond));
+  if (!points.length) return null;
+  const maxRate = Math.max(...points.map(point => point.candidatesPerSecond), 1);
+  const coords = points.map(point => `${18 + Math.min(point.elapsedSeconds / 30, 1) * 324},${112 - point.candidatesPerSecond / maxRate * 82}`);
+  const latest = coords.at(-1).split(",").map(Number);
+  const formatRate = value => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${(value / 1_000).toFixed(0)}k` : String(Math.round(value));
+  return <figure className="speed-rate-chart">
+    <figcaption>{title} <span>{formatRate(points.at(-1).candidatesPerSecond)} candidates/s</span></figcaption>
+    <svg viewBox="0 0 360 142" role="img" aria-label={`${title}. Throughput ranged from ${formatRate(Math.min(...points.map(point => point.candidatesPerSecond)))} to ${formatRate(maxRate)} candidates per second over ${Math.round(points.at(-1).elapsedSeconds)} seconds.`}>
+      <line x1="18" y1="20" x2="18" y2="112"/><line x1="18" y1="112" x2="342" y2="112"/>
+      <line className="speed-chart-gridline" x1="18" y1="66" x2="342" y2="66"/>
+      <text x="18" y="132">0s</text><text x="342" y="132" textAnchor="end">30s</text>
+      <text x="15" y="15" textAnchor="start">{formatRate(maxRate)}</text>
+      <polyline points={coords.join(" ")}/><circle cx={latest[0]} cy={latest[1]} r="3.5"/>
+    </svg>
+    <small>Search throughput over the timed phase</small>
+  </figure>;
+}
+
+export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
+  const speedRunning = speedTest.state === "running";
+  const speedResult = speedTest.result;
+  const recommendation = speedResult?.recommendedBackend;
+  const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds measured` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
   return <section className={`device-card state-${state}`} aria-labelledby="device-heading">
     <div className="device-copy"><p className="eyebrow">OPTIONAL DEVICE CHECK</p><h2 id="device-heading">See how your browser performs</h2>
-      <p>The test searches a fixed, small sample with the exact evaluator. It does not create a run or reserve campaign work.</p>
-      {state === "error" && <p className="inline-error" role="alert">{error || "The device check could not complete."}</p>}
-      {checking && <p className="inline-status" role="status">Checking WebAssembly and WebGPU, then timing a short sample…</p>}
+      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. The speed test measures each available path; Automatic prefers WebGPU and falls back to your configured CPU workers.</p>
+      {state === "error" && <div className="device-error" role="alert"><p className="inline-error">{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
+      {checking && <p className="inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
       {state === "complete" && result && <div className="calibration-results" role="status">
-        <div className="calibration-backend"><span>CPU (WASM) · measured</span><strong>{result.cpu?.rate ? `${result.cpu.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong><small>Full 9-nibble range</small><b className="estimate-value">{formatFullRangeEstimate(result.cpu?.rate)}</b></div>
-        <div className="calibration-backend"><span>WebGPU · measured</span><strong>{result.gpu?.rate ? `${result.gpu.rate.toLocaleString()} candidates/s` : result.gpu?.reason || "Unavailable"}</strong><small>Full 9-nibble range</small><b className="estimate-value">{formatFullRangeEstimate(result.gpu?.rate)}</b></div>
-        <p>Estimate uses 68,719,476,736 candidates at this measured rate. Actual time can vary with device load, throttling, and pauses.</p>
+        <div className="calibration-backend"><span>CPU (WASM)</span><strong>{result.cpu?.available ? "Available" : "Unavailable"}</strong>{!result.cpu?.available && <><p>{result.cpu?.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu?.diagnostic}/></>}</div>
+        <div className="calibration-backend"><span>WebGPU</span><strong>{result.gpu?.available ? "Available" : "Unavailable"}</strong>{!result.gpu?.available && <><p>{result.gpu?.reason || "WebGPU could not start."}</p><ErrorDiagnosticCopy diagnostic={result.gpu?.diagnostic}/></>}</div>
+        {result.environmentNotice && <p className="environment-notice">{result.environmentNotice}</p>}
       </div>}
+      <div className="speed-test-panel" aria-labelledby="speed-test-heading">
+        <h3 id="speed-test-heading">Compare evaluator speed</h3>
+        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. Automatic uses WebGPU first, then your configured CPU workers if WebGPU cannot run.</p>
+        {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.min(30, Math.floor(speedTest.progress.measuredSeconds))} of 30 seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}</div></>}
+        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Recommended default: <strong>Automatic · WebGPU first when available, then WASM CPU · {speedResult.cpuWorkers} workers</strong>. This device's speed test found {recommendation === "gpu" ? "WebGPU usable" : "WASM CPU to be the available recommended path"}; run configuration is set to Automatic and saved on this device.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so the saved compute method was not changed.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+        {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
+        <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={onSpeedTest}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
+      </div>
     </div>
     <div className="device-actions">{checking ? <button className="button button-secondary" onClick={onCancel}>Cancel check</button> :
-      <button className="button button-secondary" onClick={onCheck}>{state === "complete" ? "Run check again" : "Check my device"}</button>}
-      <span>About 5–10 seconds · no sign-in</span></div>
+      <button className="button button-secondary" disabled={speedRunning} onClick={onCheck}>{state === "complete" ? "Check again" : "Check my device"}</button>}
+      <span>Quick capability check · no speed result</span></div>
   </section>;
 }
 
@@ -94,7 +236,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start uses your saved run configuration and requests an assigned range."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start uses your saved run configuration and requests an assigned range."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
     </div>
   </section>;
 }
@@ -110,22 +252,28 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <label className="field field-wide visually-hidden" id="solve-length-label" aria-hidden="true">Campaign<select id="solve-length" defaultValue=""><option value="">Loading campaign…</option></select><small id="solve-length-help">Campaign selected by server.</small></label>
         <fieldset className="run-mode-picker field-wide"><legend>Choose a run type</legend>
           <label className="run-mode-option"><input type="radio" name="run-type" value="manual" defaultChecked/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Schedules</strong><small>Run during selected days and local-time windows.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until X candidates</strong><small>Stop after evaluating a candidate count.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for X minutes</strong><small>Stop after a selected elapsed time.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="deadline"/><span><strong>Run until a date and time</strong><small>Stop at a local deadline in your chosen time zone.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until</strong><small>Stop after a candidate target or at a date and time.</small></span></label>
           <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidates</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
         </fieldset>
-        <label className="field" id="solve-count-label" hidden>Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Maximum work reserved for this run.</small></label>
         <label className="field" id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="18446744073709551616"/></label>
-        <label className="field" id="solve-duration-label" hidden>Elapsed time (minutes) <input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label>
+        <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden><legend>Run duration</legend>
+          <div className="duration-control"><label className="field">Run for<input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label><label className="field">Duration unit<select id="solve-duration-unit" defaultValue="minutes"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="weeks">Weeks</option></select></label></div>
+          <small>The timer starts when you start the run and pauses when you pause it.</small>
+        </fieldset>
         <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden><legend>Weekly schedule · <span id="schedule-time-zone-label">your local time</span></legend>
           <div className="schedule-days">{[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]].map(([value,label])=><label key={value}><input type="checkbox" name="schedule-day" value={value} defaultChecked={value !== "sat" && value !== "sun"}/><span>{label}</span></label>)}</div>
           <div className="setup-grid schedule-time-grid"><label className="field">Start time<input id="solve-schedule-start" type="time" defaultValue="09:00"/></label><label className="field">End time<input id="solve-schedule-end" type="time" defaultValue="17:00"/></label></div>
           <small>Scheduled runs start and pause automatically while this page is open and visible. Your device’s local time zone is used.</small>
         </fieldset>
-        <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
-        <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic uses WebGPU when it passes its self-test, otherwise CPU.</small></label>
+        <fieldset className="field field-wide mode-fields until-fields" id="solve-until-fields" hidden><legend>Stop when</legend>
+          <label className="field until-condition">Stop condition<select id="solve-until-condition" defaultValue="count"><option value="count">After a number of candidate ranges</option><option value="deadline">At a date and time</option></select></label>
+          <label className="field" id="solve-count-label" hidden>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Stop after this many candidate ranges have been processed.</small></label>
+          <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
+        </fieldset>
+        <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
+        <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
         <label className="field">Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" defaultValue="10"/><small>Small units are easier to retry.</small></label>
       </div>
@@ -134,8 +282,8 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
   </div>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic mode will test WebGPU before evaluating a complete assigned unit.", uploadMessage = "No pending unit upload." }) {
-  const live = state === "running" || state === "paused" || state === "uploading";
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending unit upload." }) {
+  const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
@@ -163,8 +311,8 @@ export function HistoryView({ state = "unavailable", items = [] }) {
   </section>;
 }
 
-export function CapabilityNotice({ state = "supported" }) {
-  if (state === "unsupported") return <section className="capability-notice" role="alert"><strong>This browser cannot run the evaluator.</strong><span>Use a current browser with WebAssembly support, or try another device.</span></section>;
+export function CapabilityNotice({ state = "supported", error = "", diagnostic = "" }) {
+  if (state === "unsupported") return <section className="capability-notice capability-error" role="alert"><div><strong>The evaluator could not start in this browser.</strong><span>{error || "The CPU worker failed during its startup check. This does not yet tell us whether the worker or WebAssembly load failed."}</span></div><ErrorDiagnosticCopy diagnostic={diagnostic}/></section>;
   return <section className="capability-notice"><strong>An account is required to participate.</strong><span>WebGPU is optional. The exact WASM CPU path remains available.</span></section>;
 }
 
@@ -175,15 +323,33 @@ export function DiagnosticLabView() {
   </details>;
 }
 
-export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", device = { state: "idle" }, onConfigureRun, onDeviceCheck, onDeviceCancel, unsupported = false }) {
+export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", onConfigureRun }) {
   return <div className="page-container">
     <LandingView accountState={account.state} onGetStarted={onConfigureRun}/>
-    <CapabilityNotice state={unsupported ? "unsupported" : "supported"}/>
-    <DeviceCheckView {...device} onCheck={onDeviceCheck} onCancel={onDeviceCancel}/>
+    <CapabilityNotice state="supported"/>
     <RunLaunchView campaignState={campaignState} accountState={account.state}/>
     <HowItWorksView/>
-    <RunDashboardView/>
     <DiagnosticLabView/>
+  </div>;
+}
+
+export function LiveRunPageView({ state = "idle", message, uploadMessage }) {
+  const statusMessage = message ?? (state === "paused"
+    ? "This run is paused. Resume it here when you want to continue."
+    : state === "scheduled"
+      ? "The schedule is active. This page will start work during its configured window."
+      : "Your browser is processing the assigned candidate range. You can navigate elsewhere in this site while it continues.");
+  return <div className="page-container route-page live-run-page">
+    <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
+    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage}/>
+  </div>;
+}
+
+export function DevicePerformancePageView({ device = { state: "idle" }, speedTest, onDeviceCheck, onDeviceCancel, onSpeedTest, onSpeedTestCancel, unsupported = false }) {
+  return <div className="page-container route-page device-performance-page">
+    <header className="route-heading"><p className="eyebrow">DEVICE DIAGNOSTICS</p><h1>Device check &amp; speed test</h1><p>Check evaluator support and compare real search throughput on this device. These checks do not reserve campaign work.</p></header>
+    {unsupported && <CapabilityNotice state="unsupported" error={device.error} diagnostic={device.diagnostic}/>}
+    <DeviceCheckView {...device} speedTest={speedTest} onCheck={onDeviceCheck} onCancel={onDeviceCancel} onSpeedTest={onSpeedTest} onSpeedTestCancel={onSpeedTestCancel}/>
   </div>;
 }
 
