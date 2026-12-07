@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
-import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView } from "./views.jsx";
+import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
 import "./styles.css";
 
 function useSiteController(controller) {
@@ -63,11 +63,13 @@ function RoutedApp() {
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
     </div>
+    {location.pathname === "/emulator" && <ProgramEmulatorPageView account={state.account} publicWinners={state.publicWinners} personalWinners={state.personalWinners} onRetryPersonalWinners={() => void controller.refreshPersonalWinners()} onRetryPublicWinners={() => void controller.refreshPublicWinners()}/>}
     <Routes>
       <Route path="/" element={null} />
       <Route path="/device" element={null} />
       <Route path="/live-run" element={null} />
       <Route path="/run-configuration" element={null} />
+      <Route path="/emulator" element={null} />
       <Route path="/account" element={<AccountPageView account={state.account} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
