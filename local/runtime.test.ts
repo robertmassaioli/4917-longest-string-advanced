@@ -115,7 +115,8 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
     method: "POST", headers: { Origin: origin, Cookie: cookie!, "Content-Type": "application/json" },
     body: JSON.stringify({ campaignId: "stale-unclaimed-length-7", candidateAllowance: "1" }),
   });
-  assert.equal(unsupportedRun.status, 400);
+  assert.equal(unsupportedRun.status, 401);
+  assert.deepEqual(await unsupportedRun.json(), { error: "account sign-in required" });
 });
 
 test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {
@@ -274,7 +275,7 @@ async function stopTwice(child: ReturnType<typeof spawn>): Promise<number> {
   return code ?? -1;
 }
 
-test("repeated SIGTERM shuts down cleanly and guest session survives runtime restart", async context => {
+test("repeated SIGTERM shuts down cleanly and guest session remains non-participating after runtime restart", async context => {
   const f = await fixture(context);
   const db = join(f.directory, "persistent.sqlite");
   const env = {
@@ -298,7 +299,9 @@ test("repeated SIGTERM shuts down cleanly and guest session survives runtime res
     headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, "Content-Type": "application/json" },
     body: JSON.stringify({ campaignId: "demo-length-2", candidateAllowance: "1" }),
   });
-  assert.equal(create.status, 201, await create.text());
+  const createBody = await create.json();
+  assert.equal(create.status, 401, JSON.stringify(createBody));
+  assert.deepEqual(createBody, { error: "account sign-in required" });
   assert.equal(await stopTwice(second.child), 0);
 });
 
