@@ -16,15 +16,39 @@ verification link, and resets the password. The flow should be testable on a
 local runtime without delivering a real email.
 
 - **A — Capture mail locally and use a transactional provider in production.**
-  Configure Better Auth with a local SMTP capture service for development and
-  an explicitly configured sender for deployed environments.
+  Configure Better Auth with Mailpit as a local SMTP sink for development and
+  an explicitly configured sender for deployed environments. Run Mailpit on
+  loopback ports `1025` (SMTP) and `8025` (web inbox); open the inbox, inspect
+  the captured verification or reset message, and follow its local link.
 - **B — Use the production email provider in every environment.** This tests
   deliverability more closely, but risks sending test messages and requires
   credentials on developer machines.
 
-**Recommendation: A.** Keep the local runtime self-contained apart from the
-mail-capture tool, and exercise the same message templates and callback paths
-without sending test mail externally. Select a production sender separately.
+**Recommendation: A.** The developer starts Mailpit with one local Docker
+command, configures the local runtime's SMTP host as `127.0.0.1:1025`, and
+views captured messages at `http://127.0.0.1:8025`. Better Auth's
+`sendVerificationEmail` and `sendResetPassword` callbacks use the same
+templates and generated URLs as deployed environments, but Mailpit intercepts
+the SMTP delivery. Bind both ports to loopback and do not configure a local
+fallback that forwards to a real sender. Select and configure the production
+sender separately. Mailpit documents these default SMTP and web UI ports in
+its [Docker setup](https://mailpit.axllent.org/docs/install/docker/); Better
+Auth documents the [verification callback](https://better-auth.com/docs/concepts/email)
+and [password-reset callback](https://better-auth.com/docs/authentication/email-password).
+
+```sh
+docker run --rm --name proposal18-mailpit \
+  -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
+```
+
+Leave this process running while using the local service; stop it with
+Ctrl-C. Open the captured inbox in a browser at `http://127.0.0.1:8025`.
+
+For ordinary UI testing, add a project command that seeds a small set of
+verified local fixture accounts with documented test-only passwords; this
+does not send mail. Keep at least one end-to-end test that registers a fresh
+account, reads the actual verification email from Mailpit, and follows its
+link, so the captured-email path is still covered.
 
 ### Q2. How should existing Google and GitHub identities map during migration?
 
@@ -197,6 +221,44 @@ schema generation against the shared SQLite file.
 - Keep the account session API response minimal. Do not return passwords,
   password hashes, access tokens, or unneeded provider claims to the browser.
 
+### Local test accounts
+
+Add a single command for predictable local sign-in fixtures:
+
+```sh
+npm --prefix local run auth:seed-dev-users
+```
+
+The command provisions a small documented set of reserved `.test` addresses,
+for example `new-volunteer@example.test` and
+`returning-volunteer@example.test`, with a known local-only password such as
+`local-only-password`. It uses Better Auth's server-side sign-up and
+verification APIs so the password is hashed by Better Auth and
+`emailVerified` is set only after a valid generated verification token is
+consumed. A test-only mail callback captures the token in-process for this
+command; normal local sign-ups still send messages to Mailpit. The seed also
+creates each fixture's application-account mapping and may attach a dedicated
+guest fixture for history screens.
+
+The command is idempotent for the documented fixture identities and never
+resets or overwrites an unrelated account. If a fixture address already
+exists but its password no longer matches the documented value, report that
+clearly and require an explicit local-only reset option rather than silently
+changing it. Refuse to run unless the runtime profile is local and the
+database path is the configured local database; fail closed for AWS,
+production, or ambiguous profiles. Do not include seed credentials in
+production configuration or create an administrative-role user. The
+documented password is for isolated local development only.
+
+This is a project convenience command, not Better Auth's generic CLI. The
+Better Auth CLI's documented `create-admin` command provisions an admin
+identity; do not use it for ordinary volunteer fixtures or add the Admin
+plugin solely to seed normal accounts. Better Auth's supported email sign-up
+and verification APIs should supply the credential hashing and verified
+state; the fixture command should consume the generated verification token
+through that API rather than writing `emailVerified` or password hashes with
+raw SQL.
+
 ### Compatibility and migration
 
 - Keep the existing Google/GitHub callback endpoints and session cookies
@@ -254,6 +316,10 @@ same trusted origin where practical.
   concurrent verification callbacks, and history visibility after login.
 - Test registration, verification, sign-in, sign-out, password reset, and
   session revocation through the mail-capture flow.
+- Test the local fixture command on a fresh local database, verify every
+  fixture can sign in with its documented password, verify its email state
+  and app-account mapping, and confirm it refuses AWS/production/ambiguous
+  profiles without changing data.
 - Verify password hashes are not plaintext, not returned through APIs, and
   not logged. Verify cookies have the intended HttpOnly, Secure, and
   SameSite attributes in each deployment profile.
