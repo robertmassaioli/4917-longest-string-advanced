@@ -44,7 +44,8 @@ export interface GuestRunGatewayOptions {
   };
   accountAuth?: { login: AccountLoginService; accounts: AccountService; guestForTokenHash(tokenHash: string): Promise<string | undefined> | string | undefined;
     cookieName?: string; };
-  emailAuth?: { handler(request: Request): Promise<Response>; accountForRequest(request: Request): Promise<string | undefined> };
+  emailAuth?: { handler(request: Request): Promise<Response>; accountForRequest(request: Request): Promise<string | undefined>;
+    profileForRequest?(request: Request): Promise<{ name: string; email: string } | undefined> };
   contributions?: Pick<ContributionService, "readSnapshot">;
 }
 
@@ -185,9 +186,9 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
   } catch { throw new TypeError("publicOrigin must be an absolute origin without path, query, or credentials"); }
   if (!/^https:\/\//.test(publicOrigin)) throw new TypeError("publicOrigin must use HTTPS");
   const leasePolicy = { leaseDurationMs: options.leasePolicy?.leaseDurationMs ?? 120_000,
-    maxCandidatesPerUnit: options.leasePolicy?.maxCandidatesPerUnit ?? "10000",
+    maxCandidatesPerUnit: options.leasePolicy?.maxCandidatesPerUnit ?? "68719476736",
     maxOutstandingUnits: options.leasePolicy?.maxOutstandingUnits ?? 2,
-    maxOutstandingCandidates: options.leasePolicy?.maxOutstandingCandidates ?? "20000" };
+    maxOutstandingCandidates: options.leasePolicy?.maxOutstandingCandidates ?? "137438953472" };
   if (!Number.isSafeInteger(leasePolicy.leaseDurationMs) || leasePolicy.leaseDurationMs < 1 ||
       !Number.isSafeInteger(leasePolicy.maxOutstandingUnits) || leasePolicy.maxOutstandingUnits < 1) throw new RangeError("invalid server lease policy");
   parseDecimalUint(leasePolicy.maxCandidatesPerUnit, "maxCandidatesPerUnit");
@@ -265,7 +266,10 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
         !!await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(token));
       const email = options.emailAuth ? await options.emailAuth.accountForRequest(emailRequest(event, publicOrigin)) : undefined;
       const authenticated = legacy || !!email;
-      return reply(authenticated ? 200 : 401, { authenticated, ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
+      const user = email && options.emailAuth?.profileForRequest
+        ? await options.emailAuth.profileForRequest(emailRequest(event, publicOrigin)) : undefined;
+      return reply(authenticated ? 200 : 401, { authenticated, ...(user ? { user } : {}),
+        ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
     }
 
     if (method === "GET" && path === "/api/leaderboard/contributions") {

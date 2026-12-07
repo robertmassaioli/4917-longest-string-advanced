@@ -48,13 +48,13 @@
     <pre id="output" aria-live="polite">Ready. Build the WASM evaluator before running.</pre>
     </section>
     <section>
-    <h2>Solve a campaign unit</h2>
-    <p>Each unit is evaluated in a worker and submitted only when its full assigned interval is complete.</p>
+    <h2>Process a candidate range</h2>
+    <p>Each complete nine-nibble candidate range is evaluated in workers and submitted only after the entire range is complete.</p>
     <label id="solve-length-label" hidden>Program length <select id="solve-length" aria-describedby="solve-length-help"></select></label>
     <p id="solve-length-help" hidden>Choose a campaign enabled by this server. Existing campaigns keep their declared length.</p>
     <label>Run mode <select id="solve-mode"><option value="count" selected>Count</option><option value="duration">Duration</option><option value="deadline">Deadline</option><option value="manual">Manual</option></select></label>
-    <label id="solve-count-label">Candidate count <input id="solve-count" type="number" min="1" max="65536" step="1" value="100"></label>
-    <label id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputmode="numeric" autocomplete="off" value="256"></label>
+    <label id="solve-count-label">Candidate ranges <input id="solve-count" type="number" min="1" max="65536" step="1" value="100"></label>
+    <label id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputmode="numeric" autocomplete="off" value="268435456"></label>
     <label id="solve-duration-label" hidden>Elapsed time limit (whole minutes) <input id="solve-duration" type="number" min="1" step="1" value="10"></label>
     <div id="solve-deadline-fields" hidden>
       <label>Local date <input id="solve-deadline-date" type="date"></label>
@@ -63,16 +63,16 @@
       <label id="solve-offset-label" hidden>Repeated-time offset <select id="solve-offset"></select></label>
       <pre id="solve-deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre>
     </div>
-    <label>Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" value="10"></label>
-    <label>Unit backend <select id="solve-backend"><option value="auto" selected>Automatic (WebGPU with whole-unit CPU fallback)</option><option value="gpu">WebGPU only</option><option value="cpu">WASM CPU only</option></select></label>
+    <label>Fixed candidate range size <input id="solve-unit-size" type="number" min="68719476736" max="68719476736" step="1" value="68719476736" readonly></label>
+    <label>Compute backend <select id="solve-backend"><option value="auto" selected>Automatic (WebGPU with full-range CPU fallback)</option><option value="gpu">WebGPU only</option><option value="cpu">WASM CPU only</option></select></label>
     <label>Intensity <select id="solve-intensity"><option value="low">Low</option><option value="balanced" selected>Balanced</option><option value="high">High</option></select></label>
     <button id="solve-unit">Start / Continue</button>
     <button id="solve-switch-cpu" hidden>Switch this run to CPU</button>
     <button id="pause-solve" disabled>Pause</button> <button id="resume-solve" disabled>Resume</button>
     <button id="stop-solve" disabled>Stop</button> <button id="new-solve-run">New run</button>
-    <p id="solve-backend-status" aria-live="polite">No unit backend has run yet.</p>
-    <p id="solve-upload-status" aria-live="polite">No pending unit upload.</p>
-    <pre id="solve-output" aria-live="polite">Ready. Nothing runs until you start a unit.</pre>
+    <p id="solve-backend-status" aria-live="polite">No compute backend has run yet.</p>
+    <p id="solve-upload-status" aria-live="polite">No pending candidate-range upload.</p>
+    <pre id="solve-output" aria-live="polite">Ready. Nothing runs until you start a candidate range.</pre>
     </section>
     <section>
     <h2>Search the full candidate space</h2>

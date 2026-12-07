@@ -25,11 +25,11 @@ export async function writeEvaluatorManifest(options: EvaluatorManifestOptions):
   const wasmBinary = "wasm/machine.wasm";
   const manifest = {
     version: 1,
-    campaignId: options.campaignId ?? "demo-length-2",
-    length: options.length ?? 2,
+    campaignId: options.campaignId ?? "longest-program-search-v1",
+    length: options.length ?? 16,
     ...(options.campaigns ? { campaigns: options.campaigns } : {}),
     semanticsRevision: options.semanticsRevision ?? "canonical-4917-v1",
-    buildId: options.buildId ?? "browser-wasm-demo-v1",
+    buildId: options.buildId ?? "browser-wasm-length16-v1",
     wasmModule,
     wasmBinary,
     artifacts: {
@@ -51,12 +51,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const nativeWorkerPath = resolve(root, process.env.P18_REPLAY_EXECUTABLE ?? "build/native-proposal18/4917-replay-worker");
   const staticDirectory = resolve(root, process.env.P18_STATIC_DIRECTORY ?? "web/browser/dist");
   const outputPath = resolve(root, process.env.P18_EVALUATOR_MANIFEST ?? "build/native-proposal18/evaluator-manifest.json");
-  // Keep the original length-2 campaign first so existing browser storage and
-  // the default selection retain their established behavior.
-  const campaigns = [2, 1, 3, 4, 5, 6].map(length => ({
-    campaignId: `demo-length-${length}`,
-    length,
-  }));
-  await writeEvaluatorManifest({ staticDirectory, nativeWorkerPath, outputPath, campaigns });
+  await writeEvaluatorManifest({ staticDirectory, nativeWorkerPath, outputPath,
+    campaignId: "longest-program-search-v1", length: 16 });
   process.stdout.write(`Wrote evaluator manifest: ${outputPath}\n`);
 }

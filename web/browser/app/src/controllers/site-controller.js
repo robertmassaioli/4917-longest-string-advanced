@@ -51,7 +51,10 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         if (validRecords && lengths.size === records.length)
           stats.bestByProgramLength = [...records].sort((left, right) => left.programLength - right.programLength);
       }
-      return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true, ...stats };
+      const email = typeof body?.user?.email === "string" && body.user.email.trim() ? body.user.email.trim() : undefined;
+      const name = typeof body?.user?.name === "string" && body.user.name.trim() ? body.user.name.trim() : undefined;
+      return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
+        ...(email ? { user: { email, ...(name ? { name } : {}) } } : {}), ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true };
       return { state: "unavailable", error: "Account status is temporarily unavailable." };
@@ -142,11 +145,19 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       if (!cancelled) update({ publicWinners });
     },
     async signOut() {
+      if (state.account.signingOut) return;
+      update({ account: { ...state.account, signingOut: true, signOutError: undefined } });
       try {
-        await requestJson("/api/auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => undefined);
+        if (state.account.user) {
+          await requestJson("/api/auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        }
         await requestJson("/api/account/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        update({ account: { state: "guest" }, personalWinners: { state: "hidden", rows: [] } });
-      } catch { update({ account: { state: "unavailable", error: "Sign out failed. Please try again." } }); }
+        const account = await loadAccount();
+        if (account.state !== "guest") throw new Error("The server still has an active session.");
+        update({ account, personalWinners: { state: "hidden", rows: [] } });
+      } catch {
+        update({ account: { ...state.account, signingOut: false, signOutError: "Sign out failed. Please try again." } });
+      }
     },
     async checkDevice() {
       if (state.device.state === "checking" || state.speedTest.state === "running") return;

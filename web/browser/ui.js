@@ -25,6 +25,7 @@ const solveLength = document.querySelector("#solve-length");
 const solveCount = document.querySelector("#solve-count");
 const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
+const FIXED_CANDIDATE_RANGE_SIZE = 68_719_476_736n;
 const solveBackend = document.querySelector("#solve-backend");
 const solveCpuWorkers = document.querySelector("#solve-cpu-workers");
 const solveIntensity = document.querySelector("#solve-intensity");
@@ -101,7 +102,7 @@ async function startLeaseRenewal(assignment) {
       solveLeaseLost = true;
       if (solveWorker) solveWorker.postMessage({ type: "cancel" });
       if (!solvePauseRequested && !solveStopRequested)
-        solveOutput.textContent = `This assignment could not be renewed (${outcome?.status ?? "lease lost"}). Its partial unit will not be submitted.`;
+        solveOutput.textContent = `This candidate range could not be renewed (${outcome?.status ?? "lease lost"}). The incomplete range will not be submitted.`;
     },
   });
   leaseRenewalController = controller;
@@ -243,14 +244,14 @@ async function deliverPendingUploadOnce() {
     await migrateLegacyPendingUpload();
     record = await getPendingUpload();
     if (!record) {
-      showUploadQueueMessage("No pending unit upload.");
+      showUploadQueueMessage("No pending candidate-range upload.");
       return true;
     }
     if (!navigator.onLine) {
-      showUploadQueueMessage(`One complete unit is safely queued (${record.byteLength} bytes); waiting for a connection.`);
+      showUploadQueueMessage(`One complete candidate range is safely queued (${record.byteLength} bytes); waiting for a connection.`);
       return false;
     }
-    showUploadQueueMessage(`Uploading saved complete unit ${record.submissionId}…`);
+    showUploadQueueMessage(`Uploading saved complete candidate range ${record.submissionId}…`);
     const response = await solveRequest(`/api/runs/${encodeURIComponent(record.runId)}/results`, record.payload);
     if (!receiptMatchesPayload(response?.receipt, record.payload))
       throw new Error("Server acknowledgement did not match the saved receipt; evidence remains queued");
@@ -263,14 +264,14 @@ async function deliverPendingUploadOnce() {
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       }
     }
-    showUploadQueueMessage(`Unit ${record.submissionId} has a durable server receipt; validation is pending.`);
+      showUploadQueueMessage(`Candidate range ${record.submissionId} has a durable server receipt; validation is pending.`);
     if (solveRunInfo?.runId === record.runId) await refreshSolveStatus().catch(() => null);
     return true;
   } catch (error) {
     if (record && (error.status === 400 || error.status === 409)) {
-      showUploadQueueMessage(`Saved unit ${record.submissionId} is stale or rejected. It remains stored locally and has not been credited: ${error.message}`);
+      showUploadQueueMessage(`Saved candidate range ${record.submissionId} is stale or rejected. It remains stored locally and has not been credited: ${error.message}`);
     } else {
-      showUploadQueueMessage(`Upload remains queued locally${record ? ` (${record.byteLength} bytes)` : ""}; no new unit will be leased: ${error.message}`);
+      showUploadQueueMessage(`Upload remains queued locally${record ? ` (${record.byteLength} bytes)` : ""}; no new candidate range will be leased: ${error.message}`);
     }
     return false;
   }
@@ -400,13 +401,16 @@ function buildSolveConfig() {
   const mode = solveMode.value;
   const campaign = solveCampaigns.find(item => item.campaignId === solveLength.value);
   if (!campaign) throw new RangeError("Choose a campaign enabled by this server");
-  const unitSize = validPositiveInput(solveUnitSize, 100, "Unit size");
+  const unitSize = FIXED_CANDIDATE_RANGE_SIZE;
+  solveUnitSize.value = unitSize.toString();
+  solveUnitSize.disabled = true;
+  const rangeSize = 1n << (4n * BigInt(Math.min(9, campaign.length)));
+  const maximumRanges = domainSize(campaign.length) / rangeSize;
   const execution = { campaignId: campaign.campaignId, length: campaign.length,
     backend: solveBackend.value, cpuWorkers: solveCpuWorkers.value, intensity: solveIntensity.value };
   if (mode === "count") return { ...execution, mode,
-    allowance: validPositiveInput(solveCount, domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n,
-      "Candidate count").toString(), unitSize: unitSize.toString() };
-  const allowance = validPositiveInput(solveAllowance, domainSize(campaign.length), "Candidate allowance").toString();
+    allowance: validPositiveInput(solveCount, maximumRanges, "Candidate range count").toString(), unitSize: unitSize.toString() };
+  const allowance = validPositiveInput(solveAllowance, maximumRanges, "Candidate range allowance").toString();
   if (mode === "schedule") {
     const schedule = { weekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
       startTime: solveScheduleStart.value, endTime: solveScheduleEnd.value,
@@ -463,7 +467,7 @@ async function pauseForLocalExpiry() {
     try { await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {}); }
     catch { /* The server may already have expired the run; refresh status in the controller finalizer. */ }
   }
-  solveOutput.textContent = "Time limit reached. No further IDs will be evaluated; any incomplete unit remains unsubmitted.";
+  solveOutput.textContent = "Time limit reached. No further IDs will be evaluated; any incomplete candidate range remains unsubmitted.";
 }
 
 async function checkLocalDeadline() {
@@ -576,7 +580,7 @@ async function createSolveRun(config) {
     const remaining = Math.floor(config.localDeadlineMono - performance.now());
     if (remaining <= 0) throw new RangeError("Time limit elapsed before the run could be created");
   }
-  const allowance = BigInt(config.allowance);
+  const allowance = BigInt(config.allowance) * (1n << (4n * BigInt(Math.min(9, config.length))));
   const stopCondition = buildRunStopCondition(config.mode === "schedule" ? "manual" : config.mode, config);
   const { run } = await solveRequest("/api/runs", {
     campaignId: config.campaignId, candidateAllowance: allowance.toString(),
@@ -593,8 +597,8 @@ async function createSolveRun(config) {
   solveBackend.value = solveRunInfo.backend;
   solveCpuWorkers.value = solveRunInfo.cpuWorkers;
   solveIntensity.value = solveRunInfo.intensity;
-  if (config.mode === "count") solveCount.value = allowance.toString();
-  else solveAllowance.value = allowance.toString();
+  if (config.mode === "count") solveCount.value = config.allowance;
+  else solveAllowance.value = config.allowance;
   if (config.mode === "duration") {
     solveDurationUnit.value = config.durationUnit ?? "minutes";
     solveDuration.value = String(config.durationValue ?? Math.round(config.durationMs / 60_000));
@@ -662,14 +666,19 @@ async function loadSolveCampaigns() {
 function updateSolveAllowanceLimit() {
   const campaign = solveCampaigns.find(item => item.campaignId === solveLength.value);
   if (!campaign) return;
-  const maximum = domainSize(campaign.length).toString();
+  const rangeSize = 1n << (4n * BigInt(Math.min(9, campaign.length)));
+  const maximumRanges = domainSize(campaign.length) / rangeSize;
+  const maximum = maximumRanges.toString();
   solveAllowance.max = maximum;
-  const countMaximum = domainSize(campaign.length) < 65_536n ? domainSize(campaign.length) : 65_536n;
+  solveAllowance.value = solveAllowance.value || maximum;
+  const countMaximum = maximumRanges < 65_536n ? maximumRanges : 65_536n;
   solveCount.max = countMaximum.toString();
   if (!/^[0-9]+$/.test(solveCount.value) || BigInt(solveCount.value) > countMaximum)
     solveCount.value = countMaximum.toString();
-  if (!/^[0-9]+$/.test(solveAllowance.value) || BigInt(solveAllowance.value) > domainSize(campaign.length))
-    solveAllowance.value = domainSize(campaign.length).toString();
+  if (!/^[0-9]+$/.test(solveAllowance.value) || BigInt(solveAllowance.value) > maximumRanges)
+    solveAllowance.value = maximumRanges.toString();
+  solveUnitSize.value = FIXED_CANDIDATE_RANGE_SIZE.toString();
+  solveUnitSize.disabled = true;
 }
 
 solveLength.addEventListener("change", updateSolveAllowanceLimit);
@@ -837,7 +846,7 @@ async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, ba
     const current = solveWorker;
     current.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
-        solveOutput.textContent = `Evaluating ${data.completed} / ${data.total} IDs in the current unit…\n${solveRunInfo.state}`;
+        solveOutput.textContent = `Evaluating ${data.completed} / ${data.total} IDs in the assigned candidate range…\n${solveRunInfo.state}`;
       } else if (data.type === "solve-result") {
         solveWorker = undefined;
         current.terminate();
@@ -915,7 +924,7 @@ async function solveLoop(config) {
       solveRunInfo.activeRequestId = requestId;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, {
-        requestId, requestedCandidates: solveRunInfo.unitSize,
+        requestId, requestedCandidates: FIXED_CANDIDATE_RANGE_SIZE.toString(),
       });
       if (solvePauseRequested || solveStopRequested) break;
       if (lease.status !== "leased") {
@@ -945,6 +954,11 @@ async function solveLoop(config) {
         throw new Error(`Run cannot lease work: ${lease.status}`);
       }
       const assignment = lease.assignment;
+      if (assignment?.length === 16) {
+        const startId = BigInt(assignment.interval.startId), endId = BigInt(assignment.interval.endId);
+        if (startId % FIXED_CANDIDATE_RANGE_SIZE !== 0n || endId - startId !== FIXED_CANDIDATE_RANGE_SIZE)
+          throw new Error("Server returned a partial or misaligned assignment. A client must process all nine suffix nibbles for one prefix.");
+      }
       solveRunInfo.activeAssignment = assignment;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (!await checkLocalDeadline()) break;
@@ -983,11 +997,11 @@ async function solveLoop(config) {
       }
       if (!evaluated) {
         if (solveStopRequested || solvePauseRequested) break;
-        throw new Error("Unit evaluation was interrupted. It remains assigned and can be retried after its lease expires.");
+        throw new Error("Candidate-range evaluation was interrupted. The full range remains assigned and can be retried after its lease expires.");
       }
       solveBackendStatus.textContent = evaluated.fallbackReason
-        ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the entire assigned unit was recomputed on CPU.`
-        : `Unit completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.`;
+        ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the entire assigned candidate range was recomputed on CPU.`
+        : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.`;
 
       solveCompletedLocal += to - from;
       solveRunInfo.completedLocal = solveCompletedLocal.toString();
@@ -996,7 +1010,7 @@ async function solveLoop(config) {
         result: evaluated.result, contentHash: evaluated.contentHash,
       };
       await putPendingUpload(payload);
-      showUploadQueueMessage("Complete unit saved locally before upload.");
+      showUploadQueueMessage("Complete candidate range saved locally before upload.");
       if (!await deliverPendingUpload()) break;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (solvePauseRequested || solveStopRequested) break;
@@ -1016,8 +1030,8 @@ async function solveLoop(config) {
     const finalStatus = await refreshSolveStatus().catch(() => null);
     if (solvePauseRequested && finalStatus?.run.state === "paused") {
       solveOutput.textContent += solveRunInfo.activeRequestId && finalStatus.outstandingCandidates !== "0"
-        ? "\nPaused. The incomplete lease is retained and Resume will re-evaluate that unit from its beginning."
-        : "\nPaused. No additional units will be requested until Resume.";
+        ? "\nPaused. The incomplete lease is retained and Resume will re-evaluate the full candidate range from its beginning."
+        : "\nPaused. No additional candidate ranges will be requested until Resume.";
       if (remainingTimeBudgetMs() <= 0) solveOutput.textContent += "\nTime limit reached. No further IDs will be evaluated.";
     }
     if (solveStopRequested && finalStatus?.run.state === "stopped")
@@ -1120,6 +1134,7 @@ solveButton.addEventListener("click", () => {
       return;
     }
     const config = buildSolveConfig();
+    window.dispatchEvent(new Event("p18:navigate-live-run"));
     void (async () => {
       await prepareRunForConfiguration(config);
       if (config.mode === "schedule") {
@@ -1145,7 +1160,7 @@ pauseSolveButton.addEventListener("click", async () => {
     await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     if (solveWorker) solveWorker.postMessage({ type: "cancel" });
     if (!solveRunning) await refreshSolveStatus();
-    else solveOutput.textContent = "Pausing at the next evaluator slice. The incomplete unit stays assigned for explicit retry…";
+    else solveOutput.textContent = "Pausing at the next evaluator slice. The incomplete candidate range stays assigned for explicit retry…";
   } catch (error) { solveOutput.textContent = `Pause failed: ${error.message}`; }
 });
 
@@ -1170,7 +1185,7 @@ stopSolveButton.addEventListener("click", () => {
   stopLeaseRenewal("stop");
   stopSolveButton.disabled = true;
   if (solveWorker) {
-    solveOutput.textContent = "Stopping at the next evaluator slice; the partial unit will not be submitted…";
+    solveOutput.textContent = "Stopping at the next evaluator slice; the incomplete candidate range will not be submitted…";
     solveWorker.postMessage({ type: "cancel" });
   } else if (!solveRunning) {
     void solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/stop`, {})
@@ -1220,7 +1235,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", () => { void deliverPendingUpload(); });
 window.addEventListener("offline", () => {
   void getPendingUpload().then(record => {
-    if (record) showUploadQueueMessage(`One complete unit is safely queued (${record.byteLength} bytes); waiting for a connection.`);
+    if (record) showUploadQueueMessage(`One complete candidate range is safely queued (${record.byteLength} bytes); waiting for a connection.`);
   }).catch(error => showUploadQueueMessage(error.message));
 });
 void (async () => {

@@ -3,6 +3,10 @@
 export const DOMAIN_PROTOCOL_VERSION = 1 as const;
 export const UINT64_MAX = (1n << 64n) - 1n;
 export const UINT64_EXCLUSIVE_END = 1n << 64n;
+export const CANDIDATE_PREFIX_NIBBLES = 7;
+export const CANDIDATE_SUFFIX_NIBBLES = 16 - CANDIDATE_PREFIX_NIBBLES;
+/** The full nine-nibble suffix range assigned to one length-16 client. */
+export const CANDIDATE_RANGE_SIZE = 1n << BigInt(CANDIDATE_SUFFIX_NIBBLES * 4);
 
 export type DecimalUint = string;
 
@@ -112,6 +116,16 @@ export function candidateSpaceSize(length: unknown): bigint {
     throw new RangeError("length must be an integer from 1 through 16");
   }
   return 1n << (4n * BigInt(length as number));
+}
+
+/** End of the current fixed-prefix range; length 16 varies its final nine nibbles. */
+export function candidatePrefixRangeEnd(length: unknown, startId: bigint): bigint {
+  const domainEnd = candidateSpaceSize(length);
+  if (startId < 0n || startId >= domainEnd) throw new RangeError("startId is outside the candidate space");
+  const suffixNibbles = Math.min(CANDIDATE_SUFFIX_NIBBLES, length as number);
+  const rangeSize = 1n << BigInt(suffixNibbles * 4);
+  const nextBoundary = (startId / rangeSize + 1n) * rangeSize;
+  return nextBoundary < domainEnd ? nextBoundary : domainEnd;
 }
 
 /** Validate and normalize the versioned assignment wire object. */

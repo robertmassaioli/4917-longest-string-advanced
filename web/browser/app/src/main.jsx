@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
 import { AppStyles } from "./app-styles.jsx";
-import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
+import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -18,7 +18,9 @@ function RoutedApp() {
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
+    const onNavigateLiveRun = () => navigate("/live-run");
     window.addEventListener("p18:live-run-state", onLiveRunState);
+    window.addEventListener("p18:navigate-live-run", onNavigateLiveRun);
     // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
     // It binds only after React has committed the matching controls to the document.
     // This module is served by the local service (and proxied by Vite during
@@ -27,9 +29,10 @@ function RoutedApp() {
     void import(/* @vite-ignore */ legacyUiModuleUrl).then(() => window.dispatchEvent(new Event("p18:request-live-run-state")));
     return () => {
       window.removeEventListener("p18:live-run-state", onLiveRunState);
+      window.removeEventListener("p18:navigate-live-run", onNavigateLiveRun);
       controller.dispose();
     };
-  }, [controller]);
+  }, [controller, navigate]);
   const onGetStarted = () => {
     if (state.account.state !== "signed-in") {
       navigate("/login");
@@ -63,12 +66,14 @@ function RoutedApp() {
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
     </div>
+    {location.pathname === "/generalize" && <GeneralizationPageView/>}
     {location.pathname === "/emulator" && <ProgramEmulatorPageView account={state.account} publicWinners={state.publicWinners} personalWinners={state.personalWinners} onRetryPersonalWinners={() => void controller.refreshPersonalWinners()} onRetryPublicWinners={() => void controller.refreshPublicWinners()}/>}
     <Routes>
       <Route path="/" element={null} />
       <Route path="/device" element={null} />
       <Route path="/live-run" element={null} />
       <Route path="/run-configuration" element={null} />
+      <Route path="/generalize" element={null} />
       <Route path="/emulator" element={null} />
       <Route path="/account" element={<AccountPageView account={state.account} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />

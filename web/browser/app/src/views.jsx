@@ -1,8 +1,11 @@
 import React from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
 import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
+import { parseGeneralizationInput } from "./controllers/generalization-input.js";
+import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
+import { encodeProgramId } from "../../candidate-range.js";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -164,6 +167,17 @@ function useWakeLockWhile(active) {
 }
 
 export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
+  const location = useLocation();
+  const [moreOpen, setMoreOpen] = React.useState(false);
+  React.useEffect(() => setMoreOpen(false), [location.pathname]);
+  React.useEffect(() => {
+    if (!moreOpen) return undefined;
+    const onKeyDown = event => { if (event.key === "Escape") setMoreOpen(false); };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [moreOpen]);
+  const hasLiveRun = liveRun.available && liveRun.state !== "idle";
+  const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login"].includes(location.pathname);
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>
@@ -174,15 +188,30 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         {liveRun.available && <NavLink to="/live-run">{liveRun.state === "paused" ? "Run paused" : liveRun.state === "scheduled" ? "Scheduled run" : "Live run"}</NavLink>}
         <NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to="/emulator">Program emulator</NavLink>
+        <NavLink to="/generalize">Generalize</NavLink>
         {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
       </nav>
       <div className="account-nav">
-        {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span><button className="button button-quiet" onClick={onSignOut}>Sign out</button></> :
-          <Link className="button button-quiet" to="/login">Sign in / create account</Link>}
+        {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span>{account.signOutError && <span className="sign-out-error" role="alert">{account.signOutError}</span>}<button className="button button-quiet account-header-signout" disabled={account.signingOut} onClick={onSignOut}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> :
+          <Link className="button button-quiet account-header-action" to="/login">Sign in / create account</Link>}
       </div>
     </header>
+    <nav className="mobile-dock" aria-label="Mobile navigation">
+      <NavLink to="/" end className={({ isActive }) => `mobile-dock-link${isActive ? " active" : ""}`}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg><span>Campaign</span></NavLink>
+      <NavLink to="/run-configuration" className={({ isActive }) => `mobile-dock-link${isActive ? " active" : ""}`}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg><span>Run</span></NavLink>
+      <NavLink to="/live-run" className={({ isActive }) => `mobile-dock-link${isActive ? " active" : ""}`} aria-label={hasLiveRun ? `Live run, ${liveRun.state}` : "Live run"}><span className={`mobile-dock-live-icon${hasLiveRun ? " has-live-run" : ""}`} aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 13h4l3-8 4 14 3-6h2"/></svg></span><span>Live</span></NavLink>
+      <button className={`mobile-dock-link mobile-dock-more${moreOpen || moreSectionActive ? " active" : ""}`} type="button" aria-expanded={moreOpen} aria-controls="mobile-more-panel" onClick={() => setMoreOpen(open => !open)}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>More</span></button>
+      {moreOpen && <><button className="mobile-dock-backdrop" type="button" aria-label="Close more menu" onClick={() => setMoreOpen(false)}/><div className="mobile-more-panel" id="mobile-more-panel">
+        <p className="mobile-more-heading">Explore</p>
+        <NavLink to="/device" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Device &amp; speed</span><span aria-hidden="true">↗</span></NavLink>
+        <NavLink to="/leaderboard" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Leaderboard</span><span aria-hidden="true">↗</span></NavLink>
+        <NavLink to="/emulator" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Program emulator</span><span aria-hidden="true">↗</span></NavLink>
+        <NavLink to="/generalize" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Generalize</span><span aria-hidden="true">↗</span></NavLink>
+        {account?.state === "signed-in" ? <><NavLink to="/account" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Account</span><span aria-hidden="true">↗</span></NavLink><button className="mobile-more-link mobile-more-signout" type="button" disabled={account.signingOut} onClick={() => { setMoreOpen(false); onSignOut(); }}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> : <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
+      </div></>}
+    </nav>
     <main id="top">{children}</main>
-    <footer className="footer"><span>4917 volunteer search</span><span>Work stays in your browser until a complete unit is ready to submit.</span></footer>
+    <footer className="footer"><span>4917 volunteer search</span><span>Work stays in your browser until a complete candidate range is ready to submit.</span></footer>
   </div>;
 }
 
@@ -400,9 +429,9 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   </section>;
 }
 
-export function AccountView({ state = "guest", error = "", processedRanges = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
+export function AccountView({ state = "guest", error = "", user, processedRanges = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
   if (state === "loading") return <section className="account-card"><p className="eyebrow">YOUR ACCOUNT</p><p id="account-status" role="status">Checking sign-in…</p></section>;
-  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p><h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
+  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p>{user?.email && <div className="account-identity"><span>Signed in as</span><strong>{user.name || user.email}</strong>{user.name && <span className="account-identity-email">{user.email}</span>}<span className="account-verified">Verified email</span></div>}<h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
     <div><strong>{processedRanges === null ? "—" : processedRanges.toLocaleString()}</strong><span>candidate ranges processed</span></div>
   </div>
   <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
@@ -440,10 +469,10 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
           <label className="run-mode-option"><input type="radio" name="run-type" value="manual" defaultChecked/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
           <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
           <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until</strong><small>Stop after a candidate target or at a date and time.</small></span></label>
-          <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidates</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until</strong><small>Stop after a number of complete candidate ranges or at a date and time.</small></span></label>
+          <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidate ranges</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
         </fieldset>
-        <label className="field" id="solve-allowance-label" hidden>Candidate allowance <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="18446744073709551616"/></label>
+        <label className="field" id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="268435456"/></label>
         <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden><legend>Run duration</legend>
           <div className="duration-control"><label className="field">Run for<input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label><label className="field">Duration unit<select id="solve-duration-unit" defaultValue="minutes"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="weeks">Weeks</option></select></label></div>
           <small>The timer starts when you start the run and pauses when you pause it.</small>
@@ -461,14 +490,14 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
-        <label className="field">Unit size <input id="solve-unit-size" type="number" min="1" max="100" step="1" defaultValue="10"/><small>Small units are easier to retry.</small></label>
+        <label className="field">Fixed candidate range size <input id="solve-unit-size" type="number" min="68719476736" max="68719476736" step="1" defaultValue="68719476736" readOnly/><small>Every client processes the full nine-nibble suffix for one seven-nibble prefix. The browser divides that complete range among local workers.</small></label>
       </div>
       <div className="setup-footer"><p><strong>{accountState !== "signed-in" ? "Sign in before starting." : "Changes save automatically."}</strong> {accountState !== "signed-in" ? "Create an account or sign in to reserve candidate ranges." : "Return to the campaign and start when you are ready."}</p><Link className="button button-primary button-large" to="/">Back to campaign</Link></div>
     </div>
   </div>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending unit upload." }) {
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload." }) {
   const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
@@ -543,7 +572,7 @@ export function AccountPageView({ account = { state: "guest" } }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/></div>}
   </div>;
 }
 
@@ -551,11 +580,27 @@ function EmailAccountForm() {
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState("");
   const [error, setError] = React.useState("");
+  const prepareGuestSession = async () => {
+    const guestStorageKey = "p18-browser-guest-v2";
+    if (localStorage.getItem(guestStorageKey) === "ready" || localStorage.getItem("p18-demo-length-2-guest-v1") === "ready") {
+      localStorage.setItem(guestStorageKey, "ready");
+      return;
+    }
+    const response = await fetch("/api/guest-session", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.message || result.error || "Could not prepare this browser session.");
+    }
+    localStorage.setItem(guestStorageKey, "ready");
+  };
   const submit = async event => {
     event.preventDefault(); setBusy(true); setError(""); setNotice("");
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim();
     try {
+      await prepareGuestSession();
       const response = await fetch("/api/auth/sign-in/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, name: email.split("@")[0], callbackURL: `${window.location.origin}/` }) });
       const result = await response.json().catch(() => ({}));
@@ -589,5 +634,150 @@ export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: 
   return <div className="page-container route-page leaderboard-page">
     <h1 className="visually-hidden">Volunteer leaderboard</h1>
     <LeaderboardView {...leaderboard} onRetry={onRetry}/>
+  </div>;
+}
+
+export function GeneralizationPageView() {
+  const [mode, setMode] = React.useState("program");
+  const [input, setInput] = React.useState("1 8 A E 4 1 F 0 0 0 0 0 0 0 0 0");
+  const [length, setLength] = React.useState(16);
+  const [status, setStatus] = React.useState("idle");
+  const [error, setError] = React.useState("");
+  const [analysis, setAnalysis] = React.useState(null);
+  const [copyStatus, setCopyStatus] = React.useState("");
+  const workerRef = React.useRef(null);
+  const jobRef = React.useRef(0);
+  const timeoutRef = React.useRef(null);
+
+  const stopWorker = React.useCallback(() => {
+    if (timeoutRef.current !== null) clearTimeout(timeoutRef.current);
+    timeoutRef.current = null;
+    workerRef.current?.terminate();
+    workerRef.current = null;
+  }, []);
+  React.useEffect(() => () => stopWorker(), [stopWorker]);
+
+  const onAnalyze = event => {
+    event.preventDefault();
+    stopWorker();
+    setError("");
+    setCopyStatus("");
+    setAnalysis(null);
+    let parsed;
+    try { parsed = parseGeneralizationInput({ mode, input, length }); }
+    catch (problem) { setStatus("invalid"); setError(problem instanceof Error ? problem.message : "Check the program and length."); return; }
+    setStatus("running");
+    const jobId = ++jobRef.current;
+    const worker = new Worker(new URL("./controllers/generalization.worker.js", import.meta.url), { type: "module" });
+    workerRef.current = worker;
+    timeoutRef.current = setTimeout(() => {
+      if (workerRef.current !== worker) return;
+      setStatus("unknown");
+      setAnalysis(null);
+      setError("Analysis exceeded the 20-second limit. No partial access trace or family was kept.");
+      stopWorker();
+    }, 20_000);
+    worker.onerror = () => {
+      if (workerRef.current !== worker) return;
+      setStatus("error"); setAnalysis(null); setError("The canonical WASM evaluator could not complete this analysis."); stopWorker();
+    };
+    worker.onmessage = async ({ data }) => {
+      if (data?.jobId !== jobId || workerRef.current !== worker) return;
+      if (data.type === "error") {
+        setStatus("error"); setAnalysis(null); setError(data.message || "The canonical evaluator could not complete this analysis."); stopWorker(); return;
+      }
+      if (data.type === "representative") {
+        const result = data.representative;
+        const generalized = buildGeneralization({ memory: parsed.memory, length, accessMask: result.accessMask, outcome: result });
+        setAnalysis({ ...parsed, ...result, ...generalized, checkedVariants: [] });
+        if (!generalized.variants.length) { setStatus("complete"); stopWorker(); return; }
+        const variants = generalized.variants.map(variant => ({
+          changedCell: variant.changedCell,
+          id: encodeProgramId(variant.memory, length),
+        }));
+        worker.postMessage({ type: "spot-check", jobId, length, variants });
+        return;
+      }
+      if (data.type === "spot-check") {
+        setAnalysis(current => current ? { ...current, checkedVariants: data.checkedVariants ?? [] } : current);
+        setStatus("complete"); stopWorker();
+      }
+    };
+    worker.postMessage({ type: "generalize", jobId, length, id: parsed.id });
+  };
+
+  const cancel = () => {
+    stopWorker();
+    setStatus("cancelled");
+    setAnalysis(null);
+    setError("");
+  };
+  const copyPattern = async () => {
+    if (!analysis) return;
+    const copied = await copyTextToClipboard(patternText(analysis.cells));
+    setCopyStatus(copied ? "Pattern copied." : "Copy was blocked. Select the pattern text to copy it.");
+  };
+  const labelFor = termination => ({ halted: "Halted", cycle: "Cycle detected", error: "Evaluator error", "step-limit": "Step limit reached" }[termination] ?? "Unknown");
+
+  return <div className="page-container route-page generalization-page">
+    <header className="route-heading"><p className="eyebrow">LOCAL PROGRAM ANALYSIS</p><h1>Generalize a program</h1><p>Run one candidate with the canonical evaluator, inspect its complete memory footprint, and see which declared cells were untouched.</p></header>
+    <form className="generalization-input-card" onSubmit={onAnalyze}>
+      <fieldset className="generalization-mode">
+        <legend>Input type</legend>
+        <label><input type="radio" name="generalization-mode" value="program" checked={mode === "program"} onChange={() => setMode("program")}/> Program</label>
+        <label><input type="radio" name="generalization-mode" value="id" checked={mode === "id"} onChange={() => setMode("id")}/> Candidate ID</label>
+      </fieldset>
+      <div className="generalization-form-row">
+        <label className="field generalization-candidate">{mode === "program" ? "Program nibbles (hexadecimal)" : "Candidate ID (decimal)"}
+          <input value={input} onChange={event => setInput(event.target.value)} autoComplete="off" spellCheck="false" aria-describedby="generalization-input-help"/>
+        </label>
+        <label className="field generalization-length">Declared length
+          <select value={length} onChange={event => setLength(Number(event.target.value))}>{Array.from({ length: 16 }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value} {value === 1 ? "nibble" : "nibbles"}</option>)}</select>
+        </label>
+        <button className="button button-primary" type="submit" disabled={status === "running"}>{status === "running" ? "Analyzing…" : "Run & generalize"}</button>
+        {status === "running" && <button className="button button-quiet" type="button" onClick={cancel}>Cancel</button>}
+      </div>
+      <p id="generalization-input-help" className="generalization-help">Enter 0–F nibbles separated by spaces or commas. The example is the length-7 winner 1 8 A E 4 1 F, extended with zeroes to 16 cells to show an A–F score range and untouched * cells. Keep trailing zeroes by setting the declared length explicitly. Nothing is sent to the server.</p>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      {status === "cancelled" && <p className="inline-status" role="status">Analysis cancelled; no partial generalization was kept.</p>}
+      {status === "running" && <p className="inline-status" role="status" aria-live="polite">Running the canonical C++ evaluator in a dedicated worker…</p>}
+    </form>
+
+    {analysis && <section className="generalization-results" aria-live="polite">
+      <div className="generalization-result-heading"><div><p className="eyebrow">REPRESENTATIVE RESULT</p><h2>{labelFor(analysis.termination)}</h2></div><span className={`generalization-status ${analysis.termination}`}>{labelFor(analysis.termination)}</span></div>
+      <div className="generalization-metrics">
+        <div><span>Candidate ID</span><strong>{analysis.id}</strong></div>
+        <div><span>Declared length</span><strong>{analysis.length} nibbles</strong></div>
+        <div><span>Output score</span><strong>{BigInt(analysis.outputCharacters).toLocaleString()} chars</strong></div>
+        <div><span>Steps</span><strong>{BigInt(analysis.steps).toLocaleString()}</strong></div>
+        <div><span>Full-range cells</span><strong>{analysis.wildcardCount}</strong></div>
+        <div><span>Score-preserving ranges</span><strong>{analysis.rangeCount}</strong></div>
+        <div><span>Represented candidates</span><strong>{analysis.familySize === null ? "Unavailable" : BigInt(analysis.familySize).toLocaleString()}</strong></div>
+      </div>
+      <div className="generalization-layout">
+        <section className="generalization-panel">
+          <div className="generalization-panel-heading"><h3>16-cell memory access map</h3><span>Access mask from the full evaluator trace</span></div>
+          <div className="generalization-memory" aria-label="Memory access map">
+            {analysis.cells.map(cell => <div key={cell.index} className={`generalization-cell ${cell.kind} ${cell.accessed ? "accessed" : ""}`} aria-label={`Cell ${cell.index.toString(16).toUpperCase()}: ${cell.kind === "wildcard" ? "any nibble 0 through F" : cell.kind === "range" ? `score-preserving range ${cell.range}` : cell.kind === "padding" ? "zero padding" : `fixed at ${cell.value.toString(16).toUpperCase()}`}${cell.accessed ? ", accessed" : ", untouched"}`}>
+              <small>{cell.index.toString(16).toUpperCase().padStart(2, "0")}</small><strong>{cell.kind === "wildcard" ? "*" : cell.kind === "range" ? cell.range : cell.value.toString(16).toUpperCase()}</strong><span>{cell.kind === "wildcard" ? "0–F" : cell.kind === "range" ? "SCORE" : cell.kind === "padding" ? "PAD" : cell.accessed ? "USED" : "FIXED"}</span>
+            </div>)}
+          </div>
+          <div className="generalization-legend"><span><i className="fixed-key"/>Accessed cell · value fixed</span><span><i className="range-key"/>Output-only cell · same score-width range</span><span><i className="wildcard-key"/>Untouched declared cell · * = full 0–F range</span><span><i className="padding-key"/>Outside declared length · fixed zero</span></div>
+          <p className="generalization-access-summary">Accessed {analysis.cells.filter(cell => cell.index < analysis.length && cell.accessed).length} of {analysis.length} declared cells. Padding remains zero, even when the evaluator also reads it.</p>
+        </section>
+        <section className="generalization-panel generalization-pattern-panel">
+          <div className="generalization-panel-heading"><h3>Generalized pattern</h3><button className="button button-quiet" type="button" onClick={copyPattern}>Copy pattern</button></div>
+          <code className="generalization-pattern">{patternText(analysis.cells)}</code>
+          <p className="generalization-family">{analysis.canGeneralize ? `${analysis.wildcardCount} wildcard cells · ${BigInt(analysis.familySize).toLocaleString()} represented candidates` : "No family claim: this execution did not produce a complete usable access trace."}</p>
+          {copyStatus && <p className="inline-status" role="status">{copyStatus}</p>}
+          <div className="generalization-spot-checks"><h4>Example spot checks</h4>{analysis.checkedVariants.length ? <ul>{analysis.checkedVariants.map((variant, index) => {
+            const same = variant.result.termination === analysis.termination && variant.result.outputCharacters === analysis.outputCharacters;
+            const cell = Array.isArray(variant.changedCell) ? variant.changedCell.map(value => value.toString(16).toUpperCase()).join(", ") : variant.changedCell.toString(16).toUpperCase();
+            return <li key={`${cell}-${index}`}><span>Changed cell {cell}</span><strong>{same ? "Same termination and score" : "Different result — examples only"}</strong></li>;
+          })}</ul> : <p>No declared wildcard cells were available for sample variants.</p>}<small>Spot checks are examples. The conservative access mask supports the generalization claim.</small></div>
+        </section>
+      </div>
+      <aside className="generalization-warning"><strong>Analysis only.</strong> Score-preserving output ranges may change the emitted text. This representative pattern does not prove campaign coverage or optimality and cannot prune server allocations. Results stay in this browser; no run, lease, receipt, or contribution record is created.</aside>
+    </section>}
   </div>;
 }

@@ -58,7 +58,7 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
       maxCandidatesPerUnit: required(env, "MAX_CANDIDATES_PER_UNIT"),
       maxOutstandingUnits: positiveInteger(env, "MAX_OUTSTANDING_UNITS", 2, 100),
       maxOutstandingCandidates: required(env, "MAX_OUTSTANDING_CANDIDATES") },
-    allocationChunkCandidates: env.ALLOCATION_CHUNK_CANDIDATES?.trim() || "65536",
+    allocationChunkCandidates: env.ALLOCATION_CHUNK_CANDIDATES?.trim() || "68719476736",
   };
   config.tables.betterAuth = table("BETTER_AUTH");
   config.tables.betterAuthAccountMappings = table("BETTER_AUTH_ACCOUNT_MAPPINGS");

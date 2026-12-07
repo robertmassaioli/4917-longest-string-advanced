@@ -21,12 +21,16 @@ npm --prefix local run build:runtime
 npm --prefix local start
 ```
 
-Open <http://127.0.0.1:8000>. The default build provisions the selectable demo
-campaigns `demo-length-1` through `demo-length-6`. Length 1 contains 16
-candidate IDs, so it cannot lease a 100-candidate unit; lengths 2–6 can run
-100-candidate units. A manifest that lists only one campaign continues to
-provision and advertise only that campaign. The runtime does not infer other
-lengths from a single-campaign manifest.
+Open <http://127.0.0.1:8000>. The default build provisions only the
+`longest-program-search-v1` campaign at length 16. The server leases complete
+ranges, each covering one fixed seven-nibble prefix and all `16^9` suffix
+candidates. Every client must finish the full range; run allowances are whole
+numbers of ranges and can never clip a lease. The browser divides each
+complete range among local workers. If a client pauses, stops, or loses its
+lease before completion, the range remains uncredited and can be reassigned.
+Before dispatch, the local server applies the currently checked
+entry-HALT and silent-opcode/HALT suffix rules; unsupported representatives
+are sent to clients normally.
 
 `npm start` runs only the already-built runtime. `npm run build:runtime` builds
 the native replay worker, browser WASM, and React client bundle, then writes the evaluator manifest.

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DeleteItemCommand, GetItemCommand, PutItemCommand, QueryCommand, TransactWriteItemsCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
-import { candidateSpaceSize, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, candidatePrefixRangeEnd, candidateSpaceSize, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../shared/domain.ts";
 import type { LeaseOutcome, LeaseRequest } from "../coordinator/core/contracts.ts";
 import type { GuestLeasePort } from "../coordinator/core/guest-lease-port.ts";
 import { isReadyIntervalEnvelope, type ReadyIntervalEnvelope } from "./dynamo-outbox.ts";
@@ -79,7 +79,7 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     for (const [name, table] of Object.entries(options.tables)) if (typeof table !== "string" || !table.trim()) throw new TypeError(`${name} table name is required`);
     if (new Set(Object.values(options.tables)).size !== Object.values(options.tables).length) throw new RangeError("range lease tables must be distinct");
     this.#client = options.client; this.#tables = options.tables; this.#clock = options.clock ?? Date.now; this.#idFactory = options.idFactory ?? randomUUID;
-    const chunk = options.allocationChunkCandidates ?? "65536";
+    const chunk = options.allocationChunkCandidates ?? "68719476736";
     this.#chunk = parseDecimalUint(chunk, "allocationChunkCandidates", UINT64_EXCLUSIVE_END);
     if (this.#chunk === 0n) throw new RangeError("allocationChunkCandidates must be positive");
     this.#shardCount = options.shardCount ?? 16;
@@ -122,6 +122,13 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
       if (state === "EXPIRED") return { status: "expired" };
       if (state === "COMPLETED") return { status: "exhausted" };
       if (state !== "CREATED" && state !== "ACTIVE") throw new Error("stored run state is invalid for leasing");
+      const campaignLength = numberAttr(run, "campaignLength");
+      if (campaignLength === 16) {
+        if (BigInt(canonical.requestedCandidates) !== CANDIDATE_RANGE_SIZE)
+          throw new RangeError("length-16 clients must request the full nine-nibble candidate range");
+        if (this.#chunk < CANDIDATE_RANGE_SIZE || (1n << 28n) % BigInt(this.#shardCount) !== 0n)
+          throw new RangeError("length-16 AWS allocation requires full-range chunks and prefix-aligned shard boundaries");
+      }
       const runExpiry = run.expiresAtMs?.N === undefined ? undefined : numberAttr(run, "expiresAtMs");
       if (runExpiry !== undefined && runExpiry <= now) return { status: "expired" };
       const existingRequest = await this.#get(this.#tables.leaseRequests, { requestKey: s(requestKey) });
@@ -198,11 +205,19 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
     run: Item; ready: Item; now: number; expiresAtMs: number; allowance: bigint; allocated: bigint; outstandingUnits: bigint;
     outstandingCandidates: bigint; reservationCapacity: bigint }): Promise<LeaseOutcome | null> {
     const { input, ready, run, now, expiresAtMs } = options;
+    const fixedRangeSize = input.length === 16 ? CANDIDATE_RANGE_SIZE : undefined;
+    if (fixedRangeSize !== undefined && BigInt(input.requestedCandidates) !== fixedRangeSize)
+      throw new RangeError("length-16 clients must request the full nine-nibble candidate range");
     const start = parseDecimalUint(attr(ready, "startId"), "ready.startId", UINT64_EXCLUSIVE_END);
     const end = parseDecimalUint(attr(ready, "endId"), "ready.endId", UINT64_EXCLUSIVE_END);
     if (start >= end) throw new Error("READY interval must be non-empty and ordered");
     const revision = required(ready, "revision");
-    const amount = min(BigInt(input.requestedCandidates), options.allowance - options.allocated, end - start, options.reservationCapacity);
+    const prefixRangeRemaining = candidatePrefixRangeEnd(input.length, start) - start;
+    if (fixedRangeSize !== undefined && (start % fixedRangeSize !== 0n || end - start < fixedRangeSize ||
+        options.allowance - options.allocated < fixedRangeSize || options.reservationCapacity < fixedRangeSize)) return null;
+    const amount = min(BigInt(input.requestedCandidates), options.allowance - options.allocated, end - start,
+      options.reservationCapacity, prefixRangeRemaining);
+    if (fixedRangeSize !== undefined && amount !== fixedRangeSize) return null;
     if (amount <= 0n) return null;
     const leaseEnd = start + amount;
     const jobId = this.#idFactory(), leaseToken = this.#idFactory();
@@ -316,7 +331,13 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
   async #allocateChunk(shard: Item, run: Item, now: number): Promise<boolean> {
     const shardId = required(shard, "shardId"), start = decimal(shard, "nextId"), end = decimal(shard, "endId");
     if (start >= end) return false;
-    const next = start + this.#chunk < end ? start + this.#chunk : end;
+    const chunkEnd = start + this.#chunk < end ? start + this.#chunk : end;
+    const rangeEnd = candidatePrefixRangeEnd(numberAttr(run, "campaignLength"), start);
+    const next = rangeEnd < chunkEnd ? rangeEnd : chunkEnd;
+    if (numberAttr(run, "campaignLength") === 16) {
+      if (this.#chunk < CANDIDATE_RANGE_SIZE) throw new RangeError("allocationChunkCandidates must fit a complete nine-nibble candidate range");
+      if (start % CANDIDATE_RANGE_SIZE !== 0n || next - start !== CANDIDATE_RANGE_SIZE) return false;
+    }
     const revision = required(shard, "revision"), nextRevision = (BigInt(revision) + 1n).toString();
     const readyId = `${shardId}:${start.toString()}`, key = readyKey(start);
     const event: ReadyIntervalEnvelope & { campaignShard: string; readyKey: string } = {

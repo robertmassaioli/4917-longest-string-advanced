@@ -27,7 +27,8 @@ export interface LocalApiOptions {
   publicOrigin?: string;
   campaigns?: Campaign[];
   accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
-  emailAuth?: { handler(request: IncomingMessage, response: ServerResponse): Promise<void>; accountForRequest(request: IncomingMessage): Promise<string | undefined> };
+  emailAuth?: { handler(request: IncomingMessage, response: ServerResponse): Promise<void>; accountForRequest(request: IncomingMessage): Promise<string | undefined>;
+    profileForRequest?(request: IncomingMessage): Promise<{ name: string; email: string } | undefined> };
   contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
@@ -202,11 +203,11 @@ export function createLocalApiServer(
   options: LocalApiOptions = {},
 ): Server {
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
-  const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? "10000", "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
+  const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? "68719476736", "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
   if (maxUnitSize === 0n) throw new RangeError("maxCandidatesPerUnit must be positive");
   const leaseDurationMs = options.leaseDurationMs ?? 120_000;
   const maxOutstandingUnits = options.maxOutstandingUnitsPerRun ?? 2;
-  const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "20000",
+  const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "137438953472",
     "maxOutstandingCandidatesPerRun", UINT64_EXCLUSIVE_END);
   const leaseRenewalIntervalMs = options.leaseRenewalIntervalMs ?? Math.max(100, Math.floor(leaseDurationMs / 3));
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
@@ -297,7 +298,10 @@ export function createLocalApiServer(
             ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken)) : undefined;
           const emailAccount = options.emailAuth ? await options.emailAuth.accountForRequest(request) : undefined;
           const authenticated = !!(legacyAccount ?? emailAccount);
-          json(response, authenticated ? 200 : 401, { authenticated, ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
+          const user = emailAccount && options.emailAuth?.profileForRequest
+            ? await options.emailAuth.profileForRequest(request) : undefined;
+          json(response, authenticated ? 200 : 401, { authenticated, ...(user ? { user } : {}),
+            ...(options.emailAuth ? { emailAuthEnabled: true } : {}) });
           return;
         }
 

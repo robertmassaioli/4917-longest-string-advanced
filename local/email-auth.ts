@@ -25,7 +25,7 @@ async function accountAndClaim(userId: string, headers: Headers | undefined, opt
   if (!token) return;
   const { createHash } = await import("node:crypto");
   const guestId = await options.guests.guestForTokenHash(createHash("sha256").update(token).digest("hex"));
-  if (guestId) await options.accounts.claimGuest(guestId, accountId);
+  if (guestId) await options.accounts.claimCurrentGuest(guestId, accountId);
 }
 
 export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
@@ -82,6 +82,12 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     accountForRequest: async (request: import("node:http").IncomingMessage) => {
       const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
       return session?.user.emailVerified ? options.accounts.accountForBetterAuthUser(session.user.id) : undefined;
+    },
+    profileForRequest: async (request: import("node:http").IncomingMessage) => {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+      return session?.user.emailVerified
+        ? { name: session.user.name, email: session.user.email }
+        : undefined;
     },
     close: () => database.close(),
   };

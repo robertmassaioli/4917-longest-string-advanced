@@ -5,6 +5,8 @@ import { MAX_REPLAY_CHECKPOINT_BYTES } from "./replay-limits.ts";
 import { validateObjectRef, type ObjectRef, type ObjectStore } from "../coordinator/core/object-store.ts";
 import {
   candidateSpaceSize,
+  candidatePrefixRangeEnd,
+  CANDIDATE_RANGE_SIZE,
   canonicalUnitResultBytes,
   parseAssignedInterval,
   parseCanonicalUnitResult,
@@ -38,6 +40,7 @@ import type {
 } from "../coordinator/core/contracts.ts";
 import type { ReceiptCommand, ReceiptStore } from "../coordinator/core/receipt-store.ts";
 import { normalizeRunCreateInput } from "../coordinator/core/run-input.ts";
+import { generalizeCertifiedSuffixRange } from "../coordinator/core/certified-suffix-generalizer.ts";
 
 export type {
   Campaign,
@@ -300,6 +303,18 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
         ON ready_intervals(campaign_id, created_at_ms, ready_id);
+      CREATE TABLE IF NOT EXISTS certified_suffix_ranges (
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        start_id TEXT NOT NULL,
+        end_id TEXT NOT NULL,
+        representative_id TEXT NOT NULL,
+        candidate_count TEXT NOT NULL,
+        proof_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        score TEXT NOT NULL,
+        recorded_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (campaign_id, start_id)
+      );
       CREATE TABLE IF NOT EXISTS lease_requests (
         run_id TEXT NOT NULL REFERENCES runs(run_id),
         request_id TEXT NOT NULL,
@@ -745,6 +760,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }
 
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
+      const fixedRangeSize = campaign.length === 16 ? CANDIDATE_RANGE_SIZE : undefined;
+      if (fixedRangeSize !== undefined && requested !== fixedRangeSize)
+        throw new RangeError("length-16 clients must request the full nine-nibble candidate range");
       const allocated = BigInt(run.allocated_candidates);
       const allowance = BigInt(run.candidate_allowance);
       const remainingAllowance = allowance - allocated;
@@ -759,8 +777,26 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           ready_id: string; start_id: string; end_id: string; generation: string;
         } | undefined;
       const campaignEnd = candidateSpaceSize(campaign.length);
-      const campaignCursor = BigInt(campaign.next_id);
-      const intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
+      let campaignCursor = BigInt(campaign.next_id);
+      let intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
+
+      // Walk past ranges covered by a checked generalisation before dispatching
+      // the next range. Unsupported shapes fall through to ordinary work.
+      while (!ready && intervalStart < campaignEnd) {
+        const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
+        if (!certificate) break;
+        this.#db.prepare(`INSERT INTO certified_suffix_ranges
+          (campaign_id, start_id, end_id, representative_id, candidate_count, proof_id, outcome, score, recorded_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(campaign.campaign_id, certificate.rangeStart.toString(), certificate.rangeEnd.toString(),
+            certificate.representativeId.toString(), certificate.candidateCount.toString(), certificate.proofId,
+            certificate.outcome, certificate.score, now);
+        this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
+          .run(certificate.rangeEnd.toString(), campaign.campaign_id, campaignCursor.toString());
+        campaignCursor = certificate.rangeEnd;
+        intervalStart = campaignCursor;
+      }
+
       const intervalEnd = ready ? BigInt(ready.end_id) : campaignEnd;
       const available = intervalEnd - intervalStart;
       if (available < 0n) throw new Error("ready interval inventory contains an empty or reversed range");
@@ -782,7 +818,13 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         reservationCapacity = maxOutstandingCandidates - BigInt(reservation.outstanding_candidates);
         if (reservationCapacity <= 0n) return { status: "waiting", reason: "reservation-limit" };
       }
-      const amount = [requested, remainingAllowance, available, reservationCapacity].reduce((a, b) => a < b ? a : b);
+      const rangeRemaining = candidatePrefixRangeEnd(campaign.length, intervalStart) - intervalStart;
+      if (fixedRangeSize !== undefined && (intervalStart % fixedRangeSize !== 0n || rangeRemaining < fixedRangeSize)) {
+        throw new Error("length-16 campaign cursor is not aligned to a complete nine-nibble candidate range");
+      }
+      if (fixedRangeSize !== undefined && (remainingAllowance < fixedRangeSize || available < fixedRangeSize || reservationCapacity < fixedRangeSize))
+        return { status: "waiting", reason: "reservation-limit" };
+      const amount = fixedRangeSize ?? [requested, remainingAllowance, available, reservationCapacity, rangeRemaining].reduce((a, b) => a < b ? a : b);
       const end = intervalStart + amount;
       const job: JobRow = {
         job_id: this.#idFactory(),
@@ -813,7 +855,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         }
       } else {
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
-          .run(end.toString(), campaign.campaign_id, campaign.next_id);
+          .run(end.toString(), campaign.campaign_id, campaignCursor.toString());
       }
       this.#db.prepare("UPDATE runs SET allocated_candidates = ?, state = 'active' WHERE run_id = ?")
         .run((allocated + amount).toString(), run.run_id);

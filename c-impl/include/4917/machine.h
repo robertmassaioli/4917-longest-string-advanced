@@ -78,6 +78,13 @@ bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
 bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids,
                       uint32_t count, uint32_t output[10]);
 
+/* Versioned browser-facing evaluation with conservative access masks.
+   output[0..10]: ABI version, termination, steps low/high, output characters
+   low/high, accessed-memory mask, final R0, final R1, final PC, cells used
+   exclusively as OUTPUT values. */
+bool i4917_evaluate_candidate_with_accesses(uint32_t length, uint32_t id_low,
+                                           uint32_t id_high, uint32_t output[11]);
+
 #ifdef __cplusplus
 }
 #endif

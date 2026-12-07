@@ -30,7 +30,7 @@ async function accountAndClaim(userId: string, headers: Headers | undefined, opt
   const token = headers && guestToken(headers);
   if (!token) return;
   const guestId = await options.guestForTokenHash(createHash("sha256").update(token).digest("hex"));
-  if (guestId) await options.accounts.claimGuest(guestId, accountId);
+  if (guestId) await options.accounts.claimCurrentGuest(guestId, accountId);
 }
 
 export function createAwsEmailAuth(options: AwsEmailAuthOptions) {
@@ -71,6 +71,12 @@ export function createAwsEmailAuth(options: AwsEmailAuthOptions) {
     accountForRequest: async (request: Request) => {
       const session = await auth.api.getSession({ headers: request.headers });
       return session?.user.emailVerified ? options.accounts.accountForBetterAuthUser(session.user.id) : undefined;
+    },
+    profileForRequest: async (request: Request) => {
+      const session = await auth.api.getSession({ headers: request.headers });
+      return session?.user.emailVerified
+        ? { name: session.user.name, email: session.user.email }
+        : undefined;
     },
   };
 }

@@ -79,7 +79,7 @@ The replay-only template intentionally covers only its replay resources and hand
 
 `aws/guest-api-template.yaml` is the bounded guest API slice. It routes root and catch-all HTTP API v2 payloads to `http-api-lambda.guestApiHandler`, provisions all 16 distinct tables and the six GSIs used by `guest-api-composition.ts`, and grants the API Lambda only the required DynamoDB operations on those table and index ARNs. Tables are retained and start at one read and one write capacity unit each (including each GSI); this is a low-volume pilot setting and should be changed deliberately after observing throttles and cost. The API Lambda has reserved concurrency 2.
 
-The packaged `guest-campaigns.json` is capped at 4 KiB and its SHA-256 is pinned in the template. Both the API Lambda and the CloudFormation bootstrap custom resource verify that digest. Bootstrap conditionally writes each campaign to the campaign table; a repeated create/update is idempotent only while the campaign definition is unchanged. Deletion does not remove campaign rows. Add a new campaign ID for a new immutable evaluator definition.
+The packaged `guest-campaigns.json` is capped at 4 KiB and its SHA-256 is pinned in the template. It provisions only the `longest-program-search-v1` length-16 campaign. Both the API Lambda and the CloudFormation bootstrap custom resource verify that digest. Bootstrap conditionally writes each campaign to the campaign table; a repeated create/update is idempotent only while the campaign definition is unchanged. Deletion does not remove campaign rows. Add a new campaign ID for a new immutable evaluator definition.
 
 Build and validate the package from `aws/`:
 
@@ -99,7 +99,7 @@ sam deploy --template-file packaged.yaml --stack-name proposal18-guest-api --cap
 
 The campaign digest default matches the committed asset. If changing `guest-campaigns.json`, update `CampaignConfigSha256` to its lowercase SHA-256 before packaging. Do not deploy until `sam validate`, `sam build`, and the target account's API Gateway/CloudFormation behavior have been checked. The deployment template is not evidence of a live AWS deployment.
 
-The guest SAM template now connects receipt acceptance through ingestion, paged winner planning, replay, and scheduled recovery. Allocator `READY_INTERVAL` notification consumption remains unimplemented, so planned work that depends on ready-interval publication still needs that separate consumer. The separately documented replay-only template remains independent and does not attach its worker to this API's outbox.
+The guest SAM template now connects receipt acceptance through ingestion, paged winner planning, replay, and scheduled recovery. Length-16 AWS leases require a complete `16^9` suffix range for one seven-nibble prefix; run allowances must be whole ranges, allocation chunks must fit one complete range, and shard boundaries must align to those ranges. The allocator does not yet run the local certified suffix generalizer or persist those certificates. Allocator `READY_INTERVAL` notification consumption also remains unimplemented, so planned work that depends on ready-interval publication still needs that separate consumer. The separately documented replay-only template remains independent and does not attach its worker to this API's outbox.
 
 ## Optional Google and GitHub sign-in
 

@@ -384,8 +384,16 @@ static i4917_run_result packed_result(const PackedSearchState &state, uint64_t o
     return result(unpack_packed_state(state, output), steps, 0, termination);
 }
 
+static void mark_non_output_locations(uint16_t locations, uint16_t &non_output,
+                                      uint16_t *output_operands) {
+    non_output = static_cast<uint16_t>(non_output | locations);
+    if (output_operands != nullptr)
+        *output_operands = static_cast<uint16_t>(*output_operands & ~locations);
+}
+
 static i4917_run_result run_search_initialized_packed_aggregate(
-    uint64_t memory, uint16_t *accessed_locations = nullptr) {
+    uint64_t memory, uint16_t *accessed_locations = nullptr,
+    uint16_t *output_operand_locations = nullptr) {
     const PackedSearchState start{memory, 0, 0, 0};
     PackedSearchState tortoise = start;
     PackedSearchState hare = start;
@@ -401,6 +409,9 @@ static i4917_run_result run_search_initialized_packed_aggregate(
     PackedSearchState cycle_start{};
     if (accessed_locations != nullptr)
         *accessed_locations = 0;
+    if (output_operand_locations != nullptr)
+        *output_operand_locations = 0;
+    uint16_t non_output_locations = 0;
 
     for (;;) {
         const uint8_t pc = hare.pc;
@@ -411,6 +422,8 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         if (accessed_locations != nullptr)
             *accessed_locations = static_cast<uint16_t>(
                 *accessed_locations | (uint16_t{1} << pc));
+        mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << pc),
+                                  non_output_locations, output_operand_locations);
         if (op == 0) {
             if (output_overflow)
                 return packed_result(overflow_state, overflow_output,
@@ -431,6 +444,10 @@ static i4917_run_result run_search_initialized_packed_aggregate(
             if (accessed_locations != nullptr)
                 *accessed_locations = static_cast<uint16_t>(
                     *accessed_locations | (uint16_t{1} << operand_pc));
+            if (output_operand_locations != nullptr &&
+                (non_output_locations & (uint16_t{1} << operand_pc)) == 0)
+                *output_operand_locations = static_cast<uint16_t>(
+                    *output_operand_locations | (uint16_t{1} << operand_pc));
             const uint64_t amount = operand < 10U ? 1U : 2U;
             if (!output_overflow && output > UINT64_MAX - amount) {
                 output_overflow = true;
@@ -445,10 +462,11 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         }
         case 9:
         case 10: {
+            const uint16_t used = static_cast<uint16_t>((uint16_t{1} << operand_pc) |
+                                                        (uint16_t{1} << operand));
             if (accessed_locations != nullptr)
-                *accessed_locations = static_cast<uint16_t>(
-                    *accessed_locations | (uint16_t{1} << operand_pc) |
-                    (uint16_t{1} << operand));
+                *accessed_locations = static_cast<uint16_t>(*accessed_locations | used);
+            mark_non_output_locations(used, non_output_locations, output_operand_locations);
             const uint8_t value = packed_cell(hare, operand);
             if (op == 9) hare.r0 = value;
             else hare.r1 = value;
@@ -456,20 +474,24 @@ static i4917_run_result run_search_initialized_packed_aggregate(
             break;
         }
         case 11:
-        case 12:
+        case 12: {
+            const uint16_t used = static_cast<uint16_t>((uint16_t{1} << operand_pc) |
+                                                        (uint16_t{1} << operand));
             if (accessed_locations != nullptr)
-                *accessed_locations = static_cast<uint16_t>(
-                    *accessed_locations | (uint16_t{1} << operand_pc) |
-                    (uint16_t{1} << operand));
+                *accessed_locations = static_cast<uint16_t>(*accessed_locations | used);
+            mark_non_output_locations(used, non_output_locations, output_operand_locations);
             packed_write(hare, operand, op == 11 ? hare.r0 : hare.r1);
             hare.pc = after_operand;
             break;
+        }
         case 13:
         case 14:
         case 15:
             if (accessed_locations != nullptr)
                 *accessed_locations = static_cast<uint16_t>(
                     *accessed_locations | (uint16_t{1} << operand_pc));
+            mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << operand_pc),
+                                      non_output_locations, output_operand_locations);
             if (op == 13) hare.pc = operand;
             else if (op == 14) hare.pc = hare.r0 == 0 ? operand : after_operand;
             else hare.pc = hare.r0 != 0 ? operand : after_operand;
@@ -477,12 +499,16 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         default:
             if (accessed_locations != nullptr)
                 *accessed_locations = UINT16_MAX;
+            if (output_operand_locations != nullptr)
+                *output_operand_locations = 0;
             return packed_result(hare, output, steps, I4917_RUN_ERROR);
         }
 
         if (steps == UINT64_MAX) {
             if (accessed_locations != nullptr)
                 *accessed_locations = UINT16_MAX;
+            if (output_operand_locations != nullptr)
+                *output_operand_locations = 0;
             return run_search_initialized_brent(unpack_packed_state(start, 0));
         }
         ++steps;
@@ -505,6 +531,8 @@ static i4917_run_result run_search_initialized_packed_aggregate(
             }
             if (accessed_locations != nullptr)
                 *accessed_locations = UINT16_MAX;
+            if (output_operand_locations != nullptr)
+                *output_operand_locations = 0;
             return run_search_initialized_brent(unpack_packed_state(start, 0));
         }
 
@@ -513,6 +541,8 @@ static i4917_run_result run_search_initialized_packed_aggregate(
             if (power > UINT64_MAX / 2U) {
                 if (accessed_locations != nullptr)
                     *accessed_locations = UINT16_MAX;
+            if (output_operand_locations != nullptr)
+                *output_operand_locations = 0;
                 return run_search_initialized_brent(unpack_packed_state(start, 0));
             }
             power *= 2U;
@@ -561,18 +591,48 @@ i4917_run_result i4917_detail::run_search_aggregate_candidate(
 }
 
 i4917_run_result i4917_detail::run_search_aggregate_candidate_with_accesses(
-    uint64_t candidate_id, uint64_t length, uint16_t &accessed_locations) {
+    uint64_t candidate_id, uint64_t length, uint16_t &accessed_locations,
+    uint16_t &output_operand_locations) {
     std::array<uint8_t, I4917_MEMORY_SIZE> program{};
     if (!candidate_id_valid(candidate_id, length) ||
         !decode_candidate_id(candidate_id, length, program)) {
         i4917_state empty{};
         accessed_locations = UINT16_MAX;
+        output_operand_locations = 0;
         return result(empty, 0, 0, I4917_RUN_ERROR);
     }
     uint64_t memory = 0;
     for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
         memory |= static_cast<uint64_t>(program[cell]) << (4U * cell);
-    return run_search_initialized_packed_aggregate(memory, &accessed_locations);
+    return run_search_initialized_packed_aggregate(memory, &accessed_locations,
+                                                   &output_operand_locations);
+}
+
+extern "C" bool i4917_evaluate_candidate_with_accesses(
+    uint32_t length, uint32_t id_low, uint32_t id_high, uint32_t output[11]) {
+    if (output == nullptr) return false;
+    std::fill(output, output + 11, 0U);
+    if (length < 1U || length > I4917_MEMORY_SIZE) return false;
+
+    const uint64_t candidate_id = (static_cast<uint64_t>(id_high) << 32U) | id_low;
+    if (!i4917_detail::candidate_id_valid(candidate_id, length)) return false;
+
+    uint16_t accessed_locations = 0;
+    uint16_t output_operand_locations = 0;
+    const i4917_run_result result = i4917_detail::run_search_aggregate_candidate_with_accesses(
+        candidate_id, length, accessed_locations, output_operand_locations);
+    output[0] = 1U;
+    output[1] = static_cast<uint32_t>(result.termination);
+    output[2] = static_cast<uint32_t>(result.steps);
+    output[3] = static_cast<uint32_t>(result.steps >> 32U);
+    output[4] = static_cast<uint32_t>(result.output_characters);
+    output[5] = static_cast<uint32_t>(result.output_characters >> 32U);
+    output[6] = accessed_locations;
+    output[7] = result.final_state.r0;
+    output[8] = result.final_state.r1;
+    output[9] = result.final_state.pc;
+    output[10] = output_operand_locations;
+    return true;
 }
 
 i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length) {

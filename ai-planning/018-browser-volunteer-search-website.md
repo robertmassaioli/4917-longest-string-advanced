@@ -82,14 +82,21 @@ not apply; Q5 supplies the selected base server price.
 
 **Created:** 2026-12-05
 
-**Updated:** 2026-12-05
+**Updated:** 2026-12-08
 
 **Implementation status:** Step 1's exact candidate codec/range module,
 resumable native evaluator, single-worker WASM build, WGSL evaluator, browser
-search, and WebGPU correctness checks are implemented. The local service now
-has SQLite state, durable run/lease/receipt handling, native replay, OAuth
-login plumbing, and a browser UI. The AWS profile has Lambda/DynamoDB adapters
-for guest runs, result ingestion/replay, accounts, and contribution storage.
+search, and WebGPU correctness checks are implemented. The length-16 local
+allocator now issues only complete `16^9` suffix ranges for one seven-nibble
+prefix; run allowances must be whole ranges, and clients cannot request or
+receive a shorter lease. The local allocator also skips only the currently
+checked proof-backed zero-score suffix families. The local service has SQLite
+state, durable run/lease/receipt handling, native replay, OAuth login plumbing,
+and a browser UI. The AWS profile has Lambda/DynamoDB adapters for guest runs,
+result ingestion/replay, accounts, and contribution storage. Its lease path
+enforces complete length-16 ranges and its allocator emits prefix-bounded
+inventory, but certified suffix screening and READY_INTERVAL consumption
+remain incomplete.
 This checkpoint adds public contribution snapshot reads and bounded snapshot
 refresh in both profiles: local refresh is guarded on a 60-second timer, and
 AWS uses a separate one-minute scheduled Lambda. Credit awards remain disabled
@@ -108,6 +115,28 @@ measurements](../web/browser/benchmarks/WEBGPU_BASELINE.md), and [length 7–8
 measurements](../web/browser/benchmarks/WEBGPU_LENGTH_7_8.md) for browser setup
 and performance results.
 
+### Current implementation checkpoint (2026-12-08)
+
+- [x] A length-16 client assignment is exactly one aligned seven-prefix plus
+  the full nine-nibble suffix (`16^9` candidates).
+- [x] Length-16 run allowances are whole candidate ranges; run setup counts
+  ranges and the browser always requests the fixed full range.
+- [x] Local representative screening skips the two certified score-zero
+  suffix families; unsupported representatives still go to clients.
+- [x] AWS lease issuance refuses partial length-16 assignments, with full-range
+  allocation chunks under the configured shard layout.
+- [ ] Implement and persist the full generalizer/certificate pipeline in AWS,
+  including per-length winner-family aggregation and exact represented counts.
+- [ ] Complete AWS READY_INTERVAL notification consumption and recovery so
+  allocated ready ranges reliably reach lease requests.
+- [ ] Expand local representative screening beyond the two currently handled
+  proof-backed patterns, ensuring only independently certified families are
+  skipped.
+- [ ] Implement bounded complete-range result summaries/receipts so one
+  `16^9` range can be reported and validated without unbounded winner payloads.
+- [ ] Finish Proposal 018's local/AWS parity, durability, retention, account,
+  overload, performance, and selected-host acceptance checks below.
+
 ## Summary
 
 Build a website where anyone can contribute to the 4917 exhaustive search by
@@ -116,7 +145,7 @@ automatically and uses WebGPU when available, with a CPU/WebAssembly evaluator
 when GPU execution is unavailable or the visitor selects CPU mode. Both solve
 the same mathematical problem with the same correctness rules.
 
-Before starting, visitors choose a candidate limit, an elapsed duration, an
+Before starting, visitors choose a candidate-range limit, an elapsed duration, an
 absolute stopping time, or manual stopping. They can pause, stop, or leave at
 any point. The coordinator preserves acknowledged completed work and reassigns
 unfinished work. Participation never starts merely because someone opens the

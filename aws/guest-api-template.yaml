@@ -5,7 +5,7 @@
   "Parameters": {
     "CampaignConfigSha256": {
       "Type": "String",
-      "Default": "c9e00c7b314fc3d54177502b23f969e46a4f48283428179a760c0a330765a48b",
+      "Default": "acb128e3812ecfcca39da6fa528bd6904dacf2b774b2f37c3c8ec2109b1fc2ed",
       "AllowedPattern": "^[a-f0-9]{64}$",
       "Description": "SHA-256 of the packaged guest-campaigns.json asset"
     },
@@ -1351,10 +1351,10 @@
             "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
             "LEASE_DURATION_MS": "120000",
             "LEASE_RENEWAL_INTERVAL_MS": "40000",
-            "MAX_CANDIDATES_PER_UNIT": "65536",
+            "MAX_CANDIDATES_PER_UNIT": "68719476736",
             "MAX_OUTSTANDING_UNITS": "2",
-            "MAX_OUTSTANDING_CANDIDATES": "131072",
-            "ALLOCATION_CHUNK_CANDIDATES": "65536"
+            "MAX_OUTSTANDING_CANDIDATES": "137438953472",
+            "ALLOCATION_CHUNK_CANDIDATES": "68719476736"
           }
         },
         "Events": {

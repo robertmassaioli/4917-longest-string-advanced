@@ -60,7 +60,7 @@ if(EMSCRIPTEN)
     "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=worker"
     "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses']"
     "--no-entry")
   set_target_properties(i4917-wasm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/wasm

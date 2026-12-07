@@ -1,5 +1,5 @@
 import type { CreateRunInput, RunStopCondition } from "./contracts.ts";
-import { candidateSpaceSize, parseDecimalUint } from "../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, candidateSpaceSize, parseDecimalUint } from "../../shared/domain.ts";
 
 export interface NormalizedRunCreateInput {
   runId: string;
@@ -32,6 +32,9 @@ export function normalizeRunCreateInput(input: CreateRunInput, campaignLength: n
     ? capacity
     : parseDecimalUint(input.candidateAllowance, "candidateAllowance", capacity);
   if (candidateAllowance === 0n) throw new RangeError("candidateAllowance must be positive");
+  if (campaignLength === 16 && candidateAllowance % CANDIDATE_RANGE_SIZE !== 0n) {
+    throw new RangeError("length-16 candidateAllowance must be a whole number of nine-nibble candidate ranges");
+  }
   isoTime(createdAtMs);
 
   const stopCondition = input.stopCondition ?? { kind: "manual" as const };

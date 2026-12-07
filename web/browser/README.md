@@ -27,6 +27,16 @@ controller. Run the local API service first, then use Vite for the live React
 page. Vite proxies API calls and evaluator assets to the local service while
 serving the React source with hot module replacement (HMR):
 
+The **Generalize** page runs one candidate in a dedicated worker through the
+canonical C++ WASM evaluator. Its versioned `i4917_evaluate_candidate_with_accesses`
+export returns the complete outcome, conservative 16-cell access mask, and
+cells used exclusively as `OUTPUT` values. Those output-only cells may vary
+inside their decimal-width class (`0–9` or `A–F`) without changing the score;
+untouched declared cells use `*` for the full `0–F` range. Padded cells remain
+fixed at zero. Sample variants are local spot checks and do not create a run or
+contact allocation and receipt endpoints. Rebuild the WASM target after
+changing the C++ evaluator or its exports.
+
 ```sh
 npm --prefix local run build:runtime
 npm --prefix local start
