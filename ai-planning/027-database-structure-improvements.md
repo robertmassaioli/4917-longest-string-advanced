@@ -32,6 +32,8 @@
 
 **Recommendation: A — Require an authenticated session and an explicit link action.** It proves control of both sides without treating email as a stable identity. The cost is an extra sign-in step when adding a provider.
 
+**Resolution: Accepted — Recommendation A.** Provider linking will require an authenticated session and an explicit action, with a fresh provider authorization flow. If the provider identity is already linked to another account, linking stops and offers recovery; it does not merge accounts automatically. This decision is recorded for future implementation; provider-linking behavior is not implemented yet.
+
 ### Q3. What should happen to existing accounts that a person wants to combine?
 
 **Why it matters:** Adding a second login method to one account is different from merging two already-created application accounts. A migration must not silently combine sessions, contribution records, guest memberships, or audit history.
