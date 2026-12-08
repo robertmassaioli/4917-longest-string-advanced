@@ -22,8 +22,8 @@ while (port <= 65_535 && !await isPortAvailable(port)) port++;
 if (port > 65_535) throw new Error(`No available Playwright UI port from ${firstPort} onwards`);
 
 console.log(`Starting Playwright UI at http://127.0.0.1:${port}`);
-const child = spawn("playwright", ["test", "--config", "app/playwright.config.js", "--ui",
-  "--ui-host", "127.0.0.1", "--ui-port", String(port)], { stdio: "inherit", shell: process.platform === "win32" });
+const child = spawn(process.execPath, ["scripts/playwright-run.js", "--ui",
+  "--ui-host", "127.0.0.1", "--ui-port", String(port)], { stdio: "inherit" });
 
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
 child.once("error", error => { console.error(error); process.exitCode = 1; });

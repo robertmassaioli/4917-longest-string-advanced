@@ -10,15 +10,13 @@ const localRoot = resolve(browserRoot, "../local");
 
 const servicePort = Number(process.env.P18_TEST_PORT ?? 8000);
 const appPort = Number(process.env.P18_APP_TEST_PORT ?? 4173);
+for (const [variable, port] of [["P18_TEST_PORT", servicePort], ["P18_APP_TEST_PORT", appPort]]) {
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new RangeError(`${variable} must be a port from 1 through 65535`);
+  }
+}
 const serviceOrigin = `http://127.0.0.1:${servicePort}`;
 const appOrigin = `http://127.0.0.1:${appPort}`;
-
-if (!Number.isInteger(servicePort) || servicePort < 1 || servicePort > 65_535) {
-  throw new RangeError("P18_TEST_PORT must be a port from 1 through 65535");
-}
-if (!Number.isInteger(appPort) || appPort < 1 || appPort > 65_535) {
-  throw new RangeError("P18_APP_TEST_PORT must be a port from 1 through 65535");
-}
 
 const databasePath = resolve(localRoot, "data", `e2e-unified-${randomUUID()}.sqlite`);
 mkdirSync(resolve(localRoot, "data"), { recursive: true });
@@ -78,7 +76,7 @@ export default defineConfig({
   projects,
   webServer: [
     {
-      command: `cd .. && npm run build:ui && npx vite preview --config vite.config.js --host 127.0.0.1 --port ${appPort} --strictPort`,
+      command: `cd .. && npm run build:ui && npx vite preview --config vite.config.js --host 127.0.0.1 --port ${appPort} --strictPort --bypass-lock`,
       cwd: appRoot,
       url: appOrigin,
       reuseExistingServer: false,
