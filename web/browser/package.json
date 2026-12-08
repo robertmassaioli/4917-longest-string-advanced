@@ -11,7 +11,7 @@
     "build:storybook": "storybook build --config-dir app/.storybook --output-dir storybook-static",
     "test:app": "playwright test --config app/playwright.config.js",
     "playwright:ui:desktop": "playwright test --config app/playwright.config.js --ui",
-    "playwright:ui:browser": "playwright test --config app/playwright.config.js --ui --ui-host 127.0.0.1 --ui-port 9323",
+    "playwright:ui:browser": "node scripts/playwright-ui-browser.js",
     "test:e2e:local": "playwright test --config app/playwright.local.config.js",
     "test:controllers": "node --test app/src/controllers/*.test.js cpu-worker-pool.test.js run-schedule.test.js",
     "test": "node --test local-time-resolver.test.js solve-config.test.js assigned-unit-backend.test.js lease-renewal-controller.test.js cpu-worker-pool.test.js && playwright test",
