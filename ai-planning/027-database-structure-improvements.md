@@ -99,15 +99,29 @@
 
 **Recommendation: A — Purge operational records after assurance is terminal and retain compact summaries.** The retained summary should be the minimum needed for account attribution, range-level run history, contribution reconciliation, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely.
 
+### Q8. How long should expired lease-request idempotency records remain?
+
+**Why it matters:** A `lease_requests` row lets a retry with the same `(run_id, request_id)` receive the original assignment or a waiting response after that assignment expires. Deleting the row immediately means a delayed retry with the same ID could be interpreted as a new request and allocate another range.
+
+**Worked example:** The server grants request `R`, but the response is lost. The lease expires and the range is returned. If cleanup deletes R and the client retries it later, the server no longer knows it is a retry and could grant a different range.
+
+**Options:**
+
+- **A — Keep a compact idempotency tombstone through a documented retry grace period:** Delete the full lease-request row after expiry and the grace period, but retain the run/request key and terminal outcome until that period ends. Afterward the client must use a new request ID for a new request. This bounds storage while preserving safe retries within a published window.
+- **B — Retain every request row for the lifetime of the run:** Prevents reuse of old request IDs, but leaves one row per lease request indefinitely.
+- **C — Delete rows immediately at lease expiry:** Minimizes storage, but makes a late retry indistinguishable from a new request.
+
+**Recommendation: A — Use a bounded retry window with a compact tombstone.** Define the grace period as part of the API contract, keep enough state to return a stable expired outcome during that window, and require new IDs for new logical requests. Expire the tombstone after the window.
+
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 6
+**Current improvement count:** 7
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance. The seventh expires lease-request idempotency records after a bounded retry window.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -341,6 +355,36 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
 - Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
 - Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
+
+### Improvement 7 — Expire lease-request idempotency records
+
+**Problem today:** `lease_requests` stores one row for each `(run_id, request_id)`, including a job reference and the original lease generation, token, and expiry. Allocation looks up that row to make a retry return the original assignment, or `waiting` if the request's lease is no longer valid. No service cleanup deletes expired `lease_requests` rows, so they accumulate for the lifetime of the database. Deleting them immediately would also allow an old retry to be treated as a new allocation. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L316) and [retry handling](../web/local/src/server/local-service.ts#L753).
+
+**Goal:** Bound storage used by expired request idempotency records while preserving stable retry behavior for a documented period after lease expiry.
+
+**Proposed behavior:**
+
+- Once the original lease expiry has passed and the associated request can no longer return a valid assignment, mark the request as expired for idempotency purposes.
+- Keep a compact tombstone containing the `(run_id, request_id)`, expiry time, and terminal outcome for a documented retry grace period. During that period, a repeated request ID returns the same expired/waiting outcome and cannot allocate another job.
+- After the grace period, delete the tombstone in bounded batches. Document that clients must use a new request ID for each new logical lease request and must not retry an expired ID after the supported window.
+- Do not remove a request record while its referenced job lease is still valid or while any request outcome is needed to safely complete an in-flight response.
+- Make cleanup transactional and retryable; it must not change job state, return a range twice, or advance the campaign cursor.
+
+**Migration and implementation outline:**
+
+1. Choose and publish the maximum retry window, including expected offline clients and network recovery behavior.
+2. Add a compact tombstone representation or equivalent status fields that preserve request-key uniqueness during that window without retaining lease tokens longer than necessary.
+3. Add a bounded cleanup worker that selects expired requests older than the retry window and deletes their full rows/tombstones safely.
+4. Update allocation to distinguish a fresh request ID from a tombstone hit, and reject or return the stored terminal outcome for a retry within the window.
+5. Verify cleanup and allocation transactions under concurrent retries and lease expiry; confirm an expired request cannot cause a duplicate assignment within the supported retry window.
+
+**Acceptance criteria:**
+
+- Expired `lease_requests` rows are eventually removed or reduced to compact tombstones, rather than accumulating forever.
+- A retry using the same request ID within the documented window does not allocate a second job.
+- A request whose lease remains valid continues to return its original assignment.
+- Cleanup is bounded, safe across restart, and does not return or allocate candidate ranges itself.
+- Clients have a documented rule for request ID reuse and retry behavior after the tombstone window.
 
 ## How to add future improvements
 
