@@ -26,6 +26,8 @@ export interface AccountLoginOptions {
   tokenFactory?: () => string;
   /** Test seam for state, PKCE and nonce generation; production uses cryptographic randomness. */
   randomValue?: (bytes: number) => string;
+  /** Test seam for the OAuth protocol helpers. */
+  openidClient?: () => Promise<typeof import("openid-client")>;
 }
 export interface GuestLoginBinding { guestId: string | null; guestSessionTokenHash: string | null; }
 export interface AccountLoginResult { accountId: string; sessionToken: string; guestClaim: "none" | "claimed" | "already-linked"; }
@@ -39,6 +41,7 @@ export class AccountLoginService {
   readonly #fetch: typeof fetch;
   readonly #tokenFactory: () => string;
   readonly #randomValue: (bytes: number) => string;
+  readonly #openidClient: () => Promise<typeof import("openid-client")>;
   readonly #googleConfig = new Map<string, Promise<OpenIdClient.Configuration>>();
 
   constructor(options: AccountLoginOptions) {
@@ -46,6 +49,7 @@ export class AccountLoginService {
     this.#clock = options.clock ?? Date.now; this.#fetch = options.fetch ?? globalThis.fetch;
     this.#tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
     this.#randomValue = options.randomValue ?? (bytes => randomBytes(bytes).toString("base64url"));
+    this.#openidClient = options.openidClient ?? openidClient;
     validateOrigin(options.config.publicOrigin);
     if (!Number.isSafeInteger(options.config.timeoutMs ?? 5_000) || (options.config.timeoutMs ?? 5_000) < 100 ||
         (options.config.timeoutMs ?? 5_000) > 30_000) throw new RangeError("OAuth timeout must be between 100 and 30000 milliseconds");
@@ -58,7 +62,7 @@ export class AccountLoginService {
     const client = this.#providerConfig(provider);
     if (!client) throw new Error(`${provider} sign-in is not configured`);
     validateBinding(binding);
-    const oidc = await openidClient();
+    const oidc = await this.#openidClient();
     const state = this.#randomValue(32), codeVerifier = oidc.randomPKCECodeVerifier();
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(state)) throw new Error("random state generator returned an invalid value");
     const nonce = provider === "google" ? oidc.randomNonce() : null;
@@ -109,7 +113,7 @@ export class AccountLoginService {
   async #googleIdentity(callbackUrl: URL, attempt: OAuthLoginAttempt): Promise<ProviderIdentity> {
     const client = this.#providerConfig("google");
     if (!client) throw new Error("google sign-in is not configured");
-    const oidc = await openidClient();
+    const oidc = await this.#openidClient();
     const config = await this.#google(client);
     const tokenSet = await oidc.authorizationCodeGrant(config, callbackUrl, { pkceCodeVerifier: attempt.codeVerifier,
       expectedState: callbackUrl.searchParams.get("state")!, expectedNonce: attempt.nonce!, idTokenExpected: true });
@@ -149,7 +153,7 @@ export class AccountLoginService {
   }
 
   async #google(client: OAuthClientConfig): Promise<OpenIdClient.Configuration> {
-    const oidc = await openidClient();
+    const oidc = await this.#openidClient();
     let pending = this.#googleConfig.get(client.clientId);
     if (!pending) {
       pending = oidc.discovery(new URL(GOOGLE_ISSUER), client.clientId, { client_secret: client.clientSecret }, undefined,
