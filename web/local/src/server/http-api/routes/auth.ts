@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
-import { HttpError, cookieToken, parseObject, readJson, requireEmptyForm } from "../http.ts";
+import { HttpError, cookieToken, parseObject, publicRequestOrigin, readJson, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
 import type { ApplicationPort } from "../../../../../../coordinator/core/contracts.ts";
 
@@ -22,7 +22,8 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["email"]);
     if (typeof body.email !== "string") throw new HttpError(400, "email is required");
     try {
-      const url = await options.emailAuth.requestDevelopmentMagicLink(body.email, `${context.get("requestOrigin").origin}/`, context.req.raw.headers);
+      const callbackOrigin = publicRequestOrigin(context.req.raw, context.get("requestOrigin"), options.publicOrigin);
+      const url = await options.emailAuth.requestDevelopmentMagicLink(body.email, `${callbackOrigin.origin}/`, context.req.raw.headers);
       return context.json({ url });
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
