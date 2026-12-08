@@ -128,6 +128,10 @@ export const AppStyles = createGlobalStyle`
 .account-page-prompt h2{margin:0 0 7px;font-size:18px}
 .account-page-prompt .button{flex:none}
 .login-page>.account-card{max-width:760px}
+.dev-quick-login-card{align-items:stretch!important;flex-direction:column!important;max-width:760px;margin-bottom:16px;border-color:rgba(183,243,74,.28);background:linear-gradient(145deg,rgba(31,58,39,.52),#0b252b)}
+.dev-quick-login-card h2{margin:0 0 8px;font-size:17px}
+.dev-quick-login-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end}
+.dev-quick-login-controls .button{min-height:42px;white-space:nowrap}
 .auth-card{align-items:stretch!important;flex-direction:column!important;max-width:760px;margin-bottom:16px}
 .auth-card h2{margin:0 0 8px;font-size:17px}
 .auth-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:end}
@@ -138,7 +142,7 @@ export const AppStyles = createGlobalStyle`
 .legacy-provider-auth{max-width:760px;padding:17px 0;border-top:1px solid var(--line)}
 .legacy-provider-auth>p:not(.eyebrow){color:var(--muted);font-size:11px}
 .legacy-provider-auth .account-card{padding:0;border:0;background:transparent}
-@media(max-width:760px){.auth-form{grid-template-columns:1fr}}
+@media(max-width:760px){.auth-form,.dev-quick-login-controls{grid-template-columns:1fr}}
 .leaderboard-page .leaderboard-section{padding-top:24px;border-top:1px solid var(--line)}
 .run-launch-card .setup-grid{display:block}
 .run-launch-card .campaign-summary{margin-bottom:0}
