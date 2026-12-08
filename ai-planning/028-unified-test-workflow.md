@@ -116,17 +116,18 @@ the current next-available-port behavior for the browser UI launcher.
 
 ### 5. Migrate in stages
 
-1. Add the central configuration and projects without deleting the existing
+1. **Complete** — Add the central configuration and projects without deleting the existing
    configurations. Confirm every current Playwright test is discovered once
    under the intended project.
-2. Route `test:app`, `test:e2e`, `test:gpu`, and local-journey commands through
+2. **Complete** — Route `test:app`, `test:e2e`, `test:gpu`, and local-journey commands through
    the central configuration and compare case lists and results.
-3. Point both explicit Playwright UI launchers at the central configuration;
+3. **Complete** — Point both explicit Playwright UI launchers at the central configuration;
    verify that app and local-service tests appear by project and can be run
-   individually.
-4. Add the `test:all` orchestration command and document which commands need
+   individually. Unified discovery was verified with 55 tests across the
+   `app` and `service` projects.
+4. **Complete** — Add the `test:all` orchestration command and document which commands need
    GPU support, seeded users, or a running local origin.
-5. Remove the old configuration files only after all suites have parity and
+5. **Pending** — Remove the old configuration files only after all suites have parity and
    the new commands have been used successfully in CI and local development.
 
 ## Isolation and safety rules
