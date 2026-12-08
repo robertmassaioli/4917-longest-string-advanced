@@ -129,19 +129,21 @@
 
 ## Status and metadata
 
-**Status:** Proposed<br>
+**Status:** In progress — 1 recommendation partially implemented; 7 not implemented<br>
 **Created:** 2026-12-08<br>
 **Current improvement count:** 8
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance. The seventh expires lease-request idempotency records after a bounded retry window. The eighth removes persistent runs and makes accounts the direct owners of candidate-range assignments.
+This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvements 2–8 remain proposed. They cover globally unique aliases, computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs.
 
-The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
+The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). Each improvement below records whether its recommendation is implemented, partially implemented, or still proposed; a status only changes to implemented when its acceptance criteria are met.
 
 ## Improvement register
 
 ### Improvement 1 — Separate application accounts from provider identities
+
+**Implementation status:** Partially implemented. `accounts` is the canonical principal, `account_identities` stores provider tuples separately, startup migration moves legacy provider rows and Better Auth mappings onto that principal, and `app_accounts` is retired by the migration ([`account-store.ts`](../web/local/src/auth/account-store.ts#L16), [`canonical-account migration`](../web/local/src/auth/account-store.ts#L92)). However, sign-in still creates a new account for an unrecognized provider identity; there is no authenticated explicit provider-link flow. Therefore the recommendation is not complete until identity linking and its acceptance criteria are implemented.
 
 **Problem today:** The OAuth `accounts` table stores `provider`, `issuer`, and `subject` on the account row. Its `account_id` is the primary key, so an account row represents one provider identity. `AccountService.signIn` looks up the exact provider identity and creates a new account ID when it is not found. As a result, signing in with another provider can create a second application account instead of another login method for the first one.
 
@@ -202,6 +204,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 2 — Require globally unique contribution aliases
 
+**Implementation status:** Proposed; not implemented. `contribution_aliases` still has no normalized alias key or uniqueness constraint ([`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24)).
+
 **Problem today:** `contribution_aliases.account_id` is the primary key, but `alias` has no unique constraint or unique index. Multiple accounts can therefore choose the same alias. The alias table stores each account's display name, public opt-in state, and suppression/deletion state; it is used to label public contribution snapshots and validated-winner listings. See [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L30).
 
 **Goal:** No two accounts may hold the same alias. Keep the alias as a display name, not an identity key. `account_id` remains the internal owner key.
@@ -235,6 +239,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 3 — Compute certified suffix skips without storing each range
 
+**Implementation status:** Proposed; not implemented. The allocation path still writes rows to `certified_suffix_ranges` ([`local-service.ts`](../web/local/src/server/local-service.ts#L803)).
+
 **Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserts a row into `certified_suffix_ranges` and advances the campaign cursor. The row stores the range bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp. The allocation path does not read these rows later; the skip decision is recomputed from the campaign cursor and the generalizer. The table therefore adds one persistent row for each range skipped without participating in allocation or recovery. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
 
 **Goal:** Keep only the state needed to resume allocation and recover work. Do not persist one certificate row per deterministically skipped range.
@@ -266,6 +272,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 - The database does not accumulate one row for every proof-based skipped range.
 
 ### Improvement 4 — Store contribution totals on accounts instead of an award ledger
+
+**Implementation status:** Proposed; not implemented. The contribution store still creates and writes `contribution_ledger` and `contribution_pending` ([`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L12), [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L107)).
 
 **Problem today:** `contribution_ledger` stores a row for each awarded unit and adjustment, including contributor, category, amount, source/event IDs, policy and weight versions, and evidence references. Public totals are computed by scanning those events into snapshot aggregates. This makes the ledger an event history whose size grows with awarded work. The design in Proposal 018 also calls for append-only ledger adjustments when credits are corrected; this improvement changes that storage choice while preserving assurance checks and duplicate-credit protection. See [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L17) and [the existing credit policy](018-browser-volunteer-search-website.md#L551).
 
@@ -303,6 +311,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 5 — Remove guest identities and make accounts the direct owners
 
+**Implementation status:** Proposed; not implemented. The runtime still creates and reads `guests` and `guest_sessions`, and guest ownership/membership tables remain ([`local-service.ts`](../web/local/src/server/local-service.ts#L237), [`account-store.ts`](../web/local/src/auth/account-store.ts#L35)).
+
 **Problem today:** The database creates a `guests` row and browser `guest_sessions` before authentication. Runs refer to a `guest_id`, and guest membership/claim tables later connect that identity to an account. OAuth login attempts may also retain a guest ID and guest-session token hash so the pre-login browser identity can be associated with the resulting account. This structure supports guest-owned activity before sign-in, but the product requires an account before a candidate range can be reserved. The OAuth binding permits the guest fields to be null, so they are not intrinsically required to authenticate. See [`guests` and related tables](notes/database-structure.md#L80) and [`http-api.ts`](../web/local/src/server/http-api.ts#L364).
 
 **Goal:** Require authentication before any user-specific work begins and use the canonical account ID directly wherever the database currently uses a guest identity. Do not create a separate persistent guest principal or guest session cookie.
@@ -336,6 +346,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 - No runtime path depends on guest tables or guest membership lookups after migration.
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
+
+**Implementation status:** Proposed; not implemented. Submitted jobs and their receipts remain in the operational schema; no terminal-job retention cleanup is currently implemented ([`local-service.ts`](../web/local/src/server/local-service.ts#L255)).
 
 **Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, account/campaign range history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
 
@@ -372,6 +384,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 7 — Expire lease-request idempotency records
 
+**Implementation status:** Proposed; not implemented. `lease_requests` is created and used for retry handling, but there is no bounded tombstone or expiry cleanup worker ([`local-service.ts`](../web/local/src/server/local-service.ts#L316), [`local-service.ts`](../web/local/src/server/local-service.ts#L892)).
+
 **Problem today:** `lease_requests` stores one row for each `(run_id, request_id)`, including a job reference and the original lease generation, token, and expiry. Allocation looks up that row to make a retry return the original assignment, or `waiting` if the request's lease is no longer valid. No service cleanup deletes expired `lease_requests` rows, so they accumulate for the lifetime of the database. Deleting them immediately would also allow an old retry to be treated as a new allocation. Under Improvement 8, the key becomes `(account_id, request_id)`. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L316) and [retry handling](../web/local/src/server/local-service.ts#L753).
 
 **Goal:** Bound storage used by expired request idempotency records while preserving stable retry behavior for a documented period after lease expiry.
@@ -401,6 +415,8 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Clients have a documented rule for request ID reuse and retry behavior after the tombstone window.
 
 ### Improvement 8 — Remove persistent runs and assign ranges directly to accounts
+
+**Implementation status:** Proposed; not implemented. The schema and allocation paths still depend on `runs` and `run_lifecycle` ([`local-service.ts`](../web/local/src/server/local-service.ts#L246), [`local-service.ts`](../web/local/src/server/local-service.ts#L277)).
 
 **Problem today:** Each run is stored as a server-side record with a guest owner, campaign, candidate allowance, allocated count, state, and creation time. A second `run_lifecycle` row stores stop condition, expiry, outstanding counters, and lifecycle state. Jobs and lease requests reference `run_id`, so the server persists a grouping layer around candidate-range assignments even though authenticated accounts are the durable owners and clients process ranges sequentially. See [`runs` and `run_lifecycle` definitions](../web/local/src/server/local-service.ts#L246) and [run creation](../web/local/src/server/local-service.ts#L560).
 
