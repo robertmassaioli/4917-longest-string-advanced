@@ -25,13 +25,18 @@ function RoutedApp() {
     const onRunPreflight = async event => {
       const request = { resolve: event.detail.resolve, reject: event.detail.reject };
       preflightDecision.current = request;
+      const savedSpeedTest = event.detail.speedTest;
       setRunPreflight({ state: "testing" });
       try {
-        const result = await controller.runSpeedTest();
+        const result = savedSpeedTest ?? await controller.runSpeedTest();
         if (preflightDecision.current !== request) return;
         if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
+        if (!savedSpeedTest) {
+          try { localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
+          catch { /* The result remains available for this run if browser storage is unavailable. */ }
+        }
         const plan = planCandidateBatch({ ...event.detail.planOptions, speedTest: result });
-        setRunPreflight({ state: "ready", plan, progress: null });
+        setRunPreflight({ state: "ready", plan, progress: null, reusedSavedSpeedTest: Boolean(savedSpeedTest) });
         preflightDecision.current = { ...request, result, plan };
       } catch (error) {
         if (preflightDecision.current !== request) return;
@@ -120,7 +125,7 @@ function RoutedApp() {
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} plan={runPreflight.plan}
+    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
       onCancel={() => window.dispatchEvent(new Event("p18:cancel-run-preflight"))}
       onContinue={() => window.dispatchEvent(new Event("p18:continue-run-preflight"))}/>
   </AppShell>;

@@ -506,7 +506,7 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
   </div>;
 }
 
-export function RunPreflightView({ state = "idle", progress, plan, onContinue = () => {}, onCancel = () => {} }) {
+export function RunPreflightView({ state = "idle", progress, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
   if (state === "idle") return null;
   const rate = plan?.fastest?.rate;
   const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
@@ -524,6 +524,7 @@ export function RunPreflightView({ state = "idle", progress, plan, onContinue = 
         <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
         <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong>, then process them sequentially. The estimated batch time is {durationHours < 0.01 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
         <p>Batch size is limited by the configured maximum, remaining run allowance and time, and the one-day lease safety window.</p>
+        {reusedSavedSpeedTest && <p role="status">Using the speed test saved on this device. Run the speed test again from Device Performance to refresh it.</p>}
       </> : <>
         <p role="alert">This device cannot finish one full candidate range within the available time and lease safety limits. Change the compute method or run settings, then try again.</p>
       </>}

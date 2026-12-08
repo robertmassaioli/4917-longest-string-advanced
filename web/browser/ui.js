@@ -92,10 +92,11 @@ async function reservationConfig() {
 }
 
 function bestSavedSpeedTest() {
-  if (activeSpeedTestResult) return activeSpeedTestResult;
   try {
-    return JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
-  } catch { return null; }
+    const saved = JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
+    if (saved) return saved;
+  } catch { /* Use the in-memory result if storage is unavailable or invalid. */ }
+  return activeSpeedTestResult;
 }
 
 function remainingScheduleWindowMs(schedule, now = new Date()) {
@@ -135,8 +136,9 @@ async function runStartPreflight(config) {
   const planOptions = { leaseDurationMs: serverConfig.maxLeaseDurationMs ?? DEFAULT_CANDIDATE_RANGE_LEASE_MS,
     configuredMaximum: Number(solveRequestedRanges.value), remainingRanges: remainingConfiguredRanges(config),
     remainingTimeMs: configuredTimeRemainingMs(config) };
+  const savedSpeedTest = bestSavedSpeedTest();
   const { result, plan } = await new Promise((resolve, reject) => {
-    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: { planOptions, resolve, reject } }));
+    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: { planOptions, speedTest: savedSpeedTest, resolve, reject } }));
   });
   if (plan.batchSize < 1) throw new Error("Thank you for offering to help. This device cannot finish one full candidate range within the time remaining and the twofold lease safety margin. Choose a faster evaluator or adjust the run time settings.");
   config.backend = result.recommendedBackend;

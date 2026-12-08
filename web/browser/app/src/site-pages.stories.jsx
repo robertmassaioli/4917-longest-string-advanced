@@ -31,6 +31,7 @@ const runBoundPlan = planCandidateBatch({ speedTest: { ...quickSpeedResult, gpu:
 const slowPlan = planCandidateBatch({ speedTest: { cpu: { rate: 1 }, cpuWorkers: 1 }, configuredMaximum: 10 });
 export const RunPreflightTesting = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="testing" progress={{ backend: "cpu-multicore", rate: 1_240_000 }} /></AppShell> };
 export const RunPreflightFastestAndLeaseLimit = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={leaseBoundPlan} /></AppShell> };
+export const RunPreflightUsingSavedSpeedTest = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={leaseBoundPlan} reusedSavedSpeedTest /></AppShell> };
 export const RunPreflightRemainingTimeAndAllowance = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={runBoundPlan} /></AppShell> };
 export const RunPreflightTooSlow = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={slowPlan} /></AppShell> };
 export const LiveRun = { render: () => <AppShell account={signedInAccount} liveRun={{ available: true, state: "running" }}><LiveRunPageView state="running" message="WebGPU is evaluating the assigned candidate range." /></AppShell> };

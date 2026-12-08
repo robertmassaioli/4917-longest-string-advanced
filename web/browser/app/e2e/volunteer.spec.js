@@ -79,8 +79,13 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   const runRequests = [];
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
+    window.__speedSearchCount = Number(localStorage.getItem("test-speed-search-count") ?? 0);
     window.Worker = class {
       postMessage(message) {
+        if (message.type === "search") {
+          window.__speedSearchCount++;
+          localStorage.setItem("test-speed-search-count", String(window.__speedSearchCount));
+        }
         const rate = message.backend === "webgpu" ? 2_000_000_000_000 : 1_000_000_000_000;
         const elapsedSeconds = message.length === 1 ? 1 : 30;
         setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
@@ -105,6 +110,19 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   await expect(dialog).toContainText("WebGPU");
   await expect(dialog).toContainText("10 candidate ranges at a time");
   await expect(dialog).toContainText("sequentially");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("p18-last-speed-test-v1") !== null)).toBe(true);
+  const completedSpeedSearches = await page.evaluate(() => window.__speedSearchCount);
+  expect(completedSpeedSearches).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.locator("[role=dialog]")).toHaveCount(0);
+
+  await page.reload();
+  await page.getByRole("link", { name: "Campaign", exact: true }).click();
+  await page.getByRole("button", { name: "Start run" }).click();
+  const reusedDialog = page.getByRole("dialog", { name: "Your run is ready" });
+  await expect(reusedDialog).toBeVisible();
+  await expect(reusedDialog).toContainText("Using the speed test saved on this device");
+  expect(await page.evaluate(() => window.__speedSearchCount)).toBe(completedSpeedSearches);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator("[role=dialog]")).toHaveCount(0);
   expect(runRequests).toEqual([]);
