@@ -31,6 +31,7 @@ async function accountAndClaim(userId: string, headers: Headers | undefined, opt
 export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
   const env = options.env ?? process.env;
   const origin = env.BETTER_AUTH_BASE_URL?.trim() || env.P18_PUBLIC_ORIGIN?.trim() || "http://127.0.0.1:8000";
+  const apiPort = env.P18_PORT?.trim() || "8000";
   const secureCookies = new URL(origin).protocol === "https:";
   const secret = env.BETTER_AUTH_SECRET?.trim() || "local-development-only-better-auth-secret-32";
   const database = new Database(options.databasePath);
@@ -53,7 +54,8 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     database,
     secret,
     baseURL: origin,
-    trustedOrigins: ["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:8000", "http://127.0.0.1:8000", origin],
+    trustedOrigins: ["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:8000", "http://127.0.0.1:8000",
+      `http://localhost:${apiPort}`, `http://127.0.0.1:${apiPort}`, origin],
     advanced: { useSecureCookies: secureCookies, defaultCookieAttributes: { sameSite: "lax", httpOnly: true, secure: secureCookies } },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
     plugins: [magicLink({
