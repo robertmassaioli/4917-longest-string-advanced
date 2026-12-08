@@ -1,4 +1,4 @@
-import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../../../shared/domain.ts";
+import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, parseAssignedInterval } from "../../../../../../shared/domain.ts";
 import type { RunStopCondition } from "../../../../../../coordinator/core/contracts.ts";
 import type { Context } from "hono";
 import type { LocalApiApp, LocalApiEnvironment, RunRouteOptions, RunRouteService } from "../types.ts";
@@ -74,19 +74,24 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
     }
 
     if (action === "lease") {
-      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestId"], ["requestedCandidates"]);
-      if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
-      const requested = body.requestedCandidates === undefined ? options.maxUnitSize :
-        parseDecimalUint(body.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
-      if (requested === 0n) throw new HttpError(400, "requestedCandidates must be positive");
+      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestedRanges"]);
+      const requestId = context.req.header("Idempotency-Key");
+      if (!requestId) throw new HttpError(400, "Idempotency-Key header is required");
+      if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
+        throw new HttpError(400, "requestedRanges must be an integer between 1 and 10");
       const outcome = await service.leaseOutcome({
         runId,
-        requestId: body.requestId,
-        requestedCandidates: (requested < options.maxUnitSize ? requested : options.maxUnitSize).toString(),
+        requestId,
+        requestedRanges: body.requestedRanges,
+        requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
         leaseDurationMs: options.leaseDurationMs,
         maxOutstandingUnits: options.maxOutstandingUnits,
         maxOutstandingCandidates: options.maxOutstandingCandidates.toString(),
       });
+      if (outcome.status === "leased") {
+        const { assignment, ...batch } = outcome;
+        return context.json({ ...batch, assignments: (outcome.assignments ?? [assignment]).map(assignedPrefixWire) });
+      }
       return context.json(outcome);
     }
 
@@ -95,7 +100,8 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
       if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
       const assignment = parseAssignedInterval(body.assignment);
       if (assignment.runId !== runId) throw new HttpError(409, "renewal does not belong to this run");
-      return context.json(await service.renewLease({ runId, requestId: body.requestId, assignment, leaseDurationMs: options.leaseDurationMs }));
+      const outcome = await service.renewLease({ runId, requestId: body.requestId, assignment, leaseDurationMs: options.leaseDurationMs });
+      return context.json(outcome.status === "renewed" ? { ...outcome, assignment: assignedPrefixWire(outcome.assignment) } : outcome);
     }
 
     if (action === "results") {

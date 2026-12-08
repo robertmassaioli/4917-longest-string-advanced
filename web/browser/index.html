@@ -54,6 +54,7 @@
     <p id="solve-length-help" hidden>Choose a campaign enabled by this server. Existing campaigns keep their declared length.</p>
     <label>Run mode <select id="solve-mode"><option value="count" selected>Count</option><option value="duration">Duration</option><option value="deadline">Deadline</option><option value="manual">Manual</option></select></label>
     <label id="solve-count-label">Candidate ranges <input id="solve-count" type="number" min="1" max="65536" step="1" value="100"></label>
+    <label>Ranges requested per lease <input id="solve-requested-ranges" type="number" min="1" max="10" step="1" value="5"></label>
     <label id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputmode="numeric" autocomplete="off" value="268435456"></label>
     <label id="solve-duration-label" hidden>Elapsed time limit (whole minutes) <input id="solve-duration" type="number" min="1" step="1" value="10"></label>
     <div id="solve-deadline-fields" hidden>

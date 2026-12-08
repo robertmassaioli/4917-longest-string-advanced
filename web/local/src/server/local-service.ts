@@ -104,6 +104,7 @@ interface JobRow {
   state: "leased" | "submitted";
   semantics_revision: string;
   build_id: string;
+  reservation_owner_id: string | null;
 }
 
 interface LeaseRequestRow extends JobRow {
@@ -268,6 +269,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         state TEXT NOT NULL CHECK (state IN ('leased', 'submitted')),
         semantics_revision TEXT NOT NULL,
         build_id TEXT NOT NULL,
+        reservation_owner_id TEXT,
         CHECK (start_id <> end_id)
       );
       CREATE INDEX IF NOT EXISTS jobs_expired_by_run
@@ -401,6 +403,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         PRIMARY KEY (semantics_revision, length)
       );
     `);
+    const jobColumns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
+    if (!jobColumns.some(column => column.name === "reservation_owner_id")) {
+      this.#db.exec("ALTER TABLE jobs ADD COLUMN reservation_owner_id TEXT");
+    }
+    this.#db.exec("CREATE INDEX IF NOT EXISTS jobs_outstanding_by_reservation_owner ON jobs(reservation_owner_id, state, job_id)");
     const replayColumns = this.#db.prepare("PRAGMA table_info(replay_jobs)").all() as Array<{ name: string }>;
     if (!replayColumns.some(column => column.name === "execution_lease_token")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN execution_lease_token TEXT");
@@ -712,6 +719,21 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   }
 
   leaseOutcome(input: LeaseRequest): LeaseOutcome {
+    const requestedRanges = input.requestedRanges ?? 1;
+    if (!Number.isSafeInteger(requestedRanges) || requestedRanges < 1 || requestedRanges > 10)
+      throw new RangeError("requestedRanges must be an integer between 1 and 10");
+    const assignments: AssignedInterval[] = [];
+    let terminal: LeaseOutcome = { status: "waiting" };
+    for (let index = 0; index < requestedRanges; index++) {
+      const outcome = this.#leaseOneOutcome({ ...input, requestId: `${input.requestId}:${index}`, requestedRanges: 1 });
+      if (outcome.status !== "leased") { terminal = outcome; break; }
+      assignments.push(outcome.assignment);
+    }
+    if (assignments.length > 0) return { status: "leased", assignment: assignments[0], assignments };
+    return terminal;
+  }
+
+  #leaseOneOutcome(input: LeaseRequest): LeaseOutcome {
     const runId = requireText(input.runId, "runId");
     const requestId = requireText(input.requestId, "requestId");
     const requested = parseDecimalUint(input.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
@@ -742,27 +764,35 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
       }
       this.#returnExpiredLeases(now, 32, runId);
+      const reservationOwnerId = input.reservationOwnerId === undefined ? run.guest_id : requireText(input.reservationOwnerId, "reservationOwnerId");
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
         JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
       if (priorRequest) {
         const request = priorRequest as LeaseRequestRow;
+        if (request.reservation_owner_id !== null && request.reservation_owner_id !== reservationOwnerId)
+          throw new RangeError("lease request belongs to a different reservation owner");
         if (request.state !== "leased" || Number(request.request_expires_at_ms) <= now || request.generation !== request.request_generation ||
             this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(request.job_id)) {
           return { status: "waiting" };
         }
-        return { status: "leased", assignment: this.#assignment({
+        if (request.reservation_owner_id === null) {
+          this.#db.prepare("UPDATE jobs SET reservation_owner_id = ? WHERE job_id = ? AND reservation_owner_id IS NULL")
+            .run(reservationOwnerId, request.job_id);
+        }
+      const assignment = this.#assignment({
           ...request,
           generation: request.request_generation,
           lease_token: request.request_lease_token,
           lease_expires_at_ms: request.request_expires_at_ms,
-        }) };
+        });
+        return { status: "leased", assignment, assignments: [assignment] };
       }
 
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
-      const fixedRangeSize = campaign.length === 16 ? CANDIDATE_RANGE_SIZE : undefined;
-      if (fixedRangeSize !== undefined && requested !== fixedRangeSize)
-        throw new RangeError("length-16 clients must request the full nine-nibble candidate range");
+      const fixedRangeSize = CANDIDATE_RANGE_SIZE;
+      if (campaign.length !== 16 || requested !== fixedRangeSize)
+        throw new RangeError("clients must request exactly one full length-16 candidate range");
       const allocated = BigInt(run.allocated_candidates);
       const allowance = BigInt(run.candidate_allowance);
       const remainingAllowance = allowance - allocated;
@@ -810,6 +840,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }
       const reservation = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
         .get(runId) as { outstanding_units: number; outstanding_candidates: string };
+      const accountReservations = this.#db.prepare(`SELECT
+        (SELECT COUNT(*) FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+          WHERE j.reservation_owner_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ?) AS unsubmitted,
+        (SELECT COUNT(*) FROM jobs j
+          WHERE j.reservation_owner_id = ? AND j.state = 'submitted'
+            AND (NOT EXISTS (SELECT 1 FROM reported_intervals ri WHERE ri.job_id = j.job_id)
+              OR EXISTS (SELECT 1 FROM reported_intervals ri
+                JOIN submission_replay_claims src ON src.submission_id = ri.submission_id
+                JOIN replay_jobs rj ON rj.replay_id = src.replay_id
+                WHERE ri.job_id = j.job_id AND rj.state IN ('queued', 'running')))) AS unverified`)
+        .get(reservationOwnerId, now, reservationOwnerId) as { unsubmitted: number; unverified: number };
+      if (accountReservations.unsubmitted >= 10 || accountReservations.unverified >= 20)
+        return { status: "waiting", reason: "reservation-limit" };
       if (input.maxOutstandingUnits !== undefined && reservation.outstanding_units >= input.maxOutstandingUnits) {
         return { status: "waiting", reason: "reservation-limit" };
       }
@@ -839,13 +882,14 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         state: "leased",
         semantics_revision: campaign.semantics_revision,
         build_id: campaign.build_id,
+        reservation_owner_id: reservationOwnerId,
       };
       this.#db.prepare(`INSERT INTO jobs
         (job_id, campaign_id, run_id, length, start_id, end_id, generation, lease_token,
-         lease_expires_at_ms, state, semantics_revision, build_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?)`)
+         lease_expires_at_ms, state, semantics_revision, build_id, reservation_owner_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?)`)
         .run(job.job_id, job.campaign_id, job.run_id, job.length, job.start_id, job.end_id, job.generation,
-          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id);
+          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id, job.reservation_owner_id);
       if (ready) {
         if (end === BigInt(ready.end_id)) {
           this.#db.prepare("DELETE FROM ready_intervals WHERE ready_id = ?").run(ready.ready_id);
@@ -864,7 +908,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(runId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
       this.#adjustOutstanding(runId, 1, amount);
-      return { status: "leased", assignment: this.#assignment(job) };
+      const assignment = this.#assignment(job);
+      return { status: "leased", assignment, assignments: [assignment] };
     }).immediate();
   }
 
