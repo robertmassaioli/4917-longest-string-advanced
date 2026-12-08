@@ -127,8 +127,13 @@ the current next-available-port behavior for the browser UI launcher.
    `app` and `service` projects.
 4. **Complete** — Add the `test:all` orchestration command and document which commands need
    GPU support, seeded users, or a running local origin.
-5. **Pending** — Remove the old configuration files only after all suites have parity and
-   the new commands have been used successfully in CI and local development.
+5. **Pending validation** — Remove the old configuration files only after all
+   suites have parity and the new commands have been used successfully in CI
+   and local development. The unified config lists 55 ordinary app/service
+   tests, but the first `npm run test:all` run failed in the local service
+   suite before reaching the browser suites. The browser test workflow is not
+   configured in CI yet, so this cleanup gate is not met and the legacy config
+   files are being retained for now.
 
 ## Isolation and safety rules
 
