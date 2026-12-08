@@ -229,7 +229,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const loginForOrigin = (origin: string): AccountLoginService => {
     let login = accountLogins.get(origin);
     if (!login) {
-      login = new AccountLoginService({ store: accountStore, accounts, config: { publicOrigin: origin, ...options.accountOAuth } });
+      login = new AccountLoginService({ store: accountStore, accounts, config: { publicOrigin: origin, ...options.accountOAuth },
+        openidClient: () => import("openid-client") });
       accountLogins.set(origin, login);
     }
     return login;
