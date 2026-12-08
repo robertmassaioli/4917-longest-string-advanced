@@ -85,15 +85,29 @@
 
 **Recommendation: A — Migrate proven ownership and review unresolved records.** It removes guest identities from future operation while preserving historical data where ownership is known. Unresolved records should not be assigned to an account by inference alone.
 
+### Q7. What evidence should remain after a job is finished?
+
+**Why it matters:** Jobs, submission receipts, reported intervals, and winner replay claims are connected by foreign keys and are used for run history and validated-winner provenance. Deleting a job immediately after a client submits would risk deleting evidence before ingestion or replay finishes, while retaining every raw result forever grows the database.
+
+**Worked example:** A submitted range reports a candidate that is later replayed successfully and contributes to an account's totals and public winner listing. Cleanup must remove bulky assignment/result data without losing the validated range, account attribution, replay decision, or ability to explain the contribution.
+
+**Options:**
+
+- **A — Purge operational job and raw receipt data after assurance is terminal, retaining compact validated summaries and winner provenance:** Minimizes long-term storage while preserving the facts needed for contribution totals, run history, and winner listings. Requires moving those read paths off the job/receipt rows before deleting them.
+- **B — Retain all job and receipt rows indefinitely:** Simplest for audit and history, but database usage grows with every processed range.
+- **C — Delete all job-linked evidence as soon as validation completes:** Saves the most space, but breaks run history and removes the provenance needed to explain credited work and validated winners.
+
+**Recommendation: A — Purge operational records after assurance is terminal and retain compact summaries.** The retained summary should be the minimum needed for account attribution, range-level run history, contribution reconciliation, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely.
+
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 5
+**Current improvement count:** 6
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -292,6 +306,41 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Every new run and contribution record is attributable directly to an account ID.
 - Existing guest-owned records are migrated only when ownership is proven; unresolved records are not silently assigned or discarded.
 - No runtime path depends on guest tables or guest membership lookups after migration.
+
+### Improvement 6 — Clean up finished jobs while retaining compact validated history
+
+**Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, run evidence/history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
+
+**Goal:** Remove per-job operational records and bulky raw client results once a range is fully processed, while keeping compact range summaries and the provenance needed for account contribution totals, run history, and validated-winner records.
+
+**Definition of finished:** A job is eligible for cleanup only after its receipt has been ingested, all claimed candidates have reached terminal assurance/replay outcomes, contribution credit decisions are complete, and no ingestion, replay, or other outbox work still depends on its job or receipt rows. A submitted result alone is not finished: candidate replay may still be queued or running.
+
+**Proposed behavior:**
+
+- Keep active and expired-but-reassignable leases in the operational tables until they are submitted or returned and cannot accept a valid result under the current lease generation.
+- Track a cleanup-eligible timestamp or equivalent terminal state only after all dependent processing is complete. Cleanup must be idempotent and safe to resume after interruption.
+- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/run/account owner, range bounds, result counts and scores, evaluator/semantics version, and terminal assurance outcomes needed by product history and audit.
+- Preserve candidate-level replay decisions and the minimum provenance required by validated-winner and contribution views. Decouple those records from foreign keys to raw job/receipt rows before purging those rows.
+- Retain aggregate account contribution totals and required bounded daily totals independently of job retention. Cleanup must not decrement or duplicate credits.
+- Keep unresolved or rejected assurance evidence for a defined bounded period if needed for abuse review, then expire it under the same explicit policy; never purge while it can affect a credit or winner decision.
+
+**Migration and implementation outline:**
+
+1. Inventory every read path that joins `jobs`, `submission_receipts`, `reported_intervals`, and replay claims, including run evidence, contribution attribution, and public/personal winner reads.
+2. Define the minimal retained range summary and winner provenance, and update all read paths to use it without raw job rows.
+3. Add a durable terminal/cleanup marker and a bounded, batched cleanup worker. Delete dependent rows in foreign-key-safe order only after the eligibility checks pass.
+4. Retain a content hash and compact status summary where needed to reject duplicate or late submissions after the raw receipt has been removed.
+5. Verify cleanup is retry-safe, preserves account totals and published winner provenance, and cannot remove work still pending ingestion or assurance.
+6. Set and document retention periods for any remaining raw or disputed evidence; monitor database growth and cleanup lag.
+
+**Acceptance criteria:**
+
+- Submitted jobs remain available while ingestion or candidate assurance/replay is pending.
+- After all dependent work is terminal, raw job and receipt payload rows are removed according to the retention policy.
+- Compact run/range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
+- Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
+- Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
+- Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
 
 ## How to add future improvements
 
