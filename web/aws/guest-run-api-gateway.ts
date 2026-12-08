@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { candidateSpaceSize, parseAssignedInterval, parseDecimalUint } from "../../shared/domain.ts";
+import { assignedPrefixWire, candidateSpaceSize, parseAssignedInterval, parseDecimalUint } from "../../shared/domain.ts";
 import type { Campaign, CreateRunInput, LeaseRenewalRequest, RunStopCondition } from "../../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../../coordinator/core/guest-run-port.ts";
 import type { LeaseRequest } from "../../coordinator/core/contracts.ts";
@@ -340,6 +340,10 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
       }
       try {
         const outcome = await options.leasePort.leaseOutcome(request, principal.ownerId);
+        if (outcome.status === "leased") {
+          const { assignment, ...batch } = outcome;
+          return reply(200, { ...batch, assignments: (outcome.assignments ?? [assignment]).map(assignedPrefixWire) });
+        }
         return reply(200, outcome);
       } catch (error) {
         if (error instanceof TypeError || error instanceof RangeError) return reply(/another guest|does not exist/i.test(error.message) ? 404 : 400, { error: error.message });
@@ -367,7 +371,8 @@ export function createGuestRunApiGatewayHandler(options: GuestRunGatewayOptions)
           if (typeof body.requestId !== "string" || !body.requestId) throw new TypeError("requestId is required");
           const request: LeaseRenewalRequest = { runId, requestId: body.requestId, assignment: parseAssignedInterval(body.assignment), leaseDurationMs: leasePolicy.leaseDurationMs };
           if (request.assignment.runId !== runId) throw new TypeError("assignment belongs to another run");
-          return reply(200, await options.lifecyclePort.renewLease(request, principal.ownerId));
+          const outcome = await options.lifecyclePort.renewLease(request, principal.ownerId);
+          return reply(200, outcome.status === "renewed" ? { ...outcome, assignment: assignedPrefixWire(outcome.assignment) } : outcome);
         }
         if (method === "POST" && action === "pause") {
           const body = event.body ? parseObject(event, maxBodyBytes) : {};

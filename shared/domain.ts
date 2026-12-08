@@ -22,6 +22,26 @@ export interface AssignedInterval {
   evaluator: { semanticsRevision: string; buildId: string };
 }
 
+/** Compact wire shape returned for one complete length-16 candidate range. */
+export type AssignedPrefix = Omit<AssignedInterval, "interval" | "length"> & { prefix: string };
+
+export function assignedPrefix(assignmentValue: unknown): string {
+  const assignment = parseAssignedInterval(assignmentValue);
+  if (assignment.length !== 16) throw new RangeError("seven-nibble prefixes require length-16 assignments");
+  const start = BigInt(assignment.interval.startId);
+  if (BigInt(assignment.interval.endId) - start !== CANDIDATE_RANGE_SIZE || start % CANDIDATE_RANGE_SIZE !== 0n)
+    throw new RangeError("assignment must cover one complete nine-nibble suffix range");
+  return (start >> BigInt(CANDIDATE_SUFFIX_NIBBLES * 4)).toString(16).padStart(CANDIDATE_PREFIX_NIBBLES, "0");
+}
+
+/** Convert an internal interval assignment to the compact prefix-only wire shape. */
+export function assignedPrefixWire(assignmentValue: unknown): AssignedInterval | AssignedPrefix {
+  const assignment = parseAssignedInterval(assignmentValue);
+  if (assignment.length !== 16) return assignment;
+  const { interval: _interval, length: _length, ...identity } = assignment;
+  return { ...identity, prefix: assignedPrefix(assignment) };
+}
+
 export interface CanonicalUnitResult {
   protocolVersion: typeof DOMAIN_PROTOCOL_VERSION;
   kind: "unit-result";
@@ -130,16 +150,27 @@ export function candidatePrefixRangeEnd(length: unknown, startId: bigint): bigin
 
 /** Validate and normalize the versioned assignment wire object. */
 export function parseAssignedInterval(value: unknown): AssignedInterval {
-  const wire = object(value, "assignment", [
-    "protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "interval", "lease", "evaluator",
-  ]);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError("assignment must be an object");
+  const hasPrefix = "prefix" in value;
+  const wire = object(value, "assignment", hasPrefix
+    ? ["protocolVersion", "kind", "jobId", "campaignId", "runId", "prefix", "lease", "evaluator"]
+    : ["protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "interval", "lease", "evaluator"]);
   if (wire.protocolVersion !== DOMAIN_PROTOCOL_VERSION) throw new RangeError("unsupported protocolVersion");
   if (wire.kind !== "assigned-interval") throw new TypeError("kind must be assigned-interval");
-  const length = wire.length;
+  const length = hasPrefix ? 16 : wire.length;
   const domainEnd = candidateSpaceSize(length);
-  const interval = object(wire.interval, "interval", ["startId", "endId"]);
-  const start = parseDecimalUint(interval.startId, "interval.startId", UINT64_MAX);
-  const end = parseDecimalUint(interval.endId, "interval.endId", domainEnd);
+  let start: bigint, end: bigint;
+  if (hasPrefix) {
+    const prefix = text(wire.prefix, "prefix");
+    if (length !== 16 || !/^[0-9a-f]{7}$/.test(prefix)) throw new TypeError("prefix must be seven lowercase hexadecimal nibbles for a length-16 assignment");
+    start = BigInt(`0x${prefix}`) << BigInt(CANDIDATE_SUFFIX_NIBBLES * 4);
+    end = start + CANDIDATE_RANGE_SIZE;
+  } else {
+    const interval = object(wire.interval, "interval", ["startId", "endId"]);
+    start = parseDecimalUint(interval.startId, "interval.startId", UINT64_MAX);
+    end = parseDecimalUint(interval.endId, "interval.endId", domainEnd);
+  }
+  if (end > domainEnd) throw new RangeError("assignment range exceeds the candidate domain");
   if (start >= end) throw new RangeError("interval must be non-empty and half-open");
 
   const lease = object(wire.lease, "lease", ["generation", "token", "expiresAt"]);

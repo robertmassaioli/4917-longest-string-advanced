@@ -41,7 +41,7 @@ export interface CreateRunInput {
 }
 
 export type LeaseOutcome =
-  | { status: "leased"; assignment: AssignedInterval }
+  | { status: "leased"; assignment: AssignedInterval; assignments?: AssignedInterval[] }
   | { status: "waiting"; reason?: "reservation-limit" }
   | { status: "exhausted" | "paused" | "stopped" | "expired" };
 
@@ -49,7 +49,11 @@ export interface LeaseRequest {
   runId: string;
   requestId: string;
   requestedCandidates: DecimalUint;
+  /** Number of sequential full candidate ranges requested (1–10). */
+  requestedRanges?: number;
   leaseDurationMs: number;
+  /** Stable account identity used to enforce account-wide concurrent range limits. */
+  reservationOwnerId?: string;
   /** Adapter-enforced per-run cap for newly issued concurrent units. */
   maxOutstandingUnits?: number;
   /** Adapter-enforced per-run cap for newly issued concurrent candidate IDs. */

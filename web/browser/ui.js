@@ -23,6 +23,7 @@ const solveOutput = document.querySelector("#solve-output");
 const solveMode = document.querySelector("#solve-mode");
 const solveLength = document.querySelector("#solve-length");
 const solveCount = document.querySelector("#solve-count");
+const solveRequestedRanges = document.querySelector("#solve-requested-ranges");
 const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
 const FIXED_CANDIDATE_RANGE_SIZE = 68_719_476_736n;
@@ -60,7 +61,7 @@ let solveRunInfo;
 let solveCompletedLocal = 0n;
 let localTimeDeadlineMono = null;
 let uploadDeliveryPromise;
-let leaseRenewalController;
+let leaseRenewalControllers = [];
 let solveLeaseLost = false;
 let reservationConfigPromise;
 let scheduledRunActive = false;
@@ -68,10 +69,27 @@ let scheduledRunConfig;
 let scheduledRunTimer;
 let schedulePausePending = false;
 
+function assignmentFromWire(value) {
+  if (!value || typeof value !== "object" || typeof value.prefix !== "string") return value;
+  if (!/^[0-9a-f]{7}$/.test(value.prefix)) throw new Error("Server returned an invalid seven-nibble candidate prefix.");
+  const start = BigInt(`0x${value.prefix}`) << 36n;
+  const { prefix: _prefix, ...identity } = value;
+  return { ...identity, length: 16, interval: { startId: start.toString(), endId: (start + FIXED_CANDIDATE_RANGE_SIZE).toString() } };
+}
+
+function assignmentToWire(value) {
+  if (!value || value.length !== 16) return value;
+  const start = BigInt(value.interval.startId), end = BigInt(value.interval.endId);
+  if (end - start !== FIXED_CANDIDATE_RANGE_SIZE || start % FIXED_CANDIDATE_RANGE_SIZE !== 0n)
+    throw new Error("Assignment is not one complete seven-nibble prefix range.");
+  const { interval: _interval, length: _length, ...identity } = value;
+  return { ...identity, prefix: (start >> 36n).toString(16).padStart(7, "0") };
+}
+
 function stopLeaseRenewal(action = "complete") {
-  const controller = leaseRenewalController;
-  leaseRenewalController = undefined;
-  controller?.[action]?.();
+  const controllers = leaseRenewalControllers;
+  leaseRenewalControllers = [];
+  for (const controller of controllers) controller[action]?.();
 }
 
 async function reservationConfig() {
@@ -79,14 +97,15 @@ async function reservationConfig() {
   return reservationConfigPromise;
 }
 
-async function startLeaseRenewal(assignment) {
+async function startLeaseRenewal(assignments) {
+  if (!Array.isArray(assignments)) assignments = [assignments];
   const config = await reservationConfig();
   if (solvePauseRequested || solveStopRequested || solveLeaseLost) return;
   stopLeaseRenewal("teardown");
   const remaining = remainingTimeBudgetMs();
   const localDeadlineEpoch = Number.isFinite(remaining) ? Date.now() + Math.max(0, remaining) : Infinity;
   const serverDeadlineEpoch = solveRunInfo?.expiresAt ? Date.parse(solveRunInfo.expiresAt) : Infinity;
-  const controller = createBrowserLeaseRenewalController({
+  leaseRenewalControllers = assignments.map(assignment => createBrowserLeaseRenewalController({
     identity: {
       runId: assignment.runId,
       jobId: assignment.jobId,
@@ -96,7 +115,7 @@ async function startLeaseRenewal(assignment) {
     intervalMs: config.leaseRenewalIntervalMs,
     deadlineEpochMs: Math.min(localDeadlineEpoch, serverDeadlineEpoch),
     renew: ({ requestId }) => solveRequest(`/api/runs/${encodeURIComponent(assignment.runId)}/renew`, {
-      requestId, assignment,
+      requestId, assignment: assignmentToWire(assignment),
     }),
     onLeaseLost: outcome => {
       solveLeaseLost = true;
@@ -104,9 +123,8 @@ async function startLeaseRenewal(assignment) {
       if (!solvePauseRequested && !solveStopRequested)
         solveOutput.textContent = `This candidate range could not be renewed (${outcome?.status ?? "lease lost"}). The incomplete range will not be submitted.`;
     },
-  });
-  leaseRenewalController = controller;
-  controller.start();
+  }));
+  for (const controller of leaseRenewalControllers) controller.start();
 }
 
 function readSavedSolveRun() {
@@ -150,6 +168,7 @@ function restoreRunConfiguration() {
   if (!saved) return;
   if (["manual", "schedule", "count", "duration", "deadline"].includes(saved.mode)) solveMode.value = saved.mode;
   if (typeof saved.count === "string") solveCount.value = saved.count;
+  if (Number.isInteger(saved.requestedRanges) && saved.requestedRanges >= 1 && saved.requestedRanges <= 10) solveRequestedRanges.value = String(saved.requestedRanges);
   if (typeof saved.allowance === "string") solveAllowance.value = saved.allowance;
   if (typeof saved.durationValue === "string") solveDuration.value = saved.durationValue;
   else if (typeof saved.durationMinutes === "string") solveDuration.value = saved.durationMinutes;
@@ -176,6 +195,7 @@ function persistRunConfiguration() {
   const value = {
     mode: solveMode.value,
     count: solveCount.value,
+    requestedRanges: Number(solveRequestedRanges.value),
     allowance: solveAllowance.value,
     durationValue: solveDuration.value,
     durationUnit: solveDurationUnit.value,
@@ -201,10 +221,11 @@ function persistRunConfiguration() {
   } catch { /* Private browsing may disable local storage; current controls still work for this page. */ }
 }
 
-async function solveRequest(path, body, method = "POST") {
+async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
   const response = await fetch(path, {
     method, credentials: "same-origin", cache: "no-store",
-    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extraHeaders },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const value = response.status === 204 ? null : await response.json();
   if (!response.ok) {
@@ -252,7 +273,8 @@ async function deliverPendingUploadOnce() {
       return false;
     }
     showUploadQueueMessage(`Uploading saved complete candidate range ${record.submissionId}…`);
-    const response = await solveRequest(`/api/runs/${encodeURIComponent(record.runId)}/results`, record.payload);
+    const wirePayload = { ...record.payload, assignment: assignmentToWire(record.payload.assignment) };
+    const response = await solveRequest(`/api/runs/${encodeURIComponent(record.runId)}/results`, wirePayload);
     if (!receiptMatchesPayload(response?.receipt, record.payload))
       throw new Error("Server acknowledgement did not match the saved receipt; evidence remains queued");
     await deletePendingUpload(record.submissionId, record.contentHash);
@@ -390,7 +412,7 @@ for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveO
   input.addEventListener("change", () => { updateDeadlinePreview(); persistRunConfiguration(); });
   input.addEventListener("input", () => { updateDeadlinePreview(); persistRunConfiguration(); });
 }
-for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveAllowance, solveDuration, solveDurationUnit, solveUnitSize, solveBackend, solveCpuWorkers, solveIntensity])
+for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveRequestedRanges, solveAllowance, solveDuration, solveDurationUnit, solveUnitSize, solveBackend, solveCpuWorkers, solveIntensity])
   for (const eventName of ["change", "input"]) input.addEventListener(eventName, persistRunConfiguration);
 for (const day of document.querySelectorAll('input[name="schedule-day"]')) day.addEventListener("change", persistRunConfiguration);
 scheduleTimeZoneLabel.textContent = readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "your local time";
@@ -920,16 +942,24 @@ async function solveLoop(config) {
 
     while (!solvePauseRequested && !solveStopRequested) {
       if (!await checkLocalDeadline()) break;
-      const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
-      solveRunInfo.activeRequestId = requestId;
-      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-      const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, {
-        requestId, requestedCandidates: FIXED_CANDIDATE_RANGE_SIZE.toString(),
-      });
-      if (solvePauseRequested || solveStopRequested) break;
-      if (lease.status !== "leased") {
+      let assignment = solveRunInfo.pendingAssignments?.shift();
+      if (assignment) localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+      if (!assignment) {
+        const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
+        solveRunInfo.activeRequestId = requestId;
+        localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+        const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, {
+          requestedRanges: Number(solveRequestedRanges.value),
+        }, "POST", { "Idempotency-Key": requestId });
+        if (solvePauseRequested || solveStopRequested) break;
+        if (lease.status === "leased") {
+          if (!Array.isArray(lease.assignments)) throw new Error("Server returned a leased response without an assignments array.");
+          solveRunInfo.pendingAssignments = lease.assignments.map(assignmentFromWire);
+          assignment = solveRunInfo.pendingAssignments.shift();
+          localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+        } else {
         if (lease.status === "waiting") {
-          solveOutput.textContent = "Waiting for outstanding assigned work or a lease to expire…";
+          solveOutput.textContent = "Waiting for available lease and verification capacity…";
           await new Promise(resolve => setTimeout(resolve, 250));
           const latest = await refreshSolveStatus();
           if (latest?.outstandingCandidates === "0" && solveRunInfo.activeRequestId === requestId) {
@@ -952,8 +982,8 @@ async function solveLoop(config) {
           break;
         }
         throw new Error(`Run cannot lease work: ${lease.status}`);
+        }
       }
-      const assignment = lease.assignment;
       if (assignment?.length === 16) {
         const startId = BigInt(assignment.interval.startId), endId = BigInt(assignment.interval.endId);
         if (startId % FIXED_CANDIDATE_RANGE_SIZE !== 0n || endId - startId !== FIXED_CANDIDATE_RANGE_SIZE)
@@ -966,7 +996,7 @@ async function solveLoop(config) {
       const to = BigInt(assignment.interval.endId);
       solveOutput.textContent = `Assigned ${to - from} IDs (${from}–${to - 1n}); evaluating…`;
       const remaining = remainingTimeBudgetMs();
-      await startLeaseRenewal(assignment);
+      await startLeaseRenewal([assignment, ...(solveRunInfo.pendingAssignments ?? [])]);
       if (solvePauseRequested || solveStopRequested || solveLeaseLost) {
         if (solveLeaseLost && !solvePauseRequested && !solveStopRequested) {
           delete solveRunInfo.activeRequestId;

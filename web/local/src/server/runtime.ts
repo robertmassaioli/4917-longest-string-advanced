@@ -258,7 +258,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
       staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "68719476736",
-      maxOutstandingCandidatesPerRun: "137438953472",
+      maxOutstandingUnitsPerRun: 10,
+      maxOutstandingCandidatesPerRun: "687194767360",
       leaseDurationMs: 120_000, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
