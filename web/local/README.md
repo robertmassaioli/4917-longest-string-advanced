@@ -66,7 +66,8 @@ development SMTP endpoint is `127.0.0.1:1025` and its inbox is
 When using Vite (`npm --prefix web/browser run dev:app`), `/api` requests proxy
 to the local API at port 8000.
 Email magic-link routes are disabled by default. Enable them for local development
-after Mailpit is running with `P18_EMAIL_AUTH_ENABLED=true npm --prefix web/local start`.
+with `P18_EMAIL_AUTH_ENABLED=true npm --prefix web/local start`. The local start
+script selects the local profile automatically.
 
 To provision the predictable, verified fixtures, run:
 
@@ -87,7 +88,14 @@ npm --prefix web/local run auth:magic-link -- --email new-volunteer@example.test
 
 The helper is restricted to the local profile and database. Its output is a
 bearer link; open it in the browser using the same origin configured for the
-runtime. Normal browser requests send links to Mailpit.
+runtime. On the login page, the **Get a development link (no email)** button
+generates and displays a link directly for either seeded fixture, without
+Mailpit or inbox access. Open it in that same browser so its guest session is
+linked to the account. This button and endpoint are available only in the local
+profile and only for the two seeded test accounts; set
+`P18_DEV_MAGIC_LINKS_ENABLED=false` to turn them off. Anyone with access to your
+development tunnel can sign in as these test users, so do not use real accounts
+or real data in the local database.
 
 The runtime currently serves the local demo campaign and local browser client.
 It does not provide a production deployment profile or a guarantee that

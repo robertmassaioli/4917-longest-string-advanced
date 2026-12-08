@@ -20,6 +20,10 @@ test("speed test keeps the screen awake while measuring and releases it when fin
       postMessage(message) {
         if (message.length > 1 && window.__wakeLockStats.held > 0) window.__wakeLockStats.heldDuringMeasurement = true;
         const elapsedSeconds = message.length === 1 ? 0.01 : 30;
+        if (message.length > 1) {
+          setTimeout(() => this.onmessage?.({ data: { type: "search-progress", backend: "wasm-cpu-packed-aggregate",
+            elapsedSeconds, processed: 3_000_000, total: 3_000_000, rate: 100_000 } }), 0);
+        }
         setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
           backend: message.backend, elapsedSeconds, candidateIdsVisited: 100_000,
         } } }), 0);
@@ -35,7 +39,7 @@ test("speed test keeps the screen awake while measuring and releases it when fin
   await page.goto("/");
   await page.getByRole("link", { name: "Device & speed" }).click();
   await page.getByRole("button", { name: "Run configured-backend speed test" }).click();
-  await expect(page.getByText(/Recommended default: Automatic/)).toBeVisible();
+  await expect(page.getByText(/Fastest measured:/)).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__wakeLockStats.releases)).toBe(1);
   const stats = await page.evaluate(() => window.__wakeLockStats);
   expect(stats.requests).toBe(1);

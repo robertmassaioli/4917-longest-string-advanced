@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { canonicalUnitResultBytes, type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, type AssignedInterval, type AssignedPrefix } from "../../../../shared/domain.ts";
 import { AccountService } from "../../../../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
 import type { ContributionSnapshot } from "../../../../shared/contribution.ts";
@@ -17,7 +17,7 @@ interface Harness {
   now: { value: number };
   makeService(): LocalDomainService;
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number;
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
     staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
@@ -39,14 +39,14 @@ async function harness(context: TestContext): Promise<Harness> {
     return service;
   };
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number;
+    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
     staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
     winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
     accountAuth?: any } = {}) => {
     const server = createLocalApiServer(service, {
-      maxCandidatesPerUnit: "10",
+      maxCandidatesPerUnit: CANDIDATE_RANGE_SIZE.toString(),
       leaseDurationMs: 30_000,
       ...options,
       idFactory: () => `api-id-${++id}`,
@@ -71,7 +71,7 @@ async function harness(context: TestContext): Promise<Harness> {
   return { now, makeService, makeApi };
 }
 
-function installCampaign(service: LocalDomainService, length = 2): void {
+function installCampaign(service: LocalDomainService, length = 16): void {
   service.createCampaign({
     campaignId: "campaign-1",
     length,
@@ -152,16 +152,20 @@ test("winner routes bound responses, keep identities private and require account
 
 test("evidence summary avoids winners and nested route pages a large tie set", async context => {
   const h = await harness(context), service = h.makeService();
-  installCampaign(service, 7);
-  const api = await h.makeApi(service, { maxCandidatesPerUnit: "128" }), guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "105" }, guest.cookie);
+  installCampaign(service, 16);
+  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const rangeSize = CANDIDATE_RANGE_SIZE;
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: rangeSize.toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
-  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "large-tie", requestedCandidates: "105" }, guest.cookie);
-  const { assignment } = await leased.json() as { assignment: AssignedInterval };
+  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "large-tie");
+  assert.equal(leased.status, 200, await leased.clone().text());
+  const { assignments } = await leased.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = assignments[0] && expandAssignment(assignments[0]);
+  assert.ok(assignment);
   const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 7, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
-    winners: Array.from({ length: 105 }, (_, index) => ({ id: String(index), score: "1" })) };
+    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: (rangeSize - 105n).toString(), pruned: "0", errors: "0" }, bestScore: "1",
+    winners: Array.from({ length: 105 }, (_, index) => ({ id: (BigInt(assignment.interval.startId) + BigInt(index)).toString(), score: "1" })) };
   service.submit({ submissionId: "large-tie-report", assignment, result, contentHash: hashUnitResult(result, assignment) });
   service.ingestOne("large-tie-report");
 
@@ -177,15 +181,17 @@ test("evidence summary avoids winners and nested route pages a large tie set", a
   const secondResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/large-tie-report/winners?limit=100&cursor=${encodeURIComponent(first.nextCursor!)}`,
     { headers: { Cookie: guest.cookie } });
   const second = await secondResponse.json() as { items: Array<{ candidateId: string }>; nextCursor: string | null };
-  assert.deepEqual(second.items.map(row => row.candidateId), ["100", "101", "102", "103", "104"]);
+  assert.deepEqual(second.items.map(row => row.candidateId), Array.from({ length: 5 }, (_, index) =>
+    (BigInt(assignment.interval.startId) + 100n + BigInt(index)).toString()));
   assert.equal(second.nextCursor, null);
 });
 
-async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string): Promise<Response> {
+async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string, idempotencyKey?: string): Promise<Response> {
   return fetch(`${baseUrl}${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       ...(cookie ? { Cookie: cookie } : {}),
       Origin: origin ?? baseUrl,
     },
@@ -222,29 +228,42 @@ function cycleReport(assignment: AssignedInterval) {
   };
 }
 
+function expandAssignment(wire: AssignedInterval | AssignedPrefix): AssignedInterval {
+  if ("interval" in wire) return wire;
+  const startId = BigInt(`0x${wire.prefix}`) * CANDIDATE_RANGE_SIZE;
+  const { prefix: _prefix, ...identity } = wire;
+  return { ...identity, kind: "assigned-interval", length: 16,
+    interval: { startId: startId.toString(), endId: (startId + CANDIDATE_RANGE_SIZE).toString() } };
+}
+
 test("guest can create an inert run, receive a clamped lease, submit, and read pending status", async context => {
   const h = await harness(context);
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
   const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "25" }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   assert.equal(created.status, 201);
   const { run } = await created.json() as { run: { runId: string; state: string; allocatedCandidates: string } };
   assert.equal(run.state, "created");
   assert.equal(run.allocatedCandidates, "0");
 
   const leaseResponse = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
-    requestId: "lease-stable-1", requestedCandidates: "20",
-  }, guest.cookie);
+    requestedRanges: 1,
+  }, guest.cookie, undefined, "lease-stable-1");
+  assert.equal(leaseResponse.status, 200, await leaseResponse.clone().text());
   assert.equal(leaseResponse.status, 200);
-  const { assignment } = await leaseResponse.json() as { assignment: AssignedInterval };
-  assert.deepEqual(assignment.interval, { startId: "0", endId: "10" });
+  const { assignments } = await leaseResponse.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = assignments[0] && expandAssignment(assignments[0]);
+  assert.ok(assignment);
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 30_000);
   const duplicateLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
-    requestId: "lease-stable-1", requestedCandidates: "20",
-  }, guest.cookie);
-  assert.deepEqual((await duplicateLease.json() as { assignment: AssignedInterval }).assignment, assignment);
+    requestedRanges: 1,
+  }, guest.cookie, undefined, "lease-stable-1");
+  const duplicate = (await duplicateLease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> }).assignments[0];
+  assert.ok(duplicate);
+  assert.deepEqual(expandAssignment(duplicate), assignment);
 
   const result = cycleReport(assignment);
   const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
@@ -260,7 +279,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   const statusResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
   assert.equal(statusResponse.status, 200);
   const status = await statusResponse.json() as { run: { state: string }; receipts: { items: Array<{ submissionId: string; validation: string }>; nextCursor: string | null } };
-  assert.equal(status.run.state, "active");
+  assert.equal(status.run.state, "completed");
   assert.deepEqual(status.receipts.items.map(item => [item.submissionId, item.validation]), [["http-submission-1", "pending"]]);
 });
 
@@ -271,17 +290,17 @@ test("missing cookies and foreign run owners cannot read or write run state", as
   const api = await h.makeApi(service);
   const owner = await newGuest(api.baseUrl);
   const stranger = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "4" }, owner.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, owner.cookie);
   const { run } = await created.json() as { run: { runId: string } };
 
-  assert.equal((await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" })).status, 401);
+  assert.equal((await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() })).status, 401);
   assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`)).status, 401);
   assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: stranger.cookie } })).status, 404);
   assert.equal((await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/hidden/winners`, { headers: { Cookie: stranger.cookie } })).status, 404);
-  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "foreign" }, stranger.cookie)).status, 404);
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, stranger.cookie, undefined, "foreign")).status, 404);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/results`, {}, stranger.cookie)).status, 404);
   assert.equal((await post(api.baseUrl, "/api/runs", {
-    campaignId: "campaign-1", candidateAllowance: "2", guestId: "owner-controlled-id",
+    campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), guestId: "owner-controlled-id",
   }, stranger.cookie)).status, 400);
 });
 
@@ -303,7 +322,7 @@ test("server-issued guest cookie resolves after server and database reopen", asy
   installCampaign(service);
   const firstApi = await h.makeApi(service);
   const guest = await newGuest(firstApi.baseUrl);
-  const created = await post(firstApi.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "3" }, guest.cookie);
+  const created = await post(firstApi.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
   const tokenHash = createHash("sha256").update(guest.token).digest("hex");
   assert.ok(service.guestForTokenHash(tokenHash));
@@ -321,13 +340,14 @@ test("server-issued guest cookie resolves after server and database reopen", asy
 test("result acknowledgement is backed by durable receipt and ingestion outbox", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  installCampaign(service, 1);
+  installCampaign(service);
   const api = await h.makeApi(service);
   const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "1" }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "durable-lease" }, guest.cookie);
-  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "durable-lease");
+  const { assignments } = await lease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = expandAssignment(assignments[0]!);
   const result = cycleReport(assignment);
   const response = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
     submissionId: "durable-http-result", assignment, result, contentHash: hashUnitResult(result, assignment),
@@ -350,13 +370,14 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
 test("browser and shared canonical result bytes have exact parity", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  installCampaign(service, 1);
+  installCampaign(service);
   const api = await h.makeApi(service);
   const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "1" }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "canonical-parity" }, guest.cookie);
-  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "canonical-parity");
+  const { assignments } = await lease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = expandAssignment(assignments[0]!);
   const result = cycleReport(assignment);
   assert.equal(browserCanonicalBytes(result), canonicalUnitResultBytes({ ...result, validation: {
     report: "reported", winnerReplay: "pending", assurance: "unselected",
@@ -367,15 +388,16 @@ test("browser and shared canonical result bytes have exact parity", async contex
 test("run pause, resume, stop and expiry expose distinct lease outcomes and outstanding work", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  installCampaign(service, 1);
+  installCampaign(service);
   const api = await h.makeApi(service);
   const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "4" }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 4n).toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "before-pause", requestedCandidates: "2" }, guest.cookie);
-  const { assignment } = await lease.json() as { assignment: AssignedInterval };
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "before-pause");
+  const { assignments } = await lease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = expandAssignment(assignments[0]!);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/pause`, {}, guest.cookie)).status, 200);
-  const pausedLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "paused-request" }, guest.cookie);
+  const pausedLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "paused-request");
   assert.deepEqual(await pausedLease.json(), { status: "paused" });
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/resume`, {}, guest.cookie)).status, 200);
   const status = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
@@ -383,7 +405,7 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
   assert.equal(body.run.state, "active");
   assert.deepEqual(body.outstandingLeases.map(item => item.jobId), [assignment.jobId]);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/stop`, {}, guest.cookie)).status, 200);
-  const afterStop = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "stopped-request" }, guest.cookie);
+  const afterStop = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "stopped-request");
   assert.deepEqual(await afterStop.json(), { status: "stopped" });
   const stoppedStatus = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
   const stopped = await stoppedStatus.json() as { run: { state: string; allocatedCandidates: string }; outstandingLeases: unknown[] };
@@ -392,14 +414,81 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
   assert.deepEqual(stopped.outstandingLeases, []);
 
   const timed = await post(api.baseUrl, "/api/runs", {
-    campaignId: "campaign-1", candidateAllowance: "1", stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 1_000).toISOString() },
+    campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 1_000).toISOString() },
   }, guest.cookie);
   const { run: timedRun } = await timed.json() as { run: { runId: string } };
   h.now.value += 1_000;
   const expiredStatus = await fetch(`${api.baseUrl}/api/runs/${timedRun.runId}`, { headers: { Cookie: guest.cookie } });
   assert.equal((await expiredStatus.json() as { run: { state: string } }).run.state, "expired");
-  const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestId: "after-deadline" }, guest.cookie);
+  const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "after-deadline");
   assert.deepEqual(await expiredLease.json(), { status: "expired" });
+});
+
+test("server caps new reservations and renews a current lease without invalidating its original assignment", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service, { maxOutstandingUnitsPerRun: 1, maxOutstandingCandidatesPerRun: CANDIDATE_RANGE_SIZE.toString() });
+  const apiConfig = await (await fetch(`${api.baseUrl}/api/config`)).json() as
+    { leaseDurationMs: number; leaseRenewalIntervalMs: number; maxOutstandingUnits: number; maxOutstandingCandidates: string };
+  assert.deepEqual(apiConfig, { leaseDurationMs: 30_000, leaseRenewalIntervalMs: 10_000,
+    maxOutstandingUnits: 1, maxOutstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
+  const guest = await newGuest(api.baseUrl);
+  const run = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie)).json() as { run: { runId: string } };
+  const request = { requestedRanges: 1 };
+  const firstResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie, undefined, "one-reservation");
+  const firstWire = await firstResponse.json() as { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
+  const first = { ...firstWire, assignment: expandAssignment(firstWire.assignments[0]!) };
+  assert.equal(first.status, "leased");
+  assert.equal(BigInt(first.assignment.interval.endId) - BigInt(first.assignment.interval.startId), CANDIDATE_RANGE_SIZE);
+  const repeated = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie, undefined, "one-reservation");
+  assert.deepEqual(await repeated.json(), firstWire);
+  const capped = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`,
+    { requestedRanges: 1 }, guest.cookie, undefined, "blocked-reservation");
+  assert.deepEqual(await capped.json(), { status: "waiting", reason: "reservation-limit" });
+  const held = await (await fetch(`${api.baseUrl}/api/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie } })).json() as
+    { outstandingUnits: number; outstandingCandidates: string };
+  assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
+    { outstandingUnits: 1, outstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
+
+  h.now.value += 500;
+  const renewalRequest = { requestId: "renew-once", assignment: first.assignment };
+  const renewedResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie);
+  const renewedWire = await renewedResponse.json() as { status: string; assignment: AssignedInterval | AssignedPrefix };
+  const renewed = { ...renewedWire, assignment: expandAssignment(renewedWire.assignment) };
+  assert.equal(renewed.status, "renewed");
+  assert.ok(Date.parse(renewed.assignment.lease.expiresAt) > Date.parse(first.assignment.lease.expiresAt));
+  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewedWire);
+
+  const receiptResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
+    submissionId: "renewal-original-assignment", assignment: first.assignment,
+    result: cycleReport(first.assignment), contentHash: hashUnitResult(cycleReport(first.assignment), first.assignment),
+  }, guest.cookie);
+  assert.equal(receiptResponse.status, 202, "the current server expiry governs the original identity snapshot");
+  const afterSubmit = await (await fetch(`${api.baseUrl}/api/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie } })).json() as
+    { outstandingUnits: number; outstandingCandidates: string };
+  assert.deepEqual({ outstandingUnits: afterSubmit.outstandingUnits, outstandingCandidates: afterSubmit.outstandingCandidates },
+    { outstandingUnits: 0, outstandingCandidates: "0" });
+  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewedWire,
+    "a committed renewal outcome remains replayable after submission");
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`,
+    { ...renewalRequest, requestId: "new-renewal-after-submit" }, guest.cookie)).json() as { status: string }).status, "stale");
+
+  const nextRun = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie)).json() as { run: { runId: string } };
+  const shortLease = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
+    { requestedRanges: 1 }, guest.cookie, undefined, "short")).json() as { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
+  const shortAssignment = expandAssignment(shortLease.assignments[0]!);
+  assert.equal(shortLease.status, "leased");
+  h.now.value += 30_001;
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
+    { requestId: "expired-renewal", assignment: shortAssignment }, guest.cookie)).json() as { status: string }).status, "stale");
+  const replacement = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
+    { requestedRanges: 1 }, guest.cookie, undefined, "replacement")).json() as { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
+  const replacementAssignment = expandAssignment(replacement.assignments[0]!);
+  assert.equal(replacement.status, "leased");
+  assert.ok(BigInt(replacementAssignment.lease.generation) > BigInt(shortAssignment.lease.generation));
+  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
+    { requestId: "stale-renewal", assignment: shortAssignment }, guest.cookie)).json() as { status: string }).status, "stale");
 });
 
 test("local OAuth routes bind the initiating guest and require its account for campaign APIs", async context => {
@@ -409,9 +498,14 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const accountStore = new SqliteAccountStore(databasePath);
   const accounts = new AccountService(accountStore);
   let nextRandom = 0;
+  const oidcHelpers = {
+    randomPKCECodeVerifier: () => "v".repeat(43),
+    calculatePKCECodeChallenge: async (verifier: string) => `challenge-${verifier}`,
+  } as unknown as typeof import("openid-client");
   const loginForOrigin = (origin: string) => new AccountLoginService({ store: accountStore, accounts,
     config: { publicOrigin: origin, github: { clientId: "test-client", clientSecret: "test-secret" } },
     tokenFactory: () => "a".repeat(43), randomValue: () => `${String(++nextRandom).padStart(43, "s")}`,
+    openidClient: async () => oidcHelpers,
     fetch: async (input, init) => {
       const url = String(input);
       if (url === "https://github.com/login/oauth/access_token") {
@@ -440,7 +534,7 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const guest = await newGuest(baseUrl);
   const guestId = await service.guestForTokenHash(createHash("sha256").update(guest.token).digest("hex"));
   assert.ok(guestId);
-  const runResponse = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" }, guest.cookie);
+  const runResponse = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   assert.equal(runResponse.status, 401, "a guest session alone cannot reserve campaign work");
 
   const start = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
@@ -464,7 +558,7 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const accountToken = accountCookie.split(";", 1)[0]!.slice("p18_account=".length);
   assert.equal(await accountStore.accountForGuest(guestId), await accounts.accountForSession(accountSessionTokenHash(accountToken)));
 
-  const authorizedRun = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "2" },
+  const authorizedRun = await post(baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() },
     `${guest.cookie}; p18_account=${accountToken}`);
   assert.equal(authorizedRun.status, 201, `${await authorizedRun.clone().text()}\na signed-in account can use the guest identity linked during OAuth`);
   const runId = (await authorizedRun.json() as { run: { runId: string } }).run.runId;

@@ -11,6 +11,7 @@ import { writeEvaluatorManifest } from "../../src/artifacts/write-evaluator-mani
 import { connect, createServer } from "node:net";
 import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
+import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -19,7 +20,8 @@ async function fixture(context: { after(callback: () => void): void }, campaigns
   const directory = await mkdtemp(join(tmpdir(), "p18-runtime-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const manifestPath = join(directory, "evaluator-manifest.json");
-  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath, campaigns });
+  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: NATIVE, outputPath: manifestPath,
+    ...(campaigns?.length ? { campaignId: campaigns[0]!.campaignId, length: campaigns[0]!.length, campaigns } : {}) });
   return { directory, manifestPath };
 }
 
@@ -77,7 +79,7 @@ test("manifest parsing keeps legacy single-campaign manifests and validates expl
 });
 
 test("runtime provisions and advertises exactly the campaigns in its manifest", async context => {
-  const campaigns = Array.from({ length: 6 }, (_, index) => ({ campaignId: `demo-length-${index + 1}`, length: index + 1 }));
+  const campaigns = [{ campaignId: "longest-program-search-v1", length: 16 }];
   const f = await fixture(context, campaigns);
   const databasePath = join(f.directory, "multi-campaign.sqlite");
   const priorDatabase = new LocalDomainService(databasePath);
@@ -106,7 +108,7 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   assert.equal(response.status, 200);
   const body = await response.json() as { items: Array<{ campaignId: string; length: number; evaluator: { semanticsRevision: string; buildId: string } }> };
   assert.deepEqual(body.items.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
-  assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-demo-v1"));
+  assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-length16-v1"));
   const guestResponse = await fetch(`${origin}/api/guest-session`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
@@ -297,7 +299,7 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
   const create = await fetch(`http://127.0.0.1:${second.port}/api/runs`, {
     method: "POST",
     headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, "Content-Type": "application/json" },
-    body: JSON.stringify({ campaignId: "demo-length-2", candidateAllowance: "1" }),
+    body: JSON.stringify({ campaignId: "longest-program-search-v1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }),
   });
   const createBody = await create.json();
   assert.equal(create.status, 401, JSON.stringify(createBody));
@@ -335,18 +337,20 @@ test("SIGTERM stops an active replay child before closing durable state", async 
   const f = await fixture(context);
   const db = join(f.directory, "active-child.sqlite");
   const service = new LocalDomainService(db);
-  service.createCampaign({ campaignId: "demo-length-2", length: 2,
-    evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-demo-v1" } });
+  service.createCampaign({ campaignId: "longest-program-search-v1", length: 16,
+    evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-length16-v1" } });
   const guest = service.createGuest("runtime-replay-guest");
-  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "demo-length-2", candidateAllowance: "139" });
-  service.lease({ runId: "runtime-replay-run", requestId: "skip-138", requestedCandidates: "138", leaseDurationMs: 120_000 });
-  const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-138", requestedCandidates: "1", leaseDurationMs: 120_000 });
+  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "longest-program-search-v1",
+    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-first-range",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 120_000 });
   assert.ok(assignment);
+  const candidateId = assignment.interval.startId;
   const result = {
     protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 2, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
-    bestScore: "2", winners: [{ id: "138", score: "2" }],
+    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+    bestScore: "0", winners: [{ id: candidateId, score: "0" }],
   };
   service.submit({ submissionId: "runtime-replay-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
   service.close();
@@ -375,5 +379,5 @@ test("SIGTERM stops an active replay child before closing durable state", async 
   const reopened = new LocalDomainService(db);
   context.after(() => { try { reopened.close(); } catch { /* already closed */ } });
   assert.deepEqual(reopened.reportEvidence("runtime-replay-submission").winners,
-    [{ candidateId: "138", claimedScore: "2", replayState: "queued", actualScore: null }]);
+    [{ candidateId, claimedScore: "0", replayState: "queued", actualScore: null }]);
 });

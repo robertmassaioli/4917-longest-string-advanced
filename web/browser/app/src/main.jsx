@@ -13,6 +13,8 @@ function useSiteController(controller) {
 function RoutedApp() {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
   const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
@@ -21,7 +23,7 @@ function RoutedApp() {
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
-    const onNavigateLiveRun = () => navigate("/live-run");
+    const onNavigateLiveRun = () => navigateRef.current("/live-run");
     const onRunPreflight = async event => {
       const request = { resolve: event.detail.resolve, reject: event.detail.reject };
       preflightDecision.current = request;
@@ -77,7 +79,7 @@ function RoutedApp() {
       window.removeEventListener("p18:continue-run-preflight", onContinueRunPreflight);
       controller.dispose();
     };
-  }, [controller, navigate]);
+  }, [controller]);
   const onGetStarted = () => {
     if (state.account.state !== "signed-in") {
       navigate("/login");

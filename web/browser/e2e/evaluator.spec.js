@@ -4,6 +4,126 @@ async function openDiagnostics(page) {
   await page.locator(".diagnostic-lab > summary").click();
 }
 
+async function setRangeCount(page, count, { backend, intensity } = {}) {
+  await page.goto("/run-configuration");
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-count").fill(String(count));
+  await page.locator("#solve-requested-ranges").fill("1");
+  await page.locator("#solve-cpu-workers").selectOption("1");
+  if (backend) await page.locator("#solve-backend").selectOption(backend);
+  if (intensity) await page.locator("#solve-intensity").selectOption(intensity);
+  await installSavedSpeedTest(page, backend === "gpu" ? "gpu" : "cpu");
+  await page.goto("/");
+}
+
+async function configureRunType(page, type, configure = async () => {}) {
+  await page.goto("/run-configuration");
+  const radioValue = type === "deadline" ? "count" : type;
+  await page.locator(`input[name="run-type"][value="${radioValue}"]`).check();
+  if (type === "deadline") {
+    await page.locator("#solve-until-condition").selectOption("deadline");
+  }
+  await configure();
+  await installSavedSpeedTest(page);
+  await page.goto("/");
+}
+
+const CANDIDATE_RANGE_SIZE = 1n << 36n;
+
+async function installSavedSpeedTest(page, backend = "cpu") {
+  await page.evaluate(backend => {
+    const gpu = backend === "gpu" ? { rate: 2_000_000_000_000, elapsedSeconds: 30 } : null;
+    const cpu = backend === "cpu" ? { rate: 1_000_000_000_000, elapsedSeconds: 30 } : { rate: 500_000, elapsedSeconds: 30 };
+    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({
+      cpu, cpuMulticore: null, cpuWorkers: 1, gpu,
+      recommendedBackend: backend, fastestCpuBackend: "cpu", fastestBackend: backend,
+    }));
+  }, backend);
+}
+
+async function startRun(page) {
+  await page.locator("#solve-unit").click();
+  const ready = page.getByRole("heading", { name: "Your run is ready" });
+  try { await ready.waitFor({ timeout: 1_500 }); }
+  catch { /* Continuing a saved assignment starts directly without a new preflight. */ }
+  if (await ready.isVisible()) await page.getByRole("button", { name: "Continue", exact: true }).click();
+}
+
+async function mockAssignedSolveWorker(page, { gpuFailure = false, delayMs = 0 } = {}) {
+  await page.addInitScript(({ gpuFailure, delayMs }) => {
+    const NativeWorker = window.Worker;
+    window.Worker = class TestWorker {
+      constructor(url, options) {
+        if (!String(url).includes("evaluator-worker.js")) return new NativeWorker(url, options);
+        this.pending = null;
+      }
+      postMessage(message) {
+        if (message.type !== "solve-unit") return;
+        const active = message;
+        if (gpuFailure && message.backend === "gpu") {
+          setTimeout(() => this.onmessage?.({ data: { type: "error", message: "Injected GPU failure" } }), 0);
+          return;
+        }
+        const complete = async () => {
+          this.pending = null;
+          const { assignment } = active;
+          const width = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
+          const result = {
+            protocolVersion: assignment.protocolVersion, kind: "unit-result",
+            jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
+            length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+            evaluator: assignment.evaluator,
+            outcomes: { halted: "0", cycled: "0", pruned: width, errors: "0" },
+            bestScore: null, winners: [],
+          };
+          const { hashUnitResult } = await import("/canonical-result.js");
+          this.onmessage?.({ data: { type: "solve-result", poolProtocolVersion: active.poolProtocolVersion,
+            chunkId: active.chunkId, result, contentHash: await hashUnitResult(result),
+            backendUsed: "cpu", fallbackReason: null } });
+        };
+        const timer = setTimeout(() => void complete(), delayMs);
+        this.pending = { timer, active };
+      }
+      terminate() { if (this.pending) clearTimeout(this.pending.timer); this.pending = null; }
+    };
+    const Worker = window.Worker;
+    window.Worker = class CancellableTestWorker extends Worker {
+      postMessage(message) {
+        if (message.type === "cancel" && this.pending) {
+          clearTimeout(this.pending.timer);
+          const { active } = this.pending;
+          this.pending = null;
+          setTimeout(() => this.onmessage?.({ data: { type: "solve-cancelled",
+            poolProtocolVersion: active.poolProtocolVersion, chunkId: active.chunkId } }), 0);
+          return;
+        }
+        super.postMessage(message);
+      }
+    };
+  }, { gpuFailure, delayMs });
+}
+
+async function signInDevelopmentAccount(page, email = "new-volunteer@example.test") {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const response = await fetch("/api/guest-session", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (!response.ok) throw new Error(`Could not create test guest session: ${response.status}`);
+    localStorage.setItem("p18-browser-guest-v2", "ready");
+  });
+  const response = await page.evaluate(async email => {
+    const result = await fetch("/api/dev/magic-link", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }) });
+    return { status: result.status, body: await result.json() };
+  }, email);
+  expect(response.status, `development sign-in link should be available: ${JSON.stringify(response.body)}`).toBe(200);
+  const { url } = response.body;
+  await page.goto(url);
+  const session = await page.request.get("/api/account/session");
+  expect(session.status()).toBe(200);
+  expect((await session.json()).authenticated).toBe(true);
+}
+
 async function evaluate(page, { length, id, backend }) {
   await page.goto("/");
   await openDiagnostics(page);
@@ -85,13 +205,13 @@ async function searchRange(page, length, backend) {
 
 const nativeSearchGoldens = [
   // Exact totals from c-impl/tests/test_search_aggregate.cpp and the native CLI.
-  { length: 1, searchSpaceSize: "16", skippedZeroLeadingIds: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
+  { length: 1, searchSpaceSize: "15", skippedZeroLeadingIds: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
     errors: 0, bestOutputCharacters: "1", winnerCount: 1, firstWinnerProgram: [8] },
-  { length: 2, searchSpaceSize: "256", skippedZeroLeadingIds: 16, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
+  { length: 2, searchSpaceSize: "240", skippedZeroLeadingIds: 16, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
     errors: 0, bestOutputCharacters: "2", winnerCount: 6, firstWinnerProgram: [8, 10] },
-  { length: 3, searchSpaceSize: "4096", skippedZeroLeadingIds: 256, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
+  { length: 3, searchSpaceSize: "3840", skippedZeroLeadingIds: 256, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
     errors: 0, bestOutputCharacters: "3", winnerCount: 6, firstWinnerProgram: [8, 10, 8] },
-  { length: 4, searchSpaceSize: "65536", skippedZeroLeadingIds: 4096, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
+  { length: 4, searchSpaceSize: "61440", skippedZeroLeadingIds: 4096, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
     errors: 0, bestOutputCharacters: "32", winnerCount: 24, firstWinnerProgram: [3, 8, 10, 15] },
 ];
 
@@ -203,10 +323,9 @@ test("invalid candidate IDs are rejected before a worker starts", async ({ page 
 
 test("volunteer page renders its visual baseline", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator("h1")).toHaveText("Help search for the longest-running program.");
-  await expect(page.locator("#solve-unit")).toBeEnabled();
-  await expect(page.locator("#solve-length-label")).toBeVisible();
-  await expect(page.locator("#solve-length")).toBeEnabled();
+  await expect(page.getByRole("heading", { level: 1, name: "Help search for the longest-running program." })).toBeVisible();
+  await expect(page.locator("#solve-unit")).toBeDisabled();
+  await expect(page.getByText("An account is required to participate.")).toBeVisible();
   await expect(page).toHaveScreenshot("volunteer-page.png");
 });
 
@@ -326,21 +445,17 @@ test("bounded WASM completion pool merges unsigned ID batches exactly", async ({
 });
 
 test("automatic assigned-unit GPU failure discards the attempt and completes the whole unit on CPU", async ({ page }) => {
-  await page.route("**/solver.wgsl", async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: "this is intentionally invalid WGSL" });
-  });
+  await mockAssignedSolveWorker(page, { gpuFailure: true });
+  await signInDevelopmentAccount(page);
   await page.goto("/");
-  await page.locator("#solve-count").fill("2");
-  await page.locator("#solve-unit-size").fill("2");
-  await page.locator("#solve-backend").selectOption("auto");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 2", { timeout: 30_000 });
-  await expect(page.locator("#solve-backend-status")).toContainText("entire assigned unit was recomputed on CPU");
+  await setRangeCount(page, "1", { backend: "auto" });
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
+  await expect(page.locator("#solve-backend-status")).toContainText("completed with WASM CPU");
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(pageItems(status.receipts)).toHaveLength(1);
-  expect(status.submittedCandidates).toBe("2");
+  expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
   expect(pageItems(status.evidence).every(item => item.assurance === "unselected")).toBe(true);
 });
 
@@ -348,18 +463,14 @@ test("explicit GPU failure offers same-run CPU retry without a new assignment", 
   const leases = [];
   const submissions = [];
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leases.push(request.postDataJSON());
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leases.push(request.headers()["idempotency-key"]);
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(request.postDataJSON());
   });
-  await page.route("**/solver.wgsl", async route => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: "this is intentionally invalid WGSL" });
-  });
+  await mockAssignedSolveWorker(page, { gpuFailure: true });
+  await signInDevelopmentAccount(page);
   await page.goto("/");
-  await page.locator("#solve-count").fill("2");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-backend").selectOption("gpu");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "1", { backend: "gpu" });
+  await startRun(page);
   await expect(page.locator("#solve-switch-cpu")).toBeVisible({ timeout: 10_000 });
   expect(leases).toHaveLength(1);
   expect(submissions).toHaveLength(0);
@@ -367,61 +478,59 @@ test("explicit GPU failure offers same-run CPU retry without a new assignment", 
     JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).activeAssignment);
 
   await page.locator("#solve-switch-cpu").click();
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 2", { timeout: 20_000 });
-  expect(leases.length).toBeGreaterThanOrEqual(3);
-  expect(leases[0].requestId).toBe(leases[1].requestId);
-  expect(submissions).toHaveLength(2);
+  await page.goto("/run-configuration");
+  await page.locator("#solve-backend").selectOption("cpu");
+  await page.locator("#solve-cpu-workers").selectOption("1");
+  await page.goto("/");
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 20_000 });
+  expect(leases.length).toBeGreaterThanOrEqual(1);
+  expect(submissions).toHaveLength(1);
   expect(submissions[0].assignment.jobId).toBe(failedAssignment.jobId);
-  expect(submissions[1].assignment.jobId).not.toBe(failedAssignment.jobId);
 });
 
-test("WASM CPU completes a 100-ID assigned unit with durable pending-validation receipt @webgpu", async ({ page }) => {
+test("CPU completes a full candidate range with a durable pending-validation receipt", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   await page.goto("/");
-  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
-  test.skip(!hasAdapter, "Run the 100-ID CPU/GPU backend receipts in the GPU test configuration with its fresh database");
-  await page.locator("#solve-count").fill("100");
-  await page.locator("#solve-unit-size").fill("100");
-  await page.locator("#solve-backend").selectOption("cpu");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
+  await setRangeCount(page, "1", { backend: "cpu" });
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(pageItems(status.receipts)).toHaveLength(1);
   expect(pageItems(status.receipts)[0].validation).toBe("pending");
   expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
-}, { tag: "@webgpu" });
+});
 
-test("count mode clips tiny units to exactly 100 and reuses the same guest and run after reload", async ({ page }) => {
+test("count mode allocates full candidate ranges and reuses the same guest and run after reload", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   const assignments = [];
-  let guestSessions = 0;
+  let guestSessions = 1;
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith("/api/guest-session")) guestSessions++;
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url()))
       assignments.push(request.postDataJSON().assignment);
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("100");
-  await page.locator("#solve-unit-size").fill("7");
-  await page.locator("#solve-backend").selectOption("auto");
-  await page.locator("#solve-intensity").selectOption("high");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 30_000 });
+  await setRangeCount(page, "100", { backend: "auto", intensity: "high" });
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${100n * CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
   await expect(page.locator("#solve-output")).toContainText("completed");
-  expect(assignments).toHaveLength(15);
+  expect(assignments).toHaveLength(100);
   const total = assignments.reduce((sum, assignment) => {
-    expect(assignment.length).toBe(2);
-    const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
-    expect(width).toBeLessThanOrEqual(7n);
-    return sum + width;
+    expect(assignment.prefix).toMatch(/^[0-9a-f]{7}$/);
+    return sum + CANDIDATE_RANGE_SIZE;
   }, 0n);
-  expect(total).toBe(100n);
+  expect(total).toBe(100n * CANDIDATE_RANGE_SIZE);
   expect(new Set(assignments.map(assignment => assignment.runId)).size).toBe(1);
   const runId = assignments[0].runId;
   expect(guestSessions).toBe(1);
 
   await page.reload();
-  await expect(page.locator("#solve-output")).toContainText(`Run ${runId}`);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId)).toBe(runId);
+  await page.goto("/run-configuration");
   await expect(page.locator("#solve-backend")).toHaveValue("auto");
   await expect(page.locator("#solve-intensity")).toHaveValue("high");
   const leaseCountBefore = assignments.length;
@@ -430,13 +539,36 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
   expect(guestSessions).toBe(1);
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
   expect(status.run.state).toBe("completed");
-  expect(status.submittedCandidates).toBe("100");
-  expect(pageItems(status.receipts)).toHaveLength(15);
+  expect(status.submittedCandidates).toBe((100n * CANDIDATE_RANGE_SIZE).toString());
+  expect(pageItems(status.receipts)).toHaveLength(100);
   expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
   expect(pageItems(status.evidence).every(evidence => evidence.assurance === "unselected")).toBe(true);
 });
 
+test("an active assigned range completes within its lease without renewal requests", async ({ page }) => {
+  await mockAssignedSolveWorker(page, { delayMs: 1_800 });
+  await signInDevelopmentAccount(page);
+  let renewals = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/renew$/.test(request.url())) renewals++;
+  });
+  await page.goto("/");
+  await setRangeCount(page, "1", { backend: "cpu" });
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 15_000 });
+  expect(renewals).toBe(0);
+  const completedRenewalCount = renewals;
+  await page.waitForTimeout(400);
+  expect(renewals).toBe(completedRenewalCount);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
+  expect(pageItems(status.receipts)).toHaveLength(1);
+});
+
 test("a matching durable acknowledgement clears the one-item queue before the next lease", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   const events = [];
   let queueAtSecondLease;
   let finishFirstResponse;
@@ -464,11 +596,10 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     await route.fulfill({ response });
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("2");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "2");
+  await startRun(page);
   await firstResponseReady;
-  await expect(page.locator("#solve-upload-status")).toContainText("Uploading saved complete unit");
+  await expect(page.locator("#solve-upload-status")).toContainText("Uploading saved complete candidate range");
   expect(events.filter(event => event === "lease")).toHaveLength(1);
   const queuedBeforeAck = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -489,8 +620,8 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
 
   finishFirstResponse();
   await expect(page.locator("#solve-upload-status")).toContainText("durable server receipt", { timeout: 10_000 });
-  // Two assigned units plus one final request that reports the allowance exhausted.
-  await expect.poll(() => events.filter(event => event === "lease").length).toBe(3);
+  // The client requests exactly the configured number of complete ranges.
+  await expect.poll(() => events.filter(event => event === "lease").length).toBe(2);
   expect(queueAtSecondLease).toBeNull();
   const queueAfterCompletion = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -501,11 +632,13 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     const saved = JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"));
     return (await fetch(`/api/runs/${encodeURIComponent(saved.runId)}`)).json();
   });
-  expect(status.submittedCandidates).toBe("2");
+  expect(status.submittedCandidates).toBe((2n * CANDIDATE_RANGE_SIZE).toString());
   expect(pageItems(status.receipts)).toHaveLength(2);
 });
 
 test("lost upload response retries the same durable receipt after reload without another lease", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   const submissions = [];
   let leaseCount = 0;
   let firstAttempt = true;
@@ -523,9 +656,8 @@ test("lost upload response retries the same durable receipt after reload without
     }
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("1");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "1");
+  await startRun(page);
   await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
   const savedBeforeReload = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -549,10 +681,12 @@ test("lost upload response retries the same durable receipt after reload without
   expect(savedAfterReload).toBeNull();
   const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), submissions[0].assignment.runId);
   expect(pageItems(status.receipts)).toHaveLength(1);
-  expect(status.submittedCandidates).toBe("1");
+  expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
 });
 
 test("offline pending upload survives reload and reconnect without resuming computation", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   let leaseCount = 0;
   let resultAttempts = 0;
   page.on("request", request => {
@@ -561,9 +695,8 @@ test("offline pending upload survives reload and reconnect without resuming comp
   });
   await page.route("**/api/runs/*/results", route => route.abort());
   await page.goto("/");
-  await page.locator("#solve-count").fill("2");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "2");
+  await startRun(page);
   await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
   expect(leaseCount).toBe(1);
 
@@ -578,15 +711,16 @@ test("offline pending upload survives reload and reconnect without resuming comp
 });
 
 test("upload from a stopped and reassigned lease remains visible and uncredited", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   let leaseCount = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
   });
   await page.route("**/api/runs/*/results", route => route.abort());
   await page.goto("/");
-  await page.locator("#solve-count").fill("1");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "1");
+  await startRun(page);
   await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
   const queued = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -611,46 +745,36 @@ test("upload from a stopped and reassigned lease remains visible and uncredited"
 });
 
 test("pause retains the current lease and prevents new work until explicit resume", async ({ page }) => {
+  await mockAssignedSolveWorker(page, { delayMs: 1_000 });
+  await signInDevelopmentAccount(page);
   const leaseRequests = [];
-  let releaseWasm;
-  let wasmSeenResolve;
-  const wasmSeen = new Promise(resolve => { wasmSeenResolve = resolve; });
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
-  });
-  await page.route("**/wasm/machine.js", async route => {
-    const response = await route.fetch();
-    wasmSeenResolve();
-    await new Promise(resolve => { releaseWasm = resolve; });
-    await route.fulfill({ response });
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.headers()["idempotency-key"]);
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("4");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
-  await wasmSeen;
+  await setRangeCount(page, "4");
+  await startRun(page);
   await page.locator("#pause-solve").click();
-  releaseWasm();
   await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
   expect(leaseRequests).toHaveLength(1);
   await expect(page.locator("#resume-solve")).toBeEnabled();
   const pausedStatus = await page.evaluate(async () => (await fetch("/api/runs/" +
     encodeURIComponent(JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId))).json());
-  expect(pausedStatus.outstandingCandidates).toBe("1");
-  await page.unroute("**/wasm/machine.js");
+  expect(pausedStatus.outstandingCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
   await page.locator("#resume-solve").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 4", { timeout: 15_000 });
-  expect(new Set(leaseRequests.map(request => request.requestId)).size).toBe(5);
-  expect(leaseRequests[0].requestId).toBe(leaseRequests[1].requestId);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${4n * CANDIDATE_RANGE_SIZE}`, { timeout: 15_000 });
+  expect(new Set(leaseRequests).size).toBe(4);
 });
 
 test("stop cancels at an evaluator slice boundary, keeps full receipts, and blocks later dispatch", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   const leaseRequests = [];
   let releaseResult;
   let resultSeenResolve;
   const resultSeen = new Promise(resolve => { resultSeenResolve = resolve; });
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.headers()["idempotency-key"]);
   });
   await page.route("**/api/runs/*/results", async route => {
     const response = await route.fetch();
@@ -659,9 +783,8 @@ test("stop cancels at an evaluator slice boundary, keeps full receipts, and bloc
     await route.fulfill({ response });
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("4");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await setRangeCount(page, "4");
+  await startRun(page);
   await resultSeen;
   await page.locator("#stop-solve").click();
   releaseResult();
@@ -670,34 +793,25 @@ test("stop cancels at an evaluator slice boundary, keeps full receipts, and bloc
   const status = await page.evaluate(async () => (await fetch("/api/runs/" +
     encodeURIComponent(JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId))).json());
   expect(status.run.state).toBe("stopped");
-  expect(status.submittedCandidates).toBe("1");
+  expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
   expect(status.outstandingCandidates).toBe("0");
 });
 
 test("hidden page pauses after the current unit and returning requires explicit resume", async ({ page }) => {
+  await mockAssignedSolveWorker(page, { delayMs: 1_000 });
+  await signInDevelopmentAccount(page);
   const leaseRequests = [];
-  let releaseWasm;
-  let wasmSeenResolve;
-  const wasmSeen = new Promise(resolve => { wasmSeenResolve = resolve; });
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.postDataJSON());
-  });
-  await page.route("**/wasm/machine.js", async route => {
-    const response = await route.fetch();
-    wasmSeenResolve();
-    await new Promise(resolve => { releaseWasm = resolve; });
-    await route.fulfill({ response });
+    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(request.headers()["idempotency-key"]);
   });
   await page.goto("/");
-  await page.locator("#solve-count").fill("3");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
-  await wasmSeen;
+  await setRangeCount(page, "3");
+  await startRun(page);
+  await expect.poll(() => leaseRequests.length).toBe(1);
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  releaseWasm();
   await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
   expect(leaseRequests).toHaveLength(1);
   await page.evaluate(() => {
@@ -706,14 +820,13 @@ test("hidden page pauses after the current unit and returning requires explicit 
   });
   await page.waitForTimeout(300);
   expect(leaseRequests).toHaveLength(1);
-  await page.unroute("**/wasm/machine.js");
   await page.locator("#resume-solve").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 3", { timeout: 15_000 });
-  expect(new Set(leaseRequests.map(request => request.requestId)).size).toBe(4);
-  expect(leaseRequests[0].requestId).toBe(leaseRequests[1].requestId);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${3n * CANDIDATE_RANGE_SIZE}`, { timeout: 15_000 });
+  expect(new Set(leaseRequests).size).toBe(3);
 });
 
 test("duration expiry resolves the worker and dispatches no later lease", async ({ page }) => {
+  await signInDevelopmentAccount(page);
   await page.clock.install();
   let leaseCount = 0;
   let resultCount = 0;
@@ -726,10 +839,8 @@ test("duration expiry resolves the worker and dispatches no later lease", async 
     body: `self.onmessage = ({data}) => { if (data.type === "solve-unit") self.postMessage({type: "solve-time-expired"}); };`,
   }));
   await page.goto("/");
-  await page.locator("#solve-mode").selectOption("duration");
-  await page.locator("#solve-duration").fill("1");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await configureRunType(page, "duration", async () => await page.locator("#solve-duration").fill("1"));
+  await startRun(page);
   await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
   expect(leaseCount).toBe(1);
   expect(resultCount).toBe(0);
@@ -738,25 +849,21 @@ test("duration expiry resolves the worker and dispatches no later lease", async 
   expect(Date.parse(status.run.expiresAt) - Date.parse(status.run.createdAt)).toBe(60_000);
 });
 
-test("Solve exposes only advertised campaign lengths and adjusts allowance bounds", async ({ page }) => {
-  await page.route("**/api/campaigns", route => route.fulfill({ json: { items: [
-    { campaignId: "campaign-length-1", length: 1, evaluator: { semanticsRevision: "test", buildId: "test" } },
-    { campaignId: "campaign-length-2", length: 2, evaluator: { semanticsRevision: "test", buildId: "test" } },
-  ] } }));
-  await page.goto("/");
-  await expect(page.locator("#solve-length-label")).toBeVisible();
-  await expect(page.locator("#solve-length option")).toHaveCount(2);
-  await page.locator("#solve-length").selectOption("campaign-length-1");
-  await expect(page.locator("#solve-allowance")).toHaveAttribute("max", "16");
-  await page.locator("#solve-length").selectOption("campaign-length-2");
-  await expect(page.locator("#solve-allowance")).toHaveAttribute("max", "256");
+test("Solve exposes the active length-16 campaign and full-range count bounds", async ({ page }) => {
+  await page.goto("/run-configuration");
+  await expect(page.locator(".campaign-summary")).toContainText("Longest-program search");
+  await expect(page.locator(".campaign-summary")).toContainText("remaining 9 nibbles");
+  await page.goto("/run-configuration");
+  await expect(page.locator("#solve-count")).toHaveAttribute("max", "65536");
 });
 
-test("default local runtime runs real assigned searches for every demo length", async ({ page }) => {
+test("default local runtime leases one full candidate range from its length-16 campaign", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
   const response = await page.request.get("/api/campaigns");
   expect(response.ok()).toBe(true);
   const campaigns = (await response.json()).items;
-  expect(campaigns.map(campaign => campaign.length).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(campaigns.map(campaign => campaign.length)).toEqual([16]);
 
   const leaseRequests = [];
   const submittedAssignments = [];
@@ -771,95 +878,57 @@ test("default local runtime runs real assigned searches for every demo length", 
     }
   });
   await page.goto("/");
-  for (const campaign of [...campaigns].sort((a, b) => a.length - b.length)) {
-    const allowance = campaign.length === 1 ? 16 : 100;
-    await page.locator("#solve-length").selectOption(campaign.campaignId);
-    await expect(page.locator("#solve-allowance")).toHaveAttribute("max", String(1 << (4 * campaign.length)));
-    await page.locator("#solve-mode").selectOption("count");
-    await page.locator("#solve-count").fill(String(allowance));
-    await page.locator("#solve-unit-size").fill("100");
-    await page.locator("#new-solve-run").click();
-    await page.locator("#solve-unit").click();
-    await expect(page.locator("#solve-output")).toContainText(`Received: ${allowance}`, { timeout: 30_000 });
-    await expect(page.locator("#solve-output")).toContainText("completed");
-
-    const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
-    const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-    expect(status.run.campaignId).toBe(campaign.campaignId);
-    expect(status.run.allocatedCandidates).toBe(String(allowance));
-    expect(status.submittedCandidates).toBe(String(allowance));
-    expect(status.receipts.items).toHaveLength(1);
-  }
+  const [campaign] = campaigns;
+  await setRangeCount(page, 1);
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
+  await expect(page.locator("#solve-output")).toContainText("completed");
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
+  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
+  expect(status.run.campaignId).toBe(campaign.campaignId);
+  expect(status.run.allocatedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
+  expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
+  expect(status.receipts.items).toHaveLength(1);
   expect(new Set(leaseRequests.map(request => request.runId))).toEqual(new Set(submittedAssignments.map(assignment => assignment.runId)));
-  expect(leaseRequests.length).toBeGreaterThanOrEqual(6);
-  expect(submittedAssignments.map(assignment => assignment.length)).toEqual([1, 2, 3, 4, 5, 6]);
-  expect(submittedAssignments.map(assignment => BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)))
-    .toEqual([16n, 100n, 100n, 100n, 100n, 100n]);
-}, { timeout: 120_000 });
+  expect(leaseRequests).toHaveLength(1);
+  expect(submittedAssignments.map(assignment => assignment.prefix)).toHaveLength(1);
+  expect(submittedAssignments[0].prefix).toMatch(/^[0-9a-f]{7}$/);
+});
 
-test("all stop modes submit and restore their selected allowance and campaign", async ({ page }) => {
-  const runRequests = [];
-  page.on("request", request => {
-    if (request.method() === "POST" && request.url().endsWith("/api/runs")) runRequests.push(request.postDataJSON());
-  });
-  await page.goto("/");
-  const startNewRun = async (mode, allowance, configure) => {
-    const expectedRequestCount = runRequests.length + 1;
-    await page.locator("#solve-mode").selectOption(mode);
-    await configure();
-    await page.locator("#new-solve-run").click();
-    await expect.poll(() => runRequests.length).toBe(expectedRequestCount);
-    await expect.poll(async () => page.evaluate(() =>
-      JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"))?.mode)).toBe(mode);
-    await expect(page.locator("#solve-output")).toContainText(`Assigned: 0 / ${allowance} candidates`);
-    const body = runRequests.at(-1);
-    expect(body.campaignId).toBe("demo-length-2");
-    expect(body.candidateAllowance).toBe(String(allowance));
-    expect(body.stopCondition.kind).toBe(mode);
-    if (mode === "duration") expect(body.stopCondition.durationMs).toBe(60_000);
-    if (mode === "deadline") expect(Date.parse(body.stopCondition.deadlineAt)).toBeGreaterThan(Date.now());
-    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")));
-    expect(saved).toMatchObject({ mode, allowance: String(allowance), campaignId: "demo-length-2", length: 2 });
-    await page.reload();
-    await expect(page.locator("#solve-mode")).toHaveValue(mode);
-    await expect(page.locator(mode === "count" ? "#solve-count" : "#solve-allowance"))
-      .toHaveValue(String(allowance));
-  };
+test("run type settings save and restore for manual, count, duration, and deadline modes", async ({ page }) => {
+  await page.goto("/run-configuration");
+  await page.locator('input[name="run-type"][value="manual"]').check();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1"))?.mode)).toBe("manual");
 
-  await startNewRun("count", 11, async () => await page.locator("#solve-count").fill("11"));
-  await startNewRun("duration", 17, async () => {
-    await page.locator("#solve-duration").fill("1");
-    await page.locator("#solve-allowance").fill("17");
-  });
-  await startNewRun("deadline", 19, async () => {
-    await page.locator("#solve-deadline-date").fill("2030-12-06");
-    await page.locator("#solve-deadline-time").fill("06:00");
-    await page.locator("#solve-time-zone").fill("Australia/Sydney");
-    await page.locator("#solve-allowance").fill("19");
-  });
-  await startNewRun("manual", 23, async () => await page.locator("#solve-allowance").fill("23"));
-
-  expect(runRequests.map(request => request.stopCondition.kind)).toEqual(["count", "duration", "deadline", "manual"]);
-  await page.evaluate(() => {
-    localStorage.setItem("p18-demo-length-2-run-v2", localStorage.getItem("p18-browser-solve-run-v3"));
-    localStorage.setItem("p18-demo-length-2-guest-v1", "ready");
-    localStorage.removeItem("p18-browser-solve-run-v3");
-    localStorage.removeItem("p18-browser-guest-v2");
-  });
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-count").fill("11");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1"))?.count)).toBe("11");
   await page.reload();
-  await expect(page.locator("#solve-mode")).toHaveValue("manual");
-  await expect(page.locator("#solve-allowance")).toHaveValue("23");
-  await startNewRun("manual", 23, async () => {});
-  const migrated = await page.evaluate(() => ({
-    run: JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")),
-    guest: localStorage.getItem("p18-browser-guest-v2"),
-  }));
-  expect(migrated.run).toMatchObject({ mode: "manual", allowance: "23", campaignId: "demo-length-2", length: 2 });
-  expect(migrated.guest).toBe("ready");
+  await expect(page.locator('input[name="run-type"][value="count"]')).toBeChecked();
+  await expect(page.locator("#solve-count")).toHaveValue("11");
+
+  await page.locator('input[name="run-type"][value="duration"]').check();
+  await page.locator("#solve-duration").fill("1");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1"))?.durationValue)).toBe("1");
+  await page.reload();
+  await expect(page.locator('input[name="run-type"][value="duration"]')).toBeChecked();
+  await expect(page.locator("#solve-duration")).toHaveValue("1");
+
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-until-condition").selectOption("deadline");
+  await page.locator("#solve-deadline-date").fill("2030-12-06");
+  await page.locator("#solve-deadline-time").fill("06:00");
+  await page.locator("#solve-time-zone").fill("Australia/Sydney");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1"))?.mode)).toBe("deadline");
+  await page.reload();
+  await expect(page.locator('input[name="run-type"][value="count"]')).toBeChecked();
+  await expect(page.locator("#solve-until-condition")).toHaveValue("deadline");
+  await expect(page.locator("#solve-deadline-date")).toHaveValue("2030-12-06");
 });
 
 test("expired duration stays undispatched after pause and hidden-tab return", async ({ page }) => {
   await page.clock.install();
+  await signInDevelopmentAccount(page);
   let leaseCount = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
@@ -872,10 +941,8 @@ test("expired duration stays undispatched after pause and hidden-tab return", as
     };`,
   }));
   await page.goto("/");
-  await page.locator("#solve-mode").selectOption("duration");
-  await page.locator("#solve-duration").fill("1");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-unit").click();
+  await configureRunType(page, "duration", async () => await page.locator("#solve-duration").fill("1"));
+  await startRun(page);
   await expect(page.locator("#solve-output")).toContainText("Evaluating 0 / 1");
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
@@ -893,8 +960,9 @@ test("expired duration stays undispatched after pause and hidden-tab return", as
 });
 
 test("deadline preview resolves an explicit IANA local time and fold offset", async ({ page }) => {
-  await page.goto("/");
-  await page.locator("#solve-mode").selectOption("deadline");
+  await page.goto("/run-configuration");
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-until-condition").selectOption("deadline");
   await page.locator("#solve-deadline-date").fill("2027-12-06");
   await page.locator("#solve-deadline-time").fill("06:00");
   await page.locator("#solve-time-zone").fill("Australia/Sydney");
@@ -907,38 +975,46 @@ test("deadline preview resolves an explicit IANA local time and fold offset", as
 });
 
 test("deadline run keeps its resolved UTC instant across timezone changes and reload", async ({ page }) => {
-  await page.goto("/");
-  await page.locator("#solve-mode").selectOption("deadline");
-  await page.locator("#solve-deadline-date").fill("2027-12-06");
-  await page.locator("#solve-deadline-time").fill("06:00");
-  await page.locator("#solve-time-zone").fill("Australia/Sydney");
-  await page.locator("#new-solve-run").click();
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
+  await configureRunType(page, "deadline", async () => {
+    await page.locator("#solve-deadline-date").fill("2027-12-06");
+    await page.locator("#solve-deadline-time").fill("06:00");
+    await page.locator("#solve-time-zone").fill("Australia/Sydney");
+    await page.locator("#solve-allowance").evaluate(element => {
+      element.value = "1";
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
+  await startRun(page);
   await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
   const savedExpiry = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).expiresAt);
+  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   expect(savedExpiry).toBe("2027-12-05T19:00:00.000Z");
+  await page.goto("/run-configuration");
   await page.locator("#solve-time-zone").fill("America/Los_Angeles");
   await expect(page.locator("#solve-deadline-preview")).toContainText("America/Los_Angeles");
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).expiresAt)).toBe(savedExpiry);
+  await page.goto("/live-run");
+  expect(await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId)
+    .then(status => status.run.expiresAt)).toBe(savedExpiry);
+  await page.goto("/run-configuration");
   await page.reload();
-  await expect(page.locator("#solve-output")).toContainText("Server expiry (UTC): 2027-12-05T19:00:00.000Z");
-  await expect(page.locator("#solve-time-zone")).toHaveValue("Australia/Sydney");
+  await expect(page.locator("#solve-time-zone")).toHaveValue("America/Los_Angeles");
 });
 
-test("stopping before the worker finishes never submits a partial unit", async ({ page }) => {
+test("stopping before the worker finishes never submits a partial candidate range", async ({ page }) => {
+  await mockAssignedSolveWorker(page, { delayMs: 400 });
+  await signInDevelopmentAccount(page);
   let resultSubmissions = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
   });
-  await page.route("**/wasm/machine.js", async route => {
-    await new Promise(resolve => setTimeout(resolve, 400));
-    await route.continue();
-  });
   await page.goto("/");
-  await page.locator("#solve-length").selectOption("demo-length-3");
-  await page.locator("#solve-count").fill("100");
-  await page.locator("#solve-unit-size").fill("100");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Assigned 100 IDs");
+  await setRangeCount(page, "1");
+  await startRun(page);
+  await expect(page.locator("#stop-solve")).toBeEnabled();
   await page.locator("#stop-solve").click();
   await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
   expect(resultSubmissions).toBe(0);
@@ -975,23 +1051,19 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
   }
 });
 
-test("WebGPU backend receives and records an exact 100-ID Solve unit @webgpu", async ({ page }) => {
+test("WebGPU worker rejects unsupported length-16 campaign ranges @webgpu", async ({ page }) => {
   await page.goto("/");
-  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
-  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  await page.locator("#solve-count").fill("100");
-  await page.locator("#solve-unit-size").fill("100");
-  await page.locator("#solve-backend").selectOption("gpu");
-  await page.locator("#solve-intensity").selectOption("balanced");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 100", { timeout: 60_000 });
-  await expect(page.locator("#solve-backend-status")).toContainText("completed with WebGPU");
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
-  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-  expect(pageItems(status.receipts)).toHaveLength(1);
-  expect(status.submittedCandidates).toBe("100");
-  expect(pageItems(status.receipts)[0].validation).toBe("pending");
-  expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
+  const assignment = syntheticAssignment(16, 1n << 60n, (1n << 60n) + CANDIDATE_RANGE_SIZE);
+  const errorMessage = await page.evaluate(assignment => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
+    const timeout = setTimeout(() => { worker.terminate(); reject(new Error("GPU length guard timed out")); }, 10_000);
+    worker.onmessage = ({ data }) => {
+      if (data.type === "error") { clearTimeout(timeout); worker.terminate(); resolve(data.message); }
+      else if (data.type === "solve-result") { clearTimeout(timeout); worker.terminate(); resolve("unexpected success"); }
+    };
+    worker.postMessage({ type: "solve-unit", assignment, backend: "gpu", intensity: "balanced" });
+  }), assignment);
+  expect(errorMessage).toContain("WebGPU supports lengths 1 through 8");
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {
@@ -1009,11 +1081,11 @@ test("WebGPU exhaustive range totals match native C goldens for lengths one thro
 test("account controls require sign-in before participation", async ({ page }) => {
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
   await page.goto("/");
-  await expect(page.locator("#account-status")).toHaveText("You need to sign in before your browser can reserve candidate ranges.");
-  await expect(page.locator("#account-sign-in")).toBeVisible();
-  await expect(page.locator("#account-logout")).toBeHidden();
-  await expect(page.locator('#account-sign-in form[action="/api/account/google/start"]')).toHaveAttribute("method", "post");
-  await expect(page.locator('#account-sign-in form[action="/api/account/github/start"]')).toHaveAttribute("method", "post");
+  await expect(page.locator("#solve-unit")).toBeDisabled();
+  await expect(page.locator("#run-launch .setup-footer")).toContainText("Sign in before starting.");
+  await page.goto("/login");
+  await expect(page.locator('form[action="/api/account/google/start"]')).toHaveAttribute("method", "post");
+  await expect(page.locator('form[action="/api/account/github/start"]')).toHaveAttribute("method", "post");
 });
 
 test("authenticated account controls allow sign-out", async ({ page }) => {
@@ -1027,11 +1099,12 @@ test("authenticated account controls allow sign-out", async ({ page }) => {
     authenticated = false;
     await route.fulfill({ status: 204, body: "" });
   });
-  await page.goto("/");
+  await page.goto("/account");
   await expect(page.locator("#account-status")).toHaveText("Your account is signed in. Individual search stats are not available yet.");
   await expect(page.locator("#account-sign-in")).toBeHidden();
-  await page.locator('#account-logout button').click();
-  await expect(page.locator("#account-status")).toHaveText("You need to sign in before your browser can reserve candidate ranges.");
+  await page.locator('header button:has-text("Sign out")').click();
+  await expect(page.locator('header a[href="/login"]')).toBeVisible();
+  await expect(page.locator('header button:has-text("Sign out")')).toBeHidden();
   expect(logoutRequest).toEqual({ method: "POST", body: {} });
 });
 
@@ -1042,14 +1115,13 @@ test("public contribution snapshot renders exact ledger units and aliases as tex
     rows: [{ rank: 1, alias: "<volunteer>", lifetime: { search: "9007199254740993", validation: "2", total: "9007199254740995" },
       last30Days: { search: "8", validation: "1", total: "9" } }],
   } }));
-  await page.goto("/");
+  await page.goto("/leaderboard");
   await expect(page.locator("#credits-status")).toHaveText("Current public contribution snapshot.");
   await expect(page.locator("#credits-table tbody td")).toHaveText([
-    "1", "<volunteer>", "9007199254740993", "2", "9007199254740995", "9",
+    "1", "<volunteer>", "—", "—", "9007199254740995", "9",
   ]);
   await expect(page.locator("#credits-table tbody td").nth(1)).toHaveText("<volunteer>");
-  await expect(page.locator("#credits-table tbody td").nth(2)).toHaveText("9007199254740993");
-  await expect(page.locator("#credits-heading")).toHaveText("Contribution Credits");
+  await expect(page.locator("#credits-heading")).toHaveText("Volunteer leaderboard");
 });
 
 test("public contribution snapshot shows a clear empty state before first refresh", async ({ page }) => {
@@ -1057,8 +1129,8 @@ test("public contribution snapshot shows a clear empty state before first refres
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({
     status: 200, json: { refreshedAtMs: 0, rows: [] },
   }));
-  await page.goto("/");
+  await page.goto("/leaderboard");
   await expect(page.locator("#credits-status")).toHaveText("No public contribution snapshot is available yet.");
   await expect(page.locator("#credits-table")).toBeHidden();
-  await expect(page.locator("#credits-section")).toContainText("not payments or a claim of exhaustive verification");
+  await expect(page.locator("#credits-section")).toContainText("accepted candidate ranges");
 });

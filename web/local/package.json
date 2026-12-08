@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node --experimental-strip-types src/server/start.ts",
+    "start": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/server/start.ts",
     "auth:seed-dev-users": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/seed-dev-users.ts",
     "auth:magic-link": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/magic-link-cli.ts",
     "auth:magic-link:new-volunteer": "npm run auth:magic-link -- --email new-volunteer@example.test",
@@ -20,7 +20,7 @@
     "backup": "node --experimental-strip-types src/backup/backup-cli.ts backup",
     "backup:verify": "node --experimental-strip-types src/backup/backup-cli.ts verify",
     "backup:restore": "node --experimental-strip-types src/backup/backup-cli.ts restore",
-    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test test/server/application-port.test.ts test/auth/account-store.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
+    "test": "npm run build:runtime && node --experimental-strip-types --test test/server/application-port.test.ts test/auth/account-store.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

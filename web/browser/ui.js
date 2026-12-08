@@ -974,7 +974,12 @@ async function solveLoop(config) {
 
     while (!solvePauseRequested && !solveStopRequested) {
       if (!await checkLocalDeadline()) break;
-      let assignment = solveRunInfo.pendingAssignments?.shift();
+      let assignment = solveRunInfo.activeAssignment;
+      if (assignment && Date.parse(assignment.lease.expiresAt) <= Date.now()) {
+        delete solveRunInfo.activeAssignment;
+        assignment = undefined;
+      }
+      if (!assignment) assignment = solveRunInfo.pendingAssignments?.shift();
       if (assignment) localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (!assignment) {
         const requestPayload = solveRunInfo.activeRequestId && solveRunInfo.activeRequestedRanges
@@ -1080,6 +1085,7 @@ async function solveLoop(config) {
       await putPendingUpload(payload);
       showUploadQueueMessage("Complete candidate range saved locally before upload.");
       if (!await deliverPendingUpload()) break;
+      delete solveRunInfo.activeAssignment;
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (solvePauseRequested || solveStopRequested) break;
     }

@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { createLocalBackup, restoreLocalBackup, verifyLocalBackup } from "../../src/backup/backup.ts";
 import { FileObjectStore } from "../../src/stores/file-object-store.ts";
 import { LocalDomainService } from "../../src/server/local-service.ts";
+import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
 
 interface Fixture { root: string; databasePath: string; objectDirectory: string; service: LocalDomainService }
 
@@ -21,10 +22,10 @@ async function fixture(context: TestContext): Promise<Fixture> {
 }
 
 function seed(service: LocalDomainService): void {
-  service.createCampaign({ campaignId: "c1", length: 2, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
+  service.createCampaign({ campaignId: "c1", length: 16, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
   service.createGuest("g1");
-  service.createRun({ runId: "r1", guestId: "g1", campaignId: "c1", candidateAllowance: "100" });
-  service.lease({ runId: "r1", requestId: "lease-1", requestedCandidates: "17", leaseDurationMs: 60_000 });
+  service.createRun({ runId: "r1", guestId: "g1", campaignId: "c1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  service.lease({ runId: "r1", requestId: "lease-1", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
 }
 
 function insertReplay(db: Database.Database, replayId: string, checkpoint: Buffer | null, checkpointRef: string | null, revision: number): void {
@@ -74,7 +75,7 @@ test("backup includes WAL state, deduplicates object refs, preserves legacy BLOB
   assert.deepEqual(Buffer.from(await new FileObjectStore(restored.objectDirectory).read(ref)), checkpoint);
   f.service.close();
   const reopened = new LocalDomainService(restored.databasePath, { clock: () => 1_800_000_000_000 });
-  assert.equal(reopened.getRun("r1")?.allocatedCandidates, "17");
+  assert.equal(reopened.getRun("r1")?.allocatedCandidates, CANDIDATE_RANGE_SIZE.toString());
   reopened.close();
   const after = states(restored.databasePath);
   assert.deepEqual(after, before, "reopening does not allocate candidates or advance replay computation");

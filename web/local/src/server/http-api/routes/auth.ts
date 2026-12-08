@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
-import { HttpError, cookieToken, parseObject, readJson, requireEmptyForm } from "../http.ts";
+import { HttpError, cookieToken, parseObject, publicRequestOrigin, readJson, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
 import type { ApplicationPort } from "../../../../../../coordinator/core/contracts.ts";
 
@@ -14,6 +14,21 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const guest = await service.createGuestSession(tokenHash, idFactory());
     context.header("Set-Cookie", `p18_guest=${token}; HttpOnly; SameSite=Lax; Path=/`);
     return context.json({ guestSession: { createdAt: guest.createdAt } }, 201);
+  });
+
+  app.post("/api/dev/magic-link", async context => {
+    if (!options.emailAuth?.devMagicLinksEnabled || !options.emailAuth.requestDevelopmentMagicLink)
+      throw new HttpError(404, "development sign-in links are not available");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["email"]);
+    if (typeof body.email !== "string") throw new HttpError(400, "email is required");
+    try {
+      const callbackOrigin = publicRequestOrigin(context.req.raw, context.get("requestOrigin"), options.publicOrigin);
+      const url = await options.emailAuth.requestDevelopmentMagicLink(body.email, `${callbackOrigin.origin}/`, context.req.raw.headers);
+      return context.json({ url });
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
+      throw new HttpError(503, "could not create a development sign-in link");
+    }
   });
 
   app.post("/api/account/:provider/start", async context => {
@@ -70,7 +85,8 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const authenticated = !!(legacyAccount ?? emailAccount);
     const user = emailAccount && options.emailAuth?.profileForRequest
       ? await options.emailAuth.profileForRequest(context.req.raw.headers) : undefined;
-    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true } : {}) }, authenticated ? 200 : 401);
+    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
+      devMagicLinksEnabled: options.emailAuth.devMagicLinksEnabled ?? false } : {}) }, authenticated ? 200 : 401);
   });
 }
 

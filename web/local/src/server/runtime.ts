@@ -228,7 +228,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const loginForOrigin = (origin: string): AccountLoginService => {
     let login = accountLogins.get(origin);
     if (!login) {
-      login = new AccountLoginService({ store: accountStore, accounts, config: { publicOrigin: origin, ...options.accountOAuth } });
+      login = new AccountLoginService({ store: accountStore, accounts, config: { publicOrigin: origin, ...options.accountOAuth },
+        openidClient: () => import("openid-client") });
       accountLogins.set(origin, login);
     }
     return login;
@@ -249,8 +250,12 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const startupSignalHandlers: Array<[NodeJS.Signals, () => void]> = options.installSignalHandlers
     ? [["SIGINT", onStartupSignal], ["SIGTERM", onStartupSignal]] : [];
   try {
-    if (options.emailAuthEnabled ?? process.env.P18_EMAIL_AUTH_ENABLED === "true")
-      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, guests: service });
+    if (options.emailAuthEnabled ?? process.env.P18_EMAIL_AUTH_ENABLED === "true") {
+      const devMagicLinksEnabled = process.env.P18_PROFILE === "local" &&
+        process.env.P18_DEV_MAGIC_LINKS_ENABLED !== "false" && !process.env.AWS_LAMBDA_FUNCTION_NAME &&
+        !process.env.AWS_EXECUTION_ENV && process.env.NODE_ENV !== "production";
+      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, guests: service, devMagicLinksEnabled });
+    }
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));

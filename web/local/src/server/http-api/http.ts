@@ -110,6 +110,17 @@ export function requestHostUrl(request: Request, listeningPort: number, publicOr
   return hostUrl;
 }
 
+/** Use the configured public origin for link callbacks only when the trusted proxy forwards that exact host. */
+export function publicRequestOrigin(request: Request, fallback: URL, publicOrigin?: string): URL {
+  if (!publicOrigin) return fallback;
+  const configured = new URL(publicOrigin);
+  const forwardedHost = request.headers.get("x-forwarded-host")?.toLowerCase();
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.toLowerCase();
+  return forwardedHost === configured.host.toLowerCase() && forwardedProto === configured.protocol.slice(0, -1)
+    ? configured
+    : fallback;
+}
+
 export function enforceSameOrigin(request: Request, listeningPort: number, publicOrigin?: string): void {
   const hostUrl = requestHostUrl(request, listeningPort, publicOrigin);
   const origin = request.headers.get("origin");

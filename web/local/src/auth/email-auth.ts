@@ -11,6 +11,7 @@ export interface LocalEmailAuthOptions {
   guests: Pick<ApplicationPort, "guestForTokenHash">;
   env?: Record<string, string | undefined>;
   captureEmail?: (message: { to: string; subject: string; url: string }) => void | Promise<void>;
+  devMagicLinksEnabled?: boolean;
 }
 
 function guestToken(headers: Headers): string | undefined {
@@ -30,13 +31,24 @@ async function accountAndClaim(userId: string, headers: Headers | undefined, opt
 export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
   const env = options.env ?? process.env;
   const origin = env.BETTER_AUTH_BASE_URL?.trim() || env.P18_PUBLIC_ORIGIN?.trim() || "http://127.0.0.1:8000";
+  const apiPort = env.P18_PORT?.trim() || "8000";
+  const localProxyOrigins = env.P18_PROFILE === "local" && env.NODE_ENV !== "production" &&
+    !env.AWS_LAMBDA_FUNCTION_NAME && !env.AWS_EXECUTION_ENV
+    ? [`http://localhost:${apiPort}`, `http://127.0.0.1:${apiPort}`]
+    : [];
   const secureCookies = new URL(origin).protocol === "https:";
   const secret = env.BETTER_AUTH_SECRET?.trim() || "local-development-only-better-auth-secret-32";
   const database = new Database(options.databasePath);
   database.pragma("journal_mode = WAL");
   const smtp = nodemailer.createTransport({ host: env.MAILPIT_SMTP_HOST?.trim() || "127.0.0.1",
     port: Number(env.MAILPIT_SMTP_PORT ?? "1025"), secure: false });
+  const devLinks = new Map<string, string>();
+  let captureDevelopmentLinkFor: string | undefined;
   const deliver = async (to: string, subject: string, url: string) => {
+    if (options.devMagicLinksEnabled && to.toLowerCase() === captureDevelopmentLinkFor) {
+      devLinks.set(to.toLowerCase(), url);
+      return;
+    }
     if (options.captureEmail) return options.captureEmail({ to, subject, url });
     await smtp.sendMail({ from: env.EMAIL_FROM?.trim() || "Matter Milestone <no-reply@example.test>", to, subject,
       text: `${subject}\n\n${url}`, html: `<p>${subject}</p><p><a href="${url}">Continue</a></p>` });
@@ -46,7 +58,8 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     database,
     secret,
     baseURL: origin,
-    trustedOrigins: ["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:8000", "http://127.0.0.1:8000", origin],
+    trustedOrigins: ["http://localhost:5174", "http://127.0.0.1:5174", "http://localhost:8000", "http://127.0.0.1:8000",
+      ...localProxyOrigins, origin],
     advanced: { useSecureCookies: secureCookies, defaultCookieAttributes: { sameSite: "lax", httpOnly: true, secure: secureCookies } },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
     plugins: [magicLink({
@@ -87,6 +100,26 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       return session?.user.emailVerified
         ? { name: session.user.name, email: session.user.email }
         : undefined;
+    },
+    devMagicLinksEnabled: options.devMagicLinksEnabled ?? false,
+    requestDevelopmentMagicLink: async (email: string, callbackURL: string, headers: Headers) => {
+      if (!options.devMagicLinksEnabled) throw new Error("development sign-in links are disabled");
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!["new-volunteer@example.test", "returning-volunteer@example.test"].includes(normalizedEmail))
+        throw new TypeError("Choose one of the seeded development accounts.");
+      devLinks.delete(normalizedEmail);
+      captureDevelopmentLinkFor = normalizedEmail;
+      try {
+        const requestHeaders = new Headers(headers);
+        requestHeaders.set("origin", new URL(callbackURL).origin);
+        await auth.api.signInMagicLink({ body: { email: normalizedEmail, callbackURL }, headers: requestHeaders });
+        const url = devLinks.get(normalizedEmail);
+        if (!url) throw new Error("Better Auth did not create a development sign-in link.");
+        return url;
+      } finally {
+        captureDevelopmentLinkFor = undefined;
+        devLinks.delete(normalizedEmail);
+      }
     },
     close: () => database.close(),
   };

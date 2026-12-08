@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
 import type { ObjectStore } from "../../../../coordinator/core/object-store.ts";
 import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 import { NativeReplayExecutor, ReplaySupervisor } from "../../src/replay/replay-supervisor.ts";
@@ -22,7 +23,7 @@ test("portable winner executor uses the same bounded native P18R framing as the 
   assert.equal(result.checkpoint, undefined);
 });
 
-async function fixture(context: test.TestContext, length = 1, allowance = "9", objectStore?: ObjectStore) {
+async function fixture(context: test.TestContext, length = 16, allowance = CANDIDATE_RANGE_SIZE.toString(), objectStore?: ObjectStore) {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-replay-"));
   const path = join(directory, "campaign.sqlite");
   let id = 0;
@@ -61,43 +62,44 @@ async function fixture(context: test.TestContext, length = 1, allowance = "9", o
   };
 }
 
-async function candidateEight(f: Awaited<ReturnType<typeof fixture>>, claimedScore = "1") {
+async function candidateInFirstRange(f: Awaited<ReturnType<typeof fixture>>, claimedScore = "0") {
   const service = f.service();
-  service.lease({ runId: "run-1", requestId: "skip-first-eight", requestedCandidates: "8", leaseDurationMs: 60_000 });
-  const assignment = service.lease({ runId: "run-1", requestId: "candidate-eight", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  const assignment = service.lease({ runId: "run-1", requestId: "candidate-first-range",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
-  assert.deepEqual(assignment.interval, { startId: "8", endId: "9" });
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
+  const candidateId = assignment.interval.startId;
   const result = {
     protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
-    bestScore: claimedScore, winners: [{ id: "8", score: claimedScore }],
+    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+    bestScore: claimedScore, winners: [{ id: candidateId, score: claimedScore }],
   };
-  const receipt = service.submit({ submissionId: "submission-8", assignment, result,
+  const receipt = service.submit({ submissionId: "submission-first-range", assignment, result,
     contentHash: hashUnitResult(result, assignment) });
-  return { assignment, result, receipt };
+  return { assignment, candidateId, result, receipt };
 }
 
 test("ingestion is idempotent and verified native replay publishes one exact best", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
-  assert.equal(f.service().reportEvidence("submission-8").intervalReported, false);
+  const { candidateId } = await candidateInFirstRange(f);
+  assert.equal(f.service().reportEvidence("submission-first-range").intervalReported, false);
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(await f.supervisor.runOne(), "replayed");
-  const evidence = f.service().reportEvidence("submission-8");
+  const evidence = f.service().reportEvidence("submission-first-range");
   assert.equal(evidence.intervalReported, true);
   assert.equal(evidence.assurance, "unselected");
-  assert.deepEqual(evidence.winners, [{ candidateId: "8", claimedScore: "1", replayState: "replayed", actualScore: "1" }]);
-  assert.deepEqual(f.service().verifiedBest("sem-v1", 1), { candidateId: "8", score: "1" });
+  assert.deepEqual(evidence.winners, [{ candidateId, claimedScore: "0", replayState: "replayed", actualScore: "0" }]);
+  assert.deepEqual(f.service().verifiedBest("sem-v1", 16), { candidateId, score: "0" });
   assert.equal(f.service().pendingIngestionCount("run-1"), 0);
   assert.equal(f.service().pendingOutbox().length, 0);
-  assert.equal(f.service().ingestOne("submission-8").winners.length, 1);
+  assert.equal(f.service().ingestOne("submission-first-range").winners.length, 1);
   assert.equal(f.service().pendingOutbox().length, 0);
 });
 
 test("hung, malformed, and oversized native frames defer replay without rejecting the candidate", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  const { candidateId } = await candidateInFirstRange(f);
   await f.supervisor.runOne();
   const directory = await mkdtemp(join(tmpdir(), "proposal18-bad-worker-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -113,36 +115,38 @@ test("hung, malformed, and oversized native frames defer replay without rejectin
     const supervisor = f.makeSupervisor(f.service(), { executablePath: workerPath, timeoutMs: fixtureCase.timeoutMs,
       killGraceMs: 100, executionLeaseMs: 2_500 });
     await assert.rejects(supervisor.runOne());
-    assert.deepEqual(f.service().reportEvidence("submission-8").winners,
-      [{ candidateId: "8", claimedScore: "1", replayState: "queued", actualScore: null }], fixtureCase.name);
+    assert.deepEqual(f.service().reportEvidence("submission-first-range").winners,
+      [{ candidateId, claimedScore: "0", replayState: "queued", actualScore: null }], fixtureCase.name);
     f.advance(60_000);
   }
 });
 
 test("native replay rejects a false claimed score without publishing a best", async context => {
   const f = await fixture(context);
-  await candidateEight(f, "2");
+  const { candidateId } = await candidateInFirstRange(f, "2");
   await f.supervisor.runOne();
   assert.equal(await f.supervisor.runOne(), "rejected");
-  assert.deepEqual(f.service().reportEvidence("submission-8").winners,
-    [{ candidateId: "8", claimedScore: "2", replayState: "rejected", actualScore: "1" }]);
-  assert.equal(f.service().verifiedBest("sem-v1", 1), undefined);
+  assert.deepEqual(f.service().reportEvidence("submission-first-range").winners,
+    [{ candidateId, claimedScore: "2", replayState: "rejected", actualScore: "0" }]);
+  assert.equal(f.service().verifiedBest("sem-v1", 16), undefined);
 });
 
 test("semantic replay identity deduplicates the same claimed candidate across reports", async context => {
   const f = await fixture(context);
   const service = f.service();
-  service.createCampaign({ campaignId: "campaign-2", length: 1, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  service.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
   const guest2 = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-2", candidateAllowance: "1" });
+  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   for (const runId of ["run-1", "run-2"]) {
-    const assignment = service.lease({ runId, requestId: `lease-${runId}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
+    const assignment = service.lease({ runId, requestId: `lease-${runId}`,
+      requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);
+    const candidateId = assignment.interval.startId;
     const result = {
       protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-      runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-      evaluator: assignment.evaluator, outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
-      bestScore: "1", winners: [{ id: "0", score: "1" }],
+      runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+      evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+      bestScore: "0", winners: [{ id: candidateId, score: "0" }],
     };
     service.submit({ submissionId: `submission-${runId}`, assignment, result,
       contentHash: hashUnitResult(result, assignment) });
@@ -150,23 +154,24 @@ test("semantic replay identity deduplicates the same claimed candidate across re
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(service.pendingOutbox().filter(item => item.kind === "replay-winner").length, 1);
-  assert.equal(await f.supervisor.runOne(), "rejected");
+  assert.equal(await f.supervisor.runOne(), "replayed");
   for (const runId of ["run-1", "run-2"]) {
     const [submission] = service.listRunReceipts(runId).items;
     assert.ok(submission);
     assert.equal(service.reportEvidence(submission.submissionId).winners.length, 1);
-    assert.equal(service.reportEvidence(submission.submissionId).winners[0]?.replayState, "rejected");
+    assert.equal(service.reportEvidence(submission.submissionId).winners[0]?.replayState, "replayed");
   }
 });
 
 test("an empty claimed winner set records the interval but leaves assurance unselected", async context => {
   const f = await fixture(context);
-  const assignment = f.service().lease({ runId: "run-1", requestId: "empty", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  const assignment = f.service().lease({ runId: "run-1", requestId: "empty",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const result = {
     protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 1, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: "1", errors: "0" },
+    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" },
     bestScore: null, winners: [],
   };
   f.service().submit({ submissionId: "empty-report", assignment, result,
@@ -180,7 +185,7 @@ test("an empty claimed winner set records the interval but leaves assurance unse
 
 test("healthy claims are not stolen; expired restart recovery preserves checkpoint and fences stale workers", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   await f.supervisor.runOne();
   const oldWork = f.service().claimReplayOne(1_000);
   assert.ok(oldWork);
@@ -211,7 +216,7 @@ test("healthy claims are not stolen; expired restart recovery preserves checkpoi
   const staleRevision = { ...recovered, checkpointRevision: recovered.checkpointRevision - 1 };
   await assert.rejects(reopened.recordReplaySliceDurable(staleRevision,
     { status: "pending", actualScore: "0", steps: "300", checkpoint: Buffer.from("stale revision object") }), /stale/);
-  assert.equal(reopened.recordReplaySlice(recovered, { status: "halted", actualScore: "1", steps: "1" }), "replayed");
+  assert.equal(reopened.recordReplaySlice(recovered, { status: "halted", actualScore: "0", steps: "1" }), "replayed");
 });
 
 test("failed object conversion leaves the legacy checkpoint authoritative", async context => {
@@ -219,8 +224,8 @@ test("failed object conversion leaves the legacy checkpoint authoritative", asyn
     async put(): Promise<never> { throw new Error("injected object-store failure"); },
     async read(): Promise<Uint8Array> { throw new Error("read should not be attempted"); },
   };
-  const f = await fixture(context, 1, "9", objectStore);
-  await candidateEight(f);
+  const f = await fixture(context, 16, CANDIDATE_RANGE_SIZE.toString(), objectStore);
+  await candidateInFirstRange(f);
   await f.supervisor.runOne();
   const first = f.service().claimReplayOne();
   assert.ok(first);
@@ -251,8 +256,8 @@ test("checkpoint object written before an expired fenced commit stays unreferenc
     },
     read(ref) { return storage.read(ref); },
   };
-  f = await fixture(context, 1, "9", store);
-  await candidateEight(f);
+  f = await fixture(context, 16, CANDIDATE_RANGE_SIZE.toString(), store);
+  await candidateInFirstRange(f);
   await f.supervisor.runOne();
   const first = f.service().claimReplayOne(1_000);
   assert.ok(first);
@@ -271,7 +276,7 @@ test("checkpoint object written before an expired fenced commit stays unreferenc
 
 test("healthy continuation slices do not increase infrastructure retry backoff", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   await f.supervisor.runOne();
   const first = f.service().claimReplayOne();
   assert.ok(first);
@@ -297,7 +302,7 @@ test("healthy continuation slices do not increase infrastructure retry backoff",
 
 test("ingestion retry is durable and respects exponential not-before time", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   const item = f.service().nextPendingIngestion();
   assert.ok(item);
   assert.equal(f.service().retryIngestion(item.outboxId, "temporary storage failure"), true);
@@ -312,53 +317,52 @@ test("ingestion retry is durable and respects exponential not-before time", asyn
 
 test("replay claims follow durable ready order and a failed job yields to later work", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   const service = f.service();
-  service.createCampaign({ campaignId: "campaign-length-2", length: 2,
-    evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
-  const guest = service.createGuest("guest-length-2");
-  service.createRun({ runId: "run-length-2", guestId: guest.guestId,
-    campaignId: "campaign-length-2", candidateAllowance: "1" });
-  const assignment = service.lease({ runId: "run-length-2", requestId: "length-2-zero",
-    requestedCandidates: "1", leaseDurationMs: 60_000 });
+  service.createCampaign({ campaignId: "campaign-second-evaluator", length: 16,
+    evaluator: { semanticsRevision: "sem-v2", buildId: "native-v2" } });
+  const guest = service.createGuest("guest-second-evaluator");
+  service.createRun({ runId: "run-second-evaluator", guestId: guest.guestId,
+    campaignId: "campaign-second-evaluator", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const assignment = service.lease({ runId: "run-second-evaluator", requestId: "second-evaluator-range",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
+  const candidateId = assignment.interval.startId;
   const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: 2, interval: assignment.interval,
+    campaignId: assignment.campaignId, runId: assignment.runId, length: 16, interval: assignment.interval,
     leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
-    winners: [{ id: "0", score: "1" }] };
-  service.submit({ submissionId: "submission-length-2", assignment, result,
+    outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" }, bestScore: "0",
+    winners: [{ id: candidateId, score: "0" }] };
+  service.submit({ submissionId: "submission-second-evaluator", assignment, result,
     contentHash: hashUnitResult(result, assignment) });
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(await f.supervisor.runOne(), "ingested");
 
   const first = service.claimReplayOne();
   assert.ok(first);
-  assert.equal(first.length, 1);
-  assert.equal(first.candidateId, "8");
+  assert.equal(first.semanticsRevision, "sem-v1");
   assert.equal(service.retryReplay(first), true);
   const second = service.claimReplayOne();
   assert.ok(second);
-  assert.equal(second.length, 2);
-  assert.equal(second.candidateId, "0");
+  assert.equal(second.semanticsRevision, "sem-v2");
 });
 
 test("ingestion bursts yield to ready replay work", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   const service = f.service();
   for (let index = 0; index < 2; index++) {
     const guestId = `empty-guest-${index}`;
     const runId = `empty-run-${index}`;
     const guest = service.createGuest(guestId);
-    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "1" });
+    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
     const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
-      requestedCandidates: "1", leaseDurationMs: 60_000 });
+      requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);
     const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-      campaignId: assignment.campaignId, runId, length: 1, interval: assignment.interval,
+      campaignId: assignment.campaignId, runId, length: 16, interval: assignment.interval,
       leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-      outcomes: { halted: "0", cycled: "0", pruned: "1", errors: "0" }, bestScore: null, winners: [] };
+      outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" }, bestScore: null, winners: [] };
     service.submit({ submissionId: `empty-submission-${index}`, assignment, result,
       contentHash: hashUnitResult(result, assignment) });
   }
@@ -367,12 +371,12 @@ test("ingestion bursts yield to ready replay work", async context => {
   assert.equal(await scheduler.runOne(), "ingested");
   assert.equal(await scheduler.runOne(), "replayed");
   assert.equal(service.pendingIngestionCount("empty-run-1"), 1);
-  assert.equal(service.reportEvidence("submission-8").winners[0]?.replayState, "replayed");
+  assert.equal(service.reportEvidence("submission-first-range").winners[0]?.replayState, "replayed");
 });
 
 test("maintenance timer progresses while a native replay child is awaiting output", async context => {
   const f = await fixture(context);
-  await candidateEight(f);
+  await candidateInFirstRange(f);
   assert.equal(await f.supervisor.runOne(), "ingested");
   const service = f.service();
   const originalSweep = service.sweepExpiredRuns.bind(service);
