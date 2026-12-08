@@ -95,7 +95,7 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
   assert.equal(result.gpu.elapsedSeconds, 3);
   assert.equal(result.cpu.rate, 1000);
   assert.equal(result.gpu.rate, 900);
-  assert.equal(result.recommendedBackend, "gpu");
+  assert.equal(result.recommendedBackend, "cpu");
   assert.equal(result.cpu.length, 7);
   assert.equal(result.gpu.length, 7);
   for (const backend of ["cpu", "gpu"]) {
@@ -115,7 +115,7 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
   }
 });
 
-test("speed test benchmarks multicore WASM but recommends WebGPU first when it is usable", async () => {
+test("speed test recommends the fastest measured evaluator, including multicore CPU", async () => {
   const requests = [];
   class MulticoreWorker {
     postMessage(message) {
@@ -143,7 +143,8 @@ test("speed test benchmarks multicore WASM but recommends WebGPU first when it i
   assert.equal(result.cpuMulticore.rate, 4000);
   assert.equal(result.gpu.rate, 500);
   assert.equal(result.fastestCpuBackend, "cpu-multicore");
-  assert.equal(result.recommendedBackend, "gpu");
+  assert.equal(result.recommendedBackend, "cpu");
+  assert.equal(result.fastestBackend, "cpu");
 });
 
 test("speed test escalates completed quick ranges through length eight", async () => {

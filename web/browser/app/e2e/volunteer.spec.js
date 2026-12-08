@@ -75,6 +75,41 @@ test("signed-in volunteers can proceed to campaign setup", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Personal bests by program length" })).toBeVisible();
 });
 
+test("a run speed preflight explains the fastest evaluator and batch before creating a run", async ({ page }) => {
+  const runRequests = [];
+  await page.addInitScript(() => {
+    localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
+    window.Worker = class {
+      postMessage(message) {
+        const rate = message.backend === "webgpu" ? 2_000_000_000_000 : 1_000_000_000_000;
+        const elapsedSeconds = message.length === 1 ? 1 : 30;
+        setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
+          backend: message.backend === "webgpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
+          candidateIdsPerSecond: rate, elapsedSeconds, candidateIdsVisited: rate * elapsedSeconds,
+        } } }), 0);
+      }
+      terminate() {}
+    };
+  });
+  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
+  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
+  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/config", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ maxLeaseDurationMs: 24 * 60 * 60 * 1000 }) }));
+  await page.route("**/api/guest-session", route => route.fulfill({ status: 201, contentType: "application/json", body: "{}" }));
+  await page.route("**/api/runs", route => { runRequests.push(route.request().method()); return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ run: { runId: "should-not-be-created", state: "created" } }) }); });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start run" }).click();
+  const dialog = page.getByRole("dialog", { name: "Your run is ready" });
+  await expect(dialog).toBeVisible({ timeout: 20_000 });
+  await expect(dialog).toContainText("WebGPU");
+  await expect(dialog).toContainText("10 candidate ranges at a time");
+  await expect(dialog).toContainText("sequentially");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.locator("[role=dialog]")).toHaveCount(0);
+  expect(runRequests).toEqual([]);
+});
+
 test("run type and schedule settings save locally and stay separate from the campaign page", async ({ page }) => {
   await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
   await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
@@ -156,9 +191,29 @@ test("scheduled run options show, save, and restore selected days, hours, and lo
 test("configured multicore WASM searches disjoint real worker ranges and submits one complete result", async ({ page }) => {
   let leased = false;
   let submitted;
-  await page.addInitScript(() => localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
-    mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
-  })));
+  await page.addInitScript(() => {
+    localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
+      mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
+    }));
+    const NativeWorker = window.Worker;
+    window.Worker = class {
+      constructor(...args) { this.worker = new NativeWorker(...args); }
+      set onmessage(handler) { this.worker.onmessage = handler; }
+      get onmessage() { return this.worker.onmessage; }
+      set onerror(handler) { this.worker.onerror = handler; }
+      get onerror() { return this.worker.onerror; }
+      postMessage(message) {
+        if (message.type !== "search") return this.worker.postMessage(message);
+        const rate = message.backend === "webgpu" ? 500_000_000 : message.range ? 2_000_000_000_000 : 1_000_000_000_000;
+        const elapsedSeconds = message.length === 1 ? 1 : 30;
+        setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
+          backend: message.backend === "webgpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
+          candidateIdsPerSecond: rate, elapsedSeconds, candidateIdsVisited: rate * elapsedSeconds,
+        } } }), 0);
+      }
+      terminate() { this.worker.terminate(); }
+    };
+  });
   await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
   await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
@@ -192,6 +247,8 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
 
   await page.goto("/");
   await page.getByRole("button", { name: "Start run" }).click();
+  await expect(page.getByRole("dialog", { name: "Your run is ready" })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect.poll(() => submitted, { timeout: 15_000 }).not.toBeUndefined();
   expect(submitted.result.interval).toEqual({ startId: "8", endId: "10" });
   expect(BigInt(submitted.result.outcomes.halted) + BigInt(submitted.result.outcomes.cycled) +

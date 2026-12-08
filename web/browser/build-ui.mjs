@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const browserRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const dist = resolve(browserRoot, "dist");
 await mkdir(dist, { recursive: true });
-for (const asset of ["candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js",
+for (const asset of ["candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js",
   "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
   "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "ui.js"]) {
   await copyFile(resolve(browserRoot, asset), resolve(dist, asset));

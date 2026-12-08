@@ -5,6 +5,7 @@ import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./uploa
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { hashUnitResult } from "./canonical-result.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
+import { DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -59,6 +60,7 @@ let solvePauseRequested = false;
 let solveStopRequested = false;
 let solveRunInfo;
 let solveCompletedLocal = 0n;
+let activeSpeedTestResult;
 let localTimeDeadlineMono = null;
 let uploadDeliveryPromise;
 let reservationConfigPromise;
@@ -89,29 +91,69 @@ async function reservationConfig() {
   return reservationConfigPromise;
 }
 
-function bestSavedSpeedTestRate() {
+function bestSavedSpeedTest() {
+  if (activeSpeedTestResult) return activeSpeedTestResult;
   try {
-    const saved = JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
-    const rates = [saved?.cpu?.rate, saved?.cpuMulticore?.rate, saved?.gpu?.rate]
-      .filter(rate => Number.isSafeInteger(rate) && rate > 0);
-    return rates.length ? Math.max(...rates) : null;
+    return JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
   } catch { return null; }
 }
 
-function maximumRangesWithinLease(maxLeaseDurationMs, candidatesPerSecond) {
-  if (!Number.isSafeInteger(maxLeaseDurationMs) || maxLeaseDurationMs <= 0) maxLeaseDurationMs = 24 * 60 * 60 * 1000;
-  if (!candidatesPerSecond) return 2;
-  const oneRangeMs = Math.ceil(Number(FIXED_CANDIDATE_RANGE_SIZE) * 1000 / candidatesPerSecond);
-  return Math.min(10, Math.floor(maxLeaseDurationMs / (2 * oneRangeMs)));
+function remainingScheduleWindowMs(schedule, now = new Date()) {
+  if (!isWithinLocalSchedule(now, schedule)) return 0;
+  const toMinuteBoundary = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds());
+  for (let minute = 0; minute < 24 * 60; minute++) {
+    const offset = toMinuteBoundary + minute * 60_000;
+    if (!isWithinLocalSchedule(new Date(now.getTime() + offset), schedule)) return offset;
+  }
+  return 24 * 60 * 60_000;
+}
+
+function configuredTimeRemainingMs(config = solveRunInfo) {
+  if (config === solveRunInfo && solveRunInfo?.runId) return remainingTimeBudgetMs();
+  if (config?.mode === "duration") return config.durationMs;
+  if (config?.deadlineAt) return Math.max(0, Date.parse(config.deadlineAt) - Date.now());
+  if (config?.mode === "schedule") return remainingScheduleWindowMs(config.schedule);
+  return Infinity;
+}
+
+function remainingConfiguredRanges(config = solveRunInfo) {
+  if (!config?.allowance) return Infinity;
+  const allowed = BigInt(config.allowance);
+  const completed = config === solveRunInfo ? solveCompletedLocal / FIXED_CANDIDATE_RANGE_SIZE : 0n;
+  const remaining = allowed > completed ? allowed - completed : 0n;
+  return Number(remaining > 10n ? 10n : remaining);
+}
+
+function makeBatchPlan(speedTest, config, serverConfig) {
+  return planCandidateBatch({ speedTest, leaseDurationMs: serverConfig.maxLeaseDurationMs ?? DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+    configuredMaximum: Number(solveRequestedRanges.value), remainingRanges: remainingConfiguredRanges(config),
+    remainingTimeMs: configuredTimeRemainingMs(config) });
+}
+
+async function runStartPreflight(config) {
+  const serverConfig = await reservationConfig();
+  const planOptions = { leaseDurationMs: serverConfig.maxLeaseDurationMs ?? DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+    configuredMaximum: Number(solveRequestedRanges.value), remainingRanges: remainingConfiguredRanges(config),
+    remainingTimeMs: configuredTimeRemainingMs(config) };
+  const { result, plan } = await new Promise((resolve, reject) => {
+    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: { planOptions, resolve, reject } }));
+  });
+  if (plan.batchSize < 1) throw new Error("Thank you for offering to help. This device cannot finish one full candidate range within the time remaining and the twofold lease safety margin. Choose a faster evaluator or adjust the run time settings.");
+  config.backend = result.recommendedBackend;
+  activeSpeedTestResult = result;
+  config.cpuWorkers = result.recommendedBackend === "cpu" && result.fastestCpuBackend === "cpu"
+    ? "1" : String(result.cpuWorkers ?? config.cpuWorkers ?? solveCpuWorkers.value);
+  return plan;
 }
 
 async function requestedRangesForLease() {
-  const config = await reservationConfig();
-  const speedTestRate = bestSavedSpeedTestRate();
-  const configuredMaximum = Number(solveRequestedRanges.value);
-  const capacity = maximumRangesWithinLease(config.maxLeaseDurationMs, speedTestRate);
-  if (capacity < 1) throw new Error("Thank you for offering to help. This device's best recent speed test does not leave enough time to finish one full candidate range with the twofold safety margin before the one-day lease expires. Try a faster evaluator, or run the speed test again after changing your compute settings.");
-  return { requestedRanges: Math.min(configuredMaximum, capacity, 10) };
+  const serverConfig = await reservationConfig();
+  const plan = makeBatchPlan(bestSavedSpeedTest(), solveRunInfo, serverConfig);
+  if (plan.batchSize < 1) {
+    if (plan.remainingRanges === 0) return { requestedRanges: 0 };
+    throw new Error("The remaining run time is too short to safely request another full candidate range.");
+  }
+  return { requestedRanges: plan.batchSize };
 }
 
 function readSavedSolveRun() {
@@ -269,6 +311,7 @@ async function deliverPendingUploadOnce() {
       const active = solveRunInfo.activeAssignment;
       if (!active || active.jobId === record.payload.assignment.jobId) {
         delete solveRunInfo.activeRequestId;
+        delete solveRunInfo.activeRequestedRanges;
         delete solveRunInfo.activeAssignment;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       }
@@ -620,7 +663,7 @@ async function createSolveRun(config) {
 }
 
 function nextRunConfiguration() {
-  const { runId, state, expiresAt, completedLocal, activeRequestId, activeAssignment, ...config } = solveRunInfo;
+  const { runId, state, expiresAt, completedLocal, activeRequestId, activeRequestedRanges, activeAssignment, ...config } = solveRunInfo;
   return config;
 }
 
@@ -913,8 +956,9 @@ async function solveLoop(config) {
   try {
     let status = await refreshSolveStatus();
     if (!solveRunInfo) {
-      await requestedRangesForLease();
-      await createSolveRun(config ?? buildSolveConfig());
+      const newConfig = config ?? buildSolveConfig();
+      await runStartPreflight(newConfig);
+      await createSolveRun(newConfig);
       status = await refreshSolveStatus();
     }
     // Drain the one durable payload before looking at lifecycle state or asking for any new work.
@@ -931,14 +975,23 @@ async function solveLoop(config) {
       let assignment = solveRunInfo.pendingAssignments?.shift();
       if (assignment) localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (!assignment) {
+        const requestPayload = solveRunInfo.activeRequestId && solveRunInfo.activeRequestedRanges
+          ? { requestedRanges: solveRunInfo.activeRequestedRanges } : await requestedRangesForLease();
+        if (requestPayload.requestedRanges < 1) {
+          solveOutput.textContent = "Run allowance complete. No further candidate ranges will be requested.";
+          break;
+        }
         const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
         solveRunInfo.activeRequestId = requestId;
+        solveRunInfo.activeRequestedRanges = requestPayload.requestedRanges;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
         const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`,
-          await requestedRangesForLease(), "POST", { "Idempotency-Key": requestId });
+          requestPayload, "POST", { "Idempotency-Key": requestId });
         if (solvePauseRequested || solveStopRequested) break;
         if (lease.status === "leased") {
           if (!Array.isArray(lease.assignments)) throw new Error("Server returned a leased response without an assignments array.");
+          delete solveRunInfo.activeRequestId;
+          delete solveRunInfo.activeRequestedRanges;
           solveRunInfo.pendingAssignments = lease.assignments.map(assignmentFromWire);
           assignment = solveRunInfo.pendingAssignments.shift();
           localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
@@ -950,6 +1003,7 @@ async function solveLoop(config) {
           if (latest?.outstandingCandidates === "0" && solveRunInfo.activeRequestId === requestId) {
             // The saved request was likely an expired lease after a reload; retry with a fresh stable key.
             delete solveRunInfo.activeRequestId;
+            delete solveRunInfo.activeRequestedRanges;
             delete solveRunInfo.activeAssignment;
             localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
           }
@@ -960,7 +1014,9 @@ async function solveLoop(config) {
           await refreshSolveStatus();
           if (["manual", "schedule"].includes(solveRunInfo.mode) && !solvePauseRequested && !solveStopRequested) {
             solveOutput.textContent += "\nThis run’s allowance is complete. Opening the next run…";
-            await createSolveRun(nextRunConfiguration());
+            const nextConfig = nextRunConfiguration();
+            await runStartPreflight(nextConfig);
+            await createSolveRun(nextConfig);
             continue;
           }
           solveOutput.textContent += "\nAllowance exhausted; no more IDs will be assigned.";
@@ -1091,6 +1147,7 @@ async function scheduledRunTick() {
       await prepareRunForConfiguration(scheduledRunConfig);
       if (solveRunInfo?.state === "paused") await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
       else if (solveRunInfo && ["completed", "stopped", "expired"].includes(solveRunInfo.state)) {
+        await runStartPreflight(scheduledRunConfig);
         await createSolveRun(scheduledRunConfig);
       }
       solvePauseRequested = false;
@@ -1211,6 +1268,7 @@ newSolveRunButton.addEventListener("click", async () => {
   try {
     const config = buildSolveConfig();
     await ensureSolveGuest();
+    await runStartPreflight(config);
     await createSolveRun(config);
     solveOutput.textContent += "\nNew run created. No work starts until Start / Continue is clicked.";
   } catch (error) { solveOutput.textContent = `Could not create run: ${error.message}`; }

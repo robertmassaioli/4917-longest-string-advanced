@@ -414,7 +414,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds measured` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
   return <section className={`device-card state-${state}`} aria-labelledby="device-heading">
     <div className="device-copy"><p className="eyebrow">OPTIONAL DEVICE CHECK</p><h2 id="device-heading">See how your browser performs</h2>
-      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. The speed test measures each available path; Automatic prefers WebGPU and falls back to your configured CPU workers.</p>
+      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. Before a run starts, its speed test selects the fastest measured path and uses that rate to size sequential candidate-range requests.</p>
       {state === "error" && <div className="device-error" role="alert"><p className="inline-error">{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
       {checking && <p className="inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
       {state === "complete" && result && <div className="calibration-results" role="status">
@@ -424,9 +424,9 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
       </div>}
       <div className="speed-test-panel" aria-labelledby="speed-test-heading">
         <h3 id="speed-test-heading">Compare evaluator speed</h3>
-        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. Automatic uses WebGPU first, then your configured CPU workers if WebGPU cannot run.</p>
+        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. The fastest measured evaluator is selected for the run.</p>
         {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.min(30, Math.floor(speedTest.progress.measuredSeconds))} of 30 seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}</div></>}
-        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Recommended default: <strong>Automatic · WebGPU first when available, then WASM CPU · {speedResult.cpuWorkers} workers</strong>. This device's speed test found {recommendation === "gpu" ? "WebGPU usable" : "WASM CPU to be the available recommended path"}; run configuration is set to Automatic and saved on this device.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so the saved compute method was not changed.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. The run will use this evaluator, and its measured rate determines how many candidate ranges are requested sequentially.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
         <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
       </div>
@@ -459,7 +459,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start uses your saved run configuration and requests an assigned range."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
     </div>
   </section>;
 }
@@ -498,11 +498,43 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
-          <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="10" step="1" defaultValue="10"/><small>Each full candidate range has a fixed one-day lease. Your best recent speed test sets the batch size so the estimated time for the whole batch has at least a twofold safety margin. Without a saved speed test, the client requests at most two ranges.</small></label>
+          <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="10" step="1" defaultValue="10"/><small>Before a run starts, a speed test sets the batch size for sequential processing. The estimate must fit within half the one-day lease and within the remaining run time and range allowance.</small></label>
         <label className="field">Fixed candidate range size <input id="solve-unit-size" type="number" min="68719476736" max="68719476736" step="1" defaultValue="68719476736" readOnly/><small>Every client processes the full nine-nibble suffix for one seven-nibble prefix. The browser divides that complete range among local workers.</small></label>
       </div>
       <div className="setup-footer"><p><strong>{accountState !== "signed-in" ? "Sign in before starting." : "Changes save automatically."}</strong> {accountState !== "signed-in" ? "Create an account or sign in to reserve candidate ranges." : "Return to the campaign and start when you are ready."}</p><Link className="button button-primary button-large" to="/">Back to campaign</Link></div>
     </div>
+  </div>;
+}
+
+export function RunPreflightView({ state = "idle", progress, plan, onContinue = () => {}, onCancel = () => {} }) {
+  if (state === "idle") return null;
+  const rate = plan?.fastest?.rate;
+  const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
+    ? null : plan.estimatedBatchTimeMs / 3_600_000;
+  return <div style={{ position: "fixed", inset: 0, zIndex: 100, display: "grid", placeItems: "center", padding: 20,
+    background: "rgba(2, 13, 16, .82)" }}>
+    <section role="dialog" aria-modal="true" aria-labelledby="run-preflight-title" className="setup-card"
+      style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
+      <p className="eyebrow">BEFORE YOUR RUN</p>
+      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      {state === "testing" ? <>
+        <p>We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size.</p>
+        <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
+      </> : plan?.batchSize > 0 ? <>
+        <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
+        <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong>, then process them sequentially. The estimated batch time is {durationHours < 0.01 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
+        <p>Batch size is limited by the configured maximum, remaining run allowance and time, and the one-day lease safety window.</p>
+      </> : <>
+        <p role="alert">This device cannot finish one full candidate range within the available time and lease safety limits. Change the compute method or run settings, then try again.</p>
+      </>}
+      <div className="setup-footer">
+        <p>{state === "testing" ? "No run or candidate range is requested until this check is complete." : "You can review this estimate before the run starts."}</p>
+        <div className="setup-actions">
+          <button className="button button-light" onClick={onCancel}>Cancel</button>
+          {state === "ready" && <button className="button button-primary" onClick={onContinue} disabled={plan?.batchSize < 1}>Continue</button>}
+        </div>
+      </div>
+    </section>
   </div>;
 }
 

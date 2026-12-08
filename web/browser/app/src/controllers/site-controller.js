@@ -203,16 +203,24 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
             try {
               const key = "p18-run-configuration-v1";
               const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
-              saved.backend = "auto";
+              saved.backend = result.recommendedBackend;
+              if (result.recommendedBackend === "cpu")
+                saved.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
               saved.recommendedBackend = result.recommendedBackend;
               globalThis.localStorage?.setItem(key, JSON.stringify(saved));
               const select = globalThis.document?.querySelector("#solve-backend");
-              if (select) { select.value = "auto"; select.dispatchEvent(new Event("change", { bubbles: true })); }
+              if (select) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
+              if (result.recommendedBackend === "cpu") {
+                const workers = globalThis.document?.querySelector("#solve-cpu-workers");
+                if (workers) { workers.value = saved.cpuWorkers; workers.dispatchEvent(new Event("change", { bubbles: true })); }
+              }
             } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
           }
           update({ speedTest: { state: "complete", result, error: "", progress: null,
             histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
+          return result;
         }
+        return result;
       } catch (error) {
         if (!cancelled && error.name !== "AbortError") update({ speedTest: {
           state: "error", result: null, error: error.message,

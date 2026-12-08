@@ -37,7 +37,7 @@ test("winner read rejects invalid program length and candidate provenance", asyn
   await controller.initialize(); assert.equal(controller.getSnapshot().publicWinners.state,"error"); controller.dispose();
 });
 
-test("speed test saves Automatic with WebGPU first as the preferred path", async () => {
+test("speed test saves the fastest measured evaluator as the preferred path", async () => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ mode: "manual", intensity: "low", cpuWorkers: "1" })]]);
   const storage = {
     getItem: key => values.get(key) ?? null,
@@ -63,9 +63,9 @@ test("speed test saves Automatic with WebGPU first as the preferred path", async
   try {
     const controller = createSiteController({ WorkerImpl: BenchmarkWorker });
     await controller.runSpeedTest();
-    assert.equal(select.value, "auto");
+    assert.equal(select.value, "gpu");
     assert.deepEqual(events, ["change"]);
-    assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "auto", recommendedBackend: "gpu" });
+    assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "gpu", recommendedBackend: "gpu" });
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
     controller.dispose();
   } finally {
@@ -76,7 +76,7 @@ test("speed test saves Automatic with WebGPU first as the preferred path", async
   }
 });
 
-test("speed test reads configured CPU workers and keeps Automatic as the run setting", async () => {
+test("speed test reads configured CPU workers and selects the fastest measured evaluator", async () => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ backend: "auto", cpuWorkers: "2" })]]);
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -101,7 +101,7 @@ test("speed test reads configured CPU workers and keeps Automatic as the run set
     const multiRanges = requests.filter(request => request.range && request.backend === "cpu");
     assert.ok(multiRanges.length >= 4);
     assert.equal(controller.getSnapshot().speedTest.result.cpuWorkers, 2);
-    assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
+    assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "cpu");
     controller.dispose();
   } finally {
     if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
