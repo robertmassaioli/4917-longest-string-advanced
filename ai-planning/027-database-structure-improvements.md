@@ -44,15 +44,28 @@
 
 **Recommendation: A — Support identity linking only, with a separate reviewed recovery/merge flow for existing duplicates.** It delivers multiple sign-in methods without making account merging an implicit side effect. The merge policy remains a separate design decision before any merge tooling is built.
 
+### Q4. How should the system compare aliases when enforcing global uniqueness?
+
+**Why it matters:** A uniqueness constraint needs one stable comparison rule. If `Ada` and `ada` are treated as distinct, users may see duplicate-looking names even though the database technically considers them different.
+
+**Worked example:** An existing account uses `Ada`. Another user tries to claim `ada`. With exact-string uniqueness the second claim succeeds; with normalized case-insensitive uniqueness it is rejected consistently.
+
+**Options:**
+
+- **A — Compare exact stored strings:** Simple and preserves current spelling exactly, but allows aliases that differ only by capitalization or Unicode normalization to coexist.
+- **B — Compare a normalized key:** Keep the chosen display spelling, but enforce uniqueness on a server-generated key made from trimmed NFKC-normalized, locale-independent lowercase text. This is more predictable for users but needs explicit normalization and migration handling.
+
+**Recommendation: B — Compare a normalized key.** It makes global uniqueness match what users generally perceive as the same alias. The tradeoff is that the normalization rule becomes part of the stored-data contract and must be versioned carefully if it changes.
+
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 1
+**Current improvement count:** 2
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first recorded improvement is to let one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -116,6 +129,39 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A provider identity that is not yet linked follows the explicit account-creation flow; it is not attached by matching email alone.
 - Existing OAuth sessions, guest memberships, contribution ownership, and Better Auth mappings retain their intended account owner through migration.
 - Account identity linking and any later account merge behavior are auditable.
+
+### Improvement 2 — Require globally unique contribution aliases
+
+**Problem today:** `contribution_aliases.account_id` is the primary key, but `alias` has no unique constraint or unique index. Multiple accounts can therefore choose the same alias. The alias table stores each account's display name, public opt-in state, and suppression/deletion state; it is used to label public contribution snapshots and validated-winner listings. See [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L30).
+
+**Goal:** No two accounts may hold the same alias. Keep the alias as a display name, not an identity key. `account_id` remains the internal owner key.
+
+**Proposed behavior:**
+
+- Enforce uniqueness across every non-null stored alias, whether or not its owner has opted into public display. Opting out hides the alias from public listings but continues to reserve it.
+- Preserve the user's display spelling in `alias` and enforce uniqueness on a server-generated `alias_key`.
+- Build `alias_key` from the trimmed alias using Unicode NFKC normalization and locale-independent lowercase conversion. A change to this normalization rule requires an explicit migration.
+- When the alias is cleared or suppressed, set both `alias` and `alias_key` to `NULL`; that releases the name. A suppressed contributor cannot reclaim an alias through the ordinary profile update path.
+- Reject a new alias or rename if its key is already held. Do not silently change another account's alias.
+
+**Proposed storage change:** Add nullable `alias_key` to `contribution_aliases` and a unique index on it. Every non-null `alias` must have a corresponding key; an absent alias has no key. The unique index applies regardless of `opted_in` or `deleted` status, so suppression must clear the key in the same transaction that clears the alias.
+
+**Migration outline:**
+
+1. Compute normalized keys for existing non-null aliases and report collision groups before changing the schema.
+2. If collisions exist, ask the affected account owners to choose new aliases; do not pick replacements automatically. Do not create the unique index until collisions are resolved.
+3. Add and backfill `alias_key`, validate that every non-null alias has its matching key, then add the unique index.
+4. Update alias creation, rename, opt-out, and suppression paths to maintain the alias and key atomically.
+5. Keep public snapshots and winner views gated by the existing opt-in and suppression checks; uniqueness does not make an alias public.
+
+**Acceptance criteria:**
+
+- Two accounts cannot hold the same normalized alias key.
+- Aliases differing only by case or canonical compatibility normalization collide under the proposed key rule.
+- An opted-out account continues to reserve its non-null alias while remaining absent from public listings.
+- Clearing/suppressing an alias clears its key and prevents the suppressed account from setting another alias through ordinary profile editing.
+- Conflicts are reported to users; the server never silently renames another account.
+- Existing collisions are resolved before the uniqueness constraint is enabled, with no account's alias changed without an explicit choice.
 
 ## How to add future improvements
 
