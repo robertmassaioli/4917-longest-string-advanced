@@ -8,11 +8,11 @@ This is a read-only schema inventory of the local database currently used by the
 
 ## Sources and scope
 
-- Campaign, run, lease, submission, interval, and replay tables are created and additively migrated in [`local-service.ts`](../web/local/src/server/local-service.ts#L230).
-- Account and guest membership tables are created in [`account-store.ts`](../web/local/src/auth/account-store.ts#L17).
-- Contribution ledger and public snapshot tables are created in [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L12).
-- The server opens these stores against the shared database path in [`runtime.ts`](../web/local/src/server/runtime.ts#L222).
-- Email sign-in is optional. If enabled, Better Auth runs its own migrations through [`email-auth.ts`](../web/local/src/auth/email-auth.ts#L27); those Better Auth-managed tables were not present in the inspected live database and therefore are not included in this snapshot.
+- Campaign, run, lease, submission, interval, and replay tables are created and additively migrated in [`local-service.ts`](../../web/local/src/server/local-service.ts#L230).
+- Account and guest membership tables are created in [`account-store.ts`](../../web/local/src/auth/account-store.ts#L17).
+- Contribution ledger and public snapshot tables are created in [`contribution-store.ts`](../../web/local/src/stores/contribution-store.ts#L12).
+- The server opens these stores against the shared database path in [`runtime.ts`](../../web/local/src/server/runtime.ts#L222).
+- Email sign-in is optional. If enabled, Better Auth runs its own migrations through [`email-auth.ts`](../../web/local/src/auth/email-auth.ts#L27); those Better Auth-managed tables were not present in the inspected live database and therefore are not included in this snapshot.
 
 Schema versions can evolve as startup migrations run. This document records the database as it existed on the inspection date; recheck it after schema changes or a different database is selected.
 

@@ -1,0 +1,129 @@
+# 027: Database structure improvements
+
+## Open questions
+
+### Q1. Which table should be the canonical application account?
+
+**Why it matters:** The current database has both `accounts` and `app_accounts`. OAuth identities are stored directly on rows in `accounts`, while Better Auth user mappings point to `app_accounts`. Adding provider linking without choosing one durable account principal risks creating two account IDs for the same person or making sessions and contribution history disagree about ownership.
+
+**Worked example:** A person first signs in with Google and receives account ID `google-account-id`. Later they sign in with email through Better Auth and receive `email-account-id`. If those flows create separate principals, linking GitHub to one of them still leaves contribution history and sessions split across two accounts.
+
+**Options:**
+
+- **A — Use `accounts` as the canonical principal:** Keep account IDs there, move provider fields into a child identity table, and migrate `app_accounts` IDs and Better Auth mappings into the canonical account set. This aligns with the existing OAuth session foreign key, but requires auditing and migrating Better Auth account IDs.
+- **B — Use `app_accounts` as the canonical principal:** Move OAuth sessions and OAuth identity ownership to `app_accounts`. This aligns with the Better Auth mapping table, but requires migrating the current OAuth account/session relationship.
+- **C — Keep both as separate account classes:** Add provider linking only within each class. This minimizes immediate migration but preserves separate account concepts and makes cross-method linking harder.
+
+**Recommendation: A — Use `accounts` as the canonical principal.** Existing provider sign-in and `account_sessions` already use its IDs as application account IDs. Migrate `app_accounts` references additively, preserving IDs and validating the mapping before retiring the duplicate table. The tradeoff is a migration of Better Auth mappings and any dependent data.
+
+### Q2. How should a person link another provider to an existing account?
+
+**Why it matters:** The system must prove that the person controls both the existing account and the new provider identity. Linking based only on provider-supplied email addresses can merge accounts that belong to different people or that use shared, changed, or unverified email addresses.
+
+**Worked example:** A person is signed in with Google and chooses “Add GitHub.” The GitHub callback returns an identity already linked to another account. The product needs a defined outcome; silently moving that identity could give the current user access to the other account.
+
+**Options:**
+
+- **A — Require an authenticated session and an explicit link action:** Complete a fresh OAuth flow, then attach the verified provider subject to the signed-in account. If that identity already belongs to another account, stop and offer recovery rather than merging automatically.
+- **B — Automatically merge matching provider emails:** Convenient when emails match, but relies on email equivalence and verification behavior across providers and can merge the wrong accounts.
+- **C — Allow linking only through an administrator or support process:** Gives tighter manual control but makes routine account setup slower and harder to self-serve.
+
+**Recommendation: A — Require an authenticated session and an explicit link action.** It proves control of both sides without treating email as a stable identity. The cost is an extra sign-in step when adding a provider.
+
+### Q3. What should happen to existing accounts that a person wants to combine?
+
+**Why it matters:** Adding a second login method to one account is different from merging two already-created application accounts. A migration must not silently combine sessions, contribution records, guest memberships, or audit history.
+
+**Worked example:** A user has an existing Google account with past contribution history and an email account created later. If the user signs into one and links an identity that is already attached to the other, the implementation needs to preserve ownership and explain whether historical data moves.
+
+**Options:**
+
+- **A — Support identity linking only; handle existing duplicate accounts through a separate reviewed recovery/merge flow:** Keeps this proposal bounded and avoids silent data movement, but may require support when a user has already created duplicates.
+- **B — Build a self-serve account merge flow in this proposal:** Resolves duplicates in-product, but adds ownership proofs, conflict rules, audit requirements, and migration complexity.
+- **C — Never merge accounts:** Simple to enforce, but leaves duplicate accounts and histories permanently separate.
+
+**Recommendation: A — Support identity linking only, with a separate reviewed recovery/merge flow for existing duplicates.** It delivers multiple sign-in methods without making account merging an implicit side effect. The merge policy remains a separate design decision before any merge tooling is built.
+
+## Status and metadata
+
+**Status:** Proposed<br>
+**Created:** 2026-12-08<br>
+**Current improvement count:** 1
+
+## Summary
+
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first recorded improvement is to let one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID.
+
+The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
+
+## Improvement register
+
+### Improvement 1 — Separate application accounts from provider identities
+
+**Problem today:** The OAuth `accounts` table stores `provider`, `issuer`, and `subject` on the account row. Its `account_id` is the primary key, so an account row represents one provider identity. `AccountService.signIn` looks up the exact provider identity and creates a new account ID when it is not found. As a result, signing in with another provider can create a second application account instead of another login method for the first one.
+
+The database also has an `app_accounts` table used by Better Auth mappings. The current schema therefore has two account-shaped tables with different authentication paths. See [`account-store.ts`](../web/local/src/auth/account-store.ts#L17) and [`account.ts`](../shared/account.ts#L4).
+
+**Goal:** Represent a stable application account separately from the authentication identities that can access it. A person can add or remove supported login identities without changing the account ID that owns their sessions, guest memberships, and contribution history.
+
+**Proposed target shape:**
+
+```mermaid
+erDiagram
+    accounts ||--o{ account_identities : owns
+    accounts ||--o{ account_sessions : has
+
+    accounts {
+        TEXT account_id PK
+        INTEGER created_at_ms
+    }
+    account_identities {
+        TEXT provider PK
+        TEXT issuer PK
+        TEXT subject PK
+        TEXT account_id FK
+        INTEGER linked_at_ms
+    }
+    account_sessions {
+        TEXT token_hash PK
+        TEXT account_id FK
+        INTEGER created_at_ms
+        INTEGER expires_at_ms
+        INTEGER revoked_at_ms
+    }
+```
+
+The provider identity is the immutable tuple `(provider, issuer, subject)`, not an email address or display name. The tuple must be globally unique so one external identity cannot authorize two application accounts. An account may own multiple identity rows. Sessions continue to reference the stable application account.
+
+**Linking behavior:** A signed-in user explicitly starts a link flow, authenticates with the provider being added, and the server attaches the validated provider subject to the current account. Do not auto-link or merge accounts based only on matching email addresses. If the identity is already attached to another account, stop and use the recovery/merge policy from Q3.
+
+**Migration outline:**
+
+1. Decide the canonical account principal in Q1 and inventory account IDs and references in both current account tables.
+2. Add the provider identity table with a unique provider/issuer/subject key and a foreign key to the canonical account table.
+3. Backfill each existing OAuth provider tuple onto the account ID it currently resolves to. Preserve account IDs so existing sessions and guest memberships remain attributable.
+4. Migrate Better Auth account mappings onto the canonical principal without assuming email equality means account equality.
+5. Change sign-in lookup to resolve a provider identity to its account ID, and add an authenticated provider-link flow.
+6. Verify referential integrity and account-resolution behavior before removing obsolete provider columns or the duplicate account table.
+
+Migration must be additive and preserve the existing ability to sign in during rollout. Do not remove source columns or account rows until the backfill and all referencing records have been checked.
+
+**Acceptance criteria:**
+
+- One application account can have both Google and GitHub identities linked.
+- Signing in through either linked identity resolves to the same account ID and contribution history.
+- A provider identity cannot be linked to two accounts, and a failed link attempt does not reassign it.
+- A provider identity that is not yet linked follows the explicit account-creation flow; it is not attached by matching email alone.
+- Existing OAuth sessions, guest memberships, contribution ownership, and Better Auth mappings retain their intended account owner through migration.
+- Account identity linking and any later account merge behavior are auditable.
+
+## How to add future improvements
+
+Add each additional database concern as a numbered improvement in the register, with its current behavior, desired outcome, relationships/constraints involved, migration implications, and acceptance criteria. Keep decisions that affect safety, data ownership, or compatibility in the Open questions section above, and update the current improvement count.
+
+## Out of scope
+
+- Implementing this schema or changing the running database.
+- Automatically merging duplicate accounts.
+- Adding providers beyond those already supported by the application.
+- Changing campaign, candidate-range, lease, replay, or contribution semantics unless a later improvement explicitly covers them.
