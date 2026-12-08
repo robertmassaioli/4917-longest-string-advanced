@@ -103,6 +103,25 @@ export class SqliteAccountStore implements AccountStore {
     const guestMembershipUsesAppAccounts = this.#foreignKeyTarget("app_guest_account_memberships").includes("app_accounts");
     if (!legacyProviderColumns && !hasAppAccounts && !mappingUsesAppAccounts && !guestMembershipUsesAppAccounts) return;
 
+    // Refuse to retire the old principal table if existing mappings point to
+    // accounts that cannot be migrated. With FK enforcement disabled during
+    // SQLite table replacement, validate these references explicitly first.
+    if (hasAppAccounts) {
+      const missingMappings = this.#tableExists("better_auth_account_mappings")
+        ? this.#db.prepare(`SELECT m.better_auth_user_id FROM better_auth_account_mappings m
+            LEFT JOIN app_accounts a ON a.account_id = m.account_id
+            WHERE a.account_id IS NULL LIMIT 1`).get()
+        : undefined;
+      const missingMemberships = guestMembershipUsesAppAccounts
+        ? this.#db.prepare(`SELECT m.guest_id FROM app_guest_account_memberships m
+            LEFT JOIN app_accounts a ON a.account_id = m.account_id
+            WHERE a.account_id IS NULL LIMIT 1`).get()
+        : undefined;
+      if (missingMappings || missingMemberships) {
+        throw new Error("cannot migrate app_accounts: dependent Better Auth mappings or guest memberships reference missing account IDs");
+      }
+    }
+
     this.#db.pragma("foreign_keys = OFF");
     try {
       this.#db.transaction(() => {
@@ -154,6 +173,20 @@ export class SqliteAccountStore implements AccountStore {
           this.#db.exec("DROP TABLE app_guest_account_memberships");
           this.#db.exec("ALTER TABLE app_guest_account_memberships_canonical RENAME TO app_guest_account_memberships");
         }
+
+        // Validate the replacement rows before dropping either old principal.
+        const mappingCount = this.#tableExists("better_auth_account_mappings")
+          ? (this.#db.prepare("SELECT COUNT(*) AS count FROM better_auth_account_mappings").get() as {count:number}).count : 0;
+        const migratedMappingCount = this.#tableExists("better_auth_account_mappings")
+          ? (this.#db.prepare(`SELECT COUNT(*) AS count FROM better_auth_account_mappings m
+              JOIN accounts_canonical_migration a ON a.account_id=m.account_id`).get() as {count:number}).count : 0;
+        if (mappingCount !== migratedMappingCount) throw new Error("cannot retire app_accounts: Better Auth mapping migration validation failed");
+        const membershipCount = this.#tableExists("app_guest_account_memberships")
+          ? (this.#db.prepare("SELECT COUNT(*) AS count FROM app_guest_account_memberships").get() as {count:number}).count : 0;
+        const migratedMembershipCount = this.#tableExists("app_guest_account_memberships")
+          ? (this.#db.prepare(`SELECT COUNT(*) AS count FROM app_guest_account_memberships m
+              JOIN accounts_canonical_migration a ON a.account_id=m.account_id`).get() as {count:number}).count : 0;
+        if (membershipCount !== migratedMembershipCount) throw new Error("cannot retire app_accounts: guest membership migration validation failed");
 
         this.#db.exec("DROP TABLE accounts");
         this.#db.exec("ALTER TABLE accounts_canonical_migration RENAME TO accounts");

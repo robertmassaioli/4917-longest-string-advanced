@@ -16,6 +16,8 @@
 
 **Recommendation: A — Use `accounts` as the canonical principal.** Existing provider sign-in and `account_sessions` already use its IDs as application account IDs. Migrate `app_accounts` references additively, preserving IDs and validating the mapping before retiring the duplicate table. The tradeoff is a migration of Better Auth mappings and any dependent data.
 
+**Resolution: Accepted — Option A.** `accounts` is the canonical application principal. Startup migration preserves existing account IDs, migrates Better Auth user mappings and guest memberships, validates dependent rows and foreign keys, and only then retires `app_accounts`. Better Auth continues to own its email users and sessions; `better_auth_account_mappings` maps those users to canonical `accounts.account_id` values.
+
 ### Q2. How should a person link another provider to an existing account?
 
 **Why it matters:** The system must prove that the person controls both the existing account and the new provider identity. Linking based only on provider-supplied email addresses can merge accounts that belong to different people or that use shared, changed, or unverified email addresses.
