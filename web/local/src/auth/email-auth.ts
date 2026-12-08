@@ -110,7 +110,9 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       devLinks.delete(normalizedEmail);
       captureDevelopmentLinkFor = normalizedEmail;
       try {
-        await auth.api.signInMagicLink({ body: { email: normalizedEmail, callbackURL }, headers });
+        const requestHeaders = new Headers(headers);
+        requestHeaders.set("origin", new URL(callbackURL).origin);
+        await auth.api.signInMagicLink({ body: { email: normalizedEmail, callbackURL }, headers: requestHeaders });
         const url = devLinks.get(normalizedEmail);
         if (!url) throw new Error("Better Auth did not create a development sign-in link.");
         return url;

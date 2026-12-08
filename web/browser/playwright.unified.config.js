@@ -91,6 +91,10 @@ export default defineConfig({
       env: {
         P18_DATABASE_PATH: databasePath,
         P18_PORT: String(servicePort),
+        P18_PROFILE: "local",
+        P18_EMAIL_AUTH_ENABLED: "true",
+        P18_DEV_MAGIC_LINKS_ENABLED: "true",
+        BETTER_AUTH_BASE_URL: serviceOrigin,
         P18_LEASE_DURATION_MS: "900",
         P18_LEASE_RENEWAL_INTERVAL_MS: "150",
       },

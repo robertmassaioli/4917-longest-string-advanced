@@ -20,6 +20,10 @@ test("speed test keeps the screen awake while measuring and releases it when fin
       postMessage(message) {
         if (message.length > 1 && window.__wakeLockStats.held > 0) window.__wakeLockStats.heldDuringMeasurement = true;
         const elapsedSeconds = message.length === 1 ? 0.01 : 30;
+        if (message.length > 1) {
+          setTimeout(() => this.onmessage?.({ data: { type: "search-progress", backend: "wasm-cpu-packed-aggregate",
+            elapsedSeconds, processed: 3_000_000, total: 3_000_000, rate: 100_000 } }), 0);
+        }
         setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
           backend: message.backend, elapsedSeconds, candidateIdsVisited: 100_000,
         } } }), 0);

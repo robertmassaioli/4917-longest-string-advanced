@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
@@ -12,13 +12,15 @@ function useSiteController(controller) {
 function RoutedApp() {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
   const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
-    const onNavigateLiveRun = () => navigate("/live-run");
+    const onNavigateLiveRun = () => navigateRef.current("/live-run");
     window.addEventListener("p18:live-run-state", onLiveRunState);
     window.addEventListener("p18:navigate-live-run", onNavigateLiveRun);
     // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
@@ -32,7 +34,7 @@ function RoutedApp() {
       window.removeEventListener("p18:navigate-live-run", onNavigateLiveRun);
       controller.dispose();
     };
-  }, [controller, navigate]);
+  }, [controller]);
   const onGetStarted = () => {
     if (state.account.state !== "signed-in") {
       navigate("/login");
