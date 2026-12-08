@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
-import { canonicalUnitResultBytes, parseCanonicalUnitResult, type AssignedInterval, type CanonicalUnitResult } from "../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, parseCanonicalUnitResult, type AssignedInterval, type CanonicalUnitResult } from "../../shared/domain.ts";
 import type { ApplicationPort, Awaitable, Campaign } from "../core/contracts.ts";
 import { prepareReceiptCommand, type ReceiptStore } from "../core/receipt-store.ts";
 
@@ -37,13 +37,13 @@ export function registerReceiptStoreContract(name: string, factory: ReceiptStore
       const fixture = await factory();
       try {
         const guest = await fixture.application.createGuestSession("a".repeat(64), "receipt-store-guest");
-        const campaign = { campaignId: "receipt-store-campaign", length: 2,
+        const campaign = { campaignId: "receipt-store-campaign", length: 16,
           evaluator: { semanticsRevision: "receipt-store-v1", buildId: "receipt-store-test" } };
         await fixture.ensureCampaign(campaign);
         await fixture.application.createRun({ runId: "receipt-store-run", guestId: guest.guestId,
-          campaignId: campaign.campaignId, candidateAllowance: "2" });
+          campaignId: campaign.campaignId, candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
         const lease = await fixture.application.leaseOutcome({ runId: "receipt-store-run", requestId: "receipt-store-lease",
-          requestedCandidates: "2", leaseDurationMs: 10_000 });
+          requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 10_000 });
         assert.equal(lease.status, "leased");
         if (lease.status !== "leased") return;
         const result = report(lease.assignment);
