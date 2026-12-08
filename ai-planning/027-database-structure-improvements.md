@@ -97,7 +97,7 @@
 - **B — Retain all job and receipt rows indefinitely:** Simplest for audit and history, but database usage grows with every processed range.
 - **C — Delete all job-linked evidence as soon as validation completes:** Saves the most space, but breaks run history and removes the provenance needed to explain credited work and validated winners.
 
-**Recommendation: A — Purge operational records after assurance is terminal and retain compact summaries.** The retained summary should be the minimum needed for account attribution, range-level run history, contribution reconciliation, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely.
+**Recommendation: A — Purge operational records after assurance is terminal and retain compact summaries.** The retained summary should be the minimum needed for account attribution, account/campaign range history, contribution reconciliation, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely.
 
 ### Q8. How long should expired lease-request idempotency records remain?
 
@@ -107,21 +107,35 @@
 
 **Options:**
 
-- **A — Keep a compact idempotency tombstone through a documented retry grace period:** Delete the full lease-request row after expiry and the grace period, but retain the run/request key and terminal outcome until that period ends. Afterward the client must use a new request ID for a new request. This bounds storage while preserving safe retries within a published window.
-- **B — Retain every request row for the lifetime of the run:** Prevents reuse of old request IDs, but leaves one row per lease request indefinitely.
+- **A — Keep a compact idempotency tombstone through a documented retry grace period:** Delete the full lease-request row after expiry and the grace period, but retain the account/request key and terminal outcome until that period ends. Afterward the client must use a new request ID for a new request. This bounds storage while preserving safe retries within a published window.
+- **B — Retain every request row indefinitely:** Prevents reuse of old request IDs, but leaves one row per lease request indefinitely.
 - **C — Delete rows immediately at lease expiry:** Minimizes storage, but makes a late retry indistinguishable from a new request.
 
 **Recommendation: A — Use a bounded retry window with a compact tombstone.** Define the grace period as part of the API contract, keep enough state to return a stable expired outcome during that window, and require new IDs for new logical requests. Expire the tombstone after the window.
+
+### Q9. What should replace persistent run-level state?
+
+**Why it matters:** The current server groups assignments under a `run_id`, with candidate allowance, state, stop condition, expiry, and outstanding counters split between `runs` and `run_lifecycle`. If a run is only a client-side session for asking for and processing candidate ranges, this grouping duplicates information that can be represented by each account-owned assignment and account-level limits.
+
+**Worked example:** An account processes three candidate ranges sequentially, pauses the browser, then returns later. With run tables, those ranges and counters are grouped under a persistent run. Without runs, each range is owned directly by the account and campaign; the browser can resume from its client-side configuration while the server reports that account's assigned ranges and outstanding leases.
+
+**Options:**
+
+- **A — Remove persistent runs:** Keep UI configuration and sequential processing state in the client. Store each job/range directly against its account and campaign, and enforce server-side outstanding-work limits per account. This matches the account-and-range ownership model, but removes persistent server-side run grouping and requires replacing run-scoped APIs.
+- **B — Keep `runs` as durable batches:** Preserves server-side stop conditions, counters, and history grouping, but retains a parent record that is not needed to identify the account or candidate range.
+- **C — Keep only `run_lifecycle` and remove `runs`:** Reduces one table, but leaves a run identity and its lifecycle state as a server-side concept.
+
+**Recommendation: A — Remove persistent runs.** Treat a run as a client-side processing session, not a database entity. The server should authorize and account for each candidate-range assignment directly against the signed-in account, while enforcing safety limits from account-level and assignment-level state.
 
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 7
+**Current improvement count:** 8
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance. The seventh expires lease-request idempotency records after a bounded retry window.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state. The sixth cleans up finished jobs and raw receipts while retaining compact validated-range and winner provenance. The seventh expires lease-request idempotency records after a bounded retry window. The eighth removes persistent runs and makes accounts the direct owners of candidate-range assignments.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -323,9 +337,9 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
 
-**Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, run evidence/history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
+**Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, account/campaign range history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
 
-**Goal:** Remove per-job operational records and bulky raw client results once a range is fully processed, while keeping compact range summaries and the provenance needed for account contribution totals, run history, and validated-winner records.
+**Goal:** Remove per-job operational records and bulky raw client results once a range is fully processed, while keeping compact range summaries and the provenance needed for account contribution totals, account/campaign range history, and validated-winner records.
 
 **Definition of finished:** A job is eligible for cleanup only after its receipt has been ingested, all claimed candidates have reached terminal assurance/replay outcomes, contribution credit decisions are complete, and no ingestion, replay, or other outbox work still depends on its job or receipt rows. A submitted result alone is not finished: candidate replay may still be queued or running.
 
@@ -333,7 +347,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - Keep active and expired-but-reassignable leases in the operational tables until they are submitted or returned and cannot accept a valid result under the current lease generation.
 - Track a cleanup-eligible timestamp or equivalent terminal state only after all dependent processing is complete. Cleanup must be idempotent and safe to resume after interruption.
-- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/run/account owner, range bounds, result counts and scores, evaluator/semantics version, and terminal assurance outcomes needed by product history and audit.
+- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/account owner, range bounds, result counts and scores, evaluator/semantics version, and terminal assurance outcomes needed by product history and audit.
 - Preserve candidate-level replay decisions and the minimum provenance required by validated-winner and contribution views. Decouple those records from foreign keys to raw job/receipt rows before purging those rows.
 - Retain aggregate account contribution totals and required bounded daily totals independently of job retention. Cleanup must not decrement or duplicate credits.
 - Keep unresolved or rejected assurance evidence for a defined bounded period if needed for abuse review, then expire it under the same explicit policy; never purge while it can affect a credit or winner decision.
@@ -351,21 +365,21 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - Submitted jobs remain available while ingestion or candidate assurance/replay is pending.
 - After all dependent work is terminal, raw job and receipt payload rows are removed according to the retention policy.
-- Compact run/range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
+- Compact account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
 - Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
 - Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
 
 ### Improvement 7 — Expire lease-request idempotency records
 
-**Problem today:** `lease_requests` stores one row for each `(run_id, request_id)`, including a job reference and the original lease generation, token, and expiry. Allocation looks up that row to make a retry return the original assignment, or `waiting` if the request's lease is no longer valid. No service cleanup deletes expired `lease_requests` rows, so they accumulate for the lifetime of the database. Deleting them immediately would also allow an old retry to be treated as a new allocation. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L316) and [retry handling](../web/local/src/server/local-service.ts#L753).
+**Problem today:** `lease_requests` stores one row for each `(run_id, request_id)`, including a job reference and the original lease generation, token, and expiry. Allocation looks up that row to make a retry return the original assignment, or `waiting` if the request's lease is no longer valid. No service cleanup deletes expired `lease_requests` rows, so they accumulate for the lifetime of the database. Deleting them immediately would also allow an old retry to be treated as a new allocation. Under Improvement 8, the key becomes `(account_id, request_id)`. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L316) and [retry handling](../web/local/src/server/local-service.ts#L753).
 
 **Goal:** Bound storage used by expired request idempotency records while preserving stable retry behavior for a documented period after lease expiry.
 
 **Proposed behavior:**
 
 - Once the original lease expiry has passed and the associated request can no longer return a valid assignment, mark the request as expired for idempotency purposes.
-- Keep a compact tombstone containing the `(run_id, request_id)`, expiry time, and terminal outcome for a documented retry grace period. During that period, a repeated request ID returns the same expired/waiting outcome and cannot allocate another job.
+- Keep a compact tombstone containing the `(account_id, request_id)`, expiry time, and terminal outcome for a documented retry grace period. During that period, a repeated request ID returns the same expired/waiting outcome and cannot allocate another job.
 - After the grace period, delete the tombstone in bounded batches. Document that clients must use a new request ID for each new logical lease request and must not retry an expired ID after the supported window.
 - Do not remove a request record while its referenced job lease is still valid or while any request outcome is needed to safely complete an in-flight response.
 - Make cleanup transactional and retryable; it must not change job state, return a range twice, or advance the campaign cursor.
@@ -385,6 +399,40 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A request whose lease remains valid continues to return its original assignment.
 - Cleanup is bounded, safe across restart, and does not return or allocate candidate ranges itself.
 - Clients have a documented rule for request ID reuse and retry behavior after the tombstone window.
+
+### Improvement 8 — Remove persistent runs and assign ranges directly to accounts
+
+**Problem today:** Each run is stored as a server-side record with a guest owner, campaign, candidate allowance, allocated count, state, and creation time. A second `run_lifecycle` row stores stop condition, expiry, outstanding counters, and lifecycle state. Jobs and lease requests reference `run_id`, so the server persists a grouping layer around candidate-range assignments even though authenticated accounts are the durable owners and clients process ranges sequentially. See [`runs` and `run_lifecycle` definitions](../web/local/src/server/local-service.ts#L246) and [run creation](../web/local/src/server/local-service.ts#L560).
+
+**Goal:** Do not persist a server-side run entity. Treat a run as a client-side session/configuration and make each candidate-range job directly owned by an account and campaign.
+
+**Proposed behavior:**
+
+- Replace run creation and run-scoped lease requests with an account-authenticated request for one candidate range at a time. The server selects the next available range and creates a job directly associated with the account and campaign.
+- Enforce account-level concurrent assignment limits and candidate-range lease expiry from account-owned jobs. A run ID must not be needed for authorization, allocation, result acceptance, retries, or contribution attribution.
+- Keep sequential processing preferences, local stop conditions, and client display progress in the client. The server remains authoritative for campaign availability, account caps, lease validity, and accepted submissions.
+- Provide account/campaign status queries derived from active jobs and compact validated-range summaries; do not persist per-run candidate allowances, counters, stop conditions, or lifecycle rows.
+- Use Improvement 6's compact range summaries for retained history, keyed by account and campaign rather than by a persistent run.
+
+**Storage outline:** Remove `runs` and `run_lifecycle`. Add direct `account_id` ownership to `jobs` and compact range-history records; replace `run_id` references in `lease_requests`, receipts/evidence access paths, and related tables with the smallest account/campaign/range identifiers needed. Retire run-specific lifecycle counters and indexes. Provider identities remain linked to the canonical account under Improvement 1; this is separate from assignment ownership.
+
+**Migration and implementation outline:**
+
+1. Inventory every run-scoped API, lifecycle transition, foreign key, query, index, and client-visible response.
+2. Resolve each existing run to its account using the explicit ownership migration in Improvement 5 and Q6. Do not infer ownership for unlinked legacy guest runs.
+3. Add direct account ownership and account-level outstanding-assignment accounting; backfill existing jobs and range summaries where ownership is proven.
+4. Replace run creation/status/pause/resume/stop routes and client calls with account-scoped candidate-range operations. Keep lease and account-limit enforcement server-side.
+5. Update result acceptance, idempotency, evidence, winner attribution, and cleanup to operate without `run_id` joins.
+6. Verify candidate ranges remain uniquely assigned or safely returned, limits apply across all of an account's client sessions, and restart recovery works before retiring the old tables.
+
+**Acceptance criteria:**
+
+- New allocation and result records require an authenticated account and do not create or reference a run ID.
+- An account's outstanding range limit applies across browsers and client sessions, not separately per former run.
+- A client can process multiple ranges sequentially without a persistent server-side run record.
+- Account/campaign progress and validated-range history can be read without querying `runs` or `run_lifecycle`.
+- Existing run-owned data is migrated only where account ownership is explicit; unresolved legacy data is handled under Q6.
+- No runtime or recovery path depends on `runs` or `run_lifecycle` after migration.
 
 ## How to add future improvements
 
