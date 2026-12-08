@@ -160,13 +160,34 @@ endpoints.
 
 ## Administrator lifecycle and safeguards
 
-The first administrator must be provisioned through a local-only bootstrap
-command or an explicit deployment-operator configuration that names an
-existing verified account. Do not make the first signed-up user an
-administrator, add a public administrator signup path, or ship a shared
-default admin credential. The bootstrap action must be idempotent, logged, and
-refuse to run against a production environment unless its explicit production
-mode is supplied.
+The owner bootstrap account is the account whose **verified email address**
+matches `robertmassaioli@gmail.com`, using case-insensitive comparison after
+trimming surrounding whitespace. Do not apply provider-specific address
+rewrites such as removing Gmail dots or `+` suffixes. This is the explicit
+initial administrator bootstrap rule: after Better Auth successfully verifies
+the email through a magic-link sign-in, automatically assign the account the
+`administrator` role. The rule applies whether that account already exists or
+is being created by the successful sign-in, and must be idempotent. A
+user-supplied email, an unverified account, or client/provider metadata that
+has not been verified by Better Auth must never trigger the grant.
+
+Keep Better Auth email magic-link sign-in enabled so the owner can access this
+account without a password. In production, the link must be delivered to the
+verified mailbox; local development may use the existing development
+magic-link retrieval flow. Never log or persist the magic-link token in the
+authorization audit record.
+
+The bootstrap grant provides all **administrator role** capabilities. It does
+not automatically set `trustStatus=trusted`: Trusted contributor status is a
+separate submission-checking policy, not an additional authorization role,
+and must be granted explicitly if desired.
+
+Do not make the first arbitrary signed-up user an administrator, add a public
+administrator signup path, or ship a shared default admin credential. Keep a
+local-only bootstrap command or explicit deployment-operator configuration
+available for recovery if the configured owner account cannot sign in. Both
+bootstrap paths must be idempotent and audited. Recovery commands must refuse
+to run against production unless their explicit production mode is supplied.
 
 For interactive administration:
 
@@ -270,7 +291,15 @@ Trusted contributor status does not bypass replay.
 ## Acceptance criteria
 
 - Every existing and newly created account is `user` and `untrusted` unless
-  explicitly changed by an authorized administrator or bootstrap operator.
+  explicitly changed by an authorized administrator or bootstrap operator;
+  a successfully verified sign-in for `robertmassaioli@gmail.com` is the
+  documented exception and receives the `administrator` role automatically.
+- The owner bootstrap rule runs only after Better Auth has verified the email,
+  works for both existing and newly created accounts, and remains idempotent.
+- The owner can sign in with a Better Auth email magic link without a password;
+  the production flow delivers that link to the verified mailbox.
+- The owner bootstrap rule does not implicitly mark the account as a Trusted
+  contributor.
 - A normal user cannot call administrative endpoints or mutate authorization
   fields by editing requests, cookies, OAuth data, or Better Auth user metadata.
 - An administrator can grant and revoke trust and roles; each successful
