@@ -120,18 +120,18 @@ const config: GuestApiConfig = {
     contributionIdentityLinks: "contribution-links", contributionSnapshots: "contribution-snapshots", contributionLedger: "contribution-ledger",
     contributionAliases: "contribution-aliases", contributionSuppressed: "contribution-suppressed", contributionSnapshotBuild: "contribution-build",
     guests: "guests", guestSessions: "sessions", campaigns: "campaigns", runs: "runs", allocationShards: "shards",
-    readyIntervals: "ready", jobs: "jobs", leaseRequests: "lease-requests", outbox: "outbox", leaseRenewals: "renewals",
+    readyIntervals: "ready", jobs: "jobs", leaseRequests: "lease-requests", outbox: "outbox",
     returnedJobs: "returned", receipts: "receipts", reportedCoverage: "coverage", verificationPlans: "plans",
     verificationClaims: "claims", replayJobs: "replays" },
   indexes: { jobsByRun: "jobs-by-run", jobsByLeaseDue: "jobs-by-due", receiptsByRun: "receipts-by-run",
     evidenceByRun: "evidence-by-run", claimsBySubmission: "claims-by-submission", verificationPlanPending: "plans-pending" },
   campaigns: [{ campaignId: "campaign", length: 2, evaluator: { semanticsRevision: "sem-v1", buildId: "build-v1" } }],
-  leasePolicy: { leaseDurationMs: 60_000, leaseRenewalIntervalMs: 20_000, maxCandidatesPerUnit: "2",
+  leasePolicy: { leaseDurationMs: 60_000, maxCandidatesPerUnit: "2",
     maxOutstandingUnits: 2, maxOutstandingCandidates: "4" }, allocationChunkCandidates: "4",
 };
 const keySchema = Object.fromEntries(Object.entries({ guests: ["guestId"], sessions: ["tokenHash"], campaigns: ["campaignId"], runs: ["runId"],
   shards: ["shardId"], ready: ["campaignShard", "readyKey"], jobs: ["jobId"], "lease-requests": ["requestKey"], outbox: ["outboxId"],
-  renewals: ["renewalKey"], returned: ["returnKey"], receipts: ["submissionId"], coverage: ["jobId"], plans: ["planId"], claims: ["claimId"],
+  returned: ["returnKey"], receipts: ["submissionId"], coverage: ["jobId"], plans: ["planId"], claims: ["claimId"],
   replays: ["replayId"], "contribution-ledger": ["eventKey"], "contribution-aliases": ["accountId"],
   "contribution-links": ["identityKey"], "contribution-suppressed": ["identityKey"],
   "contribution-snapshots": ["snapshotKey"], "contribution-build": ["buildKey"] }));
@@ -149,7 +149,7 @@ test("production config loader validates bounded campaign discovery and policy",
   const campaigns = JSON.parse(campaignJson);
   const env: Record<string, string> = { PUBLIC_ORIGIN: config.publicOrigin, CAMPAIGNS_FILE: campaignPath.pathname,
     CAMPAIGNS_SHA256: createHash("sha256").update(campaignJson).digest("hex"),
-    LEASE_DURATION_MS: "60000", LEASE_RENEWAL_INTERVAL_MS: "20000", MAX_CANDIDATES_PER_UNIT: "2",
+    LEASE_DURATION_MS: "60000", MAX_CANDIDATES_PER_UNIT: "2",
     MAX_OUTSTANDING_UNITS: "2", MAX_OUTSTANDING_CANDIDATES: "4" };
   for (const key of Object.keys(config.tables)) env[`${key.replace(/[A-Z]/g, m => `_${m}`).toUpperCase()}_TABLE`] = config.tables[key as keyof typeof config.tables];
   for (const [key, value] of Object.entries({ JOBS_BY_RUN: config.indexes.jobsByRun, JOBS_BY_LEASE_DUE: config.indexes.jobsByLeaseDue,

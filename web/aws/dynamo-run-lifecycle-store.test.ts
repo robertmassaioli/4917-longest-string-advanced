@@ -7,10 +7,9 @@ import { DynamoRunLifecycleStore } from "./dynamo-run-lifecycle-store.ts";
 type Item = Record<string, { S?: string; N?: string }>;
 const s = (S: string) => ({ S });
 const n = (N: number) => ({ N: String(N) });
-const tables = { runs: "runs", jobs: "jobs", leaseRequests: "requests", leaseRenewals: "renewals", returnedJobs: "returned",
+const tables = { runs: "runs", jobs: "jobs", leaseRequests: "requests", returnedJobs: "returned",
   readyIntervals: "ready", outbox: "outbox" };
-const keyFields: Record<string, string[]> = { runs: ["runId"], jobs: ["jobId"], requests: ["requestKey"], renewals: ["renewalKey"],
-  returned: ["jobId"], ready: ["campaignShard", "readyKey"], outbox: ["outboxId"] };
+const keyFields: Record<string, string[]> = { runs: ["runId"], jobs: ["jobId"], requests: ["requestKey"],   returned: ["jobId"], ready: ["campaignShard", "readyKey"], outbox: ["outboxId"] };
 const keyOf = (table: string, item: Item) => `${table}\0${keyFields[table]!.map(key => item[key]?.S ?? item[key]?.N).join("\0")}`;
 const nameOf = (names: Record<string, string>, token: string) => names[token] ?? token;
 
@@ -95,47 +94,6 @@ function fixture() {
   }) }, jobsByRunIndex: "by-run", jobsByLeaseDueIndex: "by-due", clock: () => now.value, maxReturnPage: 4 });
   return { db, now, store, assignment };
 }
-
-test("renewal persists an immutable outcome and synchronizes the original lease view", async () => {
-  const { db, now, store, assignment } = fixture();
-  const request = { runId: "run", requestId: "renew-a", assignment, leaseDurationMs: 2_000 };
-  const [first, competing] = await Promise.all([store.renewLease(request, "guest"), store.renewLease(request, "guest")]);
-  assert.equal(first.status, "renewed");
-  assert.deepEqual(competing, first);
-  assert.deepEqual(await store.renewLease(request, "guest"), first);
-  assert.equal(db.read(tables.leaseRequests, { requestKey: "lease-key" })?.expiresAtMs?.N, String(now.value + 2_000));
-  assert.equal(db.read(tables.jobs, { jobId: "job" })?.leaseDueAtMs?.N, String(now.value + 2_000));
-  assert.equal([...db.items.keys()].filter(key => key.startsWith(`${tables.leaseRenewals}\0`)).length, 1);
-  now.value += 2_000;
-  assert.deepEqual(await store.renewLease(request, "guest"), first, "persisted renewals replay after the lease deadline");
-});
-
-test("renewal retries replay their original outcomes after later renewals and stop", async () => {
-  const { db, now, store, assignment } = fixture();
-  const firstRequest = { runId: "run", requestId: "renew-first", assignment, leaseDurationMs: 2_000 };
-  const first = await store.renewLease(firstRequest, "guest");
-  assert.equal(first.status, "renewed");
-  if (first.status !== "renewed") return;
-
-  now.value += 100;
-  const secondRequest = { runId: "run", requestId: "renew-second", assignment: first.assignment, leaseDurationMs: 3_000 };
-  const second = await store.renewLease(secondRequest, "guest");
-  assert.equal(second.status, "renewed");
-  assert.notDeepEqual(second, first);
-
-  await store.stopRun("run", "guest", 4);
-  assert.equal(db.read(tables.runs, { runId: "run" })?.state?.S, "STOPPED");
-  assert.deepEqual(await store.renewLease(firstRequest, "guest"), first);
-  assert.deepEqual(await store.renewLease(secondRequest, "guest"), second);
-});
-
-test("ambiguous renewal commit resolves from immutable request outcome", async () => {
-  const { db, store, assignment } = fixture();
-  db.loseNextResponse = true;
-  const result = await store.renewLease({ runId: "run", requestId: "renew-lost", assignment, leaseDurationMs: 2_000 }, "guest");
-  assert.equal(result.status, "renewed");
-  assert.equal([...db.items.keys()].filter(key => key.startsWith(`${tables.leaseRenewals}\0`)).length, 1);
-});
 
 test("stop returns unfinished work atomically and preserves exact interval/counters for reissue", async () => {
   const { db, store } = fixture();

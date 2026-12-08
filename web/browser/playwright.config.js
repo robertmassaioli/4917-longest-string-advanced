@@ -25,6 +25,6 @@ export default defineConfig({
     url: `http://127.0.0.1:${port}/index.html`,
     reuseExistingServer: false,
     timeout: 30_000,
-    env: { P18_DATABASE_PATH: databasePath, P18_PORT: port, P18_LEASE_DURATION_MS: "900", P18_LEASE_RENEWAL_INTERVAL_MS: "150" },
+    env: { P18_DATABASE_PATH: databasePath, P18_PORT: port },
   },
 });

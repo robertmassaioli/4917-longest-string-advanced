@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import type { GuestRunPort } from "../../coordinator/core/guest-run-port.ts";
 import { accountSessionTokenHash } from "../../shared/account-login.ts";
+import { CANDIDATE_RANGE_SIZE, DEFAULT_CANDIDATES_PER_SECOND, estimatedLeaseDurationMs, MAX_LEASE_DURATION_MS } from "../../shared/domain.ts";
 import { createGuestRunApiGatewayHandler } from "./guest-run-api-gateway.ts";
 
 const originHeaders = { origin: "https://example.test", host: "example.test", "x-forwarded-proto": "https" };
@@ -101,12 +102,13 @@ test("lease route authenticates by cookie, enforces same-origin, and ignores bod
     received = { request, ownerId }; return { status: "waiting" };
   } } });
   const path = "/api/runs/run-1/lease", auth = { ...originHeaders };
-  const response = await handler(event("POST", path, { headers: auth,
-    cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestId: "request-1", requestedCandidates: "20000" }) }));
+  const response = await handler(event("POST", path, { headers: { ...auth, "idempotency-key": "request-1" },
+    cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestedRanges: 1 }) }));
   assert.equal(response.statusCode, 200);
   assert.deepEqual(JSON.parse(response.body), { status: "waiting" });
-  assert.deepEqual(received, { request: { runId: "run-1", requestId: "request-1", requestedCandidates: "10000", leaseDurationMs: 120000,
-    maxOutstandingUnits: 2, maxOutstandingCandidates: "20000" }, ownerId: "guest-owner" });
+  assert.deepEqual(received, { request: { runId: "run-1", requestId: "request-1", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
+    requestedRanges: 1, leaseDurationMs: estimatedLeaseDurationMs(1, DEFAULT_CANDIDATES_PER_SECOND),
+    maxOutstandingUnits: 10, maxOutstandingCandidates: "687194767360" }, ownerId: "guest-owner" });
   assert.equal((await handler(event("POST", path, { headers: { ...auth, origin: "https://attacker.test" }, body: "{}" }))).statusCode, 403);
   assert.equal((await handler(event("POST", path, { headers: auth, cookies: [`p18_guest=${token}`], body: JSON.stringify({ runId: "other", requestId: "r", requestedCandidates: "1" }) }))).statusCode, 400);
   assert.equal((await handler(event("POST", path, { headers: auth, cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestId: "r", requestedCandidates: "1", leaseDurationMs: 1 }) }))).statusCode, 400);
@@ -120,8 +122,9 @@ test("configured public origin and HTTP API v2 cookies are required for writes",
     createRun: () => { throw new Error("unused"); }, getRun: () => undefined };
   const handler = createGuestRunApiGatewayHandler({ publicOrigin: "https://public.example", port,
     leasePort: { leaseOutcome: async () => ({ status: "waiting" }) } });
-  const response = await handler(event("POST", "/api/runs/run/lease", { headers: { host: "attacker.example", origin: "https://public.example", "x-forwarded-proto": "https" },
-    cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestId: "r", requestedCandidates: "1" }) }));
+  const response = await handler(event("POST", "/api/runs/run/lease", {
+    headers: { host: "attacker.example", origin: "https://public.example", "x-forwarded-proto": "https", "idempotency-key": "r" },
+    cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestedRanges: 1 }) }));
   assert.equal(response.statusCode, 200);
   assert.equal((await handler(event("POST", "/api/runs/run/lease", { headers: { ...originHeaders, origin: "https://example.test" },
     cookies: [`p18_guest=${token}`], body: JSON.stringify({ requestId: "r", requestedCandidates: "1" }) }))).statusCode, 403);
@@ -133,8 +136,8 @@ test("browser config and campaign discovery use the local API response shapes", 
   const campaign = { campaignId: "campaign", length: 6, evaluator: { semanticsRevision: "s1", buildId: "b1" } };
   const handler = createGuestRunApiGatewayHandler({ publicOrigin: "https://example.test", port, listCampaigns: () => [campaign] });
   const config = await handler(event("GET", "/api/config"));
-  assert.deepEqual(JSON.parse(config.body), { leaseDurationMs: 120000, leaseRenewalIntervalMs: 40000,
-    maxOutstandingUnits: 2, maxOutstandingCandidates: "20000" });
+  assert.deepEqual(JSON.parse(config.body), { maxLeaseDurationMs: MAX_LEASE_DURATION_MS,
+    maxOutstandingUnits: 10, maxOutstandingCandidates: "687194767360" });
   const campaigns = await handler(event("GET", "/api/campaigns"));
   assert.deepEqual(JSON.parse(campaigns.body), { items: [campaign] });
 });
@@ -170,7 +173,6 @@ test("lifecycle routes use cookie ownership, same-origin writes, and bounded sta
     stopRun: async (runId: string, ownerId: string, limit?: number, cursor?: string) => {
       received.push(["stop", runId, ownerId, limit, cursor]); return { run, returnedCount: 2, nextCursor: "next" };
     },
-    renewLease: async () => ({ status: "stale" as const }),
   };
   const handler = createGuestRunApiGatewayHandler({ publicOrigin: "https://example.test", port, lifecyclePort,
     readPort: { listRunReceipts: async (_runId, options) => { reads.push(["receipts", options]); return { items: [], nextCursor: null }; },

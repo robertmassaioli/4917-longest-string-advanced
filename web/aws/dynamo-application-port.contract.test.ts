@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parseAssignedInterval } from "../../shared/domain.ts";
 import type { ApplicationPortContractFixture } from "../../coordinator/testing/application-port.contract.ts";
 import { registerApplicationPortContract } from "../../coordinator/testing/application-port.contract.ts";
-import type { Campaign, CreateRunInput, LeaseRenewalRequest, LeaseRequest, Run, RunStatusOptions, SubmitUnitResultInput } from "../../coordinator/core/contracts.ts";
+import type { Campaign, CreateRunInput, LeaseRequest, Run, RunStatusOptions, SubmitUnitResultInput } from "../../coordinator/core/contracts.ts";
 import { DynamoApplicationPort } from "./dynamo-application-port.ts";
 
 /** Deterministic in-memory stand-ins for Dynamo adapters; the separately tested store fakes cover Dynamo commands/transactions. */
@@ -16,7 +16,6 @@ class ComposedStoreFixture {
   readonly runs = new Map<string, Run>();
   readonly next = new Map<string, bigint>();
   readonly requests = new Map<string, any>();
-  readonly renewals = new Map<string, any>();
   readonly jobs = new Map<string, any>();
   readonly receipts = new Map<string, any>();
   readonly byJob = new Map<string, string>();
@@ -115,21 +114,6 @@ class ComposedStoreFixture {
     stopRun: async (runId: string, ownerId: string) => { const run = this.#run(runId); if (run.guestId !== ownerId) throw new RangeError("run does not exist");
       for (const job of this.#activeJobs(runId)) { job.state = "ready"; }
       run.state = "stopped"; return { run, returnedCount: 0, nextCursor: null }; },
-    renewLease: async (input: LeaseRenewalRequest, ownerId: string) => {
-      const assignment = parseAssignedInterval(input.assignment), key = `${input.runId}\0${input.requestId}`;
-      const signature = JSON.stringify([input.runId, input.requestId, assignment, input.leaseDurationMs]), prior = this.renewals.get(key);
-      if (prior) { if (prior.signature !== signature) throw new RangeError("renewal request ID conflicts"); return prior.outcome; }
-      const run = this.#run(input.runId); if (run.guestId !== ownerId) throw new RangeError("run does not exist");
-      if (run.state === "paused") return { status: "paused" as const };
-      if (run.state === "stopped") return { status: "stopped" as const };
-      if (run.state === "expired") return { status: "expired" as const };
-      const job = this.jobs.get(assignment.jobId);
-      if (!job || job.state !== "leased" || job.generation.toString() !== assignment.lease.generation || job.token !== assignment.lease.token) return { status: "stale" as const };
-      if (job.expiresAtMs <= this.now) return { status: "expired" as const };
-      job.expiresAtMs = Math.min(this.now + input.leaseDurationMs, run.expiresAt ? Date.parse(run.expiresAt) : Infinity);
-      const outcome = { status: "renewed" as const, assignment: this.#assign(run, job, job.expiresAtMs) };
-      this.renewals.set(key, { signature, outcome }); return outcome;
-    },
     recoverDueLeases: async (_limit: number, _runId?: string, _ownerId?: string) => ++this.recovered,
   };
   readonly receiptsPort = {

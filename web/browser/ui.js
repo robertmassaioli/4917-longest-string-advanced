@@ -2,7 +2,6 @@ import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-rang
 import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-resolver.js";
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
-import { createBrowserLeaseRenewalController } from "./lease-renewal-controller.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { hashUnitResult } from "./canonical-result.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
@@ -46,6 +45,7 @@ const solveBackendStatus = document.querySelector("#solve-backend-status");
 const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
 const solveConfigurationStorageKey = "p18-run-configuration-v1";
+const lastSpeedTestStorageKey = "p18-last-speed-test-v1";
 const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
 const solveGuestStorageKey = "p18-browser-guest-v2";
 const legacySolveGuestStorageKeys = ["p18-demo-length-2-guest-v1"];
@@ -61,8 +61,6 @@ let solveRunInfo;
 let solveCompletedLocal = 0n;
 let localTimeDeadlineMono = null;
 let uploadDeliveryPromise;
-let leaseRenewalControllers = [];
-let solveLeaseLost = false;
 let reservationConfigPromise;
 let scheduledRunActive = false;
 let scheduledRunConfig;
@@ -86,45 +84,35 @@ function assignmentToWire(value) {
   return { ...identity, prefix: (start >> 36n).toString(16).padStart(7, "0") };
 }
 
-function stopLeaseRenewal(action = "complete") {
-  const controllers = leaseRenewalControllers;
-  leaseRenewalControllers = [];
-  for (const controller of controllers) controller[action]?.();
-}
-
 async function reservationConfig() {
   reservationConfigPromise ??= solveRequest("/api/config", undefined, "GET");
   return reservationConfigPromise;
 }
 
-async function startLeaseRenewal(assignments) {
-  if (!Array.isArray(assignments)) assignments = [assignments];
+function bestSavedSpeedTestRate() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
+    const rates = [saved?.cpu?.rate, saved?.cpuMulticore?.rate, saved?.gpu?.rate]
+      .filter(rate => Number.isSafeInteger(rate) && rate > 0);
+    return rates.length ? Math.max(...rates) : null;
+  } catch { return null; }
+}
+
+function maximumRangesWithinLease(maxLeaseDurationMs, candidatesPerSecond) {
+  if (!Number.isSafeInteger(maxLeaseDurationMs) || maxLeaseDurationMs <= 0) maxLeaseDurationMs = 30 * 24 * 60 * 60 * 1000;
+  if (!candidatesPerSecond) return 2;
+  const oneRangeMs = Math.ceil(Number(FIXED_CANDIDATE_RANGE_SIZE) * 1000 / candidatesPerSecond);
+  return Math.min(10, Math.floor(maxLeaseDurationMs / (2 * oneRangeMs)));
+}
+
+async function requestedRangesForLease() {
   const config = await reservationConfig();
-  if (solvePauseRequested || solveStopRequested || solveLeaseLost) return;
-  stopLeaseRenewal("teardown");
-  const remaining = remainingTimeBudgetMs();
-  const localDeadlineEpoch = Number.isFinite(remaining) ? Date.now() + Math.max(0, remaining) : Infinity;
-  const serverDeadlineEpoch = solveRunInfo?.expiresAt ? Date.parse(solveRunInfo.expiresAt) : Infinity;
-  leaseRenewalControllers = assignments.map(assignment => createBrowserLeaseRenewalController({
-    identity: {
-      runId: assignment.runId,
-      jobId: assignment.jobId,
-      generation: String(assignment.lease.generation),
-      token: assignment.lease.token,
-    },
-    intervalMs: config.leaseRenewalIntervalMs,
-    deadlineEpochMs: Math.min(localDeadlineEpoch, serverDeadlineEpoch),
-    renew: ({ requestId }) => solveRequest(`/api/runs/${encodeURIComponent(assignment.runId)}/renew`, {
-      requestId, assignment: assignmentToWire(assignment),
-    }),
-    onLeaseLost: outcome => {
-      solveLeaseLost = true;
-      if (solveWorker) solveWorker.postMessage({ type: "cancel" });
-      if (!solvePauseRequested && !solveStopRequested)
-        solveOutput.textContent = `This candidate range could not be renewed (${outcome?.status ?? "lease lost"}). The incomplete range will not be submitted.`;
-    },
-  }));
-  for (const controller of leaseRenewalControllers) controller.start();
+  const speedTestRate = bestSavedSpeedTestRate();
+  const configuredMaximum = Number(solveRequestedRanges.value);
+  const capacity = maximumRangesWithinLease(config.maxLeaseDurationMs, speedTestRate);
+  if (capacity < 1) throw new Error("The latest speed test estimates that one full range would exceed half the maximum lease window. Run a faster available evaluator or repeat the speed test.");
+  return { requestedRanges: Math.min(configuredMaximum, capacity, 10),
+    ...(speedTestRate ? { estimatedCandidatesPerSecond: speedTestRate } : {}) };
 }
 
 function readSavedSolveRun() {
@@ -483,7 +471,6 @@ function remainingTimeBudgetMs(runInfo = solveRunInfo) {
 
 async function pauseForLocalExpiry() {
   solvePauseRequested = true;
-  stopLeaseRenewal("pause");
   if (solveWorker) solveWorker.postMessage({ type: "cancel" });
   if (solveRunInfo) {
     try { await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {}); }
@@ -730,7 +717,7 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
   let rejectRun;
   const completion = new Promise((resolve, reject) => { resolveRun = resolve; rejectRun = reject; });
   const maxWorkers = Math.min(resolveCpuWorkerCount(requestedWorkers), queue.length);
-  const stopRequested = () => solvePauseRequested || solveStopRequested || solveLeaseLost;
+  const stopRequested = () => solvePauseRequested || solveStopRequested;
   const resultCount = () => [...session.completed.keys()].reduce((sum, index) => {
     const chunk = session.chunks[index]; return sum + BigInt(chunk.endId) - BigInt(chunk.startId);
   }, 0n);
@@ -922,7 +909,6 @@ async function solveLoop(config) {
   solveRunning = true;
   solvePauseRequested = false;
   solveStopRequested = false;
-  solveLeaseLost = false;
   solveButton.textContent = "Working…";
   setSolveControls(solveRunInfo?.state ?? "created");
   try {
@@ -948,9 +934,8 @@ async function solveLoop(config) {
         const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
         solveRunInfo.activeRequestId = requestId;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-        const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, {
-          requestedRanges: Number(solveRequestedRanges.value),
-        }, "POST", { "Idempotency-Key": requestId });
+        const lease = await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`,
+          await requestedRangesForLease(), "POST", { "Idempotency-Key": requestId });
         if (solvePauseRequested || solveStopRequested) break;
         if (lease.status === "leased") {
           if (!Array.isArray(lease.assignments)) throw new Error("Server returned a leased response without an assignments array.");
@@ -984,6 +969,11 @@ async function solveLoop(config) {
         throw new Error(`Run cannot lease work: ${lease.status}`);
         }
       }
+      if (assignment && Date.parse(assignment.lease.expiresAt) <= Date.now()) {
+        delete solveRunInfo.activeAssignment;
+        localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+        continue;
+      }
       if (assignment?.length === 16) {
         const startId = BigInt(assignment.interval.startId), endId = BigInt(assignment.interval.endId);
         if (startId % FIXED_CANDIDATE_RANGE_SIZE !== 0n || endId - startId !== FIXED_CANDIDATE_RANGE_SIZE)
@@ -996,34 +986,24 @@ async function solveLoop(config) {
       const to = BigInt(assignment.interval.endId);
       solveOutput.textContent = `Assigned ${to - from} IDs (${from}–${to - 1n}); evaluating…`;
       const remaining = remainingTimeBudgetMs();
-      await startLeaseRenewal([assignment, ...(solveRunInfo.pendingAssignments ?? [])]);
-      if (solvePauseRequested || solveStopRequested || solveLeaseLost) {
-        if (solveLeaseLost && !solvePauseRequested && !solveStopRequested) {
-          delete solveRunInfo.activeRequestId;
-          delete solveRunInfo.activeAssignment;
-          localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-          const afterLeaseLoss = await refreshSolveStatus().catch(() => null);
-          solveLeaseLost = false;
-          if (afterLeaseLoss?.run.state === "active") continue;
-        }
-        break;
-      }
-      const evaluated = await runSolveWorker(assignment, remaining, solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : null,
+      if (solvePauseRequested || solveStopRequested) break;
+      const leaseDeadlineEpochMs = Date.parse(assignment.lease.expiresAt);
+      const runDeadlineEpochMs = solveRunInfo.expiresAt ? Date.parse(solveRunInfo.expiresAt) : Infinity;
+      const evaluated = await runSolveWorker(assignment, remaining, Math.min(leaseDeadlineEpochMs, runDeadlineEpochMs),
         resolveConfiguredBackend(solveRunInfo.backend ?? solveBackend.value), solveRunInfo.intensity ?? solveIntensity.value,
         solveRunInfo.cpuWorkers ?? solveCpuWorkers.value);
-      stopLeaseRenewal("complete");
-      if (solveLeaseLost) {
-        delete solveRunInfo.activeRequestId;
+      if (evaluated?.expired) {
+        if (leaseDeadlineEpochMs < runDeadlineEpochMs) {
+          delete solveRunInfo.activeAssignment;
+          localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+          continue;
+        }
+        await pauseForLocalExpiry(); break;
+      }
+      if (Date.now() >= leaseDeadlineEpochMs) {
         delete solveRunInfo.activeAssignment;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-        const afterLeaseLoss = await refreshSolveStatus().catch(() => null);
-        solveLeaseLost = false;
-        if (afterLeaseLoss?.run.state === "active" && !solvePauseRequested && !solveStopRequested) continue;
-        break;
-      }
-      if (evaluated?.expired) {
-        await pauseForLocalExpiry();
-        break;
+        continue;
       }
       if (!evaluated) {
         if (solveStopRequested || solvePauseRequested) break;
@@ -1049,7 +1029,6 @@ async function solveLoop(config) {
     solveOutput.textContent = `Solve controller paused: ${error.message}`;
     switchSolveCpuButton.hidden = solveRunInfo?.backend !== "gpu";
   } finally {
-    stopLeaseRenewal(solvePauseRequested ? "pause" : "complete");
     solveWorker?.terminate(); solveWorker = undefined;
     solveRunning = false;
     solveButton.textContent = "Start / Continue";
@@ -1086,7 +1065,6 @@ async function pauseScheduledRun() {
   if (!solveRunInfo || schedulePausePending || solveRunInfo.state !== "active") return;
   schedulePausePending = true;
   solvePauseRequested = true;
-  stopLeaseRenewal("pause");
   try {
     await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     solveWorker?.postMessage({ type: "cancel" });
@@ -1184,7 +1162,6 @@ pauseSolveButton.addEventListener("click", async () => {
   if (!solveRunInfo || solvePauseRequested) return;
   if (scheduledRunActive) cancelScheduledRun("Schedule cancelled. The current run was paused.");
   solvePauseRequested = true;
-  stopLeaseRenewal("pause");
   pauseSolveButton.disabled = true;
   try {
     await solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
@@ -1212,7 +1189,6 @@ stopSolveButton.addEventListener("click", () => {
   if (!solveRunInfo) return;
   if (scheduledRunActive) cancelScheduledRun("Schedule cancelled. Stopping this run…");
   solveStopRequested = true;
-  stopLeaseRenewal("stop");
   stopSolveButton.disabled = true;
   if (solveWorker) {
     solveOutput.textContent = "Stopping at the next evaluator slice; the incomplete candidate range will not be submitted…";
@@ -1242,7 +1218,6 @@ newSolveRunButton.addEventListener("click", async () => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && solveRunning && !solvePauseRequested) {
     solvePauseRequested = true;
-    stopLeaseRenewal("pause");
     pauseSolveButton.disabled = true;
     if (solveRunInfo) {
       void solveRequest(`/api/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {})

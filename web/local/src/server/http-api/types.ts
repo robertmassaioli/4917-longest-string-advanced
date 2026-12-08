@@ -12,7 +12,6 @@ export interface LocalApiOptions {
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
   leaseDurationMs?: number;
-  leaseRenewalIntervalMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;

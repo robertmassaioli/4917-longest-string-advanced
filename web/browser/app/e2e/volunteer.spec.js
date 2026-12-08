@@ -163,7 +163,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
   await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [{ campaignId: "longest-program-search", length: 16 }] }) }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
   await page.route("**/api/guest-session", route => route.fulfill({ status: 201, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/config", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ leaseRenewalIntervalMs: 60_000 }) }));
+  await page.route("**/api/config", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ maxLeaseDurationMs: 2_592_000_000 }) }));
   await page.route("**/api/runs", route => {
     if (route.request().method() === "POST") return route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ run: { runId: "run-multicore", state: "created" } }) });
     return route.fallback();

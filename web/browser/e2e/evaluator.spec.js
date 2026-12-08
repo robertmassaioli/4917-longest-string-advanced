@@ -436,39 +436,6 @@ test("count mode clips tiny units to exactly 100 and reuses the same guest and r
   expect(pageItems(status.evidence).every(evidence => evidence.assurance === "unselected")).toBe(true);
 });
 
-test("an active assigned unit renews beyond its original lease and stops heartbeats after receipt", async ({ page }) => {
-  await page.addInitScript(() => {
-    const NativeWorker = window.Worker;
-    window.Worker = class DelayedSolveWorker extends NativeWorker {
-      postMessage(message, transfer) {
-        if (message?.type === "solve-unit") {
-          setTimeout(() => super.postMessage(message, transfer), 1_800);
-          return;
-        }
-        super.postMessage(message, transfer);
-      }
-    };
-  });
-  let renewals = 0;
-  page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/renew$/.test(request.url())) renewals++;
-  });
-  await page.goto("/");
-  await page.locator("#solve-count").fill("1");
-  await page.locator("#solve-unit-size").fill("1");
-  await page.locator("#solve-backend").selectOption("cpu");
-  await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Received: 1", { timeout: 15_000 });
-  expect(renewals).toBeGreaterThanOrEqual(2);
-  const completedRenewalCount = renewals;
-  await page.waitForTimeout(400);
-  expect(renewals).toBe(completedRenewalCount);
-  const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
-  const status = await page.evaluate(async id => (await fetch(`/api/runs/${encodeURIComponent(id)}`)).json(), runId);
-  expect(status.submittedCandidates).toBe("1");
-  expect(pageItems(status.receipts)).toHaveLength(1);
-});
-
 test("a matching durable acknowledgement clears the one-item queue before the next lease", async ({ page }) => {
   const events = [];
   let queueAtSecondLease;

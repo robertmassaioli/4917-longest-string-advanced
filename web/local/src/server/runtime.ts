@@ -15,11 +15,11 @@ import { SqliteAccountStore } from "../auth/account-store.ts";
 import { SqliteContributionStore } from "../stores/contribution-store.ts";
 import { SqliteWinnerReadStore } from "../stores/winner-read-store.ts";
 import { ContributionService } from "../../../../shared/contribution.ts";
+import { MAX_LEASE_DURATION_MS } from "../../../../shared/domain.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
-  "lease-renewal-controller.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
   "solver.wgsl", "solver-search.wgsl",
 ];
@@ -62,7 +62,7 @@ export interface LocalRuntimeOptions {
   shutdownDeadlineMs?: number;
   contributionSnapshotRefreshIntervalMs?: number;
   apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
-    "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
+    "maxOutstandingCandidatesPerRun" | "leaseDurationMs">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
   emailAuthEnabled?: boolean;
   publicOrigin?: string;
@@ -260,7 +260,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
       staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "68719476736",
       maxOutstandingUnitsPerRun: 10,
       maxOutstandingCandidatesPerRun: "687194767360",
-      leaseDurationMs: 120_000, ...options.apiOptions });
+      leaseDurationMs: MAX_LEASE_DURATION_MS, ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
     for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
@@ -371,7 +371,6 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
     apiOptions: {
       ...(process.env.P18_LEASE_DURATION_MS ? { leaseDurationMs: Number(process.env.P18_LEASE_DURATION_MS) } : {}),
-      ...(process.env.P18_LEASE_RENEWAL_INTERVAL_MS ? { leaseRenewalIntervalMs: Number(process.env.P18_LEASE_RENEWAL_INTERVAL_MS) } : {}),
       ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerRun: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
       ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerRun: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
     },

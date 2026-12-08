@@ -1,4 +1,4 @@
-import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, parseAssignedInterval } from "../../../../../../shared/domain.ts";
+import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, DEFAULT_CANDIDATES_PER_SECOND, estimatedLeaseDurationMs, parseAssignedInterval } from "../../../../../../shared/domain.ts";
 import type { RunStopCondition } from "../../../../../../coordinator/core/contracts.ts";
 import type { Context } from "hono";
 import type { LocalApiApp, LocalApiEnvironment, RunRouteOptions, RunRouteService } from "../types.ts";
@@ -74,17 +74,26 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
     }
 
     if (action === "lease") {
-      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestedRanges"]);
+      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestedRanges", "estimatedCandidatesPerSecond"]);
       const requestId = context.req.header("Idempotency-Key");
       if (!requestId) throw new HttpError(400, "Idempotency-Key header is required");
       if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
         throw new HttpError(400, "requestedRanges must be an integer between 1 and 10");
+      if (body.estimatedCandidatesPerSecond !== undefined &&
+          (typeof body.estimatedCandidatesPerSecond !== "number" || !Number.isSafeInteger(body.estimatedCandidatesPerSecond) || body.estimatedCandidatesPerSecond < 1))
+        throw new HttpError(400, "estimatedCandidatesPerSecond must be a positive safe integer");
+      if (body.estimatedCandidatesPerSecond === undefined && body.requestedRanges > 2)
+        throw new HttpError(400, "clients without a saved speed test may request at most two ranges");
+      const estimate = body.estimatedCandidatesPerSecond ?? DEFAULT_CANDIDATES_PER_SECOND;
+      let batchLeaseDurationMs: number;
+      try { batchLeaseDurationMs = estimatedLeaseDurationMs(body.requestedRanges, estimate, options.leaseDurationMs); }
+      catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "batch lease estimate is invalid"); }
       const outcome = await service.leaseOutcome({
         runId,
         requestId,
         requestedRanges: body.requestedRanges,
         requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
-        leaseDurationMs: options.leaseDurationMs,
+        leaseDurationMs: batchLeaseDurationMs,
         maxOutstandingUnits: options.maxOutstandingUnits,
         maxOutstandingCandidates: options.maxOutstandingCandidates.toString(),
       });
@@ -93,15 +102,6 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
         return context.json({ ...batch, assignments: (outcome.assignments ?? [assignment]).map(assignedPrefixWire) });
       }
       return context.json(outcome);
-    }
-
-    if (action === "renew") {
-      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestId", "assignment"]);
-      if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
-      const assignment = parseAssignedInterval(body.assignment);
-      if (assignment.runId !== runId) throw new HttpError(409, "renewal does not belong to this run");
-      const outcome = await service.renewLease({ runId, requestId: body.requestId, assignment, leaseDurationMs: options.leaseDurationMs });
-      return context.json(outcome.status === "renewed" ? { ...outcome, assignment: assignedPrefixWire(outcome.assignment) } : outcome);
     }
 
     if (action === "results") {

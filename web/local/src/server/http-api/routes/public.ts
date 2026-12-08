@@ -5,7 +5,7 @@ import type { ApplicationPort, Campaign } from "../../../../../../coordinator/co
 
 export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> },
   options: LocalApiOptions, leaseDurationMs: number,
-  leaseRenewalIntervalMs: number, maxOutstandingUnits: number, maxOutstandingCandidates: bigint): void {
+  maxOutstandingUnits: number, maxOutstandingCandidates: bigint): void {
   app.get("/api/leaderboard/contributions", async context => {
     if (!options.contributions) throw new HttpError(503, "contribution snapshot is unavailable");
     const limit = boundedLimit(context.req.query("limit"), 100, 500, "limit must be an integer from 1 through 500");
@@ -41,7 +41,7 @@ export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort 
     catch { throw new HttpError(503, "personal winners are temporarily unavailable"); }
   });
 
-  app.get("/api/config", context => context.json({ leaseDurationMs, leaseRenewalIntervalMs, maxOutstandingUnits,
+  app.get("/api/config", context => context.json({ maxLeaseDurationMs: leaseDurationMs, maxOutstandingUnits,
     maxOutstandingCandidates: maxOutstandingCandidates.toString() }));
 
   app.get("/api/campaigns", async context => context.json({

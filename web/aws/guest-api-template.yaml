@@ -1322,9 +1322,6 @@
             "OUTBOX_TABLE": {
               "Ref": "OutboxTable"
             },
-            "LEASE_RENEWALS_TABLE": {
-              "Ref": "LeaseRenewalsTable"
-            },
             "RETURNED_JOBS_TABLE": {
               "Ref": "ReturnedJobsTable"
             },
@@ -1349,11 +1346,10 @@
             "EVIDENCE_BY_RUN_INDEX": "by-run",
             "CLAIMS_BY_SUBMISSION_INDEX": "by-submission",
             "VERIFICATION_PLAN_PENDING_INDEX": "pending-index",
-            "LEASE_DURATION_MS": "120000",
-            "LEASE_RENEWAL_INTERVAL_MS": "40000",
+            "LEASE_DURATION_MS": "2592000000",
             "MAX_CANDIDATES_PER_UNIT": "68719476736",
-            "MAX_OUTSTANDING_UNITS": "2",
-            "MAX_OUTSTANDING_CANDIDATES": "137438953472",
+            "MAX_OUTSTANDING_UNITS": "10",
+            "MAX_OUTSTANDING_CANDIDATES": "687194767360",
             "ALLOCATION_CHUNK_CANDIDATES": "68719476736"
           }
         },

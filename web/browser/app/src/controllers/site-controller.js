@@ -197,6 +197,8 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
           } }); },
         });
         if (!cancelled) {
+          try { globalThis.localStorage?.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
+          catch { /* The result remains available in memory for this page. */ }
           if (result.recommendedBackend) {
             try {
               const key = "p18-run-configuration-v1";

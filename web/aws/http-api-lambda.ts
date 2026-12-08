@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { AccountProvider } from "../../shared/account.ts";
 import type { OAuthClientConfig } from "../../shared/account-login.ts";
+import { MAX_LEASE_DURATION_MS } from "../../shared/domain.ts";
 
 type Environment = Record<string, string | undefined>;
 const required = (env: Environment, key: string): string => {
@@ -46,17 +47,16 @@ export function loadGuestApiConfig(env: Environment): GuestApiConfig {
       contributionLedger: table("CONTRIBUTION_LEDGER"), contributionAliases: table("CONTRIBUTION_ALIASES"),
       contributionSuppressed: table("CONTRIBUTION_SUPPRESSED"), contributionSnapshotBuild: table("CONTRIBUTION_SNAPSHOT_BUILD"),
       allocationShards: table("ALLOCATION_SHARDS"), readyIntervals: table("READY_INTERVALS"), jobs: table("JOBS"),
-      leaseRequests: table("LEASE_REQUESTS"), outbox: table("OUTBOX"), leaseRenewals: table("LEASE_RENEWALS"),
+      leaseRequests: table("LEASE_REQUESTS"), outbox: table("OUTBOX"),
       returnedJobs: table("RETURNED_JOBS"), receipts: table("RECEIPTS"), reportedCoverage: table("REPORTED_COVERAGE"),
       verificationPlans: table("VERIFICATION_PLANS"), verificationClaims: table("VERIFICATION_CLAIMS"), replayJobs: table("REPLAY_JOBS") },
     indexes: { jobsByRun: index("JOBS_BY_RUN"), jobsByLeaseDue: index("JOBS_BY_LEASE_DUE"), receiptsByRun: index("RECEIPTS_BY_RUN"),
       evidenceByRun: index("EVIDENCE_BY_RUN"), claimsBySubmission: index("CLAIMS_BY_SUBMISSION"),
       verificationPlanPending: index("VERIFICATION_PLAN_PENDING") },
     campaigns,
-    leasePolicy: { leaseDurationMs: positiveInteger(env, "LEASE_DURATION_MS", 120_000, 86_400_000),
-      leaseRenewalIntervalMs: positiveInteger(env, "LEASE_RENEWAL_INTERVAL_MS", 40_000, 86_399_999),
+    leasePolicy: { leaseDurationMs: positiveInteger(env, "LEASE_DURATION_MS", MAX_LEASE_DURATION_MS, MAX_LEASE_DURATION_MS),
       maxCandidatesPerUnit: required(env, "MAX_CANDIDATES_PER_UNIT"),
-      maxOutstandingUnits: positiveInteger(env, "MAX_OUTSTANDING_UNITS", 2, 100),
+      maxOutstandingUnits: positiveInteger(env, "MAX_OUTSTANDING_UNITS", 10, 100),
       maxOutstandingCandidates: required(env, "MAX_OUTSTANDING_CANDIDATES") },
     allocationChunkCandidates: env.ALLOCATION_CHUNK_CANDIDATES?.trim() || "68719476736",
   };

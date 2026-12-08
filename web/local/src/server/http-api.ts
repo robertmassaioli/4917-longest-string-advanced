@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
-import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
+import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, DEFAULT_CANDIDATES_PER_SECOND, estimatedLeaseDurationMs, MAX_LEASE_DURATION_MS, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
 import type { ApplicationPort, Campaign, RunStopCondition } from "../../../../coordinator/core/contracts.ts";
 import type { AccountService } from "../../../../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
@@ -19,7 +19,6 @@ export interface LocalApiOptions {
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
   leaseDurationMs?: number;
-  leaseRenewalIntervalMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
@@ -167,7 +166,7 @@ async function serveStatic(directory: string, pathname: string, response: Server
   const routePath = normalized.replace(/\/+$/, "");
   const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
-    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
+    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
     "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
   ]);
   if (assetPath.startsWith("wasm/")) {
@@ -205,18 +204,14 @@ export function createLocalApiServer(
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
   const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? CANDIDATE_RANGE_SIZE.toString(), "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
   if (maxUnitSize !== CANDIDATE_RANGE_SIZE) throw new RangeError("maxCandidatesPerUnit must equal one full length-16 candidate range");
-  const leaseDurationMs = options.leaseDurationMs ?? 120_000;
+  const leaseDurationMs = options.leaseDurationMs ?? MAX_LEASE_DURATION_MS;
   const maxOutstandingUnits = options.maxOutstandingUnitsPerRun ?? 10;
   const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "687194767360",
     "maxOutstandingCandidatesPerRun", UINT64_EXCLUSIVE_END);
-  const leaseRenewalIntervalMs = options.leaseRenewalIntervalMs ?? Math.max(100, Math.floor(leaseDurationMs / 3));
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
   if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be a positive safe integer");
   if (!Number.isSafeInteger(maxOutstandingUnits) || maxOutstandingUnits <= 0) throw new RangeError("maxOutstandingUnitsPerRun must be a positive safe integer");
   if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidatesPerRun must be positive");
-  if (!Number.isSafeInteger(leaseRenewalIntervalMs) || leaseRenewalIntervalMs <= 0 || leaseRenewalIntervalMs >= leaseDurationMs) {
-    throw new RangeError("leaseRenewalIntervalMs must be positive and shorter than leaseDurationMs");
-  }
   const idFactory = options.idFactory ?? randomUUID;
   const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
 
@@ -354,7 +349,7 @@ export function createLocalApiServer(
         }
 
         if (method === "GET" && path === "/api/config") {
-          json(response, 200, { leaseDurationMs, leaseRenewalIntervalMs, maxOutstandingUnits,
+          json(response, 200, { maxLeaseDurationMs: leaseDurationMs, maxOutstandingUnits,
             maxOutstandingCandidates: maxOutstandingCandidates.toString() });
           return;
         }
@@ -430,7 +425,7 @@ export function createLocalApiServer(
           json(response, 200, await service.listEvidenceWinners(runId, submissionId, { limit, cursor: requestUrl.searchParams.get("cursor") ?? undefined }));
           return;
         }
-        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|renew|results|pause|resume|stop))?$/.exec(path);
+        const runRoute = /^\/api\/runs\/([^/]+)(?:\/(lease|results|pause|resume|stop))?$/.exec(path);
         if (!runRoute) throw new HttpError(404, "route not found");
         const runId = decodePathId(runRoute[1]!);
         const run = await service.getRun(runId);
@@ -461,17 +456,26 @@ export function createLocalApiServer(
         }
 
         if (method === "POST" && action === "lease") {
-          const body = parseObject(await readJson(request, maxRequestBytes), ["requestedRanges"]);
+          const body = parseObject(await readJson(request, maxRequestBytes), ["requestedRanges", "estimatedCandidatesPerSecond"]);
           const requestId = request.headers["idempotency-key"];
           if (typeof requestId !== "string" || requestId.length === 0) throw new HttpError(400, "Idempotency-Key header is required");
           if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
             throw new HttpError(400, "requestedRanges must be an integer between 1 and 10");
+          if (body.estimatedCandidatesPerSecond !== undefined &&
+              (typeof body.estimatedCandidatesPerSecond !== "number" || !Number.isSafeInteger(body.estimatedCandidatesPerSecond) || body.estimatedCandidatesPerSecond < 1))
+            throw new HttpError(400, "estimatedCandidatesPerSecond must be a positive safe integer");
+          if (body.estimatedCandidatesPerSecond === undefined && body.requestedRanges > 2)
+            throw new HttpError(400, "clients without a saved speed test may request at most two ranges");
+          const estimate = body.estimatedCandidatesPerSecond ?? DEFAULT_CANDIDATES_PER_SECOND;
+          let batchLeaseDurationMs: number;
+          try { batchLeaseDurationMs = estimatedLeaseDurationMs(body.requestedRanges, estimate, leaseDurationMs); }
+          catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "batch lease estimate is invalid"); }
           const outcome = await service.leaseOutcome({
             runId,
             requestId,
             requestedRanges: body.requestedRanges,
             requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
-            leaseDurationMs,
+            leaseDurationMs: batchLeaseDurationMs,
             reservationOwnerId,
             maxOutstandingUnits,
             maxOutstandingCandidates: maxOutstandingCandidates.toString(),
@@ -480,16 +484,6 @@ export function createLocalApiServer(
             const { assignment, ...batch } = outcome;
             json(response, 200, { ...batch, assignments: (outcome.assignments ?? [assignment]).map(assignedPrefixWire) });
           } else json(response, 200, outcome);
-          return;
-        }
-
-        if (method === "POST" && action === "renew") {
-          const body = parseObject(await readJson(request, maxRequestBytes), ["requestId", "assignment"]);
-          if (typeof body.requestId !== "string") throw new HttpError(400, "requestId must be a string");
-          const assignment = parseAssignedInterval(body.assignment);
-          if (assignment.runId !== runId) throw new HttpError(409, "renewal does not belong to this run");
-          const outcome = await service.renewLease({ runId, requestId: body.requestId, assignment, leaseDurationMs });
-          json(response, 200, outcome.status === "renewed" ? { ...outcome, assignment: assignedPrefixWire(outcome.assignment) } : outcome);
           return;
         }
 

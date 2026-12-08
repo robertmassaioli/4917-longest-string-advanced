@@ -1,6 +1,6 @@
 import { parseAssignedInterval } from "../../shared/domain.ts";
 import type {
-  ApplicationPort, CreateRunInput, EvidenceWinnerPage, GuestSession, LeaseOutcome, LeaseRenewalOutcome, LeaseRenewalRequest,
+  ApplicationPort, CreateRunInput, EvidenceWinnerPage, GuestSession, LeaseOutcome,
   LeaseRequest, Run, RunEvidencePage, RunListOptions, RunReceiptPage, RunStatus,
   RunStatusOptions, SubmissionReceipt, SubmitUnitResultInput,
 } from "../../coordinator/core/contracts.ts";
@@ -61,10 +61,6 @@ export class DynamoApplicationPort implements ApplicationPort {
   async leaseOutcome(input: LeaseRequest): Promise<LeaseOutcome> {
     const run = await this.#ownedRun(input.runId);
     return this.#leases.leaseOutcome(input, run.guestId);
-  }
-  async renewLease(input: LeaseRenewalRequest): Promise<LeaseRenewalOutcome> {
-    const run = await this.#ownedRun(input.runId);
-    return this.#lifecycle.renewLease(input, run.guestId);
   }
   async submit(input: SubmitUnitResultInput): Promise<SubmissionReceipt> {
     const assignment = parseAssignedInterval(input.assignment), run = await this.#ownedRun(assignment.runId);

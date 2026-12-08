@@ -190,64 +190,6 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       assert.equal(new Set([...evidence1.items, ...evidence2.items].map(item => item.submissionId)).size, 3);
     }));
 
-    it("bounds only new reservations and renews current assignment identity idempotently", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-renew", "run-renew", "4");
-      const request = { runId: "run-renew", requestId: "renew-lease", requestedCandidates: "3",
-        leaseDurationMs: 1000, maxOutstandingUnits: 1, maxOutstandingCandidates: "2" };
-      const first = await fixture.port.leaseOutcome(request);
-      assert.equal(first.status, "leased");
-      if (first.status !== "leased") return;
-      assert.deepEqual(first.assignment.interval, { startId: "0", endId: "2" });
-      assert.deepEqual(await fixture.port.leaseOutcome(request), first, "idempotent request is served at quota capacity");
-      assert.deepEqual(await fixture.port.leaseOutcome({ ...request, requestId: "blocked-new-unit" }),
-        { status: "waiting", reason: "reservation-limit" });
-      const held = await fixture.port.runStatus("run-renew");
-      assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
-        { outstandingUnits: 1, outstandingCandidates: "2" });
-
-      fixture.advanceClock(500);
-      const renewalRequest = { runId: "run-renew", requestId: "renew-once", assignment: first.assignment, leaseDurationMs: 1000 };
-      const renewed = await fixture.port.renewLease(renewalRequest);
-      assert.equal(renewed.status, "renewed");
-      if (renewed.status !== "renewed") return;
-      assert.ok(Date.parse(renewed.assignment.lease.expiresAt) > Date.parse(first.assignment.lease.expiresAt));
-      assert.deepEqual(await fixture.port.renewLease(renewalRequest), renewed, "retrying renewal does not extend twice");
-      fixture.advanceClock(100);
-      const secondRenewal = await fixture.port.renewLease({ ...renewalRequest, requestId: "renew-twice" });
-      assert.equal(secondRenewal.status, "renewed");
-      if (secondRenewal.status !== "renewed") return;
-      assert.ok(Date.parse(secondRenewal.assignment.lease.expiresAt) > Date.parse(renewed.assignment.lease.expiresAt));
-      assert.deepEqual(await fixture.port.renewLease(renewalRequest), renewed,
-        "a duplicate renewal returns its exact persisted outcome after later renewal");
-
-      const report = resultFor(first.assignment, "halted");
-      const receipt = await fixture.port.submit({ submissionId: "renewed-original-snapshot", assignment: first.assignment,
-        result: report, contentHash: contentHash(report, first.assignment) });
-      assert.equal(receipt.validation, "pending");
-      const released = await fixture.port.runStatus("run-renew");
-      assert.deepEqual({ outstandingUnits: released.outstandingUnits, outstandingCandidates: released.outstandingCandidates },
-        { outstandingUnits: 0, outstandingCandidates: "0" });
-      assert.deepEqual(await fixture.port.renewLease(renewalRequest), renewed,
-        "a committed renewal is replayed exactly after submit");
-      assert.equal((await fixture.port.renewLease({ ...renewalRequest, requestId: "renew-after-submit" })).status, "stale");
-      assert.equal((await fixture.port.leaseOutcome(request)).status, "waiting");
-    }));
-
-    it("cannot renew an expired or reassigned generation", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-renew-expiry", "run-renew-expiry", "2");
-      const request = { runId: "run-renew-expiry", requestId: "lease-expiring", requestedCandidates: "1", leaseDurationMs: 1000 };
-      const first = await fixture.port.leaseOutcome(request);
-      assert.equal(first.status, "leased");
-      if (first.status !== "leased") return;
-      fixture.advanceClock(1001);
-      assert.equal((await fixture.port.renewLease({ ...request, requestId: "too-late", assignment: first.assignment })).status, "expired");
-      const replacement = await fixture.port.leaseOutcome({ ...request, requestId: "replacement" });
-      assert.equal(replacement.status, "leased");
-      if (replacement.status !== "leased") return;
-      assert.ok(BigInt(replacement.assignment.lease.generation) > BigInt(first.assignment.lease.generation));
-      assert.equal((await fixture.port.renewLease({ ...request, requestId: "stale-renew", assignment: first.assignment })).status, "stale");
-    }));
-
     it("gates leases through pause, resume, stop and duration expiry", async () => withFixture(factory, async fixture => {
       await newRun(fixture, "campaign-life", "run-life", "4", { kind: "manual" });
       const request = { runId: "run-life", requestId: "life-request", requestedCandidates: "2", leaseDurationMs: 5000 };

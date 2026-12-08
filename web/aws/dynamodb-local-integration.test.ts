@@ -44,7 +44,7 @@ test("DynamoDB Local executes composed guest, run, lease, receipt, and readback 
       guests: tableNames.GuestsTable, guestSessions: tableNames.GuestSessionsTable, campaigns: tableNames.CampaignsTable,
       runs: tableNames.RunsTable, allocationShards: tableNames.AllocationShardsTable, readyIntervals: tableNames.ReadyIntervalsTable,
       jobs: tableNames.JobsTable, leaseRequests: tableNames.LeaseRequestsTable, outbox: tableNames.OutboxTable,
-      leaseRenewals: tableNames.LeaseRenewalsTable, returnedJobs: tableNames.ReturnedJobsTable, receipts: tableNames.ReceiptsTable,
+      returnedJobs: tableNames.ReturnedJobsTable, receipts: tableNames.ReceiptsTable,
       reportedCoverage: tableNames.ReportedCoverageTable, verificationPlans: tableNames.VerificationPlansTable,
       verificationClaims: tableNames.VerificationClaimsTable, replayJobs: tableNames.ReplayJobsTable };
     await client.send(new PutItemCommand({ TableName: tables.campaigns, Item: { campaignId: { S: campaign.campaignId },
@@ -53,7 +53,7 @@ test("DynamoDB Local executes composed guest, run, lease, receipt, and readback 
     const config: GuestApiConfig = { publicOrigin: "https://local.example", tables,
       indexes: { jobsByRun: "by-run", jobsByLeaseDue: "by-lease-due", receiptsByRun: "by-run", evidenceByRun: "by-run",
         claimsBySubmission: "by-submission", verificationPlanPending: "pending-index" }, campaigns: asset,
-      leasePolicy: { leaseDurationMs: 60_000, leaseRenewalIntervalMs: 20_000, maxCandidatesPerUnit: "16",
+      leasePolicy: { leaseDurationMs: 60_000, maxCandidatesPerUnit: "16",
         maxOutstandingUnits: 2, maxOutstandingCandidates: "32" }, allocationChunkCandidates: "16", allocationShardCount: 1 };
     let nextId = 0, nextToken = 0;
     const composition = createGuestApiComposition({ client, config, clock: () => now,

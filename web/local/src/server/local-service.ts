@@ -23,8 +23,6 @@ import type {
   EvidenceWinnerPage,
   GuestSession,
   LeaseOutcome,
-  LeaseRenewalOutcome,
-  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   RunEvidenceSummary,
@@ -47,8 +45,6 @@ export type {
   CreateRunInput,
   GuestSession,
   LeaseOutcome,
-  LeaseRenewalOutcome,
-  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   Run,
@@ -483,17 +479,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         ELSE NULL END`);
     }
     this.#db.exec("CREATE INDEX IF NOT EXISTS run_lifecycle_by_expiry ON run_lifecycle(state, expires_at_ms, run_id)");
-    this.#db.exec(`CREATE TABLE IF NOT EXISTS lease_renewals (
-      run_id TEXT NOT NULL REFERENCES runs(run_id), request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(job_id),
-      generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
-      PRIMARY KEY (run_id, request_id)
-    )`);
-    const renewalColumns = this.#db.prepare("PRAGMA table_info(lease_renewals)").all() as Array<{ name: string }>;
-    if (!renewalColumns.some(column => column.name === "lease_expires_at_ms")) {
-      this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!renewalColumns.some(column => column.name === "request_signature")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN request_signature TEXT");
-    if (!renewalColumns.some(column => column.name === "lease_duration_ms")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_duration_ms INTEGER");
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
@@ -910,71 +895,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       this.#adjustOutstanding(runId, 1, amount);
       const assignment = this.#assignment(job);
       return { status: "leased", assignment, assignments: [assignment] };
-    }).immediate();
-  }
-
-  renewLease(input: LeaseRenewalRequest): LeaseRenewalOutcome {
-    const runId = requireText(input.runId, "runId");
-    const requestId = requireText(input.requestId, "requestId");
-    const assignment = parseAssignedInterval(input.assignment);
-    if (assignment.runId !== runId) throw new RangeError("renewal assignment belongs to a different run");
-    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
-      throw new RangeError("leaseDurationMs must be a positive safe integer");
-    }
-    const now = this.#clock();
-    isoTime(now);
-    const proposedExpiry = now + input.leaseDurationMs;
-    isoTime(proposedExpiry);
-    const requestSignature = JSON.stringify([runId, requestId, assignment, input.leaseDurationMs]);
-
-    return this.#db.transaction((): LeaseRenewalOutcome => {
-      if (!this.#db.prepare("SELECT 1 FROM runs WHERE run_id = ?").get(runId)) throw new RangeError("run does not exist");
-      const prior = this.#db.prepare(`SELECT job_id, generation, lease_token, lease_expires_at_ms, request_signature, lease_duration_ms
-        FROM lease_renewals WHERE run_id = ? AND request_id = ?`).get(runId, requestId) as
-        { job_id: string; generation: string; lease_token: string; lease_expires_at_ms: number; request_signature: string | null; lease_duration_ms: number | null } | undefined;
-      if (prior) {
-        if (prior.request_signature === null || prior.request_signature !== requestSignature || prior.lease_duration_ms !== input.leaseDurationMs ||
-            prior.job_id !== assignment.jobId || prior.generation !== assignment.lease.generation || prior.lease_token !== assignment.lease.token)
-          throw new RangeError("renewal requestId was already used for different or legacy request content");
-        return { status: "renewed", assignment: parseAssignedInterval({ ...assignment,
-          lease: { ...assignment.lease, expiresAt: isoTime(prior.lease_expires_at_ms) } }) };
-      }
-      this.#refreshRunLifecycle(runId, now);
-      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
-        .get(runId) as RunLifecycleRow | undefined;
-      if (!lifecycle) throw new RangeError("run does not exist");
-      if (lifecycle.state === "paused" || lifecycle.state === "stopped" ||
-          lifecycle.state === "expired" || lifecycle.state === "completed") {
-        return { status: lifecycle.state === "completed" ? "expired" : lifecycle.state };
-      }
-      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
-        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
-        WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
-      if (!job || job.run_id !== runId || job.campaign_id !== assignment.campaignId ||
-          job.length !== assignment.length || job.start_id !== assignment.interval.startId ||
-          job.end_id !== assignment.interval.endId || job.generation !== assignment.lease.generation ||
-          job.lease_token !== assignment.lease.token || job.semantics_revision !== assignment.evaluator.semanticsRevision ||
-          job.build_id !== assignment.evaluator.buildId || job.state !== "leased" ||
-          this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(assignment.jobId)) {
-        return { status: "stale" };
-      }
-      if (job.lease_expires_at_ms <= now) return { status: "expired" };
-
-      const runExpiry = lifecycle.expires_at_ms;
-      const renewedExpiry = runExpiry === null ? proposedExpiry : Math.min(proposedExpiry, runExpiry);
-      if (renewedExpiry <= now) return { status: "expired" };
-      const changed = this.#db.prepare(`UPDATE jobs SET lease_expires_at_ms = ?
-        WHERE job_id = ? AND state = 'leased' AND generation = ? AND lease_token = ? AND lease_expires_at_ms > ?`)
-        .run(renewedExpiry, job.job_id, job.generation, job.lease_token, now).changes;
-      if (changed !== 1) return { status: "waiting" };
-      this.#db.prepare(`UPDATE lease_requests SET lease_expires_at_ms = ?
-        WHERE run_id = ? AND job_id = ? AND generation = ? AND lease_token = ?`)
-        .run(renewedExpiry, runId, job.job_id, job.generation, job.lease_token);
-      this.#db.prepare(`INSERT INTO lease_renewals
-        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms, created_at_ms, request_signature, lease_duration_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(runId, requestId, job.job_id, job.generation, job.lease_token, renewedExpiry, now, requestSignature, input.leaseDurationMs);
-      return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: renewedExpiry }) };
     }).immediate();
   }
 

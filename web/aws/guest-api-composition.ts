@@ -20,7 +20,7 @@ export interface GuestApiTables {
   contributionIdentityLinks: string; contributionSnapshots: string;
   contributionLedger: string; contributionAliases: string; contributionSuppressed: string; contributionSnapshotBuild: string;
   guests: string; guestSessions: string; campaigns: string; runs: string; allocationShards: string; readyIntervals: string;
-  jobs: string; leaseRequests: string; outbox: string; leaseRenewals: string; returnedJobs: string; receipts: string;
+  jobs: string; leaseRequests: string; outbox: string; returnedJobs: string; receipts: string;
   reportedCoverage: string; verificationPlans: string; verificationClaims: string; replayJobs: string;
   betterAuth?: string; betterAuthAccountMappings?: string;
 }
@@ -33,7 +33,7 @@ export interface GuestApiConfig {
   tables: GuestApiTables;
   indexes: GuestApiIndexes;
   campaigns: Campaign[];
-  leasePolicy: { leaseDurationMs: number; leaseRenewalIntervalMs: number; maxCandidatesPerUnit: string;
+  leasePolicy: { leaseDurationMs: number; maxCandidatesPerUnit: string;
     maxOutstandingUnits: number; maxOutstandingCandidates: string };
   allocationChunkCandidates?: string;
   /** Test/deployment override; production defaults to the fixed sixteen-shard layout. */
@@ -75,7 +75,7 @@ export function createGuestApiComposition(options: GuestApiCompositionOptions) {
     leaseRequests: config.tables.leaseRequests, outbox: config.tables.outbox }, clock: options.clock,
     allocationChunkCandidates: config.allocationChunkCandidates, shardCount: config.allocationShardCount, idFactory: options.idFactory });
   const lifecycle = new DynamoRunLifecycleStore({ client, tables: { runs: config.tables.runs, jobs: config.tables.jobs,
-    leaseRequests: config.tables.leaseRequests, leaseRenewals: config.tables.leaseRenewals, returnedJobs: config.tables.returnedJobs,
+    leaseRequests: config.tables.leaseRequests, returnedJobs: config.tables.returnedJobs,
     readyIntervals: config.tables.readyIntervals, outbox: config.tables.outbox }, runPort: guests,
     jobsByRunIndex: config.indexes.jobsByRun, jobsByLeaseDueIndex: config.indexes.jobsByLeaseDue, maxReturnPage: 100, clock: options.clock });
   const receipts = new DynamoReceiptStore({ client, tables: { runs: config.tables.runs, jobs: config.tables.jobs,
@@ -127,9 +127,8 @@ export function validateGuestApiConfig(config: GuestApiConfig): void {
   }
   const policy = config.leasePolicy;
   if (!policy || !Number.isSafeInteger(policy.leaseDurationMs) || policy.leaseDurationMs < 1 ||
-      !Number.isSafeInteger(policy.leaseRenewalIntervalMs) || policy.leaseRenewalIntervalMs < 1 ||
-      policy.leaseRenewalIntervalMs >= policy.leaseDurationMs || !Number.isSafeInteger(policy.maxOutstandingUnits) || policy.maxOutstandingUnits < 1)
-    throw new RangeError("lease duration, renewal interval, and reservation count must be valid positive integers");
+      !Number.isSafeInteger(policy.maxOutstandingUnits) || policy.maxOutstandingUnits < 1)
+    throw new RangeError("lease duration and reservation count must be valid positive integers");
   for (const [key, value] of [["maxCandidatesPerUnit", policy.maxCandidatesPerUnit], ["maxOutstandingCandidates", policy.maxOutstandingCandidates]] as const) {
     if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value) || BigInt(value) < 1n || BigInt(value) > (1n << 64n))
       throw new RangeError(`${key} must be a positive canonical uint64-range decimal string`);

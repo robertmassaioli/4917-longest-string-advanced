@@ -60,17 +60,6 @@ export interface LeaseRequest {
   maxOutstandingCandidates?: DecimalUint;
 }
 
-export interface LeaseRenewalRequest {
-  runId: string;
-  requestId: string;
-  assignment: AssignedInterval;
-  leaseDurationMs: number;
-}
-
-export type LeaseRenewalOutcome =
-  | { status: "renewed"; assignment: AssignedInterval }
-  | { status: "waiting" | "paused" | "stopped" | "expired" | "stale" };
-
 export interface ReservationLimits {
   maxOutstandingUnits: number;
   maxOutstandingCandidates: DecimalUint;
@@ -153,7 +142,6 @@ export interface ApplicationPort {
   resumeRun(runId: string): Awaitable<Run>;
   stopRun(runId: string): Awaitable<Run>;
   leaseOutcome(input: LeaseRequest): Awaitable<LeaseOutcome>;
-  renewLease(input: LeaseRenewalRequest): Awaitable<LeaseRenewalOutcome>;
   submit(input: SubmitUnitResultInput): Awaitable<SubmissionReceipt>;
   listRunReceipts(runId: string, options?: RunListOptions): Awaitable<RunReceiptPage>;
   listRunEvidence(runId: string, options?: RunListOptions): Awaitable<RunEvidencePage>;

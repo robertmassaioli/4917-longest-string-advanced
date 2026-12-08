@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { GetItemCommand, QueryCommand, TransactWriteItemsCommand } from "@aws-sdk/client-dynamodb";
-import { parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../shared/domain.ts";
-import type { LeaseRenewalOutcome, LeaseRenewalRequest, Run, RunStatus, RunStatusOptions } from "../../coordinator/core/contracts.ts";
+import { parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../shared/domain.ts";
+import type { Run, RunStatus, RunStatusOptions } from "../../coordinator/core/contracts.ts";
 import type { GuestRunPort } from "../../coordinator/core/guest-run-port.ts";
 import type { GuestRunLifecyclePort, RunLifecyclePage } from "../../coordinator/core/guest-run-lifecycle-port.ts";
 
@@ -46,7 +46,7 @@ function cursorDecode(runId: string, cursor?: string): string | undefined {
 }
 
 export interface DynamoRunLifecycleTables {
-  runs: string; jobs: string; leaseRequests: string; leaseRenewals: string; returnedJobs: string;
+  runs: string; jobs: string; leaseRequests: string; returnedJobs: string;
   readyIntervals: string; outbox: string;
 }
 export interface DynamoRunLifecycleOptions {
@@ -59,7 +59,7 @@ export interface DynamoRunLifecycleOptions {
   maxReturnPage?: number;
 }
 
-/** Lifecycle transitions, renewal, status and bounded lease recovery over durable job/run rows. */
+/** Lifecycle transitions, status and bounded lease recovery over durable job/run rows. */
 export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
   readonly #client: DynamoRunLifecycleOptions["client"];
   readonly #tables: DynamoRunLifecycleTables;
@@ -128,86 +128,6 @@ export class DynamoRunLifecycleStore implements GuestRunLifecyclePort {
     await this.#setRunState(runId, ownerId, ["CREATED", "ACTIVE", "PAUSED"], "STOPPED");
     const current = await this.#ownedRun(runId, ownerId);
     return this.returnRunPage(runId, ownerId, limit, cursor, get(current, "state") === "STOPPED" ? "stopped" : "run-expired");
-  }
-
-  async renewLease(input: LeaseRenewalRequest, ownerId: string): Promise<LeaseRenewalOutcome> {
-    if (typeof input.runId !== "string" || !input.runId || typeof input.requestId !== "string" || !input.requestId)
-      throw new TypeError("runId and requestId are required");
-    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be positive");
-    const key = `renew:${hash([input.runId, input.requestId])}`;
-    const assignment = parseAssignedInterval(input.assignment);
-    if (assignment.runId !== input.runId) throw new RangeError("renewal assignment does not match the run");
-    const signature = hash([input.runId, input.requestId, input.assignment, input.leaseDurationMs]);
-    const canonicalSignature = hash([input.runId, input.requestId, assignment, input.leaseDurationMs]);
-    const run = await this.#get(this.#tables.runs, { runId: s(input.runId) });
-    if (!run || str(run, "ownerId") !== ownerId) throw new RangeError("run does not exist");
-
-    // A persisted request outcome is immutable. Authenticate ownership and validate the
-    // canonical request first, then replay before current state/expiry/job gates.
-    const prior = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
-    if (prior) {
-      const storedCanonical = str(prior, "canonicalSignature");
-      if (storedCanonical !== undefined
-        ? storedCanonical !== canonicalSignature || get(prior, "leaseDurationMs") !== String(input.leaseDurationMs)
-        : str(prior, "signature") !== signature)
-        throw new RangeError("renewal request ID conflicts with another request");
-      return JSON.parse(get(prior, "outcomeJson")) as LeaseRenewalOutcome;
-    }
-
-    const now = this.#clock();
-    const state = get(run, "state");
-    if (state === "PAUSED") return { status: "paused" };
-    if (state === "STOPPED") return { status: "stopped" };
-    if (state === "EXPIRED") return { status: "expired" };
-    if (state !== "CREATED" && state !== "ACTIVE") return { status: "stale" };
-    if (run.expiresAtMs?.N !== undefined && num(run, "expiresAtMs") <= now) return { status: "expired" };
-    const job = await this.#get(this.#tables.jobs, { jobId: s(assignment.jobId) });
-    if (!job || get(job, "state") !== "LEASED" || get(job, "generation") !== assignment.lease.generation ||
-        get(job, "leaseToken") !== assignment.lease.token ||
-        get(job, "runId") !== input.runId || get(job, "startId") !== assignment.interval.startId || get(job, "endId") !== assignment.interval.endId ||
-        get(job, "campaignId") !== assignment.campaignId || get(job, "semanticsRevision") !== assignment.evaluator.semanticsRevision ||
-        get(job, "buildId") !== assignment.evaluator.buildId) return { status: "stale" };
-    if (num(job, "leaseExpiresAtMs") <= now) return { status: "expired" };
-    const deadline = run.expiresAtMs?.N === undefined ? Number.MAX_SAFE_INTEGER : num(run, "expiresAtMs");
-    const expiresAtMs = Math.min(now + input.leaseDurationMs, deadline);
-    if (expiresAtMs <= now) return { status: "expired" };
-    const renewed = parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, expiresAt: iso(expiresAtMs) } });
-    const outcome: LeaseRenewalOutcome = { status: "renewed", assignment: renewed };
-    const nextRevision = (BigInt(get(job, "revision")) + 1n).toString();
-    try {
-      await this.#client.send(new TransactWriteItemsCommand({ TransactItems: [
-        { Update: { TableName: this.#tables.jobs, Key: { jobId: s(assignment.jobId) },
-          UpdateExpression: "SET #expiry = :newExpiry, #due = :newExpiry, #revision = :nextRevision",
-          ConditionExpression: "#state = :leased AND #generation = :generation AND #token = :token AND #revision = :revision AND #expiry > :now",
-          ExpressionAttributeNames: { "#expiry": "leaseExpiresAtMs", "#due": "leaseDueAtMs", "#revision": "revision", "#state": "state", "#generation": "generation", "#token": "leaseToken" },
-          ExpressionAttributeValues: { ":newExpiry": n(expiresAtMs), ":nextRevision": s(nextRevision), ":leased": s("LEASED"),
-            ":generation": s(assignment.lease.generation), ":token": s(assignment.lease.token), ":revision": s(get(job, "revision")), ":now": n(now) } } },
-        { Update: { TableName: this.#tables.leaseRequests, Key: { requestKey: s(get(job, "leaseRequestKey")) },
-          UpdateExpression: "SET #expiry = :expiry, #assignment = :assignment",
-          ExpressionAttributeNames: { "#expiry": "expiresAtMs", "#assignment": "assignmentJson" },
-          ExpressionAttributeValues: { ":expiry": n(expiresAtMs), ":assignment": s(JSON.stringify(renewed)) } } },
-        { Put: { TableName: this.#tables.leaseRenewals, Item: { renewalKey: s(key), signature: s(signature), canonicalSignature: s(canonicalSignature),
-          leaseDurationMs: n(input.leaseDurationMs), outcomeJson: s(JSON.stringify(outcome)), createdAtMs: n(now) },
-          ConditionExpression: "attribute_not_exists(renewalKey)" } },
-        { ConditionCheck: { TableName: this.#tables.runs, Key: { runId: s(input.runId) },
-          ConditionExpression: "#owner = :owner AND (#state = :created OR #state = :active) AND #revision = :revision AND (attribute_not_exists(#deadline) OR #deadline > :now)",
-          ExpressionAttributeNames: { "#owner": "ownerId", "#state": "state", "#revision": "revision", "#deadline": "expiresAtMs" },
-          ExpressionAttributeValues: { ":owner": s(ownerId), ":created": s("CREATED"), ":active": s("ACTIVE"), ":revision": s(get(run, "revision")), ":now": n(now) } } },
-      ] }));
-      return outcome;
-    } catch (error) {
-      const resolved = await this.#get(this.#tables.leaseRenewals, { renewalKey: s(key) });
-      if (resolved) {
-        const storedCanonical = str(resolved, "canonicalSignature");
-        if (storedCanonical !== undefined
-          ? storedCanonical !== canonicalSignature || get(resolved, "leaseDurationMs") !== String(input.leaseDurationMs)
-          : str(resolved, "signature") !== signature)
-          throw new RangeError("renewal request ID conflicts with another request");
-        return JSON.parse(get(resolved, "outcomeJson")) as LeaseRenewalOutcome;
-      }
-      if (isConflict(error)) return { status: "stale" };
-      throw error;
-    }
   }
 
   async returnRunPage(runId: string, ownerId: string, limit = this.#maxReturnPage, cursor?: string,

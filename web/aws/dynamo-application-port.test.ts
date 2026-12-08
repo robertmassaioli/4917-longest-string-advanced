@@ -19,7 +19,6 @@ test("Dynamo ApplicationPort composes adapters, binds owner, and wires due lease
     pauseRun: async (_id: string, ownerId: string) => { calls.push(`pause:${ownerId}`); return run; },
     resumeRun: async (_id: string, ownerId: string) => { calls.push(`resume:${ownerId}`); return { run, returnedCount: 0, nextCursor: null }; },
     stopRun: async (_id: string, ownerId: string) => { calls.push(`stop:${ownerId}`); return { run, returnedCount: 0, nextCursor: null }; },
-    renewLease: async (_input: unknown, ownerId: string) => { calls.push(`renew:${ownerId}`); return { status: "stale" }; },
     recoverDueLeases: async (limit: number, runId?: string, ownerId?: string) => { recovered = { limit, runId, ownerId }; return 0; } };
   const receipts = { receive: async (command: any) => { calls.push(`receipt:${command.ownerId}`); return { submissionId: command.submissionId,
     jobId: command.assignment.jobId, contentHash: command.contentHash, state: "received", validation: "pending", receivedAt: run.createdAt,

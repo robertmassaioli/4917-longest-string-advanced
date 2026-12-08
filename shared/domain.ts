@@ -7,6 +7,26 @@ export const CANDIDATE_PREFIX_NIBBLES = 7;
 export const CANDIDATE_SUFFIX_NIBBLES = 16 - CANDIDATE_PREFIX_NIBBLES;
 /** The full nine-nibble suffix range assigned to one length-16 client. */
 export const CANDIDATE_RANGE_SIZE = 1n << BigInt(CANDIDATE_SUFFIX_NIBBLES * 4);
+/** Maximum age for one batch lease; actual expiry is derived from its measured work estimate. */
+export const MAX_LEASE_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
+/** Conservative fallback matching the existing ~4.4-day single-core range estimate. */
+export const DEFAULT_CANDIDATES_PER_SECOND = 182_400;
+
+export function estimatedLeaseDurationMs(requestedRanges: unknown, candidatesPerSecond: unknown,
+  maxLeaseDurationMs = MAX_LEASE_DURATION_MS): number {
+  if (!Number.isSafeInteger(requestedRanges) || (requestedRanges as number) < 1 || (requestedRanges as number) > 10)
+    throw new RangeError("requestedRanges must be an integer between 1 and 10");
+  if (!Number.isSafeInteger(candidatesPerSecond) || (candidatesPerSecond as number) < 1)
+    throw new RangeError("estimated candidates per second must be a positive safe integer");
+  if (!Number.isSafeInteger(maxLeaseDurationMs) || maxLeaseDurationMs < 1)
+    throw new RangeError("maximum lease duration must be a positive safe integer");
+  const rate = BigInt(candidatesPerSecond as number);
+  const workMs = CANDIDATE_RANGE_SIZE * BigInt(requestedRanges as number) * 2_000n;
+  const durationMs = (workMs + rate - 1n) / rate;
+  if (durationMs > BigInt(maxLeaseDurationMs))
+    throw new RangeError("estimated batch duration exceeds the maximum lease window");
+  return Number(durationMs);
+}
 
 export type DecimalUint = string;
 

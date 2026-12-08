@@ -12,7 +12,6 @@ const backendAssets = [
   "/run-schedule.js",
   "/cpu-worker-pool.js",
   "/upload-queue.js",
-  "/lease-renewal-controller.js",
   "/assigned-unit-backend.js",
   "/evaluator-worker.js",
   "/wasm-completion-pool.js",

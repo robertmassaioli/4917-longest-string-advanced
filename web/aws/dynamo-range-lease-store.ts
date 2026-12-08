@@ -100,6 +100,21 @@ export class DynamoRangeLeaseStore implements GuestLeasePort {
   }
 
   async leaseOutcome(input: LeaseRequest, ownerId: string): Promise<LeaseOutcome> {
+    const requestedRanges = input.requestedRanges ?? 1;
+    if (!Number.isSafeInteger(requestedRanges) || requestedRanges < 1 || requestedRanges > 10)
+      throw new RangeError("requestedRanges must be an integer between 1 and 10");
+    const assignments: AssignedInterval[] = [];
+    let terminal: LeaseOutcome = { status: "waiting" };
+    for (let index = 0; index < requestedRanges; index++) {
+      const outcome = await this.#leaseOneOutcome({ ...input, requestId: `${input.requestId}:${index}`, requestedRanges: 1 }, ownerId);
+      if (outcome.status !== "leased") { terminal = outcome; break; }
+      assignments.push(outcome.assignment);
+    }
+    if (assignments.length > 0) return { status: "leased", assignment: assignments[0], assignments };
+    return terminal;
+  }
+
+  async #leaseOneOutcome(input: LeaseRequest, ownerId: string): Promise<LeaseOutcome> {
     const canonical = this.#validateRequest(input, ownerId);
     // Due-index rows are hints; recovery strongly rereads each job before returning it.
     await this.#recoverDue?.(canonical.runId, canonical.ownerId);
