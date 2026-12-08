@@ -99,7 +99,7 @@ function bestSavedSpeedTestRate() {
 }
 
 function maximumRangesWithinLease(maxLeaseDurationMs, candidatesPerSecond) {
-  if (!Number.isSafeInteger(maxLeaseDurationMs) || maxLeaseDurationMs <= 0) maxLeaseDurationMs = 30 * 24 * 60 * 60 * 1000;
+  if (!Number.isSafeInteger(maxLeaseDurationMs) || maxLeaseDurationMs <= 0) maxLeaseDurationMs = 24 * 60 * 60 * 1000;
   if (!candidatesPerSecond) return 2;
   const oneRangeMs = Math.ceil(Number(FIXED_CANDIDATE_RANGE_SIZE) * 1000 / candidatesPerSecond);
   return Math.min(10, Math.floor(maxLeaseDurationMs / (2 * oneRangeMs)));
@@ -110,9 +110,8 @@ async function requestedRangesForLease() {
   const speedTestRate = bestSavedSpeedTestRate();
   const configuredMaximum = Number(solveRequestedRanges.value);
   const capacity = maximumRangesWithinLease(config.maxLeaseDurationMs, speedTestRate);
-  if (capacity < 1) throw new Error("The latest speed test estimates that one full range would exceed half the maximum lease window. Run a faster available evaluator or repeat the speed test.");
-  return { requestedRanges: Math.min(configuredMaximum, capacity, 10),
-    ...(speedTestRate ? { estimatedCandidatesPerSecond: speedTestRate } : {}) };
+  if (capacity < 1) throw new Error("Thank you for offering to help. This device's best recent speed test does not leave enough time to finish one full candidate range with the twofold safety margin before the one-day lease expires. Try a faster evaluator, or run the speed test again after changing your compute settings.");
+  return { requestedRanges: Math.min(configuredMaximum, capacity, 10) };
 }
 
 function readSavedSolveRun() {
@@ -914,6 +913,7 @@ async function solveLoop(config) {
   try {
     let status = await refreshSolveStatus();
     if (!solveRunInfo) {
+      await requestedRangesForLease();
       await createSolveRun(config ?? buildSolveConfig());
       status = await refreshSolveStatus();
     }
@@ -1026,7 +1026,8 @@ async function solveLoop(config) {
       if (solvePauseRequested || solveStopRequested) break;
     }
   } catch (error) {
-    solveOutput.textContent = `Solve controller paused: ${error.message}`;
+    solveOutput.textContent = error.message.startsWith("Thank you for offering to help.")
+      ? error.message : `Solve controller paused: ${error.message}`;
     switchSolveCpuButton.hidden = solveRunInfo?.backend !== "gpu";
   } finally {
     solveWorker?.terminate(); solveWorker = undefined;

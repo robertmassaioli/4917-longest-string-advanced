@@ -11,7 +11,6 @@ export interface LocalApiOptions {
   maxCandidatesPerUnit?: string;
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
-  leaseDurationMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
@@ -47,7 +46,6 @@ export interface RunRouteOptions {
   maxUnitSize: bigint;
   maxOutstandingUnits: number;
   maxOutstandingCandidates: bigint;
-  leaseDurationMs: number;
   idFactory: () => string;
   campaigns?: Campaign[];
   accountAuth?: LocalApiOptions["accountAuth"];

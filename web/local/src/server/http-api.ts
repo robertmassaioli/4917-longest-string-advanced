@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
 import { extname, relative, resolve, sep } from "node:path";
-import { assignedPrefixWire, CANDIDATE_RANGE_SIZE, DEFAULT_CANDIDATES_PER_SECOND, estimatedLeaseDurationMs, MAX_LEASE_DURATION_MS, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
+import { assignedPrefixWire, CANDIDATE_RANGE_LEASE_DURATION_MS, CANDIDATE_RANGE_SIZE, parseAssignedInterval, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
 import type { ApplicationPort, Campaign, RunStopCondition } from "../../../../coordinator/core/contracts.ts";
 import type { AccountService } from "../../../../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
@@ -18,7 +18,6 @@ export interface LocalApiOptions {
   maxCandidatesPerUnit?: string;
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
-  leaseDurationMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
@@ -204,12 +203,10 @@ export function createLocalApiServer(
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
   const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? CANDIDATE_RANGE_SIZE.toString(), "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
   if (maxUnitSize !== CANDIDATE_RANGE_SIZE) throw new RangeError("maxCandidatesPerUnit must equal one full length-16 candidate range");
-  const leaseDurationMs = options.leaseDurationMs ?? MAX_LEASE_DURATION_MS;
   const maxOutstandingUnits = options.maxOutstandingUnitsPerRun ?? 10;
   const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "687194767360",
     "maxOutstandingCandidatesPerRun", UINT64_EXCLUSIVE_END);
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
-  if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be a positive safe integer");
   if (!Number.isSafeInteger(maxOutstandingUnits) || maxOutstandingUnits <= 0) throw new RangeError("maxOutstandingUnitsPerRun must be a positive safe integer");
   if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidatesPerRun must be positive");
   const idFactory = options.idFactory ?? randomUUID;
@@ -349,7 +346,7 @@ export function createLocalApiServer(
         }
 
         if (method === "GET" && path === "/api/config") {
-          json(response, 200, { maxLeaseDurationMs: leaseDurationMs, maxOutstandingUnits,
+          json(response, 200, { maxLeaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS, maxOutstandingUnits,
             maxOutstandingCandidates: maxOutstandingCandidates.toString() });
           return;
         }
@@ -456,26 +453,17 @@ export function createLocalApiServer(
         }
 
         if (method === "POST" && action === "lease") {
-          const body = parseObject(await readJson(request, maxRequestBytes), ["requestedRanges", "estimatedCandidatesPerSecond"]);
+          const body = parseObject(await readJson(request, maxRequestBytes), ["requestedRanges"]);
           const requestId = request.headers["idempotency-key"];
           if (typeof requestId !== "string" || requestId.length === 0) throw new HttpError(400, "Idempotency-Key header is required");
           if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
             throw new HttpError(400, "requestedRanges must be an integer between 1 and 10");
-          if (body.estimatedCandidatesPerSecond !== undefined &&
-              (typeof body.estimatedCandidatesPerSecond !== "number" || !Number.isSafeInteger(body.estimatedCandidatesPerSecond) || body.estimatedCandidatesPerSecond < 1))
-            throw new HttpError(400, "estimatedCandidatesPerSecond must be a positive safe integer");
-          if (body.estimatedCandidatesPerSecond === undefined && body.requestedRanges > 2)
-            throw new HttpError(400, "clients without a saved speed test may request at most two ranges");
-          const estimate = body.estimatedCandidatesPerSecond ?? DEFAULT_CANDIDATES_PER_SECOND;
-          let batchLeaseDurationMs: number;
-          try { batchLeaseDurationMs = estimatedLeaseDurationMs(body.requestedRanges, estimate, leaseDurationMs); }
-          catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "batch lease estimate is invalid"); }
           const outcome = await service.leaseOutcome({
             runId,
             requestId,
             requestedRanges: body.requestedRanges,
             requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
-            leaseDurationMs: batchLeaseDurationMs,
+            leaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS,
             reservationOwnerId,
             maxOutstandingUnits,
             maxOutstandingCandidates: maxOutstandingCandidates.toString(),
