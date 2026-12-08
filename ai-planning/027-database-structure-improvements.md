@@ -71,15 +71,29 @@
 
 **Recommendation: A — Keep current credit state on the source work record.** The source submission and replay records already identify the work and its assurance outcome. A transactional credited-state transition can prevent duplicate increments and reversals without retaining a separate award history. The tradeoff is that account totals cannot be reconstructed from a historical sequence of award events alone.
 
+### Q6. How should existing guest-owned data be handled when removing guest identities?
+
+**Why it matters:** Current runs and contribution identities can refer to a guest ID, and the guest-to-account membership tables associate those IDs with signed-in accounts. Removing guest tables without first resolving those references could orphan run history or lose contribution ownership.
+
+**Worked example:** A run created in an earlier guest-capable flow is stored with `guest_id = G`. A membership row links G to account A. Before dropping the guest tables, the migration must know whether to rewrite that run's owner to A or retain a clearly defined legacy record.
+
+**Options:**
+
+- **A — Migrate every linked guest identity to its account and retain unresolved legacy records for review:** Reassign data only where an explicit membership proves the account owner. Keep unresolved data available until it can be reviewed or deliberately expired. This preserves attributable history but needs a one-time reconciliation.
+- **B — Discard guest-owned history and contribution state:** Simplifies migration, but loses work and records that may belong to signed-in users.
+- **C — Keep the guest tables indefinitely as a legacy compatibility layer:** Avoids an immediate data migration but keeps the structure and complexity this improvement intends to remove.
+
+**Recommendation: A — Migrate proven ownership and review unresolved records.** It removes guest identities from future operation while preserving historical data where ownership is known. Unresolved records should not be assigned to an account by inference alone.
+
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 4
+**Current improvement count:** 5
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger. The fifth removes guest identities and makes authenticated accounts the direct owners of work and contribution state.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -221,17 +235,17 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Apply a credit only after winner replay and the assigned assurance policy succeed. The amount and weight remain server-assigned and versioned as described in Proposal 018; this proposal changes persistence, not what qualifies for credit.
 - Update the account total and the source work record's current credit state in one transaction. The source record must hold enough information to make retries idempotent and corrections reversible exactly once. Do not add a separate award-event table.
 - Preserve the existing lifetime and last-30-days leaderboard behavior with bounded daily aggregate rows keyed by account and date. These rows hold daily sums, not individual award/evidence events, and can be expired after they leave the rolling window.
-- Until a guest's work is claimed, keep aggregate guest totals keyed by guest ID. When that guest is linked to an account, transfer the totals once in the same transaction that records the membership/link so retries cannot double-credit. Do not keep one ledger row per guest award.
+- For historical guest-owned work, migrate contribution totals to an account only when the guest-to-account relationship is explicitly established under Improvement 5 and Q6. Do not introduce guest aggregates for new work.
 - Preserve source submission, replay, and assurance evidence in their existing work records. Those records explain the current contribution state; the account totals are the fast read model.
 
-**Storage outline:** Add lifetime search and validation aggregate fields to the canonical account table; add bounded daily aggregate rows for rolling totals and one aggregate row per unclaimed guest. Retire `contribution_ledger` and `contribution_pending` after all accepted work states can be represented by source-work credit state and totals. If the current schema requires pending evidence to survive an assurance decision, keep that evidence on its existing submission/work record rather than copying each award candidate into a new event ledger.
+**Storage outline:** Add lifetime search and validation aggregate fields to the canonical account table and bounded daily aggregate rows for rolling totals. Retire `contribution_ledger` and `contribution_pending` after all accepted work states can be represented by source-work credit state and totals. If the current schema requires pending evidence to survive an assurance decision, keep that evidence on its existing submission/work record rather than copying each award candidate into a new event ledger. Historical guest-owned totals are reconciled as part of Improvement 5; do not create a continuing guest aggregate store.
 
 **Migration and reconciliation outline:**
 
 1. Before migration, group existing ledger entries by contributor and category, summing signed award and adjustment amounts into lifetime totals.
-2. Build daily sums for the active last-30-day window and guest totals for unclaimed guest identities.
+2. Build daily sums for the active last-30-day window. Reconcile historical guest identities according to Improvement 5 and Q6, migrating totals only where ownership is proven.
 3. Compare the derived totals with current public snapshots and inspect any discrepancy before switching reads to account aggregates.
-4. Add aggregate fields and daily/guest aggregate storage, then backfill in bounded batches while the ledger remains available for comparison.
+4. Add account aggregate fields and daily aggregate storage, then backfill in bounded batches while the ledger remains available for comparison.
 5. Route future credit state changes through one transaction that updates both the source work record and the relevant aggregate.
 6. After reconciliation and restart checks, retire the ledger and pending-event tables. Do not delete them until the migration has a verified backup and the aggregate totals match.
 
@@ -240,10 +254,44 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A qualifying work unit increments its contributor's aggregate exactly once, even when receipt, replay, or award processing is retried.
 - Splitting or resubmitting work cannot multiply credit for the same stable credit unit.
 - A correction can reverse or change the current aggregate once, with the source work and assurance records identifying its reason.
-- Guest aggregate totals transfer to an account once when the guest is claimed; the transfer is safe to retry.
+- Historical guest contribution totals are migrated only to accounts whose ownership is proven, and no new guest contribution totals are created.
 - Lifetime totals are available from the account aggregate, and last-30-day totals come from bounded daily sums rather than a scan of award events.
 - There is no per-award ledger row written for newly credited work.
 - Aggregates remain consistent after restart and can be reconciled against source work state.
+
+### Improvement 5 — Remove guest identities and make accounts the direct owners
+
+**Problem today:** The database creates a `guests` row and browser `guest_sessions` before authentication. Runs refer to a `guest_id`, and guest membership/claim tables later connect that identity to an account. OAuth login attempts may also retain a guest ID and guest-session token hash so the pre-login browser identity can be associated with the resulting account. This structure supports guest-owned activity before sign-in, but the product requires an account before a candidate range can be reserved. The OAuth binding permits the guest fields to be null, so they are not intrinsically required to authenticate. See [`guests` and related tables](notes/database-structure.md#L80) and [`http-api.ts`](../web/local/src/server/http-api.ts#L364).
+
+**Goal:** Require authentication before any user-specific work begins and use the canonical account ID directly wherever the database currently uses a guest identity. Do not create a separate persistent guest principal or guest session cookie.
+
+**Proposed behavior:**
+
+- Complete account sign-in or creation first. Only after authentication succeeds may a client reserve a candidate range or create account-owned work.
+- Store `account_id` as the direct owner on runs and any other user-owned work records. Use the account identity directly for contribution aggregation and access checks.
+- Remove guest-session creation and lookup from the browser/API flow. Keep OAuth state, origin validation, PKCE, nonce, expiry, and single-use callback protection independent of any guest binding.
+- Do not create guest membership/claim rows to connect a temporary identity to an account. Account linking between providers remains governed by Improvement 1.
+- Resolve legacy guest-owned records through Q6 before retiring guest tables. Preserve account ownership only when an existing membership or other explicit evidence establishes it; review or retain unresolved records under a defined legacy policy.
+
+**Storage outline:** Remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows after migrating their attributable data. Replace guest foreign keys and owner columns on runs, OAuth attempts, and contribution/work records with direct account references where those relationships are needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
+
+**Migration outline:**
+
+1. Inventory all guest references, including run ownership, contribution identities, pending work, OAuth attempts, and both guest membership table variants.
+2. Resolve guest IDs to accounts using explicit membership/claim records and identify conflicting or unlinked guest records for review.
+3. Add direct account ownership fields and backfill only records whose owner can be established. Keep legacy data readable during the transition.
+4. Update API authorization, run creation, history reads, contribution aggregation, and sign-in flows to use account IDs directly.
+5. Verify that sign-in and OAuth callback security work with no guest cookie, and that users cannot reserve work until authenticated.
+6. Retire guest tables, guest cookie creation, and guest API methods only after all references are migrated or handled by the agreed legacy policy.
+
+**Acceptance criteria:**
+
+- A new browser session creates no guest database record or guest-session cookie.
+- A user can complete supported sign-in/sign-up without a guest identity, while OAuth state, origin, PKCE, nonce, expiry, and replay protections continue to work.
+- Unauthenticated clients cannot reserve ranges or access account-owned work.
+- Every new run and contribution record is attributable directly to an account ID.
+- Existing guest-owned records are migrated only when ownership is proven; unresolved records are not silently assigned or discarded.
+- No runtime path depends on guest tables or guest membership lookups after migration.
 
 ## How to add future improvements
 
@@ -254,4 +302,5 @@ Add each additional database concern as a numbered improvement in the register, 
 - Implementing this schema or changing the running database.
 - Automatically merging duplicate accounts.
 - Adding providers beyond those already supported by the application.
+- Supporting unauthenticated guest-owned work.
 - Changing campaign, candidate-range, lease, replay, or contribution semantics unless a later improvement explicitly covers them.
