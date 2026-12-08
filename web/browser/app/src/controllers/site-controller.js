@@ -55,8 +55,12 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       }
       const email = typeof body?.user?.email === "string" && body.user.email.trim() ? body.user.email.trim() : undefined;
       const name = typeof body?.user?.name === "string" && body.user.name.trim() ? body.user.name.trim() : undefined;
+      const robohashId = typeof body?.robohashId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.robohashId)
+        ? body.robohashId : undefined;
       return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true,
+        ...(robohashId ? { robohashId } : {}),
         ...(email ? { user: { email, ...(name ? { name } : {}) } } : {}), ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true,

@@ -565,7 +565,10 @@ test("local OAuth routes bind the initiating guest and require its account for c
   assert.equal(service.getRun(runId)?.guestId, guestId, "OAuth account membership retains the run's guest ownership");
 
   const session = await fetch(`${baseUrl}/api/account/session`, { headers: { Cookie: `p18_account=${accountToken}` } });
-  assert.equal(session.status, 200); assert.deepEqual(await session.json(), { authenticated: true });
+  assert.equal(session.status, 200);
+  const sessionBody = await session.json() as { authenticated: boolean; robohashId: string };
+  assert.equal(sessionBody.authenticated, true);
+  assert.match(sessionBody.robohashId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   const logout = await post(baseUrl, "/api/account/logout", {}, `p18_account=${accountToken}`);
   assert.equal(logout.status, 204); assert.match(logout.headers.get("set-cookie")!, /Max-Age=0/);
   const revoked = await fetch(`${baseUrl}/api/account/session`, { headers: { Cookie: `p18_account=${accountToken}` } });

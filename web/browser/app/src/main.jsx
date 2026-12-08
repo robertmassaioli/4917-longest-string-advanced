@@ -88,7 +88,7 @@ function RoutedApp() {
     navigate("/run-configuration");
   };
   const onSignOut = () => void controller.signOut();
-  return <AppShell account={state.account} onSignOut={onSignOut} liveRun={liveRun}>
+  return <AppShell account={state.account} leaderboard={state.leaderboard} personalWinners={state.personalWinners} onSignOut={onSignOut} liveRun={liveRun}>
     <div hidden={location.pathname !== "/"}>
       <CampaignPageView
         account={state.account}

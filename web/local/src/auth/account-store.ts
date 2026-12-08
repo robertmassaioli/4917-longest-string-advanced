@@ -245,6 +245,13 @@ export class SqliteAccountStore implements AccountStore {
     return row?.account_id;
   }
 
+  async robohashIdForAccount(accountId: string): Promise<string | undefined> {
+    text(accountId, "accountId");
+    const row = this.#db.prepare("SELECT robohash_id FROM accounts WHERE account_id=?")
+      .get(accountId) as {robohash_id:string}|undefined;
+    return row?.robohash_id;
+  }
+
   async createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession> {
     validateTokenHash(tokenHash); text(accountId, "accountId"); checkedNow(expiresAtMs);
     const now = checkedNow(this.#clock());

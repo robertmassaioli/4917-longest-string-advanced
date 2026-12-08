@@ -174,20 +174,30 @@ function useWakeLockWhile(active) {
   return begin;
 }
 
-export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
+export function AppShell({ account, leaderboard = { state: "loading", rows: [] }, personalWinners = { state: "hidden", rows: [] }, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
   const location = useLocation();
   const [moreOpen, setMoreOpen] = React.useState(false);
-  React.useEffect(() => setMoreOpen(false), [location.pathname]);
+  const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const accountMenuRef = React.useRef(null);
+  React.useEffect(() => { setMoreOpen(false); setAccountMenuOpen(false); }, [location.pathname]);
   React.useEffect(() => {
-    if (!moreOpen) return undefined;
-    const onKeyDown = event => { if (event.key === "Escape") setMoreOpen(false); };
+    if (!accountMenuOpen) return undefined;
+    const onKeyDown = event => { if (event.key === "Escape") setAccountMenuOpen(false); };
+    const onPointerDown = event => { if (!accountMenuRef.current?.contains(event.target)) setAccountMenuOpen(false); };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [moreOpen]);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); document.removeEventListener("pointerdown", onPointerDown); };
+  }, [accountMenuOpen]);
   const hasLiveRun = liveRun.available && liveRun.state !== "idle";
   const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login"].includes(location.pathname);
+  const ownContribution = account?.robohashId && leaderboard?.state === "ready"
+    ? leaderboard.rows.find(row => row.robohashId === account.robohashId) : undefined;
+  const longestProgramLength = personalWinners?.state === "ready" && personalWinners.rows.length
+    ? Math.max(...personalWinners.rows.map(row => row.programLength)) : undefined;
+  const accountCredits = ownContribution?.lifetime?.total;
+  const accountTitle = account?.user?.name || account?.user?.email || "Your account";
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
-    <header className="topbar">
+    <header className={`topbar${accountMenuOpen ? " account-menu-open" : ""}`}>
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>
       <nav aria-label="Main navigation">
         <NavLink to="/" end>Campaign</NavLink>
@@ -197,10 +207,36 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to="/emulator">Program emulator</NavLink>
         <NavLink to="/generalize">Generalize</NavLink>
-        {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
       </nav>
-      <div className="account-nav">
-        {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span>{account.signOutError && <span className="sign-out-error" role="alert">{account.signOutError}</span>}<button className="button button-quiet account-header-signout" disabled={account.signingOut} onClick={onSignOut}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> :
+      <div className="account-nav" ref={accountMenuRef}>
+        {account?.state === "signed-in" ? <>
+          <button className="account-menu-trigger" type="button" aria-label={`Open account menu for ${accountTitle}`} aria-expanded={accountMenuOpen} aria-controls="signed-in-contributor-menu" onClick={() => setAccountMenuOpen(open => !open)}>
+            {account.robohashId ? <img className="account-avatar" src={robohashUrl(account.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="account-avatar account-avatar-fallback" aria-hidden="true">49</span>}
+            <span className="account-trigger-copy"><strong>{account.user?.name || "Account"}</strong><small>Contributor</small></span><span className="account-trigger-chevron" aria-hidden="true">⌄</span>
+          </button>
+          {accountMenuOpen && <>
+            <button className="contributor-menu-backdrop" type="button" aria-label="Close account menu" onClick={() => setAccountMenuOpen(false)}/>
+            <section className="contributor-menu" id="signed-in-contributor-menu" aria-label="Your contributor card">
+              <button className="contributor-menu-close" type="button" aria-label="Close account menu" onClick={() => setAccountMenuOpen(false)}>×</button>
+              <div className="contributor-menu-profile">
+                {account.robohashId ? <img className="contributor-menu-avatar" src={robohashUrl(account.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="contributor-menu-avatar account-avatar-fallback" aria-hidden="true">49</span>}
+                <div className="contributor-menu-identity"><strong>Your contribution</strong><span>{accountTitle}</span><small>No alias selected · contributions are uncredited</small></div>
+              </div>
+              <div className="contributor-menu-stats" aria-label="Contribution summary">
+                <div><strong>{accountCredits && /^(0|[1-9][0-9]*)$/.test(accountCredits) ? BigInt(accountCredits).toLocaleString() : "—"}</strong><span>Lifetime contribution credits</span></div>
+                <div><strong>{longestProgramLength ? `${longestProgramLength} nibble${longestProgramLength === 1 ? "" : "s"}` : "—"}</strong><span>Longest program found</span></div>
+              </div>
+              {!ownContribution && !longestProgramLength && <p className="contributor-menu-note">Your contribution summary will appear here when it is available.</p>}
+              <div className="contributor-menu-actions">
+                <Link className="contributor-menu-link" to="/account" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">◉</span><span>Account &amp; results</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
+                <Link className="contributor-menu-link" to="/leaderboard" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">↗</span><span>Volunteer leaderboard</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
+                {account.signOutError && <p className="contributor-menu-error" role="alert">{account.signOutError}</p>}
+                <button className="contributor-menu-link contributor-menu-signout" type="button" disabled={account.signingOut} onClick={() => { setAccountMenuOpen(false); onSignOut(); }}><span className="contributor-menu-glyph" aria-hidden="true">↪</span><span>{account.signingOut ? "Signing out…" : "Sign out"}</span></button>
+              </div>
+              <p className="contributor-menu-footnote">Your RoboHash avatar stays the same if you choose an alias later.</p>
+            </section>
+          </>}
+        </> :
           <Link className="button button-quiet account-header-action" to="/login">Sign in / create account</Link>}
       </div>
     </header>
@@ -215,7 +251,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/leaderboard" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Leaderboard</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/emulator" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Program emulator</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/generalize" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Generalize</span><span aria-hidden="true">↗</span></NavLink>
-        {account?.state === "signed-in" ? <><NavLink to="/account" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Account</span><span aria-hidden="true">↗</span></NavLink><button className="mobile-more-link mobile-more-signout" type="button" disabled={account.signingOut} onClick={() => { setMoreOpen(false); onSignOut(); }}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> : <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
+        {account?.state !== "signed-in" && <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
       </div></>}
     </nav>
     <main id="top">{children}</main>
