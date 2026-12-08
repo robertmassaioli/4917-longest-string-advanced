@@ -654,28 +654,68 @@ export function AccountPageView({ account = { state: "guest" } }) {
   </div>;
 }
 
-function EmailAccountForm({ devMagicLinksEnabled = false }) {
+async function prepareGuestSession() {
+  const guestStorageKey = "p18-browser-guest-v2";
+  if (localStorage.getItem(guestStorageKey) === "ready" || localStorage.getItem("p18-demo-length-2-guest-v1") === "ready") {
+    localStorage.setItem(guestStorageKey, "ready");
+    return;
+  }
+  const response = await fetch("/api/guest-session", {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.message || result.error || "Could not prepare this browser session.");
+  }
+  localStorage.setItem(guestStorageKey, "ready");
+}
+
+function DevelopmentQuickLogin() {
+  const [email, setEmail] = React.useState("new-volunteer@example.test");
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [devLink, setDevLink] = React.useState("");
+  const users = [
+    { name: "New Volunteer", email: "new-volunteer@example.test" },
+    { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
+  ];
+  const getDevelopmentLink = async () => {
+    setBusy(true); setError(""); setDevLink("");
+    try {
+      await prepareGuestSession();
+      const response = await fetch("/api/dev/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not create a development sign-in link.");
+      setDevLink(result.url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create a development sign-in link.");
+    } finally { setBusy(false); }
+  };
+  const selectedUser = users.find(user => user.email === email);
+  return <section className="account-card dev-quick-login-card">
+    <div><p className="eyebrow">DEVELOPMENT ONLY</p><h2>Development quick login</h2>
+      <p>Generate a one-time sign-in link for a seeded account. No email access is needed.</p>
+      {error && <p className="inline-error" role="alert">{error}</p>}
+      {devLink && <p className="auth-notice" role="status"><a href={devLink}>Open magic link for {selectedUser?.name}</a></p>}
+    </div>
+    <div className="dev-quick-login-controls">
+      <label className="field">Test user<select value={email} onChange={event => { setEmail(event.target.value); setDevLink(""); }} disabled={busy}>
+        {users.map(user => <option key={user.email} value={user.email}>{user.name} ({user.email})</option>)}
+      </select></label>
+      <button className="button button-primary" type="button" onClick={getDevelopmentLink} disabled={busy}>
+        {busy ? "Creating link…" : "Get magic link"}
+      </button>
+    </div>
+  </section>;
+}
+
+function EmailAccountForm() {
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState("");
   const [error, setError] = React.useState("");
-  const [devLink, setDevLink] = React.useState("");
-  const prepareGuestSession = async () => {
-    const guestStorageKey = "p18-browser-guest-v2";
-    if (localStorage.getItem(guestStorageKey) === "ready" || localStorage.getItem("p18-demo-length-2-guest-v1") === "ready") {
-      localStorage.setItem(guestStorageKey, "ready");
-      return;
-    }
-    const response = await fetch("/api/guest-session", {
-      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      throw new Error(result.message || result.error || "Could not prepare this browser session.");
-    }
-    localStorage.setItem(guestStorageKey, "ready");
-  };
   const submit = async event => {
-    event.preventDefault(); setBusy(true); setError(""); setNotice(""); setDevLink("");
+    event.preventDefault(); setBusy(true); setError(""); setNotice("");
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim();
     try {
@@ -690,32 +730,15 @@ function EmailAccountForm({ devMagicLinksEnabled = false }) {
     }
     finally { setBusy(false); }
   };
-  const getDevelopmentLink = async () => {
-    const email = String(new FormData(document.querySelector(".auth-form")).get("email") ?? "").trim();
-    if (!email) { setError("Enter one of the seeded development account emails first."); return; }
-    setBusy(true); setError(""); setNotice(""); setDevLink("");
-    try {
-      await prepareGuestSession();
-      const response = await fetch("/api/dev/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }) });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not create a development sign-in link.");
-      setDevLink(result.url);
-      setNotice("Development sign-in link ready. Open it here; no email is sent.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create a development sign-in link.");
-    } finally { setBusy(false); }
-  };
   return <section className="account-card auth-card">
     <div><p className="eyebrow">EMAIL ACCOUNT</p><h2>Sign in with email</h2>
       <p>Sign in with a one-time link. New accounts are created when you open it.</p>
-      {notice && <p className="auth-notice" role="status">{notice}</p>}{devLink && <p className="auth-notice"><a href={devLink}>Open development sign-in link</a></p>}
+      {notice && <p className="auth-notice" role="status">{notice}</p>}
       {error && <p className="inline-error" role="alert">{error}</p>}</div>
     <form className="auth-form" onSubmit={submit}>
       <label className="field">Email<input name="email" type="email" autoComplete="email" required/></label>
       <button className="button button-primary" type="submit" disabled={busy}>{busy ? "Please wait…" : "Email me a sign-in link"}</button>
     </form>
-    {devMagicLinksEnabled && <button className="button" type="button" onClick={getDevelopmentLink} disabled={busy}>Get a development link (no email)</button>}
   </section>;
 }
 
@@ -723,7 +746,7 @@ export function LoginPageView({ account = { state: "guest" } }) {
   return <div className="page-container route-page login-page">
     <header className="route-heading"><p className="eyebrow">JOIN THE SEARCH</p><h1>Sign in to participate</h1><p>An account is required to reserve candidate ranges and receive credit for your results.</p></header>
     {account.state === "signed-in" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ALREADY SIGNED IN</p><h2>Your account is ready</h2><p>View your processed ranges and personal bests.</p></div><Link className="button button-primary" to="/account">View account</Link></section> :
-      <>{account.emailAuthEnabled ? <EmailAccountForm devMagicLinksEnabled={account.devMagicLinksEnabled}/> : <p className="inline-status">Email account sign-in is not enabled in this runtime.</p>}<div className="legacy-provider-auth"><p className="eyebrow">EXISTING PROVIDER ACCOUNTS</p><p>Google and GitHub sign-in remain available for accounts created with those providers.</p><AccountView state={account.state} error={account.error}/></div></>}
+      <>{account.devMagicLinksEnabled && <DevelopmentQuickLogin/>}{account.emailAuthEnabled ? <EmailAccountForm/> : <p className="inline-status">Email account sign-in is not enabled in this runtime.</p>}<div className="legacy-provider-auth"><p className="eyebrow">EXISTING PROVIDER ACCOUNTS</p><p>Google and GitHub sign-in remain available for accounts created with those providers.</p><AccountView state={account.state} error={account.error}/></div></>}
   </div>;
 }
 
