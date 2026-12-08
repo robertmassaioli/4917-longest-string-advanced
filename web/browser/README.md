@@ -98,32 +98,62 @@ nor SharedArrayBuffer nor cross-origin isolation.
 
 ## Tests
 
-Install Node.js and the Playwright Chromium runtime once:
+Install Node.js 22 or newer, install both workspace dependencies, and install
+Playwright Chromium once:
 
 ```sh
-cd web/browser
-npm install
-npx playwright install chromium
+npm --prefix web/browser ci
+npm --prefix web/local install
+npx --prefix web/browser playwright install chromium
 ```
 
-Build the WASM target as above, then run browser functionality tests from
-`web/browser`:
+The canonical Playwright configuration is
+[`playwright.unified.config.js`](playwright.unified.config.js). It defines
+`app`, `service`, and `webgpu` projects. The optional `live-local` project is
+added only when `P18_E2E_BASE_URL` or `P18_PUBLIC_ORIGIN` is set. The normal
+Playwright run selects `app` and `service`; WebGPU and the live seeded journey
+are intentionally opt-in.
+
+From `web/browser`, use these commands:
 
 ```sh
-npm test
-npm run test:gpu
-npm run test:headed
-npm run test:ui
+npm run test:controllers       # Browser controller/helper node:test cases
+npm run test:app               # App Playwright project
+npm run test:e2e               # App and isolated local-service Playwright projects
+npm run test:gpu               # WebGPU project; needs supported GPU/browser setup
+npm run test:e2e:local         # Seeded live journey against an explicit local origin
+npm run test:all               # Controller, service, and ordinary browser checks
+npm run playwright:ui:desktop  # Unified test tree in a desktop window
+npm run playwright:ui:browser  # Same test tree in a browser at the printed URL
 ```
 
-Playwright starts a local static server automatically. The checks cover the
-WASM worker's halt and output result, cycle detection, invalid-ID validation,
-the length-one browser search result, and a visual snapshot. `test:gpu` runs
-the single-candidate and exhaustive length-three WebGPU parity checks. It
-launches Playwright Chromium with `--enable-unsafe-webgpu --use-angle=metal`,
-which exposes Chromium's Metal adapter in headless mode on macOS. The default
-`npm test` remains usable on hosts without a GPU and skips its optional
-WebGPU candidate check when no adapter is available. `test-results/` and
+`test:all` runs browser controller/helper `node:test` cases, then
+`web/local`'s service/evaluator suite, then the ordinary Playwright `app` and
+`service` projects. The local suite builds the native replay worker, WASM
+evaluator, UI bundle, and evaluator manifest, so it requires CMake, a C++
+toolchain, and Emscripten. It uses isolated test databases. It does not need
+ngrok, OAuth credentials, inbox access, seeded accounts, or GPU support.
+
+The Playwright UI launchers use the same central configuration and project
+names as the CLI. The desktop and browser UI expose WebGPU for individual
+selection; the browser launcher chooses the next available UI port starting
+at `PLAYWRIGHT_UI_PORT` (default `9323`). Playwright's app and service test
+servers also choose available ports starting at `P18_APP_TEST_PORT` (`4173`)
+and `P18_TEST_PORT` (`8000`). Set either variable to request a specific free
+port.
+
+The seeded live journey is separate from `test:all`. Seed the local test users
+with `npm --prefix web/local run auth:seed-dev-users`, start the local service,
+and set an explicit origin before running it:
+
+```sh
+P18_E2E_BASE_URL=http://127.0.0.1:8000 npm run test:e2e:local
+```
+
+This journey requires the development-only seeded accounts and a local runtime;
+it does not require email access. Do not point it at production. WebGPU checks
+use Chromium flags for WebGPU and require browser/hardware support; they are
+not part of `test:all`. Playwright artifacts in `test-results/` and
 `playwright-report/` are generated locally and ignored by git.
 
 Run the browser search benchmark (all six full spaces by default) from this
