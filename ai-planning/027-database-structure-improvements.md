@@ -16,7 +16,7 @@
 
 **Recommendation: A — Use `accounts` as the canonical principal.** Existing provider sign-in and `account_sessions` already use its IDs as application account IDs. Migrate `app_accounts` references additively, preserving IDs and validating the mapping before retiring the duplicate table. The tradeoff is a migration of Better Auth mappings and any dependent data.
 
-**Resolution: Accepted — Option A.** `accounts` is the canonical application principal. Startup migration preserves existing account IDs, migrates Better Auth user mappings and guest memberships, validates dependent rows and foreign keys, and only then retires `app_accounts`. Better Auth continues to own its email users and sessions; `better_auth_account_mappings` maps those users to canonical `accounts.account_id` values.
+**Resolution: Accepted — Option A.** `accounts` is the canonical application principal. Startup migration preserves existing account IDs and migrates Better Auth user mappings, validates dependent rows and foreign keys, and only then retires `app_accounts`. Guest-owned data and guest memberships are handled separately under Q6 and are deleted without migration. Better Auth continues to own its email users and sessions; `better_auth_account_mappings` maps those users to canonical `accounts.account_id` values.
 
 ### Q2. How should a person link another provider to an existing account?
 
@@ -92,17 +92,19 @@
 
 ### Q6. How should existing guest-owned data be handled when removing guest identities?
 
-**Why it matters:** Current runs and contribution identities can refer to a guest ID, and the guest-to-account membership tables associate those IDs with signed-in accounts. Removing guest tables without first resolving those references could orphan run history or lose contribution ownership.
+**Why it matters:** Current runs and contribution identities can refer to a guest ID, and guest-to-account membership tables associate some guest IDs with signed-in accounts. Because the service has not launched in production and there is no production data to preserve, this project does not need to migrate or reconcile those guest records before removing the guest structure.
 
-**Worked example:** A run created in an earlier guest-capable flow is stored with `guest_id = G`. A membership row links G to account A. Before dropping the guest tables, the migration must know whether to rewrite that run's owner to A or retain a clearly defined legacy record.
+**Worked example:** A development database contains guest G, a run owned by G, and a membership linking G to account A. When the guest structure is removed, delete G and its guest-owned history, including the run and membership. Do not rewrite the run as account-owned or migrate its contribution totals to A.
 
 **Options:**
 
 - **A — Migrate every linked guest identity to its account and retain unresolved legacy records for review:** Reassign data only where an explicit membership proves the account owner. Keep unresolved data available until it can be reviewed or deliberately expired. This preserves attributable history but needs a one-time reconciliation.
-- **B — Discard guest-owned history and contribution state:** Simplifies migration, but loses work and records that may belong to signed-in users.
+- **B — Delete guest-owned data without migration:** Since there is no production data to preserve, delete guest records and their dependent guest-owned history, then remove the guest tables and references. This avoids ownership reconciliation and migration work; any development guest history is lost.
 - **C — Keep the guest tables indefinitely as a legacy compatibility layer:** Avoids an immediate data migration but keeps the structure and complexity this improvement intends to remove.
 
-**Recommendation: A — Migrate proven ownership and review unresolved records.** It removes guest identities from future operation while preserving historical data where ownership is known. Unresolved records should not be assigned to an account by inference alone.
+**Recommendation: B — Delete guest-owned data without migration.** The service is not running in production, so there is no production guest data to preserve. Delete guest identities and their dependent records, then remove the guest tables and references without backfilling account ownership.
+
+**Resolution: Accepted — Recommendation B.** Delete all guest-owned data, including development guest history and dependent records, and remove the guest schema without migrating guest records or contribution totals to accounts. This is a pre-production cleanup decision, not an instruction to delete any deployed production data.
 
 ### Q7. What evidence should remain after a job is finished?
 
@@ -154,7 +156,7 @@
 
 ## Summary
 
-This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvement 2 is implemented with a normalized unique alias key and safe collision handling during migration. Improvements 3–8 remain proposed: computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs.
+This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvement 2 is implemented with a normalized unique alias key and safe collision handling during migration. Improvements 3–8 remain proposed: computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs. Q6 is decided: guest-owned data will be deleted without migration because the service has not launched in production.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). Each improvement below records whether its recommendation is implemented, partially implemented, or still proposed; a status only changes to implemented when its acceptance criteria are met.
 
@@ -218,7 +220,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Signing in through either linked identity resolves to the same account ID and contribution history.
 - A provider identity cannot be linked to two accounts, and a failed link attempt does not reassign it.
 - A provider identity that is not yet linked follows the explicit account-creation flow; it is not attached by matching email alone.
-- Existing OAuth sessions, guest memberships, contribution ownership, and Better Auth mappings retain their intended account owner through migration.
+- Existing OAuth sessions and Better Auth mappings retain their intended account owner through migration. Guest memberships and guest-owned history are deleted without migration under Q6.
 - Account identity linking and any later account merge behavior are auditable.
 
 ### Improvement 2 — Require globally unique contribution aliases
@@ -304,7 +306,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Apply a credit only after winner replay and the assigned assurance policy succeed. The amount and weight remain server-assigned and versioned as described in Proposal 018; this proposal changes persistence, not what qualifies for credit.
 - Update the account total and the source work record's current credit state in one transaction. The source record must hold enough information to make retries idempotent and corrections reversible exactly once. Do not add a separate award-event table.
 - Preserve the existing lifetime and last-30-days leaderboard behavior with bounded daily aggregate rows keyed by account and date. These rows hold daily sums, not individual award/evidence events, and can be expired after they leave the rolling window.
-- For historical guest-owned work, migrate contribution totals to an account only when the guest-to-account relationship is explicitly established under Improvement 5 and Q6. Do not introduce guest aggregates for new work.
+- Delete historical guest-owned contribution data under Improvement 5 and Q6; do not migrate guest totals to accounts. Do not introduce guest aggregates for new work.
 - Preserve source submission, replay, and assurance evidence in their existing work records. Those records explain the current contribution state; the account totals are the fast read model.
 
 **Storage outline:** Add lifetime search and validation aggregate fields to the canonical account table and bounded daily aggregate rows for rolling totals. Retire `contribution_ledger` and `contribution_pending` after all accepted work states can be represented by source-work credit state and totals. If the current schema requires pending evidence to survive an assurance decision, keep that evidence on its existing submission/work record rather than copying each award candidate into a new event ledger. Historical guest-owned totals are reconciled as part of Improvement 5; do not create a continuing guest aggregate store.
@@ -312,7 +314,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 **Migration and reconciliation outline:**
 
 1. Before migration, group existing ledger entries by contributor and category, summing signed award and adjustment amounts into lifetime totals.
-2. Build daily sums for the active last-30-day window. Reconcile historical guest identities according to Improvement 5 and Q6, migrating totals only where ownership is proven.
+2. Build daily sums for the active last-30-day window. Delete guest-owned contribution entries and totals under Improvement 5 and Q6; do not migrate them to accounts.
 3. Compare the derived totals with current public snapshots and inspect any discrepancy before switching reads to account aggregates.
 4. Add account aggregate fields and daily aggregate storage, then backfill in bounded batches while the ledger remains available for comparison.
 5. Route future credit state changes through one transaction that updates both the source work record and the relevant aggregate.
@@ -323,7 +325,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A qualifying work unit increments its contributor's aggregate exactly once, even when receipt, replay, or award processing is retried.
 - Splitting or resubmitting work cannot multiply credit for the same stable credit unit.
 - A correction can reverse or change the current aggregate once, with the source work and assurance records identifying its reason.
-- Historical guest contribution totals are migrated only to accounts whose ownership is proven, and no new guest contribution totals are created.
+- Historical guest contribution entries and totals are deleted without migration, and no new guest contribution totals are created.
 - Lifetime totals are available from the account aggregate, and last-30-day totals come from bounded daily sums rather than a scan of award events.
 - There is no per-award ledger row written for newly credited work.
 - Aggregates remain consistent after restart and can be reconciled against source work state.
@@ -342,18 +344,17 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Store `account_id` as the direct owner on runs and any other user-owned work records. Use the account identity directly for contribution aggregation and access checks.
 - Remove guest-session creation and lookup from the browser/API flow. Keep OAuth state, origin validation, PKCE, nonce, expiry, and single-use callback protection independent of any guest binding.
 - Do not create guest membership/claim rows to connect a temporary identity to an account. Account linking between providers remains governed by Improvement 1.
-- Resolve legacy guest-owned records through Q6 before retiring guest tables. Preserve account ownership only when an existing membership or other explicit evidence establishes it; review or retain unresolved records under a defined legacy policy.
+- Delete guest-owned records under Q6 before retiring guest tables. Do not migrate guest ownership or contribution history to accounts.
 
-**Storage outline:** Remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows after migrating their attributable data. Replace guest foreign keys and owner columns on runs, OAuth attempts, and contribution/work records with direct account references where those relationships are needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
+**Storage outline:** Delete guest-owned rows and remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows without migrating their data. For future account-owned work, use direct account references where ownership is needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
 
-**Migration outline:**
+**Removal outline (no guest-data migration):**
 
-1. Inventory all guest references, including run ownership, contribution identities, pending work, OAuth attempts, and both guest membership table variants.
-2. Resolve guest IDs to accounts using explicit membership/claim records and identify conflicting or unlinked guest records for review.
-3. Add direct account ownership fields and backfill only records whose owner can be established. Keep legacy data readable during the transition.
-4. Update API authorization, run creation, history reads, contribution aggregation, and sign-in flows to use account IDs directly.
-5. Verify that sign-in and OAuth callback security work with no guest cookie, and that users cannot reserve work until authenticated.
-6. Retire guest tables, guest cookie creation, and guest API methods only after all references are migrated or handled by the agreed legacy policy.
+1. Inventory guest references, including run ownership, contribution identities, pending work, OAuth attempts, memberships, and foreign keys.
+2. Delete guest identities and all dependent guest-owned rows; do not infer or backfill account ownership.
+3. Remove guest tables, guest-only columns and foreign keys, API methods, and cookie handling. Preserve independent OAuth login-attempt state required for secure sign-in.
+4. Ensure new work requires authentication and stores its account owner directly.
+5. Verify sign-in and OAuth callback security work with no guest cookie, and that users cannot reserve work until authenticated.
 
 **Acceptance criteria:**
 
@@ -361,7 +362,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A user can complete supported sign-in/sign-up without a guest identity, while OAuth state, origin, PKCE, nonce, expiry, and replay protections continue to work.
 - Unauthenticated clients cannot reserve ranges or access account-owned work.
 - Every new run and contribution record is attributable directly to an account ID.
-- Existing guest-owned records are migrated only when ownership is proven; unresolved records are not silently assigned or discarded.
+- Existing guest-owned records and dependent history are deleted without migration under Q6.
 - No runtime path depends on guest tables or guest membership lookups after migration.
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
@@ -454,7 +455,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 **Migration and implementation outline:**
 
 1. Inventory every run-scoped API, lifecycle transition, foreign key, query, index, and client-visible response.
-2. Resolve each existing run to its account using the explicit ownership migration in Improvement 5 and Q6. Do not infer ownership for unlinked legacy guest runs.
+2. Delete guest-owned runs and related guest data under Improvement 5 and Q6; do not migrate them to accounts. Retain account-owned run data only where it already has explicit account ownership.
 3. Add direct account ownership and account-level outstanding-assignment accounting; backfill existing jobs and range summaries where ownership is proven.
 4. Replace run creation/status/pause/resume/stop routes and client calls with account-scoped candidate-range operations. Keep lease and account-limit enforcement server-side.
 5. Update result acceptance, idempotency, evidence, winner attribution, and cleanup to operate without `run_id` joins.
@@ -466,7 +467,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - An account's outstanding range limit applies across browsers and client sessions, not separately per former run.
 - A client can process multiple ranges sequentially without a persistent server-side run record.
 - Account/campaign progress and validated-range history can be read without querying `runs` or `run_lifecycle`.
-- Existing run-owned data is migrated only where account ownership is explicit; unresolved legacy data is handled under Q6.
+- Guest-owned run data is deleted without migration under Q6; account-owned data is retained only where it already has explicit account ownership.
 - No runtime or recovery path depends on `runs` or `run_lifecycle` after migration.
 
 ## How to add future improvements
