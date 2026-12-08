@@ -61,11 +61,11 @@
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 2
+**Current improvement count:** 3
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -162,6 +162,38 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Clearing/suppressing an alias clears its key and prevents the suppressed account from setting another alias through ordinary profile editing.
 - Conflicts are reported to users; the server never silently renames another account.
 - Existing collisions are resolved before the uniqueness constraint is enabled, with no account's alias changed without an explicit choice.
+
+### Improvement 3 — Compute certified suffix skips without storing each range
+
+**Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserts a row into `certified_suffix_ranges` and advances the campaign cursor. The row stores the range bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp. The allocation path does not read these rows later; the skip decision is recomputed from the campaign cursor and the generalizer. The table therefore adds one persistent row for each range skipped without participating in allocation or recovery. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
+
+**Goal:** Keep only the state needed to resume allocation and recover work. Do not persist one certificate row per deterministically skipped range.
+
+**Proposed behavior:**
+
+- Keep a durable campaign cursor (`campaigns.next_id`) that identifies the next candidate position to consider. Advance it past a certified range in the same transaction that evaluates and accepts the certificate.
+- On allocation, run the checked generalizer at that cursor. If the current range matches a supported proof, advance the cursor to the end of the range and continue. If it does not match, allocate ordinary work from that position.
+- Keep assigned ranges in `jobs`; use the existing lease state to identify work in progress and the return/ready-range records to recover expired or stopped work.
+- Remove `certified_suffix_ranges` after confirming no runtime, reporting, backup, or operational workflow depends on its historical rows. If proof audit history becomes necessary, add an explicit bounded or exportable audit mechanism rather than making per-range rows part of candidate allocation state.
+
+**Storage invariant:** The campaign cursor and current/recoverable assignment records are sufficient to resume deterministic candidate allocation. A certified range is skipped because the checked rule applies at the cursor, not because a prior certificate row exists. Cursor updates must remain transactional with allocation so a crash cannot cause an assigned or skipped range to be lost or processed twice.
+
+**Migration outline:**
+
+1. Confirm with a repository-wide query and operational review that `certified_suffix_ranges` is not consumed by a report, audit, or restore path.
+2. Verify existing `campaigns.next_id` values already point beyond every certified range recorded for that campaign.
+3. Preserve a read-only export only if historical certificate records are required for audit; otherwise retire the table through an additive forward migration after any required backup.
+4. Remove the per-range insert and retain the generalizer and transactional cursor advance.
+5. Verify that restart, concurrent allocation, and unsupported-range fallback all continue from the durable campaign cursor while active and returned assignments remain recoverable.
+
+**Acceptance criteria:**
+
+- A certified suffix range is recognized and skipped from the campaign cursor without inserting a per-range database row.
+- Cursor advancement and the next assignment are atomic and safe across process restart.
+- Active ranges remain recoverable from assignment/lease records, and expired or stopped ranges remain available for reassignment.
+- Unsupported patterns are not skipped and continue through ordinary candidate assignment.
+- No runtime correctness path requires `certified_suffix_ranges` to exist or be queried.
+- The database does not accumulate one row for every proof-based skipped range.
 
 ## How to add future improvements
 
