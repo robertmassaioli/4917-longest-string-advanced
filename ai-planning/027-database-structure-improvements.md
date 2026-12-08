@@ -129,13 +129,13 @@
 
 ## Status and metadata
 
-**Status:** In progress — 1 recommendation partially implemented; 7 not implemented<br>
+**Status:** In progress — 1 recommendation implemented, 1 partially implemented, 6 not implemented<br>
 **Created:** 2026-12-08<br>
 **Current improvement count:** 8
 
 ## Summary
 
-This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvements 2–8 remain proposed. They cover globally unique aliases, computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs.
+This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvement 2 is implemented with a normalized unique alias key and safe collision handling during migration. Improvements 3–8 remain proposed: computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). Each improvement below records whether its recommendation is implemented, partially implemented, or still proposed; a status only changes to implemented when its acceptance criteria are met.
 
@@ -204,7 +204,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 2 — Require globally unique contribution aliases
 
-**Implementation status:** Proposed; not implemented. `contribution_aliases` still has no normalized alias key or uniqueness constraint ([`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24)).
+**Implementation status:** Implemented. Startup migration adds and backfills `alias_key` using trimmed Unicode NFKC normalization and locale-independent lowercase, then creates a unique index. If preexisting normalized collisions are found, startup reports the affected account IDs and stops before modifying alias rows; it never renames an alias automatically. Alias writes check uniqueness in a transaction, opted-out aliases continue to reserve their key, and account suppression clears the alias/key and prevents ordinary profile edits from reclaiming one ([`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24), [`alias writes`](../web/local/src/stores/contribution-store.ts#L148), [`alias migration`](../web/local/src/stores/contribution-store.ts#L248)).
 
 **Problem today:** `contribution_aliases.account_id` is the primary key, but `alias` has no unique constraint or unique index. Multiple accounts can therefore choose the same alias. The alias table stores each account's display name, public opt-in state, and suppression/deletion state; it is used to label public contribution snapshots and validated-winner listings. See [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L24) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L30).
 

@@ -48,7 +48,7 @@ test("snapshots are opt-in, bounded, split categories and suppress deleted ident
     await service.setAlias("acct-2", "Hidden", false);
     await service.suppressContributor({ kind: "account", accountId: "acct-1" });
     assert.deepEqual((await service.refreshSnapshot({ nowMs: at + 2000 })).rows, []);
-    await service.setAlias("acct-1", "Cobalt", true);
+    await assert.rejects(service.setAlias("acct-1", "Cobalt", true), /suppressed/i, "suppressed accounts cannot reclaim an alias through profile editing");
     assert.deepEqual((await service.refreshSnapshot({ nowMs: at + 3000 })).rows, [], "deletion suppression cannot be undone by alias opt-in");
     assert.deepEqual(await service.readSnapshot(), { refreshedAtMs: at + 3000, rows: [] });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }

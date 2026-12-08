@@ -28,9 +28,8 @@ test("winner reads use linked identity, fresh opt-in, validated replay, exact pr
       db.prepare("INSERT INTO submission_replay_claims VALUES(?,?,?,?)").run(`receipt-${n}`, `replay-${n}`, String(n), score);
       db.prepare("INSERT INTO replay_jobs VALUES(?,?,?,?,?,?,?,?)").run(`replay-${n}`, state, termination, actual, score, String(n), "sem-v1", 2);
     };
-    // Duplicate aliases stay separate because membership and claims join by account identity, never alias.
     await contributions.setAlias("acct-a", "Same Alias", true);
-    await contributions.setAlias("acct-b", "Same Alias", true);
+    await contributions.setAlias("acct-b", "Another Alias", true);
     await contributions.linkGuestToAccount("guest-a", "acct-a");
     await contributions.linkGuestToAccount("guest-b", "acct-b");
     insert("guest-a", 16, "90");

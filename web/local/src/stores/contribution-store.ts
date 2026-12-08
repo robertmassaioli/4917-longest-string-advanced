@@ -22,7 +22,7 @@ export class SqliteContributionStore implements ContributionStore {
       );
       CREATE INDEX IF NOT EXISTS contribution_ledger_by_time ON contribution_ledger(occurred_at_ms);
       CREATE TABLE IF NOT EXISTS contribution_aliases (
-        account_id TEXT PRIMARY KEY, alias TEXT, opted_in INTEGER NOT NULL CHECK(opted_in IN (0,1)), deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))
+        account_id TEXT PRIMARY KEY, alias TEXT, alias_key TEXT, opted_in INTEGER NOT NULL CHECK(opted_in IN (0,1)), deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))
       );
       CREATE TABLE IF NOT EXISTS contribution_identity_links (
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL, account_id TEXT NOT NULL
@@ -51,6 +51,7 @@ export class SqliteContributionStore implements ContributionStore {
       );
       INSERT OR IGNORE INTO contribution_snapshot_meta(meta_key,revision) VALUES('public',0);
     `);
+    this.#migrateAliasKeys();
     const snapshotColumns = new Set((this.#db.pragma("table_info(contribution_snapshots)") as Array<{name:string}>).map(column => column.name));
     if (!snapshotColumns.has("memberships_json")) {
       this.#db.exec(`ALTER TABLE contribution_snapshots ADD COLUMN memberships_json TEXT NOT NULL DEFAULT '[]';
@@ -147,8 +148,18 @@ export class SqliteContributionStore implements ContributionStore {
   }
   async setAlias(accountId: string, alias: string | null, optedIn: boolean): Promise<void> {
     this.#db.transaction(() => {
-      this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,opted_in,deleted) VALUES(?,?,?,0)
-        ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,opted_in=excluded.opted_in`).run(accountId, alias, optedIn ? 1 : 0);
+      const prior = this.#db.prepare("SELECT deleted FROM contribution_aliases WHERE account_id=?").get(accountId) as {deleted:number}|undefined;
+      const suppressed = this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${accountId}`);
+      if (prior?.deleted || suppressed) throw new RangeError("a suppressed account cannot set or change its alias");
+      const displayAlias = alias?.trim() ?? null;
+      const aliasKey = displayAlias === null ? null : normalizedAliasKey(displayAlias);
+      if (aliasKey !== null) {
+        const owner = this.#db.prepare("SELECT account_id FROM contribution_aliases WHERE alias_key=? AND account_id<>?").get(aliasKey, accountId) as {account_id:string}|undefined;
+        if (owner) throw new RangeError("alias is already in use");
+      }
+      this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,alias_key,opted_in,deleted) VALUES(?,?,?,?,0)
+        ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,alias_key=excluded.alias_key,opted_in=excluded.opted_in`)
+        .run(accountId, displayAlias, aliasKey, optedIn ? 1 : 0);
       this.#invalidateSnapshot();
     }).immediate();
   }
@@ -156,7 +167,10 @@ export class SqliteContributionStore implements ContributionStore {
     validateIdentity(identity); const key = identityKey(identity);
     this.#db.transaction(() => {
       this.#db.prepare("INSERT OR IGNORE INTO contribution_suppressed VALUES (?, ?)").run(key, identity.kind);
-      if (identity.kind === "account") this.#db.prepare("UPDATE contribution_aliases SET deleted=1,opted_in=0,alias=NULL WHERE account_id=?").run(identity.accountId);
+      if (identity.kind === "account") {
+        this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,alias_key,opted_in,deleted) VALUES(?,NULL,NULL,0,1)
+          ON CONFLICT(account_id) DO UPDATE SET deleted=1,opted_in=0,alias=NULL,alias_key=NULL`).run(identity.accountId);
+      }
       this.#invalidateSnapshot();
     }).immediate();
   }
@@ -234,6 +248,30 @@ export class SqliteContributionStore implements ContributionStore {
     return { refreshedAtMs: row.refreshed_at_ms, rows };
   }
 
+  #migrateAliasKeys(): void {
+    const columns = this.#db.pragma("table_info(contribution_aliases)") as Array<{name:string}>;
+    const hasAliasKey = columns.some(column => column.name === "alias_key");
+    const rows = this.#db.prepare("SELECT account_id,alias FROM contribution_aliases ORDER BY account_id").all() as Array<{account_id:string;alias:string|null}>;
+    const normalizedRows = rows.map(row => {
+      if (row.alias !== null && typeof row.alias !== "string") throw new TypeError("stored contribution alias is not text");
+      return { accountId: row.account_id, aliasKey: row.alias === null ? null : normalizedAliasKey(row.alias) };
+    });
+    const owners = new Map<string,string[]>();
+    for (const row of normalizedRows) if (row.aliasKey !== null) owners.set(row.aliasKey, [...(owners.get(row.aliasKey) ?? []), row.accountId]);
+    const collisions = [...owners.values()].filter(accountIds => accountIds.length > 1);
+    if (collisions.length) {
+      throw new Error(`cannot enforce globally unique aliases until existing collisions are resolved; affected accounts: ${collisions.map(ids => ids.join(", ")).join("; ")}`);
+    }
+    this.#db.transaction(() => {
+      if (!hasAliasKey) this.#db.exec("ALTER TABLE contribution_aliases ADD COLUMN alias_key TEXT");
+      // Clear first so a key swap or stale partial migration cannot hit the unique index midway.
+      this.#db.prepare("UPDATE contribution_aliases SET alias_key=NULL").run();
+      const update = this.#db.prepare("UPDATE contribution_aliases SET alias_key=? WHERE account_id=?");
+      for (const row of normalizedRows) if (row.aliasKey !== null) update.run(row.aliasKey, row.accountId);
+      this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS contribution_aliases_alias_key_unique ON contribution_aliases(alias_key)");
+    }).immediate();
+  }
+
   #buildState():any { return this.#db.prepare("SELECT * FROM contribution_snapshot_build WHERE build_key='public'").get(); }
   #invalidateSnapshot():void {
     this.#db.prepare("UPDATE contribution_snapshot_meta SET revision=revision+1 WHERE meta_key='public'").run();
@@ -273,6 +311,7 @@ export class SqliteContributionStore implements ContributionStore {
   }
 }
 
+function normalizedAliasKey(alias: string): string { return alias.trim().normalize("NFKC").toLowerCase(); }
 function values(search: bigint, validation: bigint) { const s = search.toString(), v = validation.toString(); return { search: s, validation: v, total: (search + validation).toString() }; }
 function compareTotals(a:any,b:any):number { const aa=BigInt(a.search)+BigInt(a.validation),bb=BigInt(b.search)+BigInt(b.validation); return aa>bb?-1:aa<bb?1:a.alias.localeCompare(b.alias,"en",{sensitivity:"base"}); }
 function identityKey(i: ContributionIdentity): string { return `${i.kind}:${i.kind === "guest" ? i.guestId : i.accountId}`; }
