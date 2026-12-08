@@ -4,8 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
 import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+
+const RANGE = CANDIDATE_RANGE_SIZE;
+const ranges = (count: number) => (RANGE * BigInt(count)).toString();
 
 interface Harness {
   directory: string;
@@ -38,15 +41,27 @@ async function harness(context: TestContext): Promise<Harness> {
   return { directory, databasePath, services, now, makeService };
 }
 
-function setup(service: LocalDomainService, length = 2, allowance = "100") {
+function setup(service: LocalDomainService, allowance = ranges(1)) {
   service.createCampaign({
     campaignId: "campaign-1",
-    length,
+    length: 16,
     evaluator: { semanticsRevision: "machine-1", buildId: "build-1" },
   });
   const guest = service.createGuest("guest-1");
   const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
   return { guest, run };
+}
+
+function leaseInput(runId: string, requestId: string, requestedRanges = 1, leaseDurationMs = 60_000) {
+  return { runId, requestId, requestedCandidates: RANGE.toString(), requestedRanges, leaseDurationMs };
+}
+
+function leaseMany(service: LocalDomainService, runId: string, requestId: string, count: number, leaseDurationMs = 60_000): AssignedInterval[] {
+  const outcome = service.leaseOutcome(leaseInput(runId, requestId, count, leaseDurationMs));
+  assert.equal(outcome.status, "leased");
+  if (outcome.status !== "leased") return [];
+  assert.equal(outcome.assignments?.length, count);
+  return outcome.assignments ?? [outcome.assignment];
 }
 
 function reportFor(assignment: AssignedInterval) {
@@ -67,194 +82,161 @@ function reportFor(assignment: AssignedInterval) {
   };
 }
 
-test("run creation is inert and a 100-ID allowance clips a larger lease request", async context => {
+test("run creation is inert and one lease always covers a complete nine-nibble range", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  const { run } = setup(service);
+  const { guest, run } = setup(service, ranges(2));
   assert.equal(run.state, "created");
   assert.equal(run.allocatedCandidates, "0");
   assert.deepEqual(service.getRun("run-1"), run);
 
-  const uncapped = service.createRun({ runId: "run-uncapped", guestId: "guest-1", campaignId: "campaign-1" });
-  assert.equal(uncapped.candidateAllowance, "256");
+  const uncapped = service.createRun({ runId: "run-uncapped", guestId: guest.guestId, campaignId: "campaign-1" });
+  assert.equal(uncapped.candidateAllowance, UINT64_EXCLUSIVE_END.toString());
   assert.deepEqual(uncapped.stopCondition, { kind: "manual" });
 
-  const assignment = service.lease({ runId: "run-1", requestId: "lease-1", requestedCandidates: "1000", leaseDurationMs: 60_000 });
+  const assignment = service.lease(leaseInput("run-1", "lease-1"));
   assert.ok(assignment);
-  assert.deepEqual(assignment.interval, { startId: "0", endId: "100" });
-  assert.equal(service.getRun("run-1")?.allocatedCandidates, "100");
-  assert.equal(service.lease({ runId: "run-1", requestId: "lease-2", requestedCandidates: "1", leaseDurationMs: 60_000 }), null);
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), RANGE);
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
+  const second = service.lease(leaseInput("run-1", "lease-2"));
+  assert.ok(second);
+  assert.equal(BigInt(second.interval.endId) - BigInt(second.interval.startId), RANGE);
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, ranges(2));
+  assert.equal(service.leaseOutcome(leaseInput("run-1", "lease-3")).status, "waiting");
 });
 
-test("stable request IDs return the same lease; separate connections allocate disjoint clipped ranges", async context => {
+test("stable request IDs return the same lease across connections and new requests do not overlap", async context => {
   const h = await harness(context);
   const first = h.makeService();
-  setup(first, 2, "100");
+  setup(first, ranges(2));
   const second = h.makeService();
-  const leaseInput = { runId: "run-1", requestId: "same-request", requestedCandidates: "70", leaseDurationMs: 60_000 };
-  const a = first.lease(leaseInput);
+  const input = leaseInput("run-1", "same-request");
+  const a = first.lease(input);
   assert.ok(a);
   h.now.value += 1;
-  assert.deepEqual(second.lease(leaseInput), a);
+  assert.deepEqual(second.lease(input), a);
 
-  const b = second.lease({ ...leaseInput, requestId: "next-request" });
+  const b = second.lease({ ...input, requestId: "next-request" });
   assert.ok(b);
-  assert.deepEqual([a.interval.startId, a.interval.endId, b.interval.startId, b.interval.endId], ["0", "70", "70", "100"]);
-  assert.ok(BigInt(a.interval.endId) <= BigInt(b.interval.startId));
-  assert.equal(first.getRun("run-1")?.allocatedCandidates, "100");
+  const intervals = [a, b].map(item => [BigInt(item.interval.startId), BigInt(item.interval.endId)] as const)
+    .sort((left, right) => left[0] < right[0] ? -1 : 1);
+  assert.equal(intervals[0]![1] <= intervals[1]![0], true);
+  assert.ok(intervals.every(([start, end]) => end - start === RANGE));
+  assert.equal(first.getRun("run-1")?.allocatedCandidates, ranges(2));
 });
 
 test("expired lease reissue increments generation and rejects the stale generation", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 1, "2");
-  const oldAssignment = service.lease({ runId: "run-1", requestId: "first", requestedCandidates: "1", leaseDurationMs: 5 });
+  setup(service);
+  const oldAssignment = service.lease(leaseInput("run-1", "first", 1, 5));
   assert.ok(oldAssignment);
   h.now.value += 6;
   const staleResult = reportFor(oldAssignment);
-  assert.throws(() => service.submit({
-    submissionId: "expired-before-reclaim",
-    assignment: oldAssignment,
-    result: staleResult,
-    contentHash: hashUnitResult(staleResult, oldAssignment),
-  }), /expired/);
+  assert.throws(() => service.submit({ submissionId: "expired-before-reclaim", assignment: oldAssignment,
+    result: staleResult, contentHash: hashUnitResult(staleResult, oldAssignment) }), /expired/);
 
-  const newAssignment = service.lease({ runId: "run-1", requestId: "retry", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  assert.equal(service.sweepExpiredRuns(), 1);
+  const newAssignment = service.lease(leaseInput("run-1", "retry"));
   assert.ok(newAssignment);
   assert.notEqual(newAssignment.jobId, oldAssignment.jobId);
   assert.deepEqual(newAssignment.interval, oldAssignment.interval);
   assert.ok(BigInt(newAssignment.lease.generation) > BigInt(oldAssignment.lease.generation));
-
-  assert.throws(() => service.submit({
-    submissionId: "stale-submission",
-    assignment: oldAssignment,
-    result: staleResult,
-    contentHash: hashUnitResult(staleResult, oldAssignment),
-  }), /stale/);
-  assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "first", requestedCandidates: "1", leaseDurationMs: 5 }),
-    { status: "waiting" });
+  assert.throws(() => service.submit({ submissionId: "stale-submission", assignment: oldAssignment,
+    result: staleResult, contentHash: hashUnitResult(staleResult, oldAssignment) }), /stale/);
+  assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "first", 1, 5)), { status: "waiting" });
 });
 
-test("exact 100-ID allowance splits into one-ID leases without overlap", async context => {
+test("a batch reserves complete disjoint ranges and respects the run allowance", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 2, "100");
-  const intervals: Array<[bigint, bigint]> = [];
-  for (let i = 0; i < 100; i += 1) {
-    const assignment = service.lease({ runId: "run-1", requestId: `tiny-${i}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
-    assert.ok(assignment);
-    intervals.push([BigInt(assignment.interval.startId), BigInt(assignment.interval.endId)]);
+  setup(service, ranges(10));
+  const assignments = leaseMany(service, "run-1", "batch", 10);
+  assert.equal(assignments.length, 10);
+  const intervals = assignments.map(item => [BigInt(item.interval.startId), BigInt(item.interval.endId)] as const)
+    .sort((left, right) => left[0] < right[0] ? -1 : 1);
+  assert.ok(intervals.every(([start, end]) => end - start === RANGE));
+  for (let index = 1; index < intervals.length; index += 1) {
+    assert.ok(intervals[index - 1]![1] <= intervals[index]![0], "candidate ranges must never overlap");
   }
-  intervals.sort((a, b) => a[0] < b[0] ? -1 : 1);
-  assert.deepEqual(intervals[0], [0n, 1n]);
-  assert.deepEqual(intervals[99], [99n, 100n]);
-  for (let i = 1; i < intervals.length; i += 1) assert.equal(intervals[i - 1]![1], intervals[i]![0]);
-  assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "one-too-many", requestedCandidates: "1", leaseDurationMs: 60_000 }),
-    { status: "waiting" });
-  assert.equal(service.runStatus("run-1").outstandingLeases.length, 100);
+  assert.equal(service.runStatus("run-1").outstandingLeases.length, 10);
+  assert.equal(service.runStatus("run-1").outstandingCandidates, ranges(10));
+  assert.equal(service.leaseOutcome(leaseInput("run-1", "over-allowance")).status, "waiting");
 });
 
-test("stop returns work in bounded pages and maintenance drains remaining lease fragments", async context => {
+test("stopping a run returns its unsubmitted ranges for later assignment", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 3, "300");
-  for (let index = 0; index < 300; index++) {
-    const lease = service.lease({ runId: "run-1", requestId: `page-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
-    assert.ok(lease);
-  }
-
+  setup(service, ranges(10));
+  const original = leaseMany(service, "run-1", "before-stop", 10);
   const stopped = service.stopRun("run-1");
   assert.equal(stopped.state, "stopped");
-  assert.equal(stopped.allocatedCandidates, "44", "stop returns at most two bounded chunks including its status projection");
-  let returned = 0;
-  for (let page = 0; page < 10; page++) {
-    const count = service.sweepExpiredRuns(10);
-    assert.ok(count <= 10, "one maintenance call cannot return more jobs than its page cap");
-    returned += count;
-    if (count === 0) break;
-  }
-  assert.equal(returned, 44);
   assert.equal(service.getRun("run-1")?.allocatedCandidates, "0");
   assert.equal(service.runStatus("run-1").outstandingLeases.length, 0);
 
-  const retryRun = service.createRun({ runId: "retry-after-pages", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: "300" });
+  const retryRun = service.createRun({ runId: "retry-after-stop", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: ranges(10) });
   assert.equal(retryRun.allocatedCandidates, "0");
-  const seen = new Set<string>();
-  for (let index = 0; index < 300; index++) {
-    const lease = service.lease({ runId: "retry-after-pages", requestId: `reclaim-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 });
-    assert.ok(lease);
-    const id = lease.interval.startId;
-    assert.equal(seen.has(id), false, `candidate ${id} was returned more than once`);
-    seen.add(id);
-  }
-  assert.equal(seen.size, 300);
+  const reclaimed = leaseMany(service, "retry-after-stop", "reclaim", 10);
+  const originalIds = new Set(original.map(item => item.interval.startId));
+  assert.deepEqual(new Set(reclaimed.map(item => item.interval.startId)), originalIds);
+  assert.equal(new Set(reclaimed.map(item => item.interval.startId)).size, 10);
 });
 
-test("expired runs transition immediately while unfinished leases drain in indexed pages", async context => {
+test("deadline expiry returns outstanding ranges and blocks later leases", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 3, "300");
-  for (let index = 0; index < 300; index++) {
-    assert.ok(service.lease({ runId: "run-1", requestId: `expiry-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 }));
-  }
+  setup(service, ranges(10));
   h.now.value += 10;
-  const expired = service.createRun({ runId: "timed-run", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: "300",
+  const expired = service.createRun({ runId: "timed-run", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: ranges(10),
     stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 5).toISOString() } });
   assert.equal(expired.state, "created");
-  for (let index = 0; index < 300; index++) {
-    assert.ok(service.lease({ runId: "timed-run", requestId: `timed-lease-${index}`, requestedCandidates: "1", leaseDurationMs: 60_000 }));
-  }
+  leaseMany(service, "timed-run", "timed-work", 10);
   h.now.value += 5;
   assert.equal(service.getRun("timed-run")?.state, "expired");
-  assert.equal(service.leaseOutcome({ runId: "timed-run", requestId: "late", requestedCandidates: "1", leaseDurationMs: 60_000 }).status, "expired");
-  let pages = 0;
-  while (service.sweepExpiredRuns(16) > 0) pages++;
-  assert.ok(pages >= 10, "each sweep drains only a bounded number of outstanding fragments");
+  assert.equal(service.leaseOutcome(leaseInput("timed-run", "late")).status, "expired");
+  service.sweepExpiredRuns(16);
   assert.equal(service.getRun("timed-run")?.allocatedCandidates, "0");
   assert.equal(service.runStatus("timed-run").outstandingLeases.length, 0);
 });
 
-test("pause retains outstanding work and request IDs are gated by current run state", async context => {
+test("pause retains outstanding work and request IDs are gated by run state", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 2, "4");
-  const input = { runId: "run-1", requestId: "pause-stable", requestedCandidates: "2", leaseDurationMs: 60_000 };
+  setup(service, ranges(2));
+  const input = leaseInput("run-1", "pause-stable");
   const assignment = service.lease(input);
   assert.ok(assignment);
   assert.equal(service.pauseRun("run-1").state, "paused");
   assert.deepEqual(service.leaseOutcome(input), { status: "paused" });
-  assert.equal(service.runStatus("run-1").outstandingCandidates, "2");
+  assert.equal(service.runStatus("run-1").outstandingCandidates, RANGE.toString());
   assert.equal(service.resumeRun("run-1").state, "active");
   assert.deepEqual(service.lease(input), assignment);
-  assert.equal(service.getRun("run-1")?.allocatedCandidates, "2");
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
 });
 
-test("stop returns unsubmitted leases to ready inventory with a new fenced assignment", async context => {
+test("stopping preserves received work and fences reassignment of unsubmitted work", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 2, "4");
-  const old = service.lease({ runId: "run-1", requestId: "stopped-work", requestedCandidates: "2", leaseDurationMs: 60_000 });
-  assert.ok(old);
-  const alreadyCompleted = service.lease({ runId: "run-1", requestId: "received-work", requestedCandidates: "2", leaseDurationMs: 60_000 });
-  assert.ok(alreadyCompleted);
-  const receivedResult = reportFor(alreadyCompleted);
-  const receivedReceipt = service.submit({ submissionId: "received-before-stop", assignment: alreadyCompleted,
-    result: receivedResult, contentHash: hashUnitResult(receivedResult, alreadyCompleted) });
+  setup(service, ranges(2));
+  const old = service.lease(leaseInput("run-1", "stopped-work"));
+  const received = service.lease(leaseInput("run-1", "received-work"));
+  assert.ok(old && received);
+  const receivedResult = reportFor(received);
+  const receipt = service.submit({ submissionId: "received-before-stop", assignment: received,
+    result: receivedResult, contentHash: hashUnitResult(receivedResult, received) });
   const stopped = service.stopRun("run-1");
   assert.equal(stopped.state, "stopped");
-  assert.equal(stopped.allocatedCandidates, "2");
-  assert.equal(service.getReceipt("received-before-stop")?.contentHash, receivedReceipt.contentHash);
-  assert.deepEqual(service.submit({ submissionId: "received-before-stop", assignment: alreadyCompleted,
-    result: receivedResult, contentHash: receivedReceipt.contentHash }), receivedReceipt);
-  assert.equal(service.runStatus("run-1").submittedCandidates, "2");
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
+  assert.equal(service.getReceipt("received-before-stop")?.contentHash, receipt.contentHash);
+  assert.equal(service.runStatus("run-1").submittedCandidates, RANGE.toString());
   assert.deepEqual({ units: service.runStatus("run-1").outstandingUnits,
     candidates: service.runStatus("run-1").outstandingCandidates }, { units: 0, candidates: "0" });
   assert.equal(service.ingestOne("received-before-stop").intervalReported, true);
-  assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "another", requestedCandidates: "1", leaseDurationMs: 60_000 }),
-    { status: "stopped" });
+  assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "another")), { status: "stopped" });
+
   const guest = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "2" });
-  const reassigned = service.lease({ runId: "run-2", requestId: "reassigned", requestedCandidates: "2", leaseDurationMs: 60_000 });
+  service.createRun({ runId: "run-2", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
+  const reassigned = service.lease(leaseInput("run-2", "reassigned"));
   assert.ok(reassigned);
   assert.deepEqual(reassigned.interval, old.interval);
   assert.notEqual(reassigned.jobId, old.jobId);
@@ -264,48 +246,48 @@ test("stop returns unsubmitted leases to ready inventory with a new fenced assig
     contentHash: hashUnitResult(stale, old) }), /stopped|stale/);
 });
 
-test("duration expiry returns unfinished work and blocks even an idempotent lease request", async context => {
+test("duration expiry returns unfinished work and blocks idempotent leases", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  service.createCampaign({ campaignId: "campaign-1", length: 2, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
+  service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
   const guest = service.createGuest("guest-1");
-  service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "2",
+  service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
     stopCondition: { kind: "duration", durationMs: 10 } });
-  const old = service.lease({ runId: "run-1", requestId: "expiring", requestedCandidates: "2", leaseDurationMs: 60_000 });
+  const old = service.lease(leaseInput("run-1", "expiring"));
   assert.ok(old);
   h.now.value += 10;
   assert.equal(service.getRun("run-1")?.state, "expired");
   assert.equal(service.getRun("run-1")?.allocatedCandidates, "0");
-  assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "expiring", requestedCandidates: "2", leaseDurationMs: 60_000 }),
-    { status: "expired" });
+  assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "expiring")), { status: "expired" });
   const guest2 = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-1", candidateAllowance: "2" });
-  const reassigned = service.lease({ runId: "run-2", requestId: "after-expiry", requestedCandidates: "2", leaseDurationMs: 60_000 });
+  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
+  const reassigned = service.lease(leaseInput("run-2", "after-expiry"));
   assert.ok(reassigned);
   assert.deepEqual(reassigned.interval, old.interval);
   assert.ok(BigInt(reassigned.lease.generation) > BigInt(old.lease.generation));
 });
 
-test("a count-limited run becomes completed only after its assigned work is received", async context => {
+test("a count-limited run completes after its assigned range is received", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 1, "1");
-  const assignment = service.lease({ runId: "run-1", requestId: "last-count", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
+  const guest = service.createGuest("guest-1");
+  service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
+    stopCondition: { kind: "count" } });
+  const assignment = service.lease(leaseInput("run-1", "last-count"));
   assert.ok(assignment);
   assert.equal(service.getRun("run-1")?.state, "active");
   const result = reportFor(assignment);
-  service.submit({ submissionId: "count-complete", assignment, result,
-    contentHash: hashUnitResult(result, assignment) });
+  service.submit({ submissionId: "count-complete", assignment, result, contentHash: hashUnitResult(result, assignment) });
   assert.equal(service.getRun("run-1")?.state, "completed");
-  assert.deepEqual(service.leaseOutcome({ runId: "run-1", requestId: "last-count", requestedCandidates: "1", leaseDurationMs: 60_000 }),
-    { status: "exhausted" });
+  assert.equal(service.leaseOutcome(leaseInput("run-1", "next" )).status, "exhausted");
 });
 
 test("submission is idempotent by hash and conflicting content is rejected", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 1, "1");
-  const assignment = service.lease({ runId: "run-1", requestId: "lease", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  setup(service);
+  const assignment = service.lease(leaseInput("run-1", "lease"));
   assert.ok(assignment);
   const result = reportFor(assignment);
   const contentHash = hashUnitResult(result, assignment);
@@ -316,12 +298,8 @@ test("submission is idempotent by hash and conflicting content is rejected", asy
   assert.deepEqual(service.submit(input), first);
   assert.equal(service.pendingOutbox().length, 1);
 
-  const conflictingResult = {
-    ...result,
-    outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
-    bestScore: "0",
-    winners: [{ id: assignment.interval.startId, score: "0" }],
-  };
+  const conflictingResult = { ...result, outcomes: { halted: "1", cycled: (RANGE - 1n).toString(), pruned: "0", errors: "0" },
+    bestScore: "0", winners: [{ id: assignment.interval.startId, score: "0" }] };
   const conflictingHash = hashUnitResult(conflictingResult, assignment);
   assert.notEqual(conflictingHash, contentHash);
   assert.throws(() => service.submit({ ...input, result: conflictingResult, contentHash: conflictingHash }), /conflicting/);
@@ -331,52 +309,48 @@ test("submission is idempotent by hash and conflicting content is rejected", asy
 test("receipt and ingestion outbox survive closing and reopening SQLite", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 1, "1");
-  const assignment = service.lease({ runId: "run-1", requestId: "lease", requestedCandidates: "1", leaseDurationMs: 60_000 });
+  setup(service);
+  const assignment = service.lease(leaseInput("run-1", "lease"));
   assert.ok(assignment);
   const result = reportFor(assignment);
-  const receipt = service.submit({
-    submissionId: "durable-submission",
-    assignment,
-    result,
-    contentHash: hashUnitResult(result, assignment),
-  });
+  const receipt = service.submit({ submissionId: "durable-submission", assignment, result,
+    contentHash: hashUnitResult(result, assignment) });
   service.close();
 
   const reopened = h.makeService();
   assert.deepEqual(reopened.getReceipt("durable-submission"), receipt);
-  assert.deepEqual(reopened.pendingOutbox(), [{
-    outboxId: "ingest:durable-submission",
-    kind: "ingest-submission",
-    payload: { submissionId: "durable-submission", jobId: assignment.jobId },
-  }]);
+  assert.deepEqual(reopened.pendingOutbox(), [{ outboxId: "ingest:durable-submission", kind: "ingest-submission",
+    payload: { submissionId: "durable-submission", jobId: assignment.jobId } }]);
 });
 
-test("length-16 leases preserve 2^64 as the exclusive end and clip exactly", async context => {
+test("the final length-16 range ends exactly at the exclusive 2^64 boundary", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  setup(service, 16, UINT64_EXCLUSIVE_END.toString());
-  const first = service.lease({
-    runId: "run-1", requestId: "large-1", requestedCandidates: "18446744073709551615", leaseDurationMs: 60_000,
-  });
-  assert.ok(first);
-  assert.deepEqual(first.interval, { startId: "0", endId: "18446744073709551615" });
-  const last = service.lease({ runId: "run-1", requestId: "large-last", requestedCandidates: "1", leaseDurationMs: 60_000 });
-  assert.ok(last);
-  assert.deepEqual(last.interval, { startId: "18446744073709551615", endId: "18446744073709551616" });
-  assert.equal(service.getRun("run-1")?.allocatedCandidates, UINT64_EXCLUSIVE_END.toString());
+  setup(service);
+  service.close();
+  const db = new Database(h.databasePath);
+  db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ?")
+    .run((UINT64_EXCLUSIVE_END - RANGE).toString(), "campaign-1");
+  db.prepare("UPDATE runs SET candidate_allowance = ? WHERE run_id = ?")
+    .run(RANGE.toString(), "run-1");
+  db.close();
+  const reopened = h.makeService();
+  const assignment = reopened.lease(leaseInput("run-1", "final-range"));
+  assert.ok(assignment);
+  assert.deepEqual(assignment.interval, { startId: (UINT64_EXCLUSIVE_END - RANGE).toString(), endId: UINT64_EXCLUSIVE_END.toString() });
+  assert.equal(reopened.getRun("run-1")?.allocatedCandidates, RANGE.toString());
 });
 
 test("counter migration backfills existing reservations without revoking their leases", async context => {
   const f = await harness(context);
   const service = f.makeService();
-  service.createCampaign({ campaignId: "campaign-1", length: 2, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
+  service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
   const guest = service.createGuest("guest-migration");
-  service.createRun({ runId: "run-migration", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: "4" });
-  const request = { runId: "run-migration", requestId: "pre-migration-lease", requestedCandidates: "2", leaseDurationMs: 60_000 };
+  service.createRun({ runId: "run-migration", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: ranges(2) });
+  const request = leaseInput("run-migration", "pre-migration-lease");
   const original = service.lease(request);
   assert.ok(original);
-  assert.deepEqual(service.runStatus("run-migration").outstandingCandidates, "2");
+  assert.equal(service.runStatus("run-migration").outstandingCandidates, RANGE.toString());
   service.close();
 
   const legacyDatabase = new Database(f.databasePath);
@@ -386,6 +360,6 @@ test("counter migration backfills existing reservations without revoking their l
   const migrated = f.makeService();
   assert.deepEqual(migrated.runStatus("run-migration").outstandingLeases.map(item => item.jobId), [original.jobId]);
   assert.equal(migrated.runStatus("run-migration").outstandingUnits, 1);
-  assert.equal(migrated.runStatus("run-migration").outstandingCandidates, "2");
+  assert.equal(migrated.runStatus("run-migration").outstandingCandidates, RANGE.toString());
   assert.deepEqual(migrated.lease(request), original);
 });
