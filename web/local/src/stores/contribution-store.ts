@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import type { ContributionAlias, ContributionEvidence, ContributionIdentity, ContributionLedgerEvent, ContributionSnapshot,
   ContributionStore, PublicContributionRow, SnapshotOptions } from "../../../../shared/contribution.ts";
-import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, integerAmount, validateEvidence, validateIdentity } from "../../../../shared/contribution.ts";
+import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, NO_ALIAS_SELECTED, integerAmount, validateEvidence, validateIdentity } from "../../../../shared/contribution.ts";
 
 /** Append-only contribution ledger and bounded public snapshot projection on the local SQLite database. */
 export class SqliteContributionStore implements ContributionStore {
@@ -46,12 +46,13 @@ export class SqliteContributionStore implements ContributionStore {
         recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS contribution_snapshot_build_accounts (
-        account_id TEXT PRIMARY KEY, alias TEXT NOT NULL, search TEXT NOT NULL, validation TEXT NOT NULL,
-        recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
+        account_id TEXT PRIMARY KEY, alias TEXT NOT NULL, alias_selected INTEGER NOT NULL CHECK(alias_selected IN (0,1)),
+        robohash_id TEXT NOT NULL, search TEXT NOT NULL, validation TEXT NOT NULL, recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
       );
       INSERT OR IGNORE INTO contribution_snapshot_meta(meta_key,revision) VALUES('public',0);
     `);
     this.#migrateAliasKeys();
+    this.#migrateLeaderboardAvatars();
     const snapshotColumns = new Set((this.#db.pragma("table_info(contribution_snapshots)") as Array<{name:string}>).map(column => column.name));
     if (!snapshotColumns.has("memberships_json")) {
       this.#db.exec(`ALTER TABLE contribution_snapshots ADD COLUMN memberships_json TEXT NOT NULL DEFAULT '[]';
@@ -202,9 +203,10 @@ export class SqliteContributionStore implements ContributionStore {
             const owner = link?.account_id ?? (source.identity_kind === "account" ? source.identity_key.slice("account:".length) : undefined);
             if (!owner) continue;
             if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${owner}`)) continue;
+            const account = this.#db.prepare("SELECT robohash_id FROM accounts WHERE account_id=?").get(owner) as {robohash_id:string}|undefined;
+            if (!account?.robohash_id) continue;
             const alias = this.#db.prepare("SELECT alias FROM contribution_aliases WHERE account_id=? AND opted_in=1 AND deleted=0 AND alias IS NOT NULL").get(owner) as {alias:string}|undefined;
-            if (!alias) continue;
-            this.#addAccountBuildTotal(owner, alias.alias, source);
+            this.#addAccountBuildTotal(owner, alias?.alias ?? NO_ALIAS_SELECTED, !!alias, account.robohash_id, source);
           }
           this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=? WHERE build_key='public'").run(rows.at(-1)!.identity_key);
         }); save(); budget -= rows.length; build = this.#buildState(); continue;
@@ -214,7 +216,8 @@ export class SqliteContributionStore implements ContributionStore {
       if (!rows.length) { this.#publishBuild(build); build = undefined; break; }
       const top = JSON.parse(build.top_rows_json) as any[];
       for (const row of rows) {
-        top.push({ accountId:row.account_id, alias:row.alias, search:row.search, validation:row.validation, recentSearch:row.recent_search, recentValidation:row.recent_validation });
+        top.push({ accountId:row.account_id, alias:row.alias, aliasSelected:row.alias_selected, robohash_id:row.robohash_id,
+          search:row.search, validation:row.validation, recentSearch:row.recent_search, recentValidation:row.recent_validation });
         top.sort((a,b) => compareTotals(a,b)); if (top.length > build.limit_rows) top.pop();
       }
       this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=?,top_rows_json=? WHERE build_key='public'").run(rows.at(-1)!.account_id, JSON.stringify(top));
@@ -272,6 +275,20 @@ export class SqliteContributionStore implements ContributionStore {
     }).immediate();
   }
 
+  #migrateLeaderboardAvatars(): void {
+    const columns = this.#db.pragma("table_info(contribution_snapshot_build_accounts)") as Array<{name:string}>;
+    let changed = false;
+    if (!columns.some(column => column.name === "alias_selected")) {
+      this.#db.exec("ALTER TABLE contribution_snapshot_build_accounts ADD COLUMN alias_selected INTEGER NOT NULL DEFAULT 1 CHECK(alias_selected IN (0,1))");
+      changed = true;
+    }
+    if (!columns.some(column => column.name === "robohash_id")) {
+      this.#db.exec("ALTER TABLE contribution_snapshot_build_accounts ADD COLUMN robohash_id TEXT NOT NULL DEFAULT ''");
+      changed = true;
+    }
+    if (changed) this.#invalidateSnapshot();
+  }
+
   #buildState():any { return this.#db.prepare("SELECT * FROM contribution_snapshot_build WHERE build_key='public'").get(); }
   #invalidateSnapshot():void {
     this.#db.prepare("UPDATE contribution_snapshot_meta SET revision=revision+1 WHERE meta_key='public'").run();
@@ -288,17 +305,18 @@ export class SqliteContributionStore implements ContributionStore {
       identity_kind=excluded.identity_kind,search=excluded.search,validation=excluded.validation,recent_search=excluded.recent_search,recent_validation=excluded.recent_validation`)
       .run(key,kind,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
   }
-  #addAccountBuildTotal(accountId:string,alias:string,source:any):void {
+  #addAccountBuildTotal(accountId:string,alias:string,aliasSelected:boolean,robohashId:string,source:any):void {
     const row=this.#db.prepare("SELECT * FROM contribution_snapshot_build_accounts WHERE account_id=?").get(accountId) as any;
     const values={search:BigInt(row?.search??0)+BigInt(source.search),validation:BigInt(row?.validation??0)+BigInt(source.validation),
       recent_search:BigInt(row?.recent_search??0)+BigInt(source.recent_search),recent_validation:BigInt(row?.recent_validation??0)+BigInt(source.recent_validation)};
-    this.#db.prepare(`INSERT INTO contribution_snapshot_build_accounts VALUES(?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,
+    this.#db.prepare(`INSERT INTO contribution_snapshot_build_accounts(account_id,alias,alias_selected,robohash_id,search,validation,recent_search,recent_validation)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,alias_selected=excluded.alias_selected,robohash_id=excluded.robohash_id,
       search=excluded.search,validation=excluded.validation,recent_search=excluded.recent_search,recent_validation=excluded.recent_validation`)
-      .run(accountId,alias,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
+      .run(accountId,alias,aliasSelected?1:0,robohashId,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
   }
   #publishBuild(build:any):void {
-    const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,lifetime:values(BigInt(r.search),BigInt(r.validation)),
-      last30Days:values(BigInt(r.recentSearch),BigInt(r.recentValidation))}));
+    const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,aliasSelected:r.alias_selected===1,
+      robohashId:r.robohash_id,lifetime:values(BigInt(r.search),BigInt(r.validation)),last30Days:values(BigInt(r.recentSearch),BigInt(r.recentValidation))}));
     const memberships=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({accountId:r.accountId,rank:i+1}));
     this.#db.transaction(()=>{
       const revision=(this.#db.prepare("SELECT revision FROM contribution_snapshot_meta WHERE meta_key='public'").get() as {revision:number}).revision;
@@ -313,7 +331,7 @@ export class SqliteContributionStore implements ContributionStore {
 
 function normalizedAliasKey(alias: string): string { return alias.trim().normalize("NFKC").toLowerCase(); }
 function values(search: bigint, validation: bigint) { const s = search.toString(), v = validation.toString(); return { search: s, validation: v, total: (search + validation).toString() }; }
-function compareTotals(a:any,b:any):number { const aa=BigInt(a.search)+BigInt(a.validation),bb=BigInt(b.search)+BigInt(b.validation); return aa>bb?-1:aa<bb?1:a.alias.localeCompare(b.alias,"en",{sensitivity:"base"}); }
+function compareTotals(a:any,b:any):number { const aa=BigInt(a.search)+BigInt(a.validation),bb=BigInt(b.search)+BigInt(b.validation); return aa>bb?-1:aa<bb?1:a.alias.localeCompare(b.alias,"en",{sensitivity:"base"}) || String(a.robohash_id??"").localeCompare(String(b.robohash_id??"")); }
 function identityKey(i: ContributionIdentity): string { return `${i.kind}:${i.kind === "guest" ? i.guestId : i.accountId}`; }
 function samePending(row: any, e: ContributionEvidence, key: string): boolean {
   return row.credit_unit_id === e.creditUnitId && row.job_id === e.jobId && row.execution_id === e.executionId && row.identity_key === key && row.category === e.category &&

@@ -4,7 +4,7 @@ import { createSiteController } from "./site-controller.js";
 
 test("winner reads validate provenance and keep personal API reads behind authentication", async () => {
   const calls=[];
-  const publicRecord={alias:"MintFox",contributionRank:1,programLength:2,program:"8A",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"0",endId:"16"}};
+  const publicRecord={alias:"MintFox",aliasSelected:true,robohashId:"00000000-0000-4000-8000-000000000001",contributionRank:1,programLength:2,program:"8A",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"0",endId:"16"}};
   const personalRecord={programLength:2,program:"8A",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"0",endId:"16"}};
   const makeFetch=authenticated=>async url=>{
     calls.push(url);
@@ -30,7 +30,7 @@ test("winner read rejects invalid program length and candidate provenance", asyn
   const routes={
     "/api/account/session":{authenticated:false}, "/api/campaigns":{items:[]},
     "/api/leaderboard/contributions?limit=20":{refreshedAtMs:1,rows:[]},
-    "/api/leaderboard/winners?limit=20":{refreshedAtMs:1,rows:[{alias:"MintFox",contributionRank:1,programLength:2,program:"8",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"9",endId:"4"}}]},
+    "/api/leaderboard/winners?limit=20":{refreshedAtMs:1,rows:[{alias:"MintFox",aliasSelected:true,robohashId:"00000000-0000-4000-8000-000000000001",contributionRank:1,programLength:2,program:"8",candidateId:"5",outputLength:"44",semanticsRevision:"sem-v1",candidateRange:{startId:"9",endId:"4"}}]},
   };
   class WorkerStub { postMessage() {} terminate() {} }
   const controller=createSiteController({fetchImpl:async url=>new Response(JSON.stringify(routes[url]??{}),{status:200}),WorkerImpl:WorkerStub});

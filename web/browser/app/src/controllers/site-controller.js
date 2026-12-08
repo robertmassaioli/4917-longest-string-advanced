@@ -75,8 +75,10 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
     try {
       const { body } = await requestJson("/api/leaderboard/contributions?limit=20");
       const exactUnits = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+      const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
       if (!Number.isSafeInteger(body?.refreshedAtMs) || body.refreshedAtMs < 0 || !Array.isArray(body?.rows) ||
           !body.rows.every(row => Number.isSafeInteger(row?.rank) && row.rank > 0 && typeof row.alias === "string" &&
+            typeof row.aliasSelected === "boolean" && uuid(row.robohashId) &&
             exactUnits(row?.lifetime?.search) && exactUnits(row?.lifetime?.validation) && exactUnits(row?.lifetime?.total) &&
             exactUnits(row?.last30Days?.total) &&
             (row.processedRanges === undefined || exactUnits(row.processedRanges)) &&
@@ -88,17 +90,19 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   };
   const validateWinners = (rows, { publicRecords, limit }) => {
     const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+    const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
     if (!Array.isArray(rows) || rows.length > limit) return null;
     const identities = new Set();
     const valid = rows.map(record => {
-      if ((publicRecords && (typeof record?.alias !== "string" || !record.alias.trim() || record.alias.length > 40 || /[<>\u0000-\u001f]/.test(record.alias) || !Number.isSafeInteger(record.contributionRank) || record.contributionRank < 1)) ||
+      if ((publicRecords && (typeof record?.alias !== "string" || !record.alias.trim() || record.alias.length > 40 || /[<>\u0000-\u001f]/.test(record.alias) ||
+            typeof record.aliasSelected !== "boolean" || !uuid(record.robohashId) || !Number.isSafeInteger(record.contributionRank) || record.contributionRank < 1)) ||
           !Number.isInteger(record?.programLength) || record.programLength < 1 || record.programLength > 16 ||
           typeof record.semanticsRevision !== "string" || !record.semanticsRevision || record.semanticsRevision.length > 128 || !decimal(record.candidateId) || !decimal(record.outputLength) ||
           typeof record.candidateRange?.startId !== "string" || typeof record.candidateRange?.endId !== "string" || !decimal(record.candidateRange.startId) || !decimal(record.candidateRange.endId) ||
           BigInt(record.candidateRange.startId) >= BigInt(record.candidateRange.endId) || BigInt(record.candidateId) < BigInt(record.candidateRange.startId) || BigInt(record.candidateId) >= BigInt(record.candidateRange.endId)) return null;
       const program = parseProgram(record.program);
       if (program.error || program.length !== record.programLength) return null;
-      const identity = publicRecords ? `${record.alias}\0${record.programLength}` : String(record.programLength);
+      const identity = publicRecords ? `${record.robohashId}\0${record.programLength}` : String(record.programLength);
       if (identities.has(identity)) return null;
       identities.add(identity);
       return { ...record, program: program.nibbles, candidateRange: { startId: record.candidateRange.startId, endId: record.candidateRange.endId } };

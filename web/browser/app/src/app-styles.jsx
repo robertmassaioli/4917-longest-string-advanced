@@ -338,4 +338,9 @@ export const AppStyles = createGlobalStyle`
   .route-page{padding-bottom:48px}
 }
 @media(max-width:380px){.topbar{padding:0 12px}.brand{gap:8px;font-size:11px}.brand-mark{width:29px;height:29px}.account-nav .account-header-action{font-size:9px;padding:7px 8px}.mobile-dock-link{font-size:9px}}
+.leaderboard-contributor{display:flex;align-items:center;gap:9px;min-width:200px}
+.robohash-avatar{width:38px;height:38px;flex:none;border:1px solid rgba(184,219,210,.2);border-radius:9px;background:#102f35;object-fit:cover}
+.uncredited-label{padding:3px 6px;border:1px solid rgba(255,209,102,.25);border-radius:5px;color:#ffd166;font:9px var(--mono);white-space:nowrap}
+.public-winner-row{display:flex;align-items:center;gap:8px;margin:8px 0}
+.public-winner-row .text-link{text-align:left}
 `;

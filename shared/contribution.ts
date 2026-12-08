@@ -32,9 +32,12 @@ export interface ContributionLedgerEvent {
 }
 
 export interface ContributionAlias { accountId: string; alias: string | null; optedIn: boolean; deleted: boolean; }
+export const NO_ALIAS_SELECTED = "No alias selected";
 export interface PublicContributionRow {
   rank: number;
   alias: string;
+  aliasSelected: boolean;
+  robohashId: string;
   lifetime: { search: string; validation: string; total: string };
   last30Days: { search: string; validation: string; total: string };
 }

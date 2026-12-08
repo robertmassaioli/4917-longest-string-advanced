@@ -1112,7 +1112,7 @@ test("public contribution snapshot renders exact ledger units and aliases as tex
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, json: { authenticated: false } }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ json: {
     refreshedAtMs: 1_800_000_000_000,
-    rows: [{ rank: 1, alias: "<volunteer>", lifetime: { search: "9007199254740993", validation: "2", total: "9007199254740995" },
+    rows: [{ rank: 1, alias: "<volunteer>", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "9007199254740993", validation: "2", total: "9007199254740995" },
       last30Days: { search: "8", validation: "1", total: "9" } }],
   } }));
   await page.goto("/leaderboard");

@@ -4,7 +4,7 @@ test("guest can load, step and inspect a custom program and local debug history"
   await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
   await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", contributionRank: 1, programLength: 4, program: "8F30", candidateId: "4", outputLength: "18", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) }));
+  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", contributionRank: 1, programLength: 4, program: "8F30", candidateId: "4", outputLength: "18", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) }));
   await page.goto("/emulator");
   await expect(page.getByRole("heading", { name: "Program emulator" })).toBeVisible();
   await page.getByText("Load example", { exact: true }).click();
@@ -235,7 +235,7 @@ test("public and personal example errors recover through their retry controls", 
   await page.route("**/api/leaderboard/winners?limit=20", route => {
     publicReads++;
     if (publicReads === 1) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", contributionRank: 1, programLength: 2, program: "8F", candidateId: "4", outputLength: "22", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) });
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", contributionRank: 1, programLength: 2, program: "8F", candidateId: "4", outputLength: "22", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) });
   });
   await page.route("**/api/account/winners", route => {
     personalReads++;

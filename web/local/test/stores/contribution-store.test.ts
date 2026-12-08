@@ -30,7 +30,7 @@ test("ledger keeps work pending without accepted Q2 policy and awards idempotent
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("snapshots are opt-in, bounded, split categories and suppress deleted identities", async () => {
+test("snapshots include anonymous contributors, split categories and suppress deleted identities", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const store = new SqliteContributionStore(join(dir, "db.sqlite"));
   const service = new ContributionService(store, { acceptedAssurancePolicyVersions: ["assurance-v2"] });
   try {
@@ -38,13 +38,20 @@ test("snapshots are opt-in, bounded, split categories and suppress deleted ident
     await service.award(sample("s1", { category: "search", occurredAtMs: at, assignedAmount: "10" }), "l1");
     await service.award(sample("v1", { category: "validation", occurredAtMs: at, assignedAmount: "3" }), "l2");
     await service.setAlias("acct-1", "  Cobalt  ", true);
+    const accounts = new Database(join(dir, "db.sqlite"));
+    accounts.exec("CREATE TABLE accounts (account_id TEXT PRIMARY KEY, robohash_id TEXT NOT NULL UNIQUE)");
+    accounts.prepare("INSERT INTO accounts VALUES (?, ?)").run("acct-1", "00000000-0000-4000-8000-000000000001");
+    accounts.close();
     await (store as any).linkGuestToAccount("guest-1", "acct-1");
     const snapshot = await service.refreshSnapshot({ nowMs: at + 1000, limit: 1 });
-    assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", lifetime: { search: "10", validation: "3", total: "13" },
+    assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "10", validation: "3", total: "13" },
       last30Days: { search: "10", validation: "3", total: "13" } }]);
     assert.equal(JSON.stringify(snapshot).includes("guest-1"), false);
     await service.setAlias("acct-1", "Cobalt", false);
-    assert.equal(await service.readSnapshot(), undefined, "opt-out removes the published alias immediately");
+    assert.equal(await service.readSnapshot(), undefined, "alias change invalidates the published snapshot");
+    const anonymous = await service.refreshSnapshot({ nowMs: at + 1500 });
+    assert.equal(anonymous.rows[0]?.alias, "No alias selected");
+    assert.equal(anonymous.rows[0]?.aliasSelected, false);
     await service.setAlias("acct-2", "Hidden", false);
     await service.suppressContributor({ kind: "account", accountId: "acct-1" });
     assert.deepEqual((await service.refreshSnapshot({ nowMs: at + 2000 })).rows, []);

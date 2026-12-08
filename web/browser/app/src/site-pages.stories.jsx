@@ -15,8 +15,8 @@ const signedInAccount = {
 };
 
 const leaderboard = { state: "ready", refreshedAt: Date.now(), rows: [
-  { rank: 1, alias: "MintFox", processedRanges: 831, maxProgramLength: 15, lifetime: { search: "12000", validation: "940", total: "12940" }, last30Days: { total: "2380" } },
-  { rank: 2, alias: "QuietOrbit", processedRanges: 642, maxProgramLength: 14, lifetime: { search: "10800", validation: "610", total: "11410" }, last30Days: { total: "1900" } },
+  { rank: 1, alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", processedRanges: 831, maxProgramLength: 15, lifetime: { search: "12000", validation: "940", total: "12940" }, last30Days: { total: "2380" } },
+  { rank: 2, alias: "QuietOrbit", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000002", processedRanges: 642, maxProgramLength: 14, lifetime: { search: "10800", validation: "610", total: "11410" }, last30Days: { total: "1900" } },
 ] };
 
 export const AccountWithResults = { render: () => <AppShell account={signedInAccount}><AccountPageView account={signedInAccount} /></AppShell> };

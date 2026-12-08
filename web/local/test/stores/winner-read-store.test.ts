@@ -14,6 +14,7 @@ test("winner reads use linked identity, fresh opt-in, validated replay, exact pr
   const winners = new SqliteWinnerReadStore(path);
   const db = new Database(path);
   db.exec(`
+    CREATE TABLE accounts (account_id TEXT PRIMARY KEY, robohash_id TEXT NOT NULL UNIQUE);
     CREATE TABLE runs (run_id TEXT PRIMARY KEY, guest_id TEXT NOT NULL);
     CREATE TABLE jobs (job_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, length INTEGER NOT NULL, start_id TEXT NOT NULL, end_id TEXT NOT NULL, semantics_revision TEXT NOT NULL);
     CREATE TABLE submission_receipts (submission_id TEXT PRIMARY KEY, job_id TEXT NOT NULL);
@@ -28,6 +29,7 @@ test("winner reads use linked identity, fresh opt-in, validated replay, exact pr
       db.prepare("INSERT INTO submission_replay_claims VALUES(?,?,?,?)").run(`receipt-${n}`, `replay-${n}`, String(n), score);
       db.prepare("INSERT INTO replay_jobs VALUES(?,?,?,?,?,?,?,?)").run(`replay-${n}`, state, termination, actual, score, String(n), "sem-v1", 2);
     };
+    db.prepare("INSERT INTO accounts VALUES (?, ?), (?, ?)").run("acct-a", "00000000-0000-4000-8000-000000000001", "acct-b", "00000000-0000-4000-8000-000000000002");
     await contributions.setAlias("acct-a", "Same Alias", true);
     await contributions.setAlias("acct-b", "Another Alias", true);
     await contributions.linkGuestToAccount("guest-a", "acct-a");
@@ -39,14 +41,16 @@ test("winner reads use linked identity, fresh opt-in, validated replay, exact pr
 
     const rows = winners.readPublic([{accountId:"acct-a",rank:1},{accountId:"acct-b",rank:2}], 20);
     assert.equal(rows.length, 2);
-    assert.deepEqual(rows[0], { alias:"Same Alias", contributionRank:1, programLength:2, program:"10", candidateId:"16", outputLength:"90",
+    assert.deepEqual(rows[0], { alias:"Same Alias", aliasSelected:true, robohashId:"00000000-0000-4000-8000-000000000001", contributionRank:1, programLength:2, program:"10", candidateId:"16", outputLength:"90",
       semanticsRevision:"sem-v1", candidateRange:{startId:"16",endId:"32"} });
     assert.equal(JSON.stringify(rows).includes("acct-a"), false);
     assert.equal(JSON.stringify(rows).includes("guest-a"), false);
-    assert.deepEqual(winners.readAccount("acct-a"), [rows[0] && (({alias:_,contributionRank:__,...row}) => row)(rows[0])]);
+    assert.deepEqual(winners.readAccount("acct-a"), [rows[0] && (({alias:_,aliasSelected:___,robohashId:____,contributionRank:__,...row}) => row)(rows[0])]);
 
     await contributions.setAlias("acct-a", "Same Alias", false);
-    assert.equal(winners.readPublic([{accountId:"acct-a",rank:1},{accountId:"acct-b",rank:2}], 20).length, 1, "opt-out hides current examples immediately");
+    const anonymousWinners = winners.readPublic([{accountId:"acct-a",rank:1},{accountId:"acct-b",rank:2}], 20);
+    assert.equal(anonymousWinners.length, 2, "opt-out keeps validated examples public under the anonymous avatar");
+    assert.equal(anonymousWinners.find(row => row.robohashId === "00000000-0000-4000-8000-000000000001")?.aliasSelected, false);
     await contributions.setAlias("acct-a", "Same Alias", true);
     await contributions.suppressContributor({kind:"guest",guestId:"guest-a"});
     assert.equal(winners.readPublic([{accountId:"acct-a",rank:1}], 20).length, 0, "guest suppression removes linked evidence");

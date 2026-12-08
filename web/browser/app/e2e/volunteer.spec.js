@@ -14,7 +14,7 @@ test("React volunteer page explains the campaign and requires an account before 
   ] }) }));
   await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     refreshedAtMs: 1_800_000_000_000,
-    rows: [{ rank: 1, alias: "MintFox", lifetime: { search: "10", validation: "2", total: "12" }, last30Days: { total: "6" } }],
+    rows: [{ rank: 1, alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "10", validation: "2", total: "12" }, last30Days: { total: "6" } }],
   }) }));
 
   await page.goto("/");

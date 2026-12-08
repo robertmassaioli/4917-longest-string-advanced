@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../../../../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
 
@@ -15,9 +16,11 @@ export class SqliteAccountStore implements AccountStore {
     this.#db.pragma("busy_timeout = 5000");
     this.#db.exec(`CREATE TABLE IF NOT EXISTS accounts (
       account_id TEXT PRIMARY KEY,
-      created_at_ms INTEGER NOT NULL
+      created_at_ms INTEGER NOT NULL,
+      robohash_id TEXT NOT NULL
     )`);
     this.#migrateCanonicalAccounts();
+    this.#migrateAccountRoboHashIds();
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS account_identities (
         provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
@@ -93,6 +96,7 @@ export class SqliteAccountStore implements AccountStore {
 
   #migrateCanonicalAccounts(): void {
     const columns = this.#db.pragma("table_info(accounts)") as Array<{ name: string }>;
+    const hasRoboHashId = columns.some(column => column.name === "robohash_id");
     const legacyProviderColumns = columns.some(column => column.name === "provider");
     const hasAppAccounts = this.#tableExists("app_accounts");
     const mappingUsesAppAccounts = this.#foreignKeyTarget("better_auth_account_mappings").includes("app_accounts");
@@ -104,12 +108,17 @@ export class SqliteAccountStore implements AccountStore {
       this.#db.transaction(() => {
         this.#db.exec(`CREATE TABLE accounts_canonical_migration (
           account_id TEXT PRIMARY KEY,
-          created_at_ms INTEGER NOT NULL
+          created_at_ms INTEGER NOT NULL,
+          robohash_id TEXT NOT NULL
         )`);
-        this.#db.exec(`INSERT INTO accounts_canonical_migration (account_id, created_at_ms)
-          SELECT account_id, created_at_ms FROM accounts`);
-        if (hasAppAccounts) this.#db.exec(`INSERT OR IGNORE INTO accounts_canonical_migration (account_id, created_at_ms)
-          SELECT account_id, created_at_ms FROM app_accounts`);
+        const legacyAccounts = this.#db.prepare("SELECT account_id, created_at_ms" + (hasRoboHashId ? ", robohash_id" : "") + " FROM accounts").all() as Array<{account_id:string;created_at_ms:number;robohash_id?:string|null}>;
+        const insertMigratedAccount = this.#db.prepare("INSERT INTO accounts_canonical_migration (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)");
+        for (const row of legacyAccounts) insertMigratedAccount.run(row.account_id, row.created_at_ms, row.robohash_id || randomUUID());
+        if (hasAppAccounts) {
+          const appAccounts = this.#db.prepare("SELECT account_id, created_at_ms FROM app_accounts").all() as Array<{account_id:string;created_at_ms:number}>;
+          const insertAppAccount = this.#db.prepare("INSERT OR IGNORE INTO accounts_canonical_migration (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)");
+          for (const row of appAccounts) insertAppAccount.run(row.account_id, row.created_at_ms, randomUUID());
+        }
 
         this.#db.exec(`CREATE TABLE IF NOT EXISTS account_identities (
           provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
@@ -156,6 +165,17 @@ export class SqliteAccountStore implements AccountStore {
     }
   }
 
+  #migrateAccountRoboHashIds(): void {
+    const columns = this.#db.pragma("table_info(accounts)") as Array<{name:string}>;
+    if (!columns.some(column => column.name === "robohash_id")) this.#db.exec("ALTER TABLE accounts ADD COLUMN robohash_id TEXT");
+    this.#db.transaction(() => {
+      const missing = this.#db.prepare("SELECT account_id FROM accounts WHERE robohash_id IS NULL OR robohash_id=''").all() as Array<{account_id:string}>;
+      const update = this.#db.prepare("UPDATE accounts SET robohash_id=? WHERE account_id=?");
+      for (const row of missing) update.run(randomUUID(), row.account_id);
+      this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS accounts_robohash_id_unique ON accounts(robohash_id)");
+    }).immediate();
+  }
+
   #assertCanonicalForeignKeys(): void {
     const violations = this.#db.pragma("foreign_key_check") as unknown[];
     if (violations.length > 0) throw new Error("account schema migration left foreign-key violations");
@@ -172,7 +192,7 @@ export class SqliteAccountStore implements AccountStore {
 
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
-    const row = this.#db.prepare(`SELECT a.account_id, i.provider, i.issuer, i.subject, a.created_at_ms
+    const row = this.#db.prepare(`SELECT a.account_id, i.provider, i.issuer, i.subject, a.created_at_ms, a.robohash_id
       FROM account_identities i JOIN accounts a ON a.account_id = i.account_id
       WHERE i.provider = ? AND i.issuer = ? AND i.subject = ?`).get(identity.provider, identity.issuer, identity.subject) as AccountRow | undefined;
     return row ? account(row) : undefined;
@@ -182,9 +202,10 @@ export class SqliteAccountStore implements AccountStore {
     validateIdentity(identity);
     text(accountId, "accountId");
     const now = checkedNow(this.#clock());
+    const robohashId = randomUUID();
     try {
       this.#db.transaction(() => {
-        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)").run(accountId, now, robohashId);
         this.#db.prepare(`INSERT INTO account_identities (provider, issuer, subject, account_id, linked_at_ms)
           VALUES (?, ?, ?, ?, ?)`).run(identity.provider, identity.issuer, identity.subject, accountId, now);
       }).immediate();
@@ -193,7 +214,7 @@ export class SqliteAccountStore implements AccountStore {
       if (existing) return existing;
       throw error;
     }
-    return { accountId, identity: structuredClone(identity), createdAt: new Date(now).toISOString() };
+    return { accountId, robohashId, identity: structuredClone(identity), createdAt: new Date(now).toISOString() };
   }
 
   async ensureBetterAuthAccount(userId: string, accountId: string): Promise<string> {
@@ -204,7 +225,7 @@ export class SqliteAccountStore implements AccountStore {
         const prior = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
           .get(userId) as { account_id: string } | undefined;
         if (prior) return prior.account_id;
-        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)").run(accountId, now, randomUUID());
         this.#db.prepare("INSERT INTO better_auth_account_mappings (better_auth_user_id, account_id, created_at_ms) VALUES (?, ?, ?)")
           .run(userId, accountId, now);
         return accountId;
@@ -382,12 +403,12 @@ function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
     expiresAtMs: row.expires_at_ms, consumedAtMs: row.consumed_at_ms };
 }
 
-interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }
+interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; robohash_id: string; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }
 interface OAuthAttemptRow { state_hash: string; provider: "google" | "github"; expected_origin: string; guest_id: string | null;
   guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
 function account(row: AccountRow): Account {
-  return { accountId: row.account_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
+  return { accountId: row.account_id, robohashId: row.robohash_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
 }
 function session(row: SessionRow): AccountSession {
   return { accountId: row.account_id, createdAt: iso(row.created_at_ms), expiresAt: iso(row.expires_at_ms),

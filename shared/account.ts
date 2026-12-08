@@ -11,6 +11,8 @@ export interface ProviderIdentity {
 
 export interface Account {
   accountId: string;
+  /** Stable, randomly generated public seed used only to select this account's RoboHash avatar. */
+  robohashId: string;
   identity: ProviderIdentity;
   createdAt: string;
 }
