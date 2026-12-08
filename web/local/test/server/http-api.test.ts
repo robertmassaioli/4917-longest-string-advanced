@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { canonicalUnitResultBytes, type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, type AssignedInterval, type AssignedPrefix } from "../../../../shared/domain.ts";
 import { AccountService } from "../../../../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
 import type { ContributionSnapshot } from "../../../../shared/contribution.ts";
@@ -46,7 +46,7 @@ async function harness(context: TestContext): Promise<Harness> {
     winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
     accountAuth?: any } = {}) => {
     const server = createLocalApiServer(service, {
-      maxCandidatesPerUnit: "10",
+      maxCandidatesPerUnit: CANDIDATE_RANGE_SIZE.toString(),
       leaseDurationMs: 30_000,
       ...options,
       idFactory: () => `api-id-${++id}`,
@@ -71,7 +71,7 @@ async function harness(context: TestContext): Promise<Harness> {
   return { now, makeService, makeApi };
 }
 
-function installCampaign(service: LocalDomainService, length = 2): void {
+function installCampaign(service: LocalDomainService, length = 16): void {
   service.createCampaign({
     campaignId: "campaign-1",
     length,
@@ -152,16 +152,20 @@ test("winner routes bound responses, keep identities private and require account
 
 test("evidence summary avoids winners and nested route pages a large tie set", async context => {
   const h = await harness(context), service = h.makeService();
-  installCampaign(service, 7);
-  const api = await h.makeApi(service, { maxCandidatesPerUnit: "128" }), guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "105" }, guest.cookie);
+  installCampaign(service, 16);
+  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const rangeSize = CANDIDATE_RANGE_SIZE;
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: rangeSize.toString() }, guest.cookie);
   const { run } = await created.json() as { run: { runId: string } };
-  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestId: "large-tie", requestedCandidates: "105" }, guest.cookie);
-  const { assignment } = await leased.json() as { assignment: AssignedInterval };
+  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "large-tie");
+  assert.equal(leased.status, 200, await leased.clone().text());
+  const { assignments } = await leased.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = assignments[0] && expandAssignment(assignments[0]);
+  assert.ok(assignment);
   const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 7, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: "0", pruned: "0", errors: "0" }, bestScore: "1",
-    winners: Array.from({ length: 105 }, (_, index) => ({ id: String(index), score: "1" })) };
+    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: (rangeSize - 105n).toString(), pruned: "0", errors: "0" }, bestScore: "1",
+    winners: Array.from({ length: 105 }, (_, index) => ({ id: (BigInt(assignment.interval.startId) + BigInt(index)).toString(), score: "1" })) };
   service.submit({ submissionId: "large-tie-report", assignment, result, contentHash: hashUnitResult(result, assignment) });
   service.ingestOne("large-tie-report");
 
@@ -177,15 +181,17 @@ test("evidence summary avoids winners and nested route pages a large tie set", a
   const secondResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}/evidence/large-tie-report/winners?limit=100&cursor=${encodeURIComponent(first.nextCursor!)}`,
     { headers: { Cookie: guest.cookie } });
   const second = await secondResponse.json() as { items: Array<{ candidateId: string }>; nextCursor: string | null };
-  assert.deepEqual(second.items.map(row => row.candidateId), ["100", "101", "102", "103", "104"]);
+  assert.deepEqual(second.items.map(row => row.candidateId), Array.from({ length: 5 }, (_, index) =>
+    (BigInt(assignment.interval.startId) + 100n + BigInt(index)).toString()));
   assert.equal(second.nextCursor, null);
 });
 
-async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string): Promise<Response> {
+async function post(baseUrl: string, path: string, body: unknown, cookie?: string, origin?: string, idempotencyKey?: string): Promise<Response> {
   return fetch(`${baseUrl}${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       ...(cookie ? { Cookie: cookie } : {}),
       Origin: origin ?? baseUrl,
     },
@@ -222,29 +228,42 @@ function cycleReport(assignment: AssignedInterval) {
   };
 }
 
+function expandAssignment(wire: AssignedInterval | AssignedPrefix): AssignedInterval {
+  if ("interval" in wire) return wire;
+  const startId = BigInt(`0x${wire.prefix}`) * CANDIDATE_RANGE_SIZE;
+  const { prefix: _prefix, ...identity } = wire;
+  return { ...identity, kind: "assigned-interval", length: 16,
+    interval: { startId: startId.toString(), endId: (startId + CANDIDATE_RANGE_SIZE).toString() } };
+}
+
 test("guest can create an inert run, receive a clamped lease, submit, and read pending status", async context => {
   const h = await harness(context);
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
   const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: "25" }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
   assert.equal(created.status, 201);
   const { run } = await created.json() as { run: { runId: string; state: string; allocatedCandidates: string } };
   assert.equal(run.state, "created");
   assert.equal(run.allocatedCandidates, "0");
 
   const leaseResponse = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
-    requestId: "lease-stable-1", requestedCandidates: "20",
-  }, guest.cookie);
+    requestedRanges: 1,
+  }, guest.cookie, undefined, "lease-stable-1");
+  assert.equal(leaseResponse.status, 200, await leaseResponse.clone().text());
   assert.equal(leaseResponse.status, 200);
-  const { assignment } = await leaseResponse.json() as { assignment: AssignedInterval };
-  assert.deepEqual(assignment.interval, { startId: "0", endId: "10" });
+  const { assignments } = await leaseResponse.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
+  const assignment = assignments[0] && expandAssignment(assignments[0]);
+  assert.ok(assignment);
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 30_000);
   const duplicateLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
-    requestId: "lease-stable-1", requestedCandidates: "20",
-  }, guest.cookie);
-  assert.deepEqual((await duplicateLease.json() as { assignment: AssignedInterval }).assignment, assignment);
+    requestedRanges: 1,
+  }, guest.cookie, undefined, "lease-stable-1");
+  const duplicate = (await duplicateLease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> }).assignments[0];
+  assert.ok(duplicate);
+  assert.deepEqual(expandAssignment(duplicate), assignment);
 
   const result = cycleReport(assignment);
   const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
@@ -260,7 +279,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   const statusResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}`, { headers: { Cookie: guest.cookie } });
   assert.equal(statusResponse.status, 200);
   const status = await statusResponse.json() as { run: { state: string }; receipts: { items: Array<{ submissionId: string; validation: string }>; nextCursor: string | null } };
-  assert.equal(status.run.state, "active");
+  assert.equal(status.run.state, "completed");
   assert.deepEqual(status.receipts.items.map(item => [item.submissionId, item.validation]), [["http-submission-1", "pending"]]);
 });
 
