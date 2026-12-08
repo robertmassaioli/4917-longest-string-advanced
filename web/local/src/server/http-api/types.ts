@@ -24,6 +24,8 @@ export interface LocalApiOptions {
     handler(request: Request): Promise<Response>;
     accountForRequest(headers: Headers): Promise<string | undefined>;
     profileForRequest?(headers: Headers): Promise<{ name: string; email: string } | undefined>;
+    devMagicLinksEnabled?: boolean;
+    requestDevelopmentMagicLink?(email: string, callbackURL: string, headers: Headers): Promise<string>;
   };
   contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;

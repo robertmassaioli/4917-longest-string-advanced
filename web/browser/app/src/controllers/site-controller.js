@@ -28,6 +28,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const error = new Error(body?.error || `Server returned ${response.status}`);
       error.status = response.status;
       error.emailAuthEnabled = body?.emailAuthEnabled === true;
+      error.devMagicLinksEnabled = body?.devMagicLinksEnabled === true;
       throw error;
     }
     return { response, body };
@@ -35,7 +36,8 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const loadAccount = async () => {
     try {
       const { response, body } = await requestJson("/api/account/session");
-      if (response.status === 401 || body?.authenticated === false) return { state: "guest", emailAuthEnabled: body?.emailAuthEnabled === true };
+      if (response.status === 401 || body?.authenticated === false) return { state: "guest", emailAuthEnabled: body?.emailAuthEnabled === true,
+        devMagicLinksEnabled: body?.devMagicLinksEnabled === true };
       if (body?.authenticated !== true) return { state: "unavailable", error: "Unexpected account status." };
       const stats = {};
       if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
@@ -54,9 +56,11 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const email = typeof body?.user?.email === "string" && body.user.email.trim() ? body.user.email.trim() : undefined;
       const name = typeof body?.user?.name === "string" && body.user.name.trim() ? body.user.name.trim() : undefined;
       return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
+        devMagicLinksEnabled: body?.devMagicLinksEnabled === true,
         ...(email ? { user: { email, ...(name ? { name } : {}) } } : {}), ...stats };
     } catch (error) {
-      if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true };
+      if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true,
+        devMagicLinksEnabled: error.devMagicLinksEnabled === true };
       return { state: "unavailable", error: "Account status is temporarily unavailable." };
     }
   };

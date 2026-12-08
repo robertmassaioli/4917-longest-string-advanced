@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node --experimental-strip-types src/server/start.ts",
+    "start": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/server/start.ts",
     "auth:seed-dev-users": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/seed-dev-users.ts",
     "auth:magic-link": "P18_PROFILE=${P18_PROFILE:-local} node --experimental-strip-types src/dev/magic-link-cli.ts",
     "auth:magic-link:new-volunteer": "npm run auth:magic-link -- --email new-volunteer@example.test",

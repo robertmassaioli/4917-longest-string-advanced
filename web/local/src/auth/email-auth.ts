@@ -11,6 +11,7 @@ export interface LocalEmailAuthOptions {
   guests: Pick<ApplicationPort, "guestForTokenHash">;
   env?: Record<string, string | undefined>;
   captureEmail?: (message: { to: string; subject: string; url: string }) => void | Promise<void>;
+  devMagicLinksEnabled?: boolean;
 }
 
 function guestToken(headers: Headers): string | undefined {
@@ -36,7 +37,13 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
   database.pragma("journal_mode = WAL");
   const smtp = nodemailer.createTransport({ host: env.MAILPIT_SMTP_HOST?.trim() || "127.0.0.1",
     port: Number(env.MAILPIT_SMTP_PORT ?? "1025"), secure: false });
+  const devLinks = new Map<string, string>();
+  let captureDevelopmentLinkFor: string | undefined;
   const deliver = async (to: string, subject: string, url: string) => {
+    if (options.devMagicLinksEnabled && to.toLowerCase() === captureDevelopmentLinkFor) {
+      devLinks.set(to.toLowerCase(), url);
+      return;
+    }
     if (options.captureEmail) return options.captureEmail({ to, subject, url });
     await smtp.sendMail({ from: env.EMAIL_FROM?.trim() || "Matter Milestone <no-reply@example.test>", to, subject,
       text: `${subject}\n\n${url}`, html: `<p>${subject}</p><p><a href="${url}">Continue</a></p>` });
@@ -87,6 +94,24 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       return session?.user.emailVerified
         ? { name: session.user.name, email: session.user.email }
         : undefined;
+    },
+    devMagicLinksEnabled: options.devMagicLinksEnabled ?? false,
+    requestDevelopmentMagicLink: async (email: string, callbackURL: string, headers: Headers) => {
+      if (!options.devMagicLinksEnabled) throw new Error("development sign-in links are disabled");
+      const normalizedEmail = email.trim().toLowerCase();
+      if (!["new-volunteer@example.test", "returning-volunteer@example.test"].includes(normalizedEmail))
+        throw new TypeError("Choose one of the seeded development accounts.");
+      devLinks.delete(normalizedEmail);
+      captureDevelopmentLinkFor = normalizedEmail;
+      try {
+        await auth.api.signInMagicLink({ body: { email: normalizedEmail, callbackURL }, headers });
+        const url = devLinks.get(normalizedEmail);
+        if (!url) throw new Error("Better Auth did not create a development sign-in link.");
+        return url;
+      } finally {
+        captureDevelopmentLinkFor = undefined;
+        devLinks.delete(normalizedEmail);
+      }
     },
     close: () => database.close(),
   };

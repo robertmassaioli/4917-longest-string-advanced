@@ -16,6 +16,20 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     return context.json({ guestSession: { createdAt: guest.createdAt } }, 201);
   });
 
+  app.post("/api/dev/magic-link", async context => {
+    if (!options.emailAuth?.devMagicLinksEnabled || !options.emailAuth.requestDevelopmentMagicLink)
+      throw new HttpError(404, "development sign-in links are not available");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["email"]);
+    if (typeof body.email !== "string") throw new HttpError(400, "email is required");
+    try {
+      const url = await options.emailAuth.requestDevelopmentMagicLink(body.email, `${context.get("requestOrigin").origin}/`, context.req.raw.headers);
+      return context.json({ url });
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
+      throw new HttpError(503, "could not create a development sign-in link");
+    }
+  });
+
   app.post("/api/account/:provider/start", async context => {
     const provider = context.req.param("provider");
     if (provider !== "google" && provider !== "github") throw new HttpError(404, "route not found");
@@ -70,7 +84,8 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const authenticated = !!(legacyAccount ?? emailAccount);
     const user = emailAccount && options.emailAuth?.profileForRequest
       ? await options.emailAuth.profileForRequest(context.req.raw.headers) : undefined;
-    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true } : {}) }, authenticated ? 200 : 401);
+    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
+      devMagicLinksEnabled: options.emailAuth.devMagicLinksEnabled ?? false } : {}) }, authenticated ? 200 : 401);
   });
 }
 
