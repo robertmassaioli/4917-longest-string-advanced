@@ -67,9 +67,20 @@
 
 ### Q5. How should an already-applied contribution be corrected without an award ledger?
 
-**Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate reversals and show why the current total changed.
+**Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate increments or reversals and show why the current total changed. In particular, a replay means the candidate range has not yet been fully validated: neither job should be accepted or credited until both independent jobs pass.
 
-**Worked example:** A report passes its initial checks and adds 10 search Credits to an account. A later replay rejects the report. Retrying that rejection handler must subtract 10 only once, and an operator needs to see the source report and assurance result that caused the correction.
+**Worked example:** A client submits a result for candidate range R. The server creates a second independent job for R to replay it. The first job's preliminary checks pass, but it remains pending while the replay job is active; no credit is applied yet. If both jobs finish and pass validation, both become accepted and each job's contribution is credited once. If either fails or their results disagree, neither becomes accepted or credited, and the range needs another verification or review. Retrying any state transition must not apply the same credit twice.
+
+**Required job and credit state transition:**
+
+1. **Assigned:** A job is issued to a client for a candidate range. The job cannot receive credit in this state.
+2. **Submitted:** The client returns its result. The submission and its job become immutable evidence for validation; submitting alone does not constitute acceptance.
+3. **Preliminary validation:** The server checks the submission's format, range ownership, and required result constraints. A failure marks that job rejected and applies no credit. A pass advances it to `awaiting_replay`.
+4. **Awaiting replay:** The first passing job remains provisional and uncredited. The server assigns an independent second job for the same candidate range. The presence of this replay means validation is still incomplete.
+5. **Replay in progress:** The replay job follows the same assigned, submitted, and preliminary-validation transitions. Neither job is accepted while the other is still pending.
+6. **Pair validation:** Once both jobs have submitted, the server verifies each independently against the same candidate range. If either job fails validation, or the evidence shows a disagreement that prevents validation, both remain uncredited and the range moves to a retry/review outcome; neither job is accepted.
+7. **Accepted and credited:** If both jobs independently pass validation for the same candidate range, one transaction marks both jobs accepted and applies each job's contribution to its account aggregate exactly once. Store the applied credit amount/category and credited state on each source job (or its accepted-result record). A uniqueness/idempotency guard on the source job prevents retries from applying the same credit again.
+8. **Correction:** If later evidence invalidates an accepted job, one transaction records the correction against that source job, reverses its currently applied amount at most once, and records the reason/evidence reference. The other job's accepted credit is changed only if that evidence also invalidates it.
 
 **Options:**
 
@@ -77,7 +88,7 @@
 - **B — Retain a compact adjustment ledger:** Store aggregate totals on accounts but keep one event row per correction. This preserves correction history, but retains a growing event table and part of the storage cost the proposal aims to remove.
 - **C — Never change credited totals after award:** Keeps writes simple, but leaves incorrect totals in place when later evidence invalidates work.
 
-**Recommendation: A — Keep current credit state on the source work record.** The source submission and replay records already identify the work and its assurance outcome. A transactional credited-state transition can prevent duplicate increments and reversals without retaining a separate award history. The tradeoff is that account totals cannot be reconstructed from a historical sequence of award events alone.
+**Recommendation: A — Keep current credit state on the source work record.** The source job and its paired replay identify the work and assurance outcome. A job remains provisional while replay is pending; only after both jobs independently pass validation for the same candidate range are both accepted and their credits applied atomically, once per job. A transactional credited-state transition can prevent duplicate increments and reversals without retaining a separate award history. The tradeoff is that account totals cannot be reconstructed from a historical sequence of award events alone.
 
 ### Q6. How should existing guest-owned data be handled when removing guest identities?
 
