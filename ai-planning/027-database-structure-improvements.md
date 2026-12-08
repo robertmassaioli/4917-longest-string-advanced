@@ -67,7 +67,7 @@
 
 ### Q5. How should an already-applied contribution be corrected without an award ledger?
 
-**Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate increments or reversals and show why the current total changed. In particular, a replay means the candidate range has not yet been fully validated: neither job should be accepted or credited until both independent jobs pass.
+**Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate increments or reversals and show why the current total changed. In particular, a replay means the candidate range has not yet been fully validated: neither job should be accepted or credited until both independent jobs pass. Q7 depends on this lifecycle: it must define which job state makes raw evidence eligible for cleanup and what compact state must remain to support a later correction.
 
 **Worked example:** A client submits a result for candidate range R. The server creates a second independent job for R to replay it. The first job's preliminary checks pass, but it remains pending while the replay job is active; no credit is applied yet. If both jobs finish and pass validation, both become accepted and each job's contribution is credited once. If either fails or their results disagree, neither becomes accepted or credited, and the range needs another verification or review. Retrying any state transition must not apply the same credit twice.
 
@@ -80,7 +80,7 @@
 5. **Replay in progress:** The replay job follows the same assigned, submitted, and preliminary-validation transitions. Neither job is accepted while the other is still pending.
 6. **Pair validation:** Once both jobs have submitted, the server verifies each independently against the same candidate range. If either job fails validation, or the evidence shows a disagreement that prevents validation, both remain uncredited and the range moves to a retry/review outcome; neither job is accepted.
 7. **Accepted and credited:** If both jobs independently pass validation for the same candidate range, one transaction marks both jobs accepted and applies each job's contribution to its account aggregate exactly once. Store the applied credit amount/category and credited state on each source job (or its accepted-result record). A uniqueness/idempotency guard on the source job prevents retries from applying the same credit again.
-8. **Correction:** If later evidence invalidates an accepted job, one transaction records the correction against that source job, reverses its currently applied amount at most once, and records the reason/evidence reference. The other job's accepted credit is changed only if that evidence also invalidates it.
+8. **Correction:** If later evidence invalidates an accepted job, one transaction records the correction against that source job, reverses its currently applied amount at most once, and records the reason/evidence reference. The other job's accepted credit is changed only if that evidence also invalidates it. Retain the compact job, pair, credit, and correction state for the period Q7 defines, even if bulky submission payloads are removed.
 
 **Options:**
 
@@ -106,19 +106,21 @@
 
 **Resolution: Accepted — Recommendation B.** Delete all guest-owned data, including development guest history and dependent records, and remove the guest schema without migrating guest records or contribution totals to accounts. This is a pre-production cleanup decision, not an instruction to delete any deployed production data.
 
-### Q7. What evidence should remain after a job is finished?
+### Q7. What evidence should remain after a job is finished, under Q5's state transitions?
 
-**Why it matters:** Jobs, submission receipts, reported intervals, and winner replay claims are connected by foreign keys and are used for run history and validated-winner provenance. Deleting a job immediately after a client submits would risk deleting evidence before ingestion or replay finishes, while retaining every raw result forever grows the database.
+**Why it matters:** This decision depends on Q5's job lifecycle and credit transitions. A job awaiting its independent replay is still provisional; a submitted or preliminarily validated job is not finished. Q7 must use Q5's paired validation, accepted/credited, rejected/retry/review, and correction states to decide when raw job data can be removed and which compact state must remain. Jobs, submission receipts, reported intervals, and winner replay claims are also connected by foreign keys and support run history and validated-winner provenance.
 
-**Worked example:** A submitted range reports a candidate that is later replayed successfully and contributes to an account's totals and public winner listing. Cleanup must remove bulky assignment/result data without losing the validated range, account attribution, replay decision, or ability to explain the contribution.
+**Worked example:** Job J1 for range R passes preliminary validation and waits for replay job J2. Neither is accepted or credited yet, so cleanup must retain enough data to complete pair validation. If both pass, both become accepted and each job's credit is applied once as described in Q5. Cleanup may later remove bulky receipts, but must retain each job's accepted/credited state, their relationship to R and to each other, and the evidence reference needed to correct a credit if later evidence invalidates it. If either job fails and the range enters retry or review, the decision and evidence needed to resolve that outcome must remain until the retry/review is terminal.
+
+**Q5 dependency:** Define cleanup eligibility for each Q5 state, not only for a job row in isolation. In particular, `awaiting_replay`, replay in progress, unresolved retry/review, and a pending correction are not cleanup-terminal. Accepted jobs may lose bulky raw payloads after the agreed retention period only when the compact paired-validation and current-credit state needed for Q5 corrections remains.
 
 **Options:**
 
-- **A — Purge operational job and raw receipt data after assurance is terminal, retaining compact validated summaries and winner provenance:** Minimizes long-term storage while preserving the facts needed for contribution totals, run history, and winner listings. Requires moving those read paths off the job/receipt rows before deleting them.
+- **A — Purge operational job and raw receipt data only after Q5's job state is cleanup-terminal, retaining compact state and winner provenance:** Minimizes long-term storage while preserving the facts needed for contribution totals, run history, winner listings, and later corrections. Requires moving those read paths off raw job/receipt rows before deleting them and retaining each accepted job's paired-validation and current-credit state.
 - **B — Retain all job and receipt rows indefinitely:** Simplest for audit and history, but database usage grows with every processed range.
 - **C — Delete all job-linked evidence as soon as validation completes:** Saves the most space, but breaks run history and removes the provenance needed to explain credited work and validated winners.
 
-**Recommendation: A — Purge operational records after assurance is terminal and retain compact summaries.** The retained summary should be the minimum needed for account attribution, account/campaign range history, contribution reconciliation, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely.
+**Recommendation: A — Purge operational records only after the Q5 state is cleanup-terminal and retain compact summaries.** Q5 determines when both paired jobs have reached an accepted or other terminal validation outcome and when a correction is pending. The retained summary should preserve each job's range and pair identity, terminal validation outcome, current credited amount/category/state, correction state, account attribution, account/campaign range history, and validated-winner provenance. Raw worker payloads and lease credentials should not be retained indefinitely, but must remain while ingestion, replay, retry/review, or correction work depends on them.
 
 ### Q8. How long should expired lease-request idempotency records remain?
 
@@ -373,15 +375,15 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 **Goal:** Remove per-job operational records and bulky raw client results once a range is fully processed, while keeping compact range summaries and the provenance needed for account contribution totals, account/campaign range history, and validated-winner records.
 
-**Definition of finished:** A job is eligible for cleanup only after its receipt has been ingested, all claimed candidates have reached terminal assurance/replay outcomes, contribution credit decisions are complete, and no ingestion, replay, or other outbox work still depends on its job or receipt rows. A submitted result alone is not finished: candidate replay may still be queued or running.
+**Definition of finished (derived from Q5):** A job is eligible for raw-data cleanup only after the pair has completed Q5 validation, its accepted/credited or rejected/retry/review outcome is settled, its receipt has been ingested, contribution decisions are complete, and no ingestion, replay, retry/review, correction, or outbox work still depends on raw job or receipt rows. `awaiting_replay`, replay in progress, unresolved retry/review, and pending correction are not cleanup-terminal. Accepted jobs retain compact pair-validation and current-credit state for the correction period. A submitted result alone is not finished.
 
 **Proposed behavior:**
 
-- Keep active and expired-but-reassignable leases in the operational tables until they are submitted or returned and cannot accept a valid result under the current lease generation.
+- Keep active and expired-but-reassignable leases in the operational tables until they are submitted or returned and cannot accept a valid result under the current lease generation. Retain both jobs and their receipts while Q5 pair validation is pending.
 - Track a cleanup-eligible timestamp or equivalent terminal state only after all dependent processing is complete. Cleanup must be idempotent and safe to resume after interruption.
-- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/account owner, range bounds, result counts and scores, evaluator/semantics version, and terminal assurance outcomes needed by product history and audit.
+- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/account owner, range bounds, paired-job identities, each job's terminal outcome and current credit state, result counts and scores, evaluator/semantics version, and assurance evidence references needed by product history, Q5 corrections, and audit.
 - Preserve candidate-level replay decisions and the minimum provenance required by validated-winner and contribution views. Decouple those records from foreign keys to raw job/receipt rows before purging those rows.
-- Retain aggregate account contribution totals and required bounded daily totals independently of job retention. Cleanup must not decrement or duplicate credits.
+- Retain aggregate account contribution totals and required bounded daily totals independently of job retention. Cleanup must not decrement or duplicate credits; the retained source-work credit state must still support Q5's idempotent correction.
 - Keep unresolved or rejected assurance evidence for a defined bounded period if needed for abuse review, then expire it under the same explicit policy; never purge while it can affect a credit or winner decision.
 
 **Migration and implementation outline:**
@@ -395,9 +397,10 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 **Acceptance criteria:**
 
-- Submitted jobs remain available while ingestion or candidate assurance/replay is pending.
+- Both jobs and their required receipts remain available while Q5 pair validation, ingestion, replay, retry/review, or correction is pending.
+- Cleanup eligibility follows Q5's job and credit states; a job is not considered finished merely because it was submitted or passed preliminary validation.
 - After all dependent work is terminal, raw job and receipt payload rows are removed according to the retention policy.
-- Compact account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
+- Compact paired-validation outcomes, current credited state, correction state, account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
 - Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
 - Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
