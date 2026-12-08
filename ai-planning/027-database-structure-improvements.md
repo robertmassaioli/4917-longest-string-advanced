@@ -57,15 +57,29 @@
 
 **Recommendation: B — Compare a normalized key.** It makes global uniqueness match what users generally perceive as the same alias. The tradeoff is that the normalization rule becomes part of the stored-data contract and must be versioned carefully if it changes.
 
+### Q5. How should an already-applied contribution be corrected without an award ledger?
+
+**Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate reversals and show why the current total changed.
+
+**Worked example:** A report passes its initial checks and adds 10 search Credits to an account. A later replay rejects the report. Retrying that rejection handler must subtract 10 only once, and an operator needs to see the source report and assurance result that caused the correction.
+
+**Options:**
+
+- **A — Keep current credit state on the source work record:** Store the applied amount/category and whether it is currently credited on the job or accepted report. Update account totals in the same transaction as that state transition. Corrections reverse the current amount once, using the source record and assurance evidence for explanation. This avoids a separate ledger but does not preserve a complete history of every intermediate total.
+- **B — Retain a compact adjustment ledger:** Store aggregate totals on accounts but keep one event row per correction. This preserves correction history, but retains a growing event table and part of the storage cost the proposal aims to remove.
+- **C — Never change credited totals after award:** Keeps writes simple, but leaves incorrect totals in place when later evidence invalidates work.
+
+**Recommendation: A — Keep current credit state on the source work record.** The source submission and replay records already identify the work and its assurance outcome. A transactional credited-state transition can prevent duplicate increments and reversals without retaining a separate award history. The tradeoff is that account totals cannot be reconstructed from a historical sequence of award events alone.
+
 ## Status and metadata
 
 **Status:** Proposed<br>
 **Created:** 2026-12-08<br>
-**Current improvement count:** 3
+**Current improvement count:** 4
 
 ## Summary
 
-This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically.
+This proposal is a running register of database-structure improvements to review before expanding the rest of the program. The first improvement lets one application account have multiple verified login identities, such as Google and GitHub, while keeping contribution history and sessions attached to one stable account ID. The second requires account aliases to be globally unique. The third removes per-range persistence for suffix ranges that the server can certify and skip deterministically. The fourth stores contribution totals as account aggregates instead of a separate event-by-event award ledger.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). This proposal gathers design decisions; it does not itself change the schema or implementation.
 
@@ -194,6 +208,42 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Unsupported patterns are not skipped and continue through ordinary candidate assignment.
 - No runtime correctness path requires `certified_suffix_ranges` to exist or be queried.
 - The database does not accumulate one row for every proof-based skipped range.
+
+### Improvement 4 — Store contribution totals on accounts instead of an award ledger
+
+**Problem today:** `contribution_ledger` stores a row for each awarded unit and adjustment, including contributor, category, amount, source/event IDs, policy and weight versions, and evidence references. Public totals are computed by scanning those events into snapshot aggregates. This makes the ledger an event history whose size grows with awarded work. The design in Proposal 018 also calls for append-only ledger adjustments when credits are corrected; this improvement changes that storage choice while preserving assurance checks and duplicate-credit protection. See [`contribution-store.ts`](../web/local/src/stores/contribution-store.ts#L17) and [the existing credit policy](018-browser-volunteer-search-website.md#L551).
+
+**Goal:** Keep current lifetime contribution totals on the canonical account record and increment or decrement them as qualifying work is accepted or corrected. Do not create a separate row for each award.
+
+**Proposed behavior:**
+
+- After Q1 selects the canonical account principal, store exact lifetime search and validation totals on that account. Keep account IDs and totals private in public responses; public leaderboard output continues to use opted-in aliases.
+- Apply a credit only after winner replay and the assigned assurance policy succeed. The amount and weight remain server-assigned and versioned as described in Proposal 018; this proposal changes persistence, not what qualifies for credit.
+- Update the account total and the source work record's current credit state in one transaction. The source record must hold enough information to make retries idempotent and corrections reversible exactly once. Do not add a separate award-event table.
+- Preserve the existing lifetime and last-30-days leaderboard behavior with bounded daily aggregate rows keyed by account and date. These rows hold daily sums, not individual award/evidence events, and can be expired after they leave the rolling window.
+- Until a guest's work is claimed, keep aggregate guest totals keyed by guest ID. When that guest is linked to an account, transfer the totals once in the same transaction that records the membership/link so retries cannot double-credit. Do not keep one ledger row per guest award.
+- Preserve source submission, replay, and assurance evidence in their existing work records. Those records explain the current contribution state; the account totals are the fast read model.
+
+**Storage outline:** Add lifetime search and validation aggregate fields to the canonical account table; add bounded daily aggregate rows for rolling totals and one aggregate row per unclaimed guest. Retire `contribution_ledger` and `contribution_pending` after all accepted work states can be represented by source-work credit state and totals. If the current schema requires pending evidence to survive an assurance decision, keep that evidence on its existing submission/work record rather than copying each award candidate into a new event ledger.
+
+**Migration and reconciliation outline:**
+
+1. Before migration, group existing ledger entries by contributor and category, summing signed award and adjustment amounts into lifetime totals.
+2. Build daily sums for the active last-30-day window and guest totals for unclaimed guest identities.
+3. Compare the derived totals with current public snapshots and inspect any discrepancy before switching reads to account aggregates.
+4. Add aggregate fields and daily/guest aggregate storage, then backfill in bounded batches while the ledger remains available for comparison.
+5. Route future credit state changes through one transaction that updates both the source work record and the relevant aggregate.
+6. After reconciliation and restart checks, retire the ledger and pending-event tables. Do not delete them until the migration has a verified backup and the aggregate totals match.
+
+**Acceptance criteria:**
+
+- A qualifying work unit increments its contributor's aggregate exactly once, even when receipt, replay, or award processing is retried.
+- Splitting or resubmitting work cannot multiply credit for the same stable credit unit.
+- A correction can reverse or change the current aggregate once, with the source work and assurance records identifying its reason.
+- Guest aggregate totals transfer to an account once when the guest is claimed; the transfer is safe to retry.
+- Lifetime totals are available from the account aggregate, and last-30-day totals come from bounded daily sums rather than a scan of award events.
+- There is no per-award ledger row written for newly credited work.
+- Aggregates remain consistent after restart and can be reconciled against source work state.
 
 ## How to add future improvements
 
