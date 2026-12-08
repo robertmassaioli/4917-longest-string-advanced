@@ -399,4 +399,17 @@ export const AppStyles = createGlobalStyle`
   .contributor-menu-link{min-height:45px;padding:10px}
 }
 @media(prefers-reduced-motion:reduce){.contributor-menu{animation:none}}
+.account-alias-settings{grid-column:1/-1;align-items:stretch;flex-direction:column}
+.account-alias-settings h3{margin:0 0 6px;font-size:16px}
+.alias-settings-copy>p:last-child,.alias-settings-help{color:var(--muted);font-size:10px}
+.alias-settings-form{display:grid;grid-template-columns:minmax(220px,1fr) auto;align-items:end;gap:12px 18px}
+.alias-settings-form .field{display:flex;flex-direction:column;gap:6px;margin:0;color:var(--muted);font-size:10px}
+.alias-settings-form input[type=text]{width:100%;min-height:42px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#071c22;color:var(--ink)}
+.alias-settings-help{grid-column:1/-1;margin:-6px 0 0}
+.alias-opt-in{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:10px}
+.alias-opt-in input{accent-color:var(--mint)}
+.alias-settings-form .button{grid-column:2;grid-row:1}
+.alias-settings-error,.alias-settings-notice{grid-column:1/-1;margin:0;color:var(--danger);font-size:11px}
+.alias-settings-notice{color:var(--aqua)}
+@media(max-width:760px){.account-alias-settings{grid-column:auto}.alias-settings-form{grid-template-columns:1fr}.alias-settings-form .button{grid-column:1;grid-row:auto}.alias-settings-help,.alias-settings-error,.alias-settings-notice{grid-column:1}}
 `;

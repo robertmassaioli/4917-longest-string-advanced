@@ -1,5 +1,5 @@
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
-import { HttpError, cookieToken } from "../http.ts";
+import { accountForRequest, HttpError, cookieToken, parseObject, readJson } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
 import type { ApplicationPort, Campaign } from "../../../../../../coordinator/core/contracts.ts";
 import { CANDIDATE_RANGE_LEASE_DURATION_MS } from "../../../../../../shared/domain.ts";
@@ -39,6 +39,25 @@ export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort 
     if (!accountId) throw new HttpError(401, "account sign-in required");
     try { return context.json({ rows: options.winnerReads.readAccount(accountId, 16) }); }
     catch { throw new HttpError(503, "personal winners are temporarily unavailable"); }
+  });
+
+  app.post("/api/account/alias", async context => {
+    if (!options.contributions?.setAlias || !options.contributions.readAlias)
+      throw new HttpError(503, "alias editing is unavailable");
+    const accountId = await accountForRequest(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "account sign-in required");
+    const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes ?? 16 * 1024), ["alias", "optedIn"]);
+    if (body.alias !== null && typeof body.alias !== "string") throw new HttpError(400, "alias must be text or null");
+    if (typeof body.optedIn !== "boolean") throw new HttpError(400, "optedIn must be a boolean");
+    if (body.alias === null && body.optedIn) throw new HttpError(400, "an empty alias cannot be shown on the leaderboard");
+    try {
+      await options.contributions.setAlias(accountId, body.alias as string | null, body.optedIn);
+    } catch (error) {
+      if (error instanceof RangeError) throw new HttpError(409, error.message);
+      throw error;
+    }
+    const alias = await options.contributions.readAlias(accountId);
+    return context.json({ alias: alias.alias, aliasSelected: alias.alias !== null && alias.optedIn && !alias.deleted });
   });
 
   app.get("/api/config", context => context.json({ maxLeaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS, maxOutstandingUnits,

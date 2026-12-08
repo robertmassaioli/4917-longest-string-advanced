@@ -58,9 +58,11 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const robohashId = typeof body?.robohashId === "string" &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.robohashId)
         ? body.robohashId : undefined;
+      const alias = typeof body?.alias === "string" ? body.alias : "";
       return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true,
         ...(robohashId ? { robohashId } : {}),
+        alias, aliasSelected: body?.aliasSelected === true,
         ...(email ? { user: { email, ...(name ? { name } : {}) } } : {}), ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true,
@@ -150,6 +152,20 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       update({ personalWinners: { ...state.personalWinners, state: "loading" } });
       const personalWinners = await loadPersonalWinners(state.account.state);
       if (!cancelled) update({ personalWinners });
+    },
+    async saveAlias(alias, optedIn) {
+      try {
+        await requestJson("/api/account/alias", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ alias, optedIn }) });
+        const [account, leaderboard] = await Promise.all([loadAccount(), loadLeaderboard()]);
+        if (!cancelled) update({ account, leaderboard });
+        return { ok: true };
+      } catch (error) {
+        const message = error.status === 409 && /alias is already in use/i.test(error.message)
+          ? "That alias is already in use. Please choose another alias."
+          : error.message || "Could not save your alias. Please try again.";
+        return { ok: false, error: message };
+      }
     },
     async refreshPublicWinners() {
       update({ publicWinners: { ...state.publicWinners, state: "loading" } });

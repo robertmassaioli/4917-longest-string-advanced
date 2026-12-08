@@ -220,7 +220,7 @@ export function AppShell({ account, leaderboard = { state: "loading", rows: [] }
               <button className="contributor-menu-close" type="button" aria-label="Close account menu" onClick={() => setAccountMenuOpen(false)}>×</button>
               <div className="contributor-menu-profile">
                 {account.robohashId ? <img className="contributor-menu-avatar" src={robohashUrl(account.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="contributor-menu-avatar account-avatar-fallback" aria-hidden="true">49</span>}
-                <div className="contributor-menu-identity"><strong>Your contribution</strong><span>{accountTitle}</span><small>No alias selected · contributions are uncredited</small></div>
+                <div className="contributor-menu-identity"><strong>Your contribution</strong><span>{accountTitle}</span><small>{account.aliasSelected ? account.alias : account.alias ? `${account.alias} · hidden from leaderboard` : "No alias selected · contributions are uncredited"}</small></div>
               </div>
               <div className="contributor-menu-stats" aria-label="Contribution summary">
                 <div><strong>{accountCredits && /^(0|[1-9][0-9]*)$/.test(accountCredits) ? BigInt(accountCredits).toLocaleString() : "—"}</strong><span>Lifetime contribution credits</span></div>
@@ -646,11 +646,45 @@ export function DevicePerformancePageView({ device = { state: "idle" }, speedTes
   </div>;
 }
 
-export function AccountPageView({ account = { state: "guest" } }) {
+function AliasSettingsView({ account, onSaveAlias = async () => ({ ok: false, error: "Alias editing is unavailable." }) }) {
+  const [draft, setDraft] = React.useState(account.alias ?? "");
+  const [optedIn, setOptedIn] = React.useState(account.aliasSelected === true);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [notice, setNotice] = React.useState("");
+  React.useEffect(() => {
+    setDraft(account.alias ?? "");
+    setOptedIn(account.aliasSelected === true);
+  }, [account.alias, account.aliasSelected]);
+  const submit = async event => {
+    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    const alias = draft.trim();
+    const result = await onSaveAlias(alias || null, !!alias && optedIn);
+    setSaving(false);
+    if (!result?.ok) setError(result?.error || "Could not save your alias. Please try again.");
+    else setNotice("Alias settings saved.");
+  };
+  return <section className="account-card account-alias-settings" aria-labelledby="alias-settings-heading">
+    <div className="alias-settings-copy"><p className="eyebrow">LEADERBOARD IDENTITY</p><h3 id="alias-settings-heading">Choose a public alias</h3>
+      <p>Your RoboHash stays the same. Aliases are unique after trimming and case-insensitive Unicode normalization.</p></div>
+    <form className="alias-settings-form" onSubmit={submit}>
+      <label className="field">Alias<input name="alias" type="text" autoComplete="nickname" maxLength={40} value={draft}
+        onChange={event => setDraft(event.target.value)} placeholder="Choose an alias" aria-describedby="alias-settings-help"/></label>
+      <p id="alias-settings-help" className="alias-settings-help">If another contributor already uses this alias, choose a different one.</p>
+      <label className="alias-opt-in"><input type="checkbox" checked={optedIn} disabled={!draft.trim()}
+        onChange={event => setOptedIn(event.target.checked)}/> Show this alias on the public leaderboard</label>
+      {error && <p className="alias-settings-error" role="alert">{error}</p>}
+      {notice && <p className="alias-settings-notice" role="status">{notice}</p>}
+      <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save alias"}</button>
+    </form>
+  </section>;
+}
+
+export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
   </div>;
 }
 

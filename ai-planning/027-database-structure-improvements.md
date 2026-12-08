@@ -63,6 +63,8 @@
 
 **Recommendation: B — Compare a normalized key.** It makes global uniqueness match what users generally perceive as the same alias. The tradeoff is that the normalization rule becomes part of the stored-data contract and must be versioned carefully if it changes.
 
+**Resolution: Accepted and implemented — Recommendation B.** Preserve the user's display spelling and enforce global uniqueness on a server-generated key made from trimmed NFKC-normalized, locale-independent lowercase text. The signed-in account page lets users set or change an alias, opt in to displaying it, and receives a clear conflict message directing them to choose another alias. The key normalization remains a stored-data contract and must be versioned if its rules change.
+
 ### Q5. How should an already-applied contribution be corrected without an award ledger?
 
 **Why it matters:** The existing design calls for auditable ledger adjustments when credited work is later rejected or disputed. Moving totals onto account records removes the event history that currently explains each increment, so the system still needs a way to avoid duplicate reversals and show why the current total changed.

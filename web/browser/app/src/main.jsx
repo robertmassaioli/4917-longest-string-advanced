@@ -122,7 +122,7 @@ function RoutedApp() {
       <Route path="/run-configuration" element={null} />
       <Route path="/generalize" element={null} />
       <Route path="/emulator" element={null} />
-      <Route path="/account" element={<AccountPageView account={state.account} />} />
+      <Route path="/account" element={<AccountPageView account={state.account} onSaveAlias={(alias, optedIn) => controller.saveAlias(alias, optedIn)} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
       <Route path="*" element={<Navigate to="/" replace />} />

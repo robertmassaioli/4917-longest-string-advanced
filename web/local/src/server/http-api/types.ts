@@ -25,7 +25,8 @@ export interface LocalApiOptions {
     devMagicLinksEnabled?: boolean;
     requestDevelopmentMagicLink?(email: string, callbackURL: string, headers: Headers): Promise<string>;
   };
-  contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
+  contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership"> &
+    Partial<Pick<ContributionService, "readAlias" | "setAlias">>;
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
 

@@ -86,9 +86,12 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const authenticated = !!accountId;
     const robohashId = accountId && options.accountAuth
       ? await options.accountAuth.accounts.robohashIdForAccount(accountId) : undefined;
+    const aliasProfile = accountId && options.contributions?.readAlias
+      ? await options.contributions.readAlias(accountId) : undefined;
     const user = emailAccount && options.emailAuth?.profileForRequest
       ? await options.emailAuth.profileForRequest(context.req.raw.headers) : undefined;
-    return context.json({ authenticated, ...(robohashId ? { robohashId } : {}), ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
+    return context.json({ authenticated, ...(robohashId ? { robohashId } : {}), ...(aliasProfile ? { alias: aliasProfile.alias,
+      aliasSelected: aliasProfile.alias !== null && aliasProfile.optedIn && !aliasProfile.deleted } : {}), ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
       devMagicLinksEnabled: options.emailAuth.devMagicLinksEnabled ?? false } : {}) }, authenticated ? 200 : 401);
   });
 }

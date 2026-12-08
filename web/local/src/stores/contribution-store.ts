@@ -156,13 +156,18 @@ export class SqliteContributionStore implements ContributionStore {
       const aliasKey = displayAlias === null ? null : normalizedAliasKey(displayAlias);
       if (aliasKey !== null) {
         const owner = this.#db.prepare("SELECT account_id FROM contribution_aliases WHERE alias_key=? AND account_id<>?").get(aliasKey, accountId) as {account_id:string}|undefined;
-        if (owner) throw new RangeError("alias is already in use");
+        if (owner) throw new RangeError("That alias is already in use. Please choose another alias.");
       }
       this.#db.prepare(`INSERT INTO contribution_aliases(account_id,alias,alias_key,opted_in,deleted) VALUES(?,?,?,?,0)
         ON CONFLICT(account_id) DO UPDATE SET alias=excluded.alias,alias_key=excluded.alias_key,opted_in=excluded.opted_in`)
         .run(accountId, displayAlias, aliasKey, optedIn ? 1 : 0);
       this.#invalidateSnapshot();
     }).immediate();
+  }
+  async readAlias(accountId: string): Promise<ContributionAlias> {
+    const row = this.#db.prepare("SELECT alias,opted_in,deleted FROM contribution_aliases WHERE account_id=?")
+      .get(accountId) as {alias:string|null;opted_in:number;deleted:number}|undefined;
+    return { accountId, alias: row?.alias ?? null, optedIn: row?.opted_in === 1, deleted: row?.deleted === 1 };
   }
   async suppressContributor(identity: ContributionIdentity): Promise<void> {
     validateIdentity(identity); const key = identityKey(identity);
