@@ -13,22 +13,24 @@ export class SqliteAccountStore implements AccountStore {
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("foreign_keys = ON");
     this.#db.pragma("busy_timeout = 5000");
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+      account_id TEXT PRIMARY KEY,
+      created_at_ms INTEGER NOT NULL
+    )`);
+    this.#migrateCanonicalAccounts();
     this.#db.exec(`
-      CREATE TABLE IF NOT EXISTS accounts (
-        account_id TEXT PRIMARY KEY,
+      CREATE TABLE IF NOT EXISTS account_identities (
         provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
         issuer TEXT NOT NULL,
         subject TEXT NOT NULL,
-        created_at_ms INTEGER NOT NULL,
-        UNIQUE (provider, issuer, subject)
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
+        linked_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (provider, issuer, subject)
       );
-      CREATE TABLE IF NOT EXISTS app_accounts (
-        account_id TEXT PRIMARY KEY,
-        created_at_ms INTEGER NOT NULL
-      );
+      CREATE INDEX IF NOT EXISTS account_identities_by_account ON account_identities(account_id);
       CREATE TABLE IF NOT EXISTS better_auth_account_mappings (
         better_auth_user_id TEXT PRIMARY KEY,
-        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
         created_at_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS better_auth_account_mappings_by_account
@@ -55,7 +57,7 @@ export class SqliteAccountStore implements AccountStore {
         ON guest_account_memberships(account_id, guest_id);
       CREATE TABLE IF NOT EXISTS app_guest_account_memberships (
         guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
-        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
         claimed_at_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS app_guest_account_memberships_by_account
@@ -77,8 +79,7 @@ export class SqliteAccountStore implements AccountStore {
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL CHECK(identity_kind = 'guest'), account_id TEXT NOT NULL
       );
     `);
-    this.#db.exec(`INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms)
-      SELECT account_id, created_at_ms FROM accounts`);
+    this.#assertCanonicalForeignKeys();
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
       SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
@@ -90,10 +91,90 @@ export class SqliteAccountStore implements AccountStore {
 
   close(): void { this.#db.close(); }
 
+  #migrateCanonicalAccounts(): void {
+    const columns = this.#db.pragma("table_info(accounts)") as Array<{ name: string }>;
+    const legacyProviderColumns = columns.some(column => column.name === "provider");
+    const hasAppAccounts = this.#tableExists("app_accounts");
+    const mappingUsesAppAccounts = this.#foreignKeyTarget("better_auth_account_mappings").includes("app_accounts");
+    const guestMembershipUsesAppAccounts = this.#foreignKeyTarget("app_guest_account_memberships").includes("app_accounts");
+    if (!legacyProviderColumns && !hasAppAccounts && !mappingUsesAppAccounts && !guestMembershipUsesAppAccounts) return;
+
+    this.#db.pragma("foreign_keys = OFF");
+    try {
+      this.#db.transaction(() => {
+        this.#db.exec(`CREATE TABLE accounts_canonical_migration (
+          account_id TEXT PRIMARY KEY,
+          created_at_ms INTEGER NOT NULL
+        )`);
+        this.#db.exec(`INSERT INTO accounts_canonical_migration (account_id, created_at_ms)
+          SELECT account_id, created_at_ms FROM accounts`);
+        if (hasAppAccounts) this.#db.exec(`INSERT OR IGNORE INTO accounts_canonical_migration (account_id, created_at_ms)
+          SELECT account_id, created_at_ms FROM app_accounts`);
+
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS account_identities (
+          provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+          issuer TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          account_id TEXT NOT NULL REFERENCES accounts(account_id),
+          linked_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (provider, issuer, subject)
+        )`);
+        if (legacyProviderColumns) this.#db.exec(`INSERT INTO account_identities (provider, issuer, subject, account_id, linked_at_ms)
+          SELECT provider, issuer, subject, account_id, created_at_ms FROM accounts`);
+
+        if (this.#tableExists("better_auth_account_mappings")) {
+          this.#db.exec(`CREATE TABLE better_auth_account_mappings_canonical (
+            better_auth_user_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(account_id),
+            created_at_ms INTEGER NOT NULL
+          )`);
+          this.#db.exec(`INSERT INTO better_auth_account_mappings_canonical
+            SELECT better_auth_user_id, account_id, created_at_ms FROM better_auth_account_mappings`);
+          this.#db.exec("DROP TABLE better_auth_account_mappings");
+          this.#db.exec("ALTER TABLE better_auth_account_mappings_canonical RENAME TO better_auth_account_mappings");
+        }
+
+        if (this.#tableExists("app_guest_account_memberships") && guestMembershipUsesAppAccounts) {
+          this.#db.exec(`CREATE TABLE app_guest_account_memberships_canonical (
+            guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
+            account_id TEXT NOT NULL REFERENCES accounts(account_id),
+            claimed_at_ms INTEGER NOT NULL
+          )`);
+          this.#db.exec(`INSERT INTO app_guest_account_memberships_canonical
+            SELECT guest_id, account_id, claimed_at_ms FROM app_guest_account_memberships`);
+          this.#db.exec("DROP TABLE app_guest_account_memberships");
+          this.#db.exec("ALTER TABLE app_guest_account_memberships_canonical RENAME TO app_guest_account_memberships");
+        }
+
+        this.#db.exec("DROP TABLE accounts");
+        this.#db.exec("ALTER TABLE accounts_canonical_migration RENAME TO accounts");
+        if (hasAppAccounts) this.#db.exec("DROP TABLE app_accounts");
+        this.#db.exec("CREATE INDEX IF NOT EXISTS account_identities_by_account ON account_identities(account_id)");
+      }).immediate();
+    } finally {
+      this.#db.pragma("foreign_keys = ON");
+    }
+  }
+
+  #assertCanonicalForeignKeys(): void {
+    const violations = this.#db.pragma("foreign_key_check") as unknown[];
+    if (violations.length > 0) throw new Error("account schema migration left foreign-key violations");
+  }
+
+  #tableExists(name: string): boolean {
+    return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  }
+
+  #foreignKeyTarget(table: string): string[] {
+    if (!this.#tableExists(table)) return [];
+    return (this.#db.pragma(`foreign_key_list(${table})`) as Array<{ table: string }>).map(key => key.table);
+  }
+
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
-    const row = this.#db.prepare(`SELECT account_id, provider, issuer, subject, created_at_ms FROM accounts
-      WHERE provider = ? AND issuer = ? AND subject = ?`).get(identity.provider, identity.issuer, identity.subject) as AccountRow | undefined;
+    const row = this.#db.prepare(`SELECT a.account_id, i.provider, i.issuer, i.subject, a.created_at_ms
+      FROM account_identities i JOIN accounts a ON a.account_id = i.account_id
+      WHERE i.provider = ? AND i.issuer = ? AND i.subject = ?`).get(identity.provider, identity.issuer, identity.subject) as AccountRow | undefined;
     return row ? account(row) : undefined;
   }
 
@@ -103,9 +184,9 @@ export class SqliteAccountStore implements AccountStore {
     const now = checkedNow(this.#clock());
     try {
       this.#db.transaction(() => {
-        this.#db.prepare("INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
-        this.#db.prepare("INSERT INTO accounts (account_id, provider, issuer, subject, created_at_ms) VALUES (?, ?, ?, ?, ?)")
-          .run(accountId, identity.provider, identity.issuer, identity.subject, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare(`INSERT INTO account_identities (provider, issuer, subject, account_id, linked_at_ms)
+          VALUES (?, ?, ?, ?, ?)`).run(identity.provider, identity.issuer, identity.subject, accountId, now);
       }).immediate();
     } catch (error) {
       const existing = await this.accountForProvider(identity);
@@ -123,7 +204,7 @@ export class SqliteAccountStore implements AccountStore {
         const prior = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
           .get(userId) as { account_id: string } | undefined;
         if (prior) return prior.account_id;
-        this.#db.prepare("INSERT INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
         this.#db.prepare("INSERT INTO better_auth_account_mappings (better_auth_user_id, account_id, created_at_ms) VALUES (?, ?, ?)")
           .run(userId, accountId, now);
         return accountId;
