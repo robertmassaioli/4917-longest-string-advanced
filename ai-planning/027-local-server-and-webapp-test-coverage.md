@@ -1,5 +1,7 @@
 # 027: Local server and web app test coverage
 
+Created: 2026-12-08
+
 ## Purpose
 
 Add durable regression coverage for the local Proposal 18 service and its React

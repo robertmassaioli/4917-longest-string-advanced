@@ -20,7 +20,7 @@
     "backup": "node --experimental-strip-types src/backup/backup-cli.ts backup",
     "backup:verify": "node --experimental-strip-types src/backup/backup-cli.ts verify",
     "backup:restore": "node --experimental-strip-types src/backup/backup-cli.ts restore",
-    "test": "npm run build:ui && npm run build:replay && node --experimental-strip-types --test test/server/application-port.test.ts test/auth/account-store.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
+    "test": "npm run build:runtime && node --experimental-strip-types --test test/server/application-port.test.ts test/auth/account-store.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
