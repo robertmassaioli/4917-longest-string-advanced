@@ -151,7 +151,9 @@ def render_check(diagrams: list[Diagram]) -> list[str]:
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout).strip().splitlines()
-                summary = detail[-1] if detail else f"renderer exited {result.returncode}"
+                summary = next((line.strip() for line in detail if line.strip().startswith("Error:")), "")
+                if not summary:
+                    summary = detail[-1].strip() if detail else f"renderer exited {result.returncode}"
                 errors.append(f"diagram {diagram.index}, line {diagram.start_line}: Mermaid render failed: {summary}")
     return errors
 

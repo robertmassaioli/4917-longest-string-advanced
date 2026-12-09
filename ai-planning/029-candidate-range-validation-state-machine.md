@@ -198,7 +198,7 @@ Reliability is an account-level integer score, separate from contribution credit
 
 ## Flowcharts
 
-The earlier single chart mixed assignment expiry, validation, replay, tie-break, and cleanup in one graph. Mermaid routed its feedback edges across the diagram, making the reading order hard to follow. These smaller top-to-bottom charts separate those phases. The lease and tie-break charts show one expiry; if a replacement lease also expires, repeat the same clear-and-reassign rule. Q2 defines when repeated expiries move to review.
+The earlier single chart mixed assignment expiry, validation, replay, tie-break, and cleanup in one graph. Mermaid routed its feedback edges across the diagram, making the reading order hard to follow. These smaller top-to-bottom charts separate those phases. The shared assignment-lease loop below applies to primary, replay, and tie-break jobs; the other diagrams refer to it as one block instead of duplicating its transitions. Repeat the loop for every expiry. Q2 defines when repeated expiries move to review.
 
 ### Initial assignment and concurrent replay
 
@@ -207,31 +207,33 @@ flowchart TB
     A([Candidate-range work is queued]) --> B[Choose an account with<br/>Reliability at least zero]
     B --> C[Assign the primary job<br/>capture worker trust status]
     C --> D{Is this worker<br/>trusted?}
-    D -- Yes --> E[Keep only the primary job active<br/>no routine replay is queued]
+    D -- Yes --> E[Primary uses the shared<br/>assignment-lease loop below;<br/>no routine replay is queued]
     E --> F[On-time result follows<br/>the trusted validation path]
     D -- No --> G[Immediately create one replay<br/>queue job for this range]
     G --> H[Offer replay to a distinct account<br/>with Reliability at least zero]
     H --> I[Primary and replay jobs<br/>run concurrently]
-    I --> J[When both results validate,<br/>cross-check them]
+    I --> J[Primary and replay each use the<br/>shared assignment-lease loop below;<br/>when both results validate, cross-check]
 ```
 
 The trust snapshot controls whether a replay is created when the primary lease is assigned. If that lease expires, the same primary job is requeued; a later assignment can create the replay if its worker is untrusted and no replay already exists.
 
-### Lease expiry and reassignment
+### Shared assignment-lease loop: primary, replay, or tie-break
 
 ```mermaid
 flowchart TB
-    A[Primary or replay lease is active<br/>generation n, expiry Tn] --> B{Submission arrives<br/>before Tn?}
-    B -- Yes --> C[Close lease at receipt<br/>mark job submitted]
-    C --> H[Validate asynchronously<br/>expiry no longer applies]
-    B -- No --> D[Clear expired lease<br/>keep the same queue job]
-    D --> E[Reassign that job<br/>with a fresh expiry and generation n+1]
-    E --> H{Which generation submits next?}
-    H -- n --> F[Reject that stale result<br/>as no submission]
-    H -- n+1 --> G[Pass generation n+1 submission<br/>to validation]
+    A[Durable queue job is available<br/>for one role] --> B[Assign current generation g<br/>with expiry Tg]
+    B --> C{What happens while the current<br/>lease generation g is active?}
+    C -- On-time submission for g --> D[Close lease at receipt<br/>mark job submitted]
+    D --> E[Validate asynchronously<br/>expiry no longer applies]
+    E --> F([Lease loop ends])
+    C -- Expiry Tg before submission --> G[Clear expired lease<br/>keep the same queue job]
+    G --> H[Reassign the same job<br/>with fresh expiry and generation g+1]
+    H --> B
+    C -- Late submission from an older generation --> I[Reject stale result<br/>as no submission]
+    I --> C
 ```
 
-The expiry clock runs only while the job is `assigned` and no submission has arrived. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. If no submission arrived before expiry, the queue job is reassigned. A later receipt from generation `n` is rejected as no submission.
+The same loop applies to a primary, replay, or tie-break queue job. The expiry clock runs only while the current generation is assigned and has no submission. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. If expiry wins, the same queue job is reassigned with a fresh expiry and higher generation. A late result from any older generation is rejected as no submission and does not interrupt the current generation's loop. Role-specific account-distinctness rules still apply on reassignment.
 
 ### Submission and pair decision
 
@@ -249,7 +251,7 @@ flowchart TB
     K -- Yes --> H[Accept under trusted policy<br/>do not create routine replay]
     H --> I[Let an already-active verifier finish<br/>and apply Q7 without reopening range]
     K -- No --> J{Other independent result<br/>is valid and available?}
-    J -- No --> U[Keep the other job active<br/>or requeue its expired lease]
+    J -- No --> U[Wait on the other job's<br/>shared assignment-lease loop above]
     U --> L[Compare when its valid result arrives]
     J -- Yes --> M{Both valid results<br/>match canonically?}
     L --> M
@@ -265,11 +267,8 @@ flowchart TB
 ```mermaid
 flowchart TB
     A[Two individually valid results disagree<br/>no trusted override applies] --> B[Assign tie-break job<br/>to a third distinct account]
-    B --> C{Tie-break lease expires<br/>before submission?}
-    C -- Yes --> D[Clear lease; keep job queued]
-    D --> E[Reassign same job<br/>with fresh expiry and generation]
-    E -->|Check the fresh lease| C
-    C -- No --> F[Individually validate tie-break submission]
+    B --> C[Use the shared assignment-lease loop above<br/>for this tie-break job]
+    C --> F[Individually validate its<br/>on-time submission]
     F --> V{Tie-break result<br/>passes validation?}
     V -- No --> W[Reject result; decrease Reliability<br/>trusted failure raises critical alert]
     W --> I
@@ -311,6 +310,7 @@ sequenceDiagram
     Retry->>Alloc: Request work
     Alloc->>DB: Assign J2 to distinct account B with expiry T2
     Alloc-->>RetryTab: Assign J2 with expiry T2
+    Note over PrimaryTab,Alloc: Each job follows the shared assignment-lease loop above
 
     par Primary submits first
         PrimaryTab->>API: Submit J1 (API receipt before T1)
@@ -328,9 +328,9 @@ sequenceDiagram
     end
 ```
 
-The submission receipt time is the lease boundary: when the API receives an on-time result, it closes that assignment lease and records the job as `submitted`. All validation and pair comparison after that point may take as long as necessary; neither the old expiry nor reassignment applies to that job.
+For J1 and J2, use the shared assignment-lease loop above independently. The submission receipt time closes each lease; all validation and pair comparison after that point may take as long as necessary, with no further expiry or reassignment for a submitted job.
 
-If the primary assignee is trusted, the server does not create J2 for routine replay. If an active replay already exists from an earlier untrusted assignment, Q7 covers how that in-flight work interacts with the trusted result. If either lease expires, its same queue job is reassigned with a fresh expiry and generation.
+If the primary assignee is trusted, the server does not create J2 for routine replay. If an active replay already exists from an earlier untrusted assignment, Q7 covers how that in-flight work interacts with the trusted result. The shared loop governs expiry and reassignment for either job.
 
 ## Phase-by-phase behavior and edge cases
 
