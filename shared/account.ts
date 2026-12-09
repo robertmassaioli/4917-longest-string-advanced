@@ -46,6 +46,9 @@ export interface AccountAuthorization {
   trustReason: string | null;
 }
 
+/** Account list projection may include a verified Better Auth email for administrator search. */
+export interface AccountAuthorizationListItem extends AccountAuthorization { email?: string; }
+
 export type AuthorizationChange = {
   actorAccountId: string;
   targetAccountId: string;
@@ -78,7 +81,7 @@ export interface AccountAuthorizationStore extends AccountStore {
   setCandidateAccess(input: AuthorizationChange & { candidateAccess: CandidateAccess }): Promise<AccountAuthorization>;
   setAdminCapabilities(input: AuthorizationChange & { capabilities: AdminCapability[] }): Promise<AccountAuthorization>;
   ensureAuthorization(accountId: string, values: { role?: AccountRole; capabilities?: AdminCapability[]; actorAccountId?: string }): Promise<AccountAuthorization>;
-  listAuthorizations(options?: { query?: string; limit?: number; cursor?: string }): Promise<{ accounts: AccountAuthorization[]; nextCursor: string | null }>;
+  listAuthorizations(options?: { query?: string; limit?: number; cursor?: string }): Promise<{ accounts: AccountAuthorizationListItem[]; nextCursor: string | null }>;
   auditHistory(options?: { targetAccountId?: string; limit?: number; before?: string }): Promise<AdminAuditEvent[]>;
 }
 

@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import type { Account, AccountAuthorization, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AccountSession, AuthorizationChange, CandidateAccess, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
+import type { Account, AccountAuthorization, AccountAuthorizationListItem, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AccountSession, AuthorizationChange, CandidateAccess, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
 
 /** SQLite account adapter sharing the local campaign database and guest table. */
@@ -217,31 +217,44 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
       reason: row.reason, requestId: row.request_id, createdAt: iso(row.created_at_ms) }));
   }
 
-  async listAuthorizations(options: { query?: string; limit?: number; cursor?: string } = {}): Promise<{ accounts: AccountAuthorization[]; nextCursor: string | null }> {
+  async listAuthorizations(options: { query?: string; limit?: number; cursor?: string } = {}): Promise<{ accounts: AccountAuthorizationListItem[]; nextCursor: string | null }> {
     const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("account page limit must be between 1 and 100");
     if (options.query !== undefined && (typeof options.query !== "string" || options.query.length > 200)) throw new TypeError("account query must be a bounded string");
     if (options.cursor !== undefined) text(options.cursor, "cursor");
-    const query = options.query?.trim().toLocaleLowerCase();
-    const rows = (query
-      ? options.cursor === undefined
-        ? this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
-            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
-            WHERE lower(a.account_id) LIKE ? ORDER BY a.account_id LIMIT ?`).all(`%${query}%`, limit + 1)
-        : this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
-            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
-            WHERE lower(a.account_id) LIKE ? AND a.account_id > ? ORDER BY a.account_id LIMIT ?`).all(`%${query}%`, options.cursor, limit + 1)
-      : options.cursor === undefined
-        ? this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
-            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
-            ORDER BY a.account_id LIMIT ?`).all(limit + 1)
-        : this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
-            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
-            WHERE a.account_id > ? ORDER BY a.account_id LIMIT ?`).all(options.cursor, limit + 1)) as AuthorizationRow[];
+    const query = options.query?.trim().toLowerCase();
+    const hasVerifiedEmailSource = this.#hasVerifiedBetterAuthEmailSource();
+    const emailSelection = hasVerifiedEmailSource ? `u.email AS email` : `NULL AS email`;
+    const emailJoin = hasVerifiedEmailSource ? `LEFT JOIN better_auth_account_mappings m ON m.account_id = a.account_id
+      LEFT JOIN "user" u ON u.id = m.better_auth_user_id AND u."emailVerified" = 1` : ``;
+    const base = `SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
+      a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason, ${emailSelection}
+      FROM account_authorization a ${emailJoin}`;
+    // Treat LIKE metacharacters as literal input so a bounded search cannot turn into an unbounded wildcard scan.
+    const likeQuery = query?.replace(/[\\%_]/g, "\\$&");
+    const emailSearch = hasVerifiedEmailSource ? "u.email" : "NULL";
+    const predicates = [query ? `(lower(a.account_id) LIKE ? ESCAPE '\\' OR lower(coalesce(${emailSearch}, '')) LIKE ? ESCAPE '\\')` : ""]
+      .filter(Boolean);
+    if (options.cursor !== undefined) predicates.push("a.account_id > ?");
+    const where = predicates.length ? ` WHERE ${predicates.join(" AND ")}` : "";
+    const args: Array<string | number> = [];
+    if (query) args.push(`%${likeQuery}%`, `%${likeQuery}%`);
+    if (options.cursor !== undefined) args.push(options.cursor);
+    args.push(limit + 1);
+    const rows = this.#db.prepare(`${base}${where} ORDER BY a.account_id LIMIT ?`).all(...args) as AuthorizationRow[];
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
-    const accounts = page.map(row => authorization(row, this.#readCapabilities(row.account_id)));
+    const accounts: AccountAuthorizationListItem[] = page.map(row => ({ ...authorization(row, this.#readCapabilities(row.account_id)),
+      ...(typeof row.email === "string" ? { email: row.email } : {}) }));
     return { accounts, nextCursor: more ? page.at(-1)!.account_id : null };
+  }
+
+  #hasVerifiedBetterAuthEmailSource(): boolean {
+    const tables = this.#db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user', 'better_auth_account_mappings')`).all() as Array<{ name: string }>;
+    if (!tables.some(table => table.name === "user") || !tables.some(table => table.name === "better_auth_account_mappings")) return false;
+    const columns = this.#db.prepare(`PRAGMA table_info("user")`).all() as Array<{ name: string }>;
+    const names = new Set(columns.map(column => column.name));
+    return names.has("id") && names.has("email") && names.has("emailVerified");
   }
 
   #changeAuthorization(input: AuthorizationChange, action: AdminAuditEvent["action"], next: unknown, mutate: (now: number) => void): Promise<AccountAuthorization> {
@@ -499,7 +512,7 @@ function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
 
 interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }
 interface AuthorizationRow { account_id: string; role: string; trust_status: string; candidate_access: string; authorization_version: number;
-  trust_changed_at_ms: number | null; trust_changed_by_account_id: string | null; trust_reason: string | null; }
+  trust_changed_at_ms: number | null; trust_changed_by_account_id: string | null; trust_reason: string | null; email: string | null; }
 interface AuditRow { event_id: string; actor_account_id: string; target_account_id: string; action: string; old_value_json: string; new_value_json: string;
   reason: string; request_id: string; created_at_ms: number; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions, LocalApiService } from "../types.ts";
 import { accountForRequest, HttpError, readJson, parseObject } from "../http.ts";
-import { AccountAuthorizationError, ADMIN_CAPABILITIES, type AdminCapability, type AccountAuthorization } from "../../../../../../shared/account.ts";
+import { AccountAuthorizationError, ADMIN_CAPABILITIES, type AdminCapability, type AccountAuthorization, type AccountAuthorizationListItem } from "../../../../../../shared/account.ts";
 
 export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, options: LocalApiOptions, maxRequestBytes: number): void {
   app.get("/api/admin/overview", async context => {
@@ -147,8 +147,9 @@ async function requirePrincipalCapability(authorization: AccountAuthorization, c
   if (!authorization.capabilities.includes(capability)) throw new HttpError(403, "administrator capability is required");
 }
 
-function accountRow(account: AccountAuthorization) {
+function accountRow(account: AccountAuthorization | AccountAuthorizationListItem) {
   return { accountId: account.accountId, role: account.role, capabilities: account.capabilities, trustStatus: account.trustStatus,
     candidateAccess: account.candidateAccess, authorizationVersion: account.authorizationVersion,
-    trustChangedAt: account.trustChangedAt, trustChangedByAccountId: account.trustChangedByAccountId, trustReason: account.trustReason };
+    trustChangedAt: account.trustChangedAt, trustChangedByAccountId: account.trustChangedByAccountId, trustReason: account.trustReason,
+    ...("email" in account && account.email ? { email: account.email } : {}) };
 }
