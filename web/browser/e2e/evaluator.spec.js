@@ -52,18 +52,21 @@ function contributionLeaderboardFixture() {
     .setRobohashId("00000000-0000-4000-8000-000000000001")
     .setLifetime(totals("9007199254740993", "2", "9007199254740995"))
     .setLast30Days(totals("8", "1", "9"));
-  return { status: 200, contentType: "application/protobuf", body: Buffer.from(
-    new Protobuf.ContributionLeaderboardResponse().setRefreshedAtMs("1800000000000").addRows(row).serializeBinary()) };
+  const response = new Protobuf.ContributionLeaderboardResponse().setRefreshedAtMs("1800000000000").setRowsList([row]);
+  return { status: 200, contentType: "application/protobuf", body: Buffer.from(response.serializeBinary()) };
 }
 
 async function readRunStatus(page, runId) {
   return page.evaluate(async id => {
     const { runsProtobuf: P } = await import("/protobuf-api.js");
-    const response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}`, { headers: { Accept: "application/protobuf" } });
+    const response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}?receiptLimit=100&evidenceLimit=100`, { headers: { Accept: "application/protobuf" } });
     const value = P.ReadRunResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
     const state = Object.entries(P.RunState).find(([, number]) => number === value.run?.state)?.[0]
       ?.replace("RUN_STATE_", "").toLowerCase();
-    return { ...value, run: { ...value.run, state }, evidence: { items: value.evidenceList }, receipts: value.receiptsList.map(receipt => ({
+    return { ...value, run: { ...value.run, state,
+      createdAt: new Date(Number(value.run?.createdAtMs)).toISOString(),
+      expiresAt: value.run?.expiresAtMs ? new Date(Number(value.run.expiresAtMs)).toISOString() : undefined },
+      evidence: { items: value.evidenceList }, receipts: value.receiptsList.map(receipt => ({
       ...receipt,
       state: receipt.state === P.SubmissionState.SUBMISSION_STATE_RECEIVED ? "received" : "",
       validation: receipt.validation === P.SubmissionValidation.SUBMISSION_VALIDATION_PENDING ? "pending" : "",
@@ -360,7 +363,10 @@ test("assigned CPU preserves every tied winner in a two-ID interval", async ({ p
   const assignment = syntheticAssignment(2, 128n, 130n);
   const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
   expect(cpu.result.outcomes).toEqual({ halted: "2", cycled: "0", pruned: "0", errors: "0" });
-  expect(cpu.result.winnersByLength).toEqual({ "2": { bestScore: "1", winners: [{ id: "128" }, { id: "129" }] } });
+  expect(cpu.result.winnersByLength).toEqual({
+    "1": { bestScore: "1", winners: [{ id: "128" }] },
+    "2": { bestScore: "1", winners: [{ id: "129" }] },
+  });
 });
 
 test("invalid candidate IDs are rejected before a worker starts", async ({ page }) => {
@@ -603,7 +609,7 @@ test("an active assigned range completes within its lease without renewal reques
   await signInDevelopmentAccount(page);
   let renewals = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/renew$/.test(request.url())) renewals++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/renew$/.test(request.url())) renewals++;
   });
   await page.goto("/");
   await setRangeCount(page, "1", { backend: "cpu" });
@@ -629,7 +635,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
   const firstResponseReady = new Promise(resolve => { firstResponseReached = resolve; });
   const releaseFirstResponse = new Promise(resolve => { finishFirstResponse = resolve; });
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) events.push("lease");
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) events.push("lease");
   });
   await page.route("**/api/v1/runs/*/lease", async route => {
     if (events.filter(event => event === "lease").length === 2) {
@@ -684,11 +690,11 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
   const status = await page.evaluate(async () => {
     const saved = JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"));
     const { runsProtobuf: P } = await import("/protobuf-api.js");
-    const response = await fetch(`/api/v1/runs/${encodeURIComponent(saved.runId)}`, { headers: { Accept: "application/protobuf" } });
+    const response = await fetch(`/api/v1/runs/${encodeURIComponent(saved.runId)}?receiptLimit=100`, { headers: { Accept: "application/protobuf" } });
     return P.ReadRunResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
   });
   expect(status.submittedCandidates).toBe((2n * CANDIDATE_RANGE_SIZE).toString());
-  expect(pageItems(status.receipts)).toHaveLength(2);
+  expect(status.receiptsList).toHaveLength(2);
 });
 
 test("lost upload response retries the same durable receipt after reload without another lease", async ({ page }) => {
@@ -698,7 +704,7 @@ test("lost upload response retries the same durable receipt after reload without
   let leaseCount = 0;
   let firstAttempt = true;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(decodeSubmission(request));
   });
   await page.route("**/api/v1/runs/*/results", async route => {
@@ -745,8 +751,8 @@ test("offline pending upload survives reload and reconnect without resuming comp
   let leaseCount = 0;
   let resultAttempts = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultAttempts++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultAttempts++;
   });
   await page.route("**/api/v1/runs/*/results", route => route.abort());
   await page.goto("/");
@@ -770,7 +776,7 @@ test("upload from a stopped and reassigned lease remains visible and uncredited"
   await signInDevelopmentAccount(page);
   let leaseCount = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
   });
   await page.route("**/api/v1/runs/*/results", route => route.abort());
   await page.goto("/");
@@ -880,19 +886,25 @@ test("hidden page pauses after the current unit and returning requires explicit 
 
 test("duration expiry resolves the worker and dispatches no later lease", async ({ page }) => {
   await signInDevelopmentAccount(page);
-  await page.clock.install();
   let leaseCount = 0;
   let resultCount = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultCount++;
   });
   await page.route("**/evaluator-worker.js", route => route.fulfill({
     contentType: "text/javascript",
-    body: `self.onmessage = ({data}) => { if (data.type === "solve-unit") self.postMessage({type: "solve-time-expired"}); };`,
+    body: `self.onmessage = ({data}) => { if (data.type === "solve-unit") self.postMessage({type: "solve-time-expired", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId}); };`,
   }));
   await page.goto("/");
-  await configureRunType(page, "duration", async () => await page.locator("#solve-duration").fill("1"));
+  await configureRunType(page, "duration", async () => {
+    await page.locator("#solve-duration").fill("1");
+    await page.locator("#solve-allowance").evaluate(element => {
+      element.value = "1";
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
   await startRun(page);
   await expect(page.locator("#solve-output")).toContainText("paused", { timeout: 10_000 });
   expect(leaseCount).toBe(1);
@@ -948,7 +960,7 @@ test("default local runtime leases one full candidate range from its length-16 c
   expect(status.run.campaignId).toBe(campaign.campaignId);
   expect(status.run.allocatedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
   expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
-  expect(status.receipts.items).toHaveLength(1);
+  expect(pageItems(status.receipts)).toHaveLength(1);
   expect(new Set(leaseRequests.map(request => request.runId))).toEqual(new Set(submittedAssignments.map(assignment => assignment.runId)));
   expect(leaseRequests).toHaveLength(1);
   expect(submittedAssignments.map(assignment => assignment.prefix)).toHaveLength(1);
@@ -991,17 +1003,24 @@ test("expired duration stays undispatched after pause and hidden-tab return", as
   await signInDevelopmentAccount(page);
   let leaseCount = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
   });
   await page.route("**/evaluator-worker.js", route => route.fulfill({
     contentType: "text/javascript",
     body: `self.onmessage = ({data}) => {
       if (data.type === "solve-unit") self.postMessage({type: "solve-progress", completed: "0", total: "1"});
-      if (data.type === "cancel") self.postMessage({type: "solve-cancelled"});
+      if (data.type === "cancel") self.postMessage({type: "solve-cancelled", poolProtocolVersion: 1, chunkId: 0});
     };`,
   }));
   await page.goto("/");
-  await configureRunType(page, "duration", async () => await page.locator("#solve-duration").fill("1"));
+  await configureRunType(page, "duration", async () => {
+    await page.locator("#solve-duration").fill("1");
+    await page.locator("#solve-allowance").evaluate(element => {
+      element.value = "1";
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
   await startRun(page);
   await expect(page.locator("#solve-output")).toContainText("Evaluating 0 / 1");
   await page.evaluate(() => {
@@ -1069,7 +1088,7 @@ test("stopping before the worker finishes never submits a partial candidate rang
   await signInDevelopmentAccount(page);
   let resultSubmissions = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
   });
   await page.goto("/");
   await setRangeCount(page, "1");
@@ -1160,15 +1179,16 @@ test("authenticated account controls allow sign-out", async ({ page }) => {
   await page.goto("/account");
   await expect(page.locator("#account-status")).toHaveText("Your account is signed in. Individual search stats are not available yet.");
   await expect(page.locator("#account-sign-in")).toBeHidden();
-  await page.locator('header button:has-text("Sign out")').click();
+  await page.locator(".account-menu-trigger").click();
+  await page.locator(".contributor-menu-signout").click();
   await expect(page.locator('header a[href="/login"]')).toBeVisible();
-  await expect(page.locator('header button:has-text("Sign out")')).toBeHidden();
+  await expect(page.locator(".contributor-menu-signout")).toBeHidden();
   expect(logoutRequest).toEqual({ method: "POST", body: 0 });
 });
 
 test("public contribution snapshot renders exact ledger units and aliases as text", async ({ page }) => {
   await page.route("**/api/v1/account/session", route => fulfillAccountSession(route, false));
-  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => route.fulfill(contributionLeaderboardFixture()));
+  await page.route(/\/api\/v1\/leaderboard\/contributions\?limit=20$/, route => route.fulfill(contributionLeaderboardFixture()));
   await page.goto("/leaderboard");
   await expect(page.locator("#credits-status")).toHaveText("Current public contribution snapshot.");
   await expect(page.locator("#credits-table tbody td")).toHaveText([
@@ -1180,10 +1200,10 @@ test("public contribution snapshot renders exact ledger units and aliases as tex
 
 test("public contribution snapshot shows a clear empty state before first refresh", async ({ page }) => {
   await page.route("**/api/v1/account/session", route => fulfillAccountSession(route, false));
-  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200,
+  await page.route("**/api/v1/leaderboard/contributions**", route => route.fulfill({ status: 200,
     contentType: "application/protobuf", body: Buffer.from(new Protobuf.ContributionLeaderboardResponse().serializeBinary()) }));
   await page.goto("/leaderboard");
   await expect(page.locator("#credits-status")).toHaveText("No public contribution snapshot is available yet.");
   await expect(page.locator("#credits-table")).toBeHidden();
-  await expect(page.locator("#credits-section")).toContainText("accepted candidate ranges");
+  await expect(page.locator("#credits-section")).toContainText("accepted contributions");
 });

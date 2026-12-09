@@ -70,7 +70,10 @@ function sample(eventId: string, patch: Partial<ContributionEvidence> = {}): Con
 test("snapshot refresh resumes across bounded batches and publishes exact bigint totals only when complete", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
   let store = new SqliteContributionStore(path); await new ContributionService(store).setAlias("acct", "Big Int", true); store.close();
-  const db = new Database(path); const insert = db.prepare(`INSERT INTO contribution_ledger
+  const db = new Database(path);
+  db.exec("CREATE TABLE accounts (account_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, robohash_id TEXT NOT NULL UNIQUE)");
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?)").run("acct", 1, "00000000-0000-4000-8000-000000000001");
+  const insert = db.prepare(`INSERT INTO contribution_ledger
     (ledger_event_id,source_event_id,identity_key,identity_kind,category,amount,occurred_at_ms,policy_version,evidence_refs_json)
     VALUES(?,?,?,'account','search','9007199254740993',1800000000000,'assurance-v2','[]')`);
   const add = db.transaction(() => { for (let i=0;i<10_001;i++) insert.run(`l-${i}`,`e-${i}`,"account:acct"); }); add(); db.close();

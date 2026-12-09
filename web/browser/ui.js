@@ -1,7 +1,7 @@
 import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
 import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-resolver.js";
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
-import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
+import { deletePendingUpload, getPendingUpload, putPendingUpload, receiptMatchesPayload } from "./upload-queue.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
 import { DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
@@ -400,19 +400,6 @@ async function migrateLegacyPendingUpload() {
   await putPendingUpload(saved.pendingSubmission);
   delete saved.pendingSubmission;
   localStorage.setItem(solveRunStorageKey, JSON.stringify(saved));
-}
-
-function receiptMatchesPayload(receipt, payload) {
-  const receiptResult = receipt?.result && typeof receipt.result === "object" ? { ...receipt.result } : null;
-  if (receiptResult) delete receiptResult.validation;
-  const payloadResult = { ...payload.result };
-  delete payloadResult.validation;
-  return receipt?.state === "received" && receipt.validation === "pending" &&
-    receipt.submissionId === payload.submissionId &&
-    receipt.jobId === payload.assignment.jobId &&
-    receiptResult?.runId === payload.assignment.runId && receiptResult.jobId === payload.assignment.jobId &&
-    receiptResult.leaseGeneration === payload.assignment.lease.generation &&
-    JSON.stringify(receiptResult) === JSON.stringify(payloadResult);
 }
 
 async function deliverPendingUploadOnce() {
