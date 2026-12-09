@@ -183,18 +183,29 @@ match email addresses or usernames.
 ### Protobuf API generation
 
 The versioned application data API uses binary Protocol Buffers at `/api/v1/`.
-Install the standard Protocol Buffers compiler (`protoc` 36.2) and the
-repository's npm dependencies, then regenerate the checked-in browser and
-server message classes with:
+Install the standard Protocol Buffers compiler (`protoc` 36.2) and the npm
+dependencies used by the shared package and local/browser apps:
 
 ```sh
-npm --prefix shared run generate:protobuf
+npm --prefix shared ci
+npm --prefix web/local ci
+npm --prefix web/browser ci
 ```
 
-The generator checks the `protoc` version before writing output. The `.proto`
-files under `shared/proto/` are authoritative. Generation uses the
-official `protoc-gen-js` JavaScript plugin and the `google-protobuf` runtime;
-commit regenerated files with schema changes and do not edit generated files by
-hand. The API uses `application/protobuf` for these binary messages. Unsigned
-64-bit values use decimal-string JS bindings (`jstype = JS_STRING`) to avoid
-precision loss in JavaScript.
+Then generate the browser and server message classes with:
+
+```sh
+npm --prefix shared run generate
+```
+
+The generator checks the `protoc` version before writing output. It writes
+ignored files under `shared/generated/proto/`; rerun it after a clean clone,
+and before running individual Node test commands that import Protobuf classes.
+The normal `shared` and `web/local` npm test commands, local service start, and
+browser UI build generate classes automatically. The `.proto` files under
+`shared/proto/` are authoritative. Generation uses the official `protoc-gen-js`
+JavaScript plugin and the `google-protobuf` runtime; generated files are build
+artifacts and must not be committed or edited by hand. The API uses
+`application/protobuf` for these binary messages. Unsigned 64-bit values use
+decimal-string JS bindings (`jstype = JS_STRING`) to avoid precision loss in
+JavaScript.

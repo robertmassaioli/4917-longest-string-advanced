@@ -6,8 +6,9 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test domain.test.ts protobuf.test.ts",
-    "generate:protobuf": "node generate-protobuf.mjs"
+    "test": "npm run generate && node --experimental-strip-types --test domain.test.ts protobuf.test.ts",
+    "generate": "node generate-protobuf.mjs",
+    "generate:protobuf": "npm run generate"
   },
   "dependencies": {
     "google-protobuf": "^4.0.3",
