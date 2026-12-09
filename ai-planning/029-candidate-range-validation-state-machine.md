@@ -32,7 +32,7 @@
 
 ### Q3. What happens if three completed validation results produce no two-result agreement after applying the trusted-result rule?
 
-**Why it matters:** A valid result from exactly one trusted worker takes precedence over a discrepant untrusted result, so that pair does not need a tie-break. For disagreements without exactly one trusted result, majority agreement handles one bad result but does not identify the correct result if all three disagree or fewer than two pass. Credit and campaign progress need a defined terminal outcome.
+**Why it matters:** A valid result from exactly one trusted worker takes precedence over a discrepant untrusted result, so that pair does not need a tie-break. A tie-break is only assigned after two individually valid results disagree; an invalid result never counts as a vote or a reason to assign a tie-break. After that valid pair disagreement, the third result must also pass individual validation before it can count toward agreement. If the three passing results remain indecisive, credit and campaign progress need a defined terminal outcome.
 
 **Worked example:** Two untrusted workers disagree and a third returns a result that matches neither. Automatically choosing one would reward a result without independent agreement. If exactly one of the first two workers had been trusted and both results passed individual validation, the trusted-result rule would already resolve that pair without a third job.
 
@@ -133,7 +133,7 @@
 - The user wants a standalone proposal that maps the job states and examines what can happen at each phase.
 - The user wants expired work to remain queued for reassignment with a fresh expiry. Any account, including the same account, may receive the next primary assignment. A result received by the server after the old lease expires is rejected and treated as no submission. Replay replacements still use a distinct third account to preserve independent verification.
 - The user agrees that when a replay assignment expires before submission, the assignment should be cleared and the same queued replay offered to a third distinct account. An expired assignment is not a failed validation result and does not count toward agreement.
-- **Agreed behavior:** Record each assignment's trust status. A trusted primary assignment does not create routine replay; a validated on-time trusted result can satisfy the trusted assurance path. An untrusted primary assignment creates one replay queue job immediately, before either result is submitted. The replay can be claimed by a distinct account and processed concurrently. If two passing results disagree and exactly one worker was trusted at assignment time, accept that trusted worker's result verbatim, reject and negatively rate the untrusted result, and do not assign a tie-break. Other disagreements continue through tie-break. If a lease expires, return that same queue job for reassignment with a fresh expiry. Q7 proposes letting an already-active verifier finish and applying the same comparison rule without reopening an accepted range.
+- **Agreed behavior:** Record each assignment's trust status. A trusted primary assignment does not create routine replay; a validated on-time trusted result can satisfy the trusted assurance path. An untrusted primary assignment creates one replay queue job immediately, before either result is submitted. The replay can be claimed by a distinct account and processed concurrently. If two passing results disagree and exactly one worker was trusted at assignment time, accept that trusted worker's result verbatim, reject and negatively rate the untrusted result, and do not assign a tie-break. A tie-break is available only when both results passed individual validation and disagree, with no trusted override. Invalid results follow failure recovery or review and never count as a vote toward tie-break or majority. If a lease expires, return that same queue job for reassignment with a fresh expiry. Q7 proposes letting an already-active verifier finish and applying the same comparison rule without reopening an accepted range.
 - The current Q5/Q7 text in [027 database structure improvements](027-database-structure-improvements.md) records the starting policy: two matching independent results can be accepted; after disagreement, one more completed validation result is used for two-of-three agreement; unresolved disagreement receives no credit and goes to review. This proposal expands that policy and makes related choices reviewable; its recommendations are not implementation or additional user-approved decisions.
 - This proposal covers candidate-range work assignment, validation, adjudication, contribution credit, and cleanup. It does not define account sign-in, candidate-range generation, campaign eligibility, the database migration, or the details of an operator review tool.
 
@@ -171,8 +171,8 @@ Expiry ends an assignment lease, not the durable queue job. The lease's only dea
 | `awaiting_replay` | An independent replay is required; for an untrusted first assignment its queue job is created immediately, before the primary submission. | `replay_available`, `replay_assigned`, or `pair_validation` |
 | `replay_available` | The durable replay job is queued with no active lease, created on an untrusted first assignment or returned after expiry. | `replay_assigned` |
 | `replay_assigned` | The replay lease is active on a distinct account. | `pair_validation` or `replay_available` |
-| `pair_validation` | Two submitted results are being compared under the same evaluator version. | `accepted`, `tie_break_assigned`, or `needs_review` |
-| `tie_break_assigned` | A third distinct account is validating the range after pair disagreement/failure. | `adjudicating_three_results`, or remain pending after expiry/reassignment |
+| `pair_validation` | Two submitted results are being compared under the same evaluator version. A tie-break is permitted only if both results individually passed and disagree, and no trusted-result override applies. | `accepted`, `tie_break_assigned`, or `needs_review` |
+| `tie_break_assigned` | A third distinct account is validating the range after two individually valid results disagree without a trusted-result override. | `adjudicating_three_results` if the tie-break result passes; `needs_review` if it fails; or remain pending after expiry/reassignment |
 | `adjudicating_three_results` | The completed validation results are compared. | `accepted` or `needs_review` |
 | `accepted` | The assurance policy is satisfied: a trusted result was validated, two independent passing results agree, a trusted result resolved a discrepancy against an untrusted result, or review authorized acceptance. | `cleanup_pending` |
 | `needs_review` | No two-of-three agreement was reached, or a critical validation condition requires investigation. No credit is applied pending review. | `accepted` if an administrator selects a passing result; `primary_available` if all three attempts are rejected and the same range restarts; or `rejected` if investigation closes it without credit |
@@ -256,20 +256,23 @@ flowchart TB
     M -- No --> O{Exactly one result<br/>is from a trusted worker?}
     O -- Yes --> P[Accept trusted worker's<br/>submitted result verbatim]
     P --> Q[Reject and negatively rate<br/>the untrusted result; no tie-break]
-    O -- No --> S[Continue to tie-break flow<br/>both untrusted or both trusted]
+    O -- No --> S[Continue to tie-break flow<br/>both results passed but disagree]
 ```
 
 ### Tie-break and cleanup
 
 ```mermaid
 flowchart TB
-    A[No trusted-result override applies<br/>pair disagrees or one result fails] --> B[Assign tie-break job<br/>to a third distinct account]
+    A[Two individually valid results disagree<br/>no trusted override applies] --> B[Assign tie-break job<br/>to a third distinct account]
     B --> C{Tie-break lease expires<br/>before submission?}
     C -- Yes --> D[Clear lease; keep job queued]
     D --> E[Reassign same job<br/>with fresh expiry and generation]
     E -->|Check the fresh lease| C
-    C -- No --> F[Validate tie-break submission]
-    F --> G{Two of three completed<br/>valid results agree?}
+    C -- No --> F[Individually validate tie-break submission]
+    F --> V{Tie-break result<br/>passes validation?}
+    V -- No --> W[Reject result; decrease Reliability<br/>trusted failure raises critical alert]
+    W --> I
+    V -- Yes --> G{Two of three completed<br/>valid results agree?}
     G -- Yes --> H[Apply the trusted-result rule<br/>and accept the selected result]
     H --> R[Add 1 Reliability to each agreeing account<br/>subtract 10 from the unique outlier]
     G -- No --> I[Range needs review<br/>no credit until resolved]
@@ -364,12 +367,13 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
 - If both jobs pass and their canonical results disagree, first compare their assignment-time trust snapshots. If exactly one worker was trusted, accept that worker's submitted result verbatim, mark the untrusted job rejected, and record one negative rating for that account; do not assign a tie-break. If both workers have the same trust status (both trusted or both untrusted), use the tie-break path.
-- If any job fails individual validation, reject its response and decrease its account's Reliability once, regardless of whether that worker was trusted. A trusted failure also issues a critical investigation alert and moves the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. An untrusted failure contributes no vote or credit and recovery or review follows Q2/Q3. Apply the trusted-result override only to two individually passing, discrepant results.
+- If either original job fails individual validation, reject its response and decrease its account's Reliability once, regardless of whether that worker was trusted. A trusted failure also issues a critical investigation alert and moves the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. An untrusted failure contributes no vote or credit and recovery or review follows Q2/Q3. In either case, do not assign a tie-break; a tie-break requires two individually passing, discrepant original results and no trusted-result override. Apply the trusted-result override only to two individually passing, discrepant results.
 - Either result may arrive first. Compare only after both required independent results pass validation. A lease with no submission received before expiry is replaced before comparison and is never treated as a disagreeing or failed result; an on-time submission remains eligible for validation afterward. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
 
 ### 5. Resolve a failed pair
 
-- Assign a tie-break to an account distinct from the first two accounts. If its lease expires without a submission, return the same tie-break queue job to `queued` and assign it with a fresh expiry; expiry never counts as a vote.
+- Assign a tie-break only after two original results have both passed individual validation, disagree, and have no trusted-result override. Assign it to an account distinct from the first two accounts. If its lease expires without a submission, return the same tie-break queue job to `queued` and assign it with a fresh expiry; expiry never counts as a vote.
+- Individually validate the tie-break submission before adjudicating three results. If it fails, reject it, decrease that account's Reliability once, and do not treat it as a vote or apply three-way agreement/outlier scoring. A trusted tie-break failure also raises a critical investigation alert and sends the range to `needs_review`. Do not assign another tie-break for an invalid result; it is not a valid disagreement or vote.
 - Compare up to three completed validation results. A result only counts if it passed individual validation under the same evaluator version.
 - If an exactly one trusted passing result conflicts with one or more passing untrusted results, accept the trusted result verbatim, reject and negatively rate each discrepant untrusted job, and do not use a majority of untrusted results to overrule it.
 - If a three-way check finds exactly two matching passing results, add 1 additional Reliability point to each agreeing account and immediately subtract 10 points from the unique outlier account when recording the decision, regardless of trust status or which result is selected under the trusted-result rule. The agreement bonus and outlier penalty are separate from answer selection. Each passing result already earned its +1 for individual validation; the outlier's earlier +1 is not reversed, and the -10 is applied in addition.
@@ -396,6 +400,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - A candidate range receives contribution credit only after a valid trusted result satisfies the trusted assurance policy, two distinct accounts produce passing results that agree under the chosen canonicalization policy, a passing trusted result resolves a discrepancy against a passing untrusted result, or an explicitly authorized review resolves `needs_review`.
 - When two passing results disagree and exactly one assignment-time trust snapshot is trusted, accept that trusted worker's submitted result verbatim, reject the untrusted job, record one idempotent negative rating for the untrusted account, and do not assign a tie-break.
+- Assign a tie-break only when both original results passed individual validation, disagree, and no trusted-result override applies. An individually invalid result never counts as a vote and never triggers a tie-break. An invalid tie-break submission is rejected and cannot count toward three-way agreement or outlier scoring.
 - A trusted assignment's result must pass all individual validation before it can be accepted or used as an override. If it fails, reject it and raise a critical investigation alert; the range enters `needs_review` with no credit until investigated.
 - Every individually invalid on-time result decreases the submitting account's Reliability once, whether that assignment was trusted or untrusted. Infrastructure/evaluator failures do not count against the account; the decrease is idempotent per job.
 - In a three-result adjudication, passing untrusted results cannot outvote a passing trusted result that disagrees with them; each discrepant untrusted job receives one idempotent negative rating.
