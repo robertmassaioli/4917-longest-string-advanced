@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AccountService } from "../../../../shared/account.ts";
+import { accountSessionTokenHash } from "../../../../shared/account-login.ts";
+import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
+import { SqliteAccountStore } from "../../src/auth/account-store.ts";
+import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
+
+test("admin API authenticates administrators, checks capabilities, and audits versioned changes", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, accounts, store, cookies } = fixture;
+  const anon = await fetch(`${baseUrl}/api/admin/overview`);
+  assert.equal(anon.status, 401);
+  assert.equal((await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.regular } })).status, 403);
+  assert.equal((await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.limited } })).status, 200,
+    "administrator role can view the overview without account management capabilities");
+  assert.equal((await fetch(`${baseUrl}/api/admin/accounts`, { headers: { Cookie: cookies.limited } })).status, 403);
+
+  const patch = (body: unknown) => fetch(`${baseUrl}/api/admin/accounts/target`, { method: "PATCH",
+    headers: { Cookie: cookies.admin, Origin: baseUrl, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const noCapability = await patch({ capabilities: ["campaign.manage"], reason: "delegate capability", expectedVersion: 1 });
+  assert.equal(noCapability.status, 403, "an administrator cannot delegate a capability they do not hold");
+  const delegated = await patch({ capabilities: ["campaign.block_candidates"], reason: "delegate candidate blocking", expectedVersion: 1 });
+  assert.equal(delegated.status, 200, await delegated.clone().text());
+  assert.deepEqual((await delegated.json() as { capabilities: string[] }).capabilities, ["campaign.block_candidates"]);
+
+  const stale = await patch({ trustStatus: "trusted", reason: "reviewed identity", expectedVersion: 1 });
+  assert.equal(stale.status, 409, "the previous update advanced the authorization version");
+  const authorizedChange = await patch({ trustStatus: "trusted", reason: "reviewed identity", expectedVersion: 2 });
+  assert.equal(authorizedChange.status, 200, await authorizedChange.clone().text());
+  const updated = await authorizedChange.json() as { trustStatus: string; trustReason: string; trustChangedByAccountId: string; authorizationVersion: number };
+  assert.deepEqual({ trustStatus: updated.trustStatus, trustReason: updated.trustReason,
+    trustChangedByAccountId: updated.trustChangedByAccountId, authorizationVersion: updated.authorizationVersion },
+  { trustStatus: "trusted", trustReason: "reviewed identity", trustChangedByAccountId: "admin", authorizationVersion: 3 });
+  const audit = await store.auditHistory({ targetAccountId: "target" });
+  assert.equal(audit.length, 2);
+  assert.equal(audit.find(event => event.action === "trust.changed")?.reason, "reviewed identity");
+  assert.equal(audit.find(event => event.action === "capabilities.changed")?.reason, "delegate candidate blocking");
+  assert.equal((await accounts.authorizationForAccount("target")).authorizationVersion, 3);
+});
+
+test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, domain, accounts, store, cookies } = fixture;
+  const guest = await fetch(`${baseUrl}/api/guest-session`, { method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl }, body: "{}" });
+  assert.equal(guest.status, 201);
+  const guestCookie = guest.headers.get("set-cookie")!.split(";", 1)[0]!;
+  const guestToken = guestCookie.slice("p18_guest=".length);
+  const guestId = await domain.guestForTokenHash(createHash("sha256").update(guestToken).digest("hex"));
+  assert.ok(guestId);
+  await accounts.claimCurrentGuest(guestId, "regular");
+  const userCookie = `${guestCookie}; ${cookies.regular}`;
+  const runResponse = await fetch(`${baseUrl}/api/runs`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl, "Content-Type": "application/json" },
+    body: JSON.stringify({ campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }) });
+  assert.equal(runResponse.status, 201, await runResponse.clone().text());
+  const runId = (await runResponse.json() as { run: { runId: string } }).run.runId;
+  const leaseResponse = await fetch(`${baseUrl}/api/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    "Content-Type": "application/json", "Idempotency-Key": "initial-lease" }, body: JSON.stringify({ requestedRanges: 1 }) });
+  assert.equal(leaseResponse.status, 200);
+  const lease = await leaseResponse.json() as { assignment: { runId: string; jobId: string; generation: string; lease: { token: string; expiresAt: string }; interval: unknown };
+    assignments?: Array<{ runId: string; jobId: string; generation: string; lease: { token: string; expiresAt: string }; interval: unknown }> };
+  const assignment = lease.assignment ?? lease.assignments?.[0];
+  assert.ok(assignment);
+
+  const authorization = await store.authorizationForAccount("regular");
+  await store.setCandidateAccess({ actorAccountId: "admin", targetAccountId: "regular", reason: "pause new leasing", requestId: "block-user",
+    expectedVersion: authorization.authorizationVersion, candidateAccess: "blocked" });
+  const secondLease = await fetch(`${baseUrl}/api/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    "Content-Type": "application/json", "Idempotency-Key": "blocked-lease" }, body: JSON.stringify({ requestedRanges: 1 }) });
+  assert.equal(secondLease.status, 403);
+  const renewed = await fetch(`${baseUrl}/api/runs/${runId}/renew`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    "Content-Type": "application/json" }, body: JSON.stringify({ requestId: "renew-existing", assignment }) });
+  assert.equal(renewed.status, 200, await renewed.clone().text());
+});
+
+async function setup() {
+  const directory = await mkdtemp(join(tmpdir(), "admin-api-"));
+  const path = join(directory, "campaign.sqlite");
+  let generatedId = 0;
+  const domain = new LocalDomainService(path, { idFactory: () => `run-${++generatedId}` });
+  const store = new SqliteAccountStore(path);
+  const accounts = new AccountService(store, { idFactory: () => `unused-${++generatedId}` });
+  for (const [accountId, subject] of [["regular", "regular-sub"], ["admin", "admin-sub"], ["limited", "limited-sub"], ["target", "target-sub"]]) {
+    await store.createAccount({ provider: "google", issuer: "https://accounts.google.com", subject }, accountId);
+    assert.equal(await store.ensureAuthorization(accountId, { role: "user" }).then(item => item.accountId), accountId);
+  }
+  const adminCapabilities = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates"] as const;
+  await store.ensureAuthorization("admin", { role: "administrator", capabilities: [...adminCapabilities] });
+  await store.ensureAuthorization("limited", { role: "administrator" });
+  domain.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
+  const tokens = { regular: "regular-session-token", admin: "admin-session-token", limited: "limited-session-token" };
+  for (const [accountId, token] of [["regular", tokens.regular], ["admin", tokens.admin], ["limited", tokens.limited]])
+    await accounts.createSession(accountSessionTokenHash(token), accountId, 60 * 60 * 1000);
+  const server = createLocalApiServer(domain, { accountAuth: { accounts, loginForOrigin: () => { throw new Error("unused"); } },
+    campaigns: [{ campaignId: "campaign-1", length: 16 }], idFactory: () => `api-${++generatedId}`, tokenFactory: () => "g".repeat(43) });
+  const address = await listenLocalApi(server);
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  return { baseUrl, domain, store, accounts, cookies: Object.fromEntries(Object.entries(tokens).map(([key, token]) => [key, `p18_account=${token}`])) as Record<keyof typeof tokens, string>,
+    close: async () => { await new Promise<void>(resolve => server.close(() => resolve())); store.close(); domain.close(); await rm(directory, { recursive: true, force: true }); } };
+}
