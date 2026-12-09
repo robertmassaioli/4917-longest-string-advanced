@@ -31,17 +31,15 @@ test("ledger keeps work pending without accepted Q2 policy and awards idempotent
 });
 
 test("snapshots include anonymous contributors, split categories and suppress deleted identities", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const store = new SqliteContributionStore(join(dir, "db.sqlite"));
+  const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
+  seedAccount(path, "acct-1", "00000000-0000-4000-8000-000000000001");
+  const store = new SqliteContributionStore(path);
   const service = new ContributionService(store, { acceptedAssurancePolicyVersions: ["assurance-v2"] });
   try {
     const at = 1_800_000_000_000;
     await service.award(sample("s1", { category: "search", occurredAtMs: at, assignedAmount: "10" }), "l1");
     await service.award(sample("v1", { category: "validation", occurredAtMs: at, assignedAmount: "3" }), "l2");
     await service.setAlias("acct-1", "  Cobalt  ", true);
-    const accounts = new Database(join(dir, "db.sqlite"));
-    accounts.exec("CREATE TABLE accounts (account_id TEXT PRIMARY KEY, robohash_id TEXT NOT NULL UNIQUE)");
-    accounts.prepare("INSERT INTO accounts VALUES (?, ?)").run("acct-1", "00000000-0000-4000-8000-000000000001");
-    accounts.close();
     await (store as any).linkGuestToAccount("guest-1", "acct-1");
     const snapshot = await service.refreshSnapshot({ nowMs: at + 1000, limit: 1 });
     assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "10", validation: "3", total: "13" },
@@ -67,8 +65,16 @@ function sample(eventId: string, patch: Partial<ContributionEvidence> = {}): Con
     assurancePolicyVersion: "assurance-v2", assuranceEvidenceRefs: ["replay:proof-1"], ...patch };
 }
 
+function seedAccount(path: string, accountId: string, robohashId: string): void {
+  const db = new Database(path);
+  db.exec("CREATE TABLE accounts (account_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, robohash_id TEXT NOT NULL UNIQUE)");
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?)").run(accountId, 1, robohashId);
+  db.close();
+}
+
 test("snapshot refresh resumes across bounded batches and publishes exact bigint totals only when complete", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
+  seedAccount(path, "acct", "00000000-0000-4000-8000-000000000002");
   let store = new SqliteContributionStore(path); await new ContributionService(store).setAlias("acct", "Big Int", true); store.close();
   const db = new Database(path); const insert = db.prepare(`INSERT INTO contribution_ledger
     (ledger_event_id,source_event_id,identity_key,identity_kind,category,amount,occurred_at_ms,policy_version,evidence_refs_json)
