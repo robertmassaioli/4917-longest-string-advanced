@@ -1054,9 +1054,10 @@ int search(uint64_t length, uint64_t step_limit, bool json,
                         have_previous_signature = false;
                     } else {
                         uint16_t accesses = 0;
+                        uint16_t output_operand_locations = 0;
                         const i4917_run_result traced =
                             i4917_detail::run_search_aggregate_candidate_with_accesses(
-                                base, length, accesses);
+                                base, length, accesses, output_operand_locations);
                         const uint64_t first_batch_capacity = pending
                             ? slots[pending_slot].count - pending_skip
                             : std::min<uint64_t>(max_id - base + 1U, kChunkSize);

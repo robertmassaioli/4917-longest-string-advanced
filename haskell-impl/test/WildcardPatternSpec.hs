@@ -193,12 +193,12 @@ spec = describe "WildcardPattern" $ do
       -- Verify complete OptimizedProgram structure
       originalProgram optimized `shouldBe` program
       reductionFactor optimized `shouldSatisfy` (> 1000)  -- Significant reduction
-      equivalenceClass optimized `shouldBe` "8[0123456789][123456910][123456910]0***********"
+      equivalenceClass optimized `shouldBe` "8[0123456789][1234567][1234567]0***********"
 
       -- Verify pattern details - should be 16 bytes with wildcards for unused positions
       length (wildcardPattern optimized) `shouldBe` 16
       take 5 (wildcardPattern optimized) `shouldBe`
-        [Required 8, AnyOf singleCharOutput, AnyOf deadCodeEquivalentInstructions, AnyOf deadCodeEquivalentInstructions, Required 0]
+        [Required 8, AnyOf singleCharOutput, AnyOf [1..7], AnyOf [1..7], Required 0]
       drop 5 (wildcardPattern optimized) `shouldBe` replicate 11 Wildcard
 
     it "optimizes program with unused memory - practical case" $ do
@@ -241,7 +241,7 @@ spec = describe "WildcardPattern" $ do
           analysis = analyzeTestProgram program
           optimized = optimizeProgram analysis
 
-      -- R0 operations should be dead since R0 never consumed directly
+      -- R0 operations before the store are dead, but the ADD also changes live R1.
       originalProgram optimized `shouldBe` program
       reductionFactor optimized `shouldSatisfy` (> 1000)  -- Good reduction from dead R0 ops
       -- Position 0 (INC R0): dead register op, Position 2 (ADD): Required because R1 is consumed by STORE R1
@@ -249,7 +249,7 @@ spec = describe "WildcardPattern" $ do
           isAnyOf (AnyOf _) = True
           isAnyOf _ = False
       (pattern !! 0) `shouldSatisfy` isAnyOf  -- INC R0 is dead 
-      (pattern !! 2) `shouldSatisfy` isAnyOf  -- ADD is dead - even though R1 is consumed, R0 is not
+      (pattern !! 2) `shouldBe` Required 1
       (pattern !! 4) `shouldBe` Required 1    -- Position 4 contains ADD (1) - not classified as dead
 
   context "optimizeProgram Function - Edge Cases" $ do
@@ -276,7 +276,7 @@ spec = describe "WildcardPattern" $ do
       let pattern = wildcardPattern optimized
           isAnyOf (AnyOf _) = True
           isAnyOf _ = False
-      length (filter isAnyOf (take 7 pattern)) `shouldBe` 4  -- Most register ops in first 7 positions
+      length (filter isAnyOf (take 7 pattern)) `shouldBe` 6
       (pattern !! 6) `shouldBe` Required 0  -- HALT at position 6
       drop 7 (wildcardPattern optimized) `shouldBe` replicate 9 Wildcard  -- Positions 7-15 unused
 
@@ -312,10 +312,10 @@ spec = describe "WildcardPattern" $ do
           analysis = analyzeTestProgram program
           optimized = optimizeProgram analysis
 
-      -- All register operations are equivalent when dead (but position 2 might not be dead due to combination)
+      -- Dead one-cell register operations can also be replaced by the same-width NOP.
       originalProgram optimized `shouldBe` program
       -- Position 2 (INC R1) might be Required if it's not considered dead
-      equivalenceClass optimized `shouldContain` "[123456910]"
+      equivalenceClass optimized `shouldContain` "[1234567]"
 
       -- Verify good search space reduction
       reductionFactor optimized `shouldSatisfy` (> 100)
@@ -327,7 +327,7 @@ spec = describe "WildcardPattern" $ do
       -- Should be 16 bytes with enhanced pattern: print operand optimized by output length
       length (wildcardPattern optimized) `shouldBe` 16
       take 5 (wildcardPattern optimized) `shouldBe`
-        [Required 8, AnyOf singleCharOutput, AnyOf deadCodeEquivalentInstructions, AnyOf deadCodeEquivalentInstructions, Required 0]
+        [Required 8, AnyOf singleCharOutput, AnyOf [1..7], AnyOf [1..7], Required 0]
       drop 5 (wildcardPattern optimized) `shouldBe` replicate 11 Wildcard
 
     it "creates wildcards for unused memory" $ do
