@@ -24,7 +24,7 @@ test("admin API authenticates administrators, checks capabilities, and audits ve
 
   const patch = (body: unknown) => fetch(`${baseUrl}/api/admin/accounts/target`, { method: "PATCH",
     headers: { Cookie: cookies.admin, Origin: baseUrl, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const noCapability = await patch({ capabilities: ["campaign.manage"], reason: "delegate capability", expectedVersion: 1 });
+  const noCapability = await patch({ capabilities: ["campaign.reset"], reason: "delegate capability", expectedVersion: 1 });
   assert.equal(noCapability.status, 403, "an administrator cannot delegate a capability they do not hold");
   const delegated = await patch({ capabilities: ["campaign.block_candidates"], reason: "delegate candidate blocking", expectedVersion: 1 });
   assert.equal(delegated.status, 200, await delegated.clone().text());
@@ -43,6 +43,24 @@ test("admin API authenticates administrators, checks capabilities, and audits ve
   assert.equal(audit.find(event => event.action === "trust.changed")?.reason, "reviewed identity");
   assert.equal(audit.find(event => event.action === "capabilities.changed")?.reason, "delegate candidate blocking");
   assert.equal((await accounts.authorizationForAccount("target")).authorizationVersion, 3);
+});
+
+test("campaign dispatch state is persisted and reflected in the administrator overview", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, cookies } = fixture;
+  const dispatch = await fetch(`${baseUrl}/api/admin/campaigns/campaign-1/dispatch`, { method: "POST",
+    headers: { Cookie: cookies.admin, Origin: baseUrl, "Content-Type": "application/json" },
+    body: JSON.stringify({ paused: true, reason: "maintenance window" }) });
+  assert.equal(dispatch.status, 200, await dispatch.clone().text());
+  assert.equal((await dispatch.json() as { paused: boolean }).paused, true);
+
+  const overview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.admin } });
+  assert.equal(overview.status, 200);
+  const campaign = (await overview.json() as { campaigns: Array<{ status: string; dispatchPaused: boolean; dispatchReason: string }> }).campaigns[0]!;
+  assert.equal(campaign.status, "paused");
+  assert.equal(campaign.dispatchPaused, true);
+  assert.equal(campaign.dispatchReason, "maintenance window");
 });
 
 test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {
@@ -91,7 +109,7 @@ async function setup() {
     await store.createAccount({ provider: "google", issuer: "https://accounts.google.com", subject }, accountId);
     assert.equal(await store.ensureAuthorization(accountId, { role: "user" }).then(item => item.accountId), accountId);
   }
-  const adminCapabilities = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates"] as const;
+  const adminCapabilities = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates", "campaign.manage"] as const;
   await store.ensureAuthorization("admin", { role: "administrator", capabilities: [...adminCapabilities] });
   await store.ensureAuthorization("limited", { role: "administrator" });
   domain.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });

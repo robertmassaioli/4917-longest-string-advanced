@@ -561,6 +561,14 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
   }
 
+  campaignDispatchState(campaignId: string): { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined {
+    const row = this.#db.prepare(`SELECT dispatch_paused, dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by
+      FROM campaigns WHERE campaign_id = ?`).get(campaignId) as
+      { dispatch_paused: number; dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null } | undefined;
+    return row ? { paused: row.dispatch_paused === 1, reason: row.dispatch_reason,
+      changedAt: row.dispatch_changed_at_ms === null ? null : isoTime(row.dispatch_changed_at_ms), changedBy: row.dispatch_changed_by } : undefined;
+  }
+
   setCampaignDispatch(input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }): { campaignId: string; paused: boolean; reason: string | null; changedAt: string; changedBy: string } {
     const campaignId = requireText(input.campaignId, "campaignId");
     const actorAccountId = requireText(input.actorAccountId, "actorAccountId");

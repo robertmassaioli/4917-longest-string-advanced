@@ -1,6 +1,6 @@
 # 029: Administrator operations and trust console
 
-**Status:** In progress
+**Status:** Local implementation in progress
 **Created:** 2026-12-09
 
 ## Summary
@@ -22,6 +22,11 @@ each action also requires its specific capability, checked by the server. The
 screens are an operational interface for the account and trust model in
 [Proposal 026](026-account-roles-and-trusted-contributors.md), not a replacement
 for its authentication, storage, and trusted-submission rules.
+
+**Implementation scope:** This proposal is being implemented in `web/local`
+with SQLite and the Hono service. The AWS service directory has been removed
+from this repository; DynamoDB implementation requirements below no longer
+apply to this worktree.
 
 ## Goals
 
@@ -228,29 +233,32 @@ avoid revealing whether an account exists.
 
 ## Implementation sequence
 
-1. [ ] Extend Proposal 026's account contract with capability grants and candidate
-   access state, migration defaults, persistence adapters, and audit events.
-   (SQLite persistence and audit are implemented; the AWS DynamoDB adapter remains.)
+1. [x] Extend Proposal 026's account contract with capability grants and candidate
+   access state, migration defaults, local SQLite persistence, and audit events.
 2. [ ] Add Hono routes and service-level guards for capability-aware account,
-   campaign lifecycle, validation read, audit read, and reset operations. (Account,
-   audit, and principal overview routes are implemented; lifecycle/reset remain.)
-3. [ ] Define campaign reset preview, backup, pause/drain, generation increment,
-   stale receipt rejection, idempotency, and resumable execution across local
-   SQLite and AWS DynamoDB.
+   campaign lifecycle, validation read, audit read, and reset operations.
+   (Account controls, audit, administrator overview, and persisted dispatch
+   pause/resume are implemented. Validation read and reset operations remain.)
+3. [ ] Define a local SQLite reset workflow with preview, verified backup,
+   pause/drain, generation increment, stale receipt rejection, idempotency, and
+   resumable execution. Reset remains unavailable until these safeguards exist.
 4. [x] Build the responsive Administration shell with two screens: Campaign
    operations and Trust & review.
 5. [ ] Implement campaign health, dispatch controls, blocked-account shortcut, and
-   the guarded reset workflow on Campaign operations.
+   the guarded reset workflow on Campaign operations. Persisted pause/resume and
+   account blocking are implemented; the overview now reports the saved dispatch
+   state. Detailed worker health and reset remain unavailable.
 6. [ ] Implement evidence queue, account detail, role/capability/trust/access
-   controls, and audit history on Trust & review. (Account authorization and
-   audit controls are implemented; evidence queue and evidence-backed trust
-   review remain.)
+   controls, and audit history on Trust & review. Account details, role/capability/
+   trust/access controls, and audit history are implemented; evidence-backed
+   review remains.
 7. [ ] Add API and browser coverage for permission denial, capability delegation,
    reason/confirmation flows, reset races/retries, mobile behavior, and stale
-   receipts. Keep production reset safeguards covered by server tests, not only
-   disabled UI states.
-8. [ ] Update Proposal 026 with the final permission registry and cross-link this
-   screen proposal when implementation decisions are accepted.
+   receipts. Local API coverage for permission denial, delegation, account
+   changes, candidate blocking, and dispatch state is implemented. Browser
+   coverage and reset-specific coverage remain.
+8. [x] Cross-link this proposal from Proposal 026 and keep the permission registry
+   there aligned with the local Hono routes.
 
 ## Acceptance criteria
 

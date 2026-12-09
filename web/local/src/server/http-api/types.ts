@@ -33,6 +33,7 @@ export interface LocalApiOptions {
 
 export type LocalApiService = ApplicationPort & {
   listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
+  campaignDispatchState?: (campaignId: string) => { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined;
   setCampaignDispatch?: (input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }) => unknown;
 };
 

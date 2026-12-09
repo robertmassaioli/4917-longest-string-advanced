@@ -7,10 +7,13 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
   app.get("/api/admin/overview", async context => {
     const principal = await requireAdministrator(context.req.raw, options);
     const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
+    const campaignStates = campaigns.map(campaign => service.campaignDispatchState?.(campaign.campaignId));
     return context.json({
       principal: { accountId: principal.accountId, role: principal.authorization.role, capabilities: principal.authorization.capabilities },
-      campaigns: campaigns.map(campaign => ({ campaignId: campaign.campaignId, name: `Length ${campaign.length}`, length: campaign.length,
-        status: "configured", generation: null, activeLeases: null, pendingReviews: null,
+      campaigns: campaigns.map((campaign, index) => ({ campaignId: campaign.campaignId, name: `Length ${campaign.length}`, length: campaign.length,
+        status: campaignStates[index]?.paused ? "paused" : "dispatch open", dispatchPaused: campaignStates[index]?.paused ?? false,
+        dispatchReason: campaignStates[index]?.reason ?? null, dispatchChangedAt: campaignStates[index]?.changedAt ?? null,
+        dispatchChangedBy: campaignStates[index]?.changedBy ?? null, generation: null, activeLeases: null, pendingReviews: null,
         serviceHealth: { api: "available", allocator: "unknown", replay: "unknown" } })),
       health: { api: "available", checkedAt: new Date().toISOString() },
       review: { pending: null, trustedSingleReportCoverage: null },

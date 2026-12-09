@@ -57,6 +57,9 @@ and trusted-audited coverage.
 
 ## Proposed permission model
 
+The administrator screens and local-service implementation are tracked in
+[Proposal 029](029-administrator-operations-and-trust-console.md).
+
 The initial implementation adds persisted administrator capability grants:
 `accounts.grant_admin`, `accounts.manage_admin_capabilities`,
 `accounts.set_trusted`, `campaign.block_candidates`, `campaign.manage`,
