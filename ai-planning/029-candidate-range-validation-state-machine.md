@@ -161,7 +161,7 @@ Expiry ends an assignment lease, not the durable queue job: when a lease expires
 | `tie_break_assigned` | A third distinct account is validating the range after pair disagreement/failure. | `adjudicating_three_results`, or remain pending after expiry/reassignment |
 | `adjudicating_three_results` | The completed validation results are compared. | `accepted` or `needs_review` |
 | `accepted` | The assurance policy is satisfied: a trusted result was validated, two independent passing results agree, a trusted result resolved a discrepancy against an untrusted result, or review authorized acceptance. | `cleanup_pending` |
-| `needs_review` | No two-of-three agreement was reached. No credit is applied pending review. | `accepted`, `rejected`, or `cleanup_pending` after review |
+| `needs_review` | No two-of-three agreement was reached, or a critical validation condition requires investigation. No credit is applied pending review. | `accepted`, `rejected`, or `cleanup_pending` after review |
 | `rejected` | Review resolved the range as invalid or not creditable. | `cleanup_pending` |
 | `cleanup_pending` | Range outcome is settled and raw payload retention/dependency conditions are being checked. | `cleaned` |
 | `cleaned` | Raw job payloads are removed and compact range history remains. | Terminal |
@@ -208,20 +208,23 @@ These are not alternative decisions: expiry always makes the queue job available
 flowchart TB
     A[On-time result received] --> B[Validate owner, generation,<br/>range coverage, and result]
     B --> C{Individual result<br/>passes validation?}
-    C -- No --> D[No vote or credit<br/>recover or escalate under Q2/Q3]
-    C -- Yes --> E{Was this the trusted<br/>primary path?}
-    E -- Yes --> F[Accept under trusted policy<br/>do not create routine replay]
-    F --> G[Let an already-active verifier finish<br/>and apply Q7 without reopening range]
-    E -- No --> H{Other independent result<br/>is valid and available?}
-    H -- No --> I[Keep the other job active<br/>or requeue its expired lease]
-    I --> J[Compare when its valid result arrives]
-    H -- Yes --> K{Both valid results<br/>match canonically?}
-    J --> K
-    K -- Yes --> L[Accept range<br/>credit accepted results once]
-    K -- No --> M{Exactly one result<br/>is from a trusted worker?}
-    M -- Yes --> N[Accept trusted worker's<br/>submitted result verbatim]
-    N --> O[Reject and negatively rate<br/>the untrusted result; no tie-break]
-    M -- No --> P[Continue to tie-break flow<br/>both untrusted or both trusted]
+    C -- No --> D{Was the assigned<br/>worker trusted?}
+    D -- Yes --> E[Reject response; no vote or credit<br/>raise critical investigation alert]
+    E --> F[Set range to needs_review<br/>reason: trusted_result_invalid]
+    D -- No --> R[Reject response; no vote or credit<br/>recover or escalate under Q2/Q3]
+    C -- Yes --> G{Was this the trusted<br/>primary path?}
+    G -- Yes --> H[Accept under trusted policy<br/>do not create routine replay]
+    H --> I[Let an already-active verifier finish<br/>and apply Q7 without reopening range]
+    G -- No --> J{Other independent result<br/>is valid and available?}
+    J -- No --> K[Keep the other job active<br/>or requeue its expired lease]
+    K --> L[Compare when its valid result arrives]
+    J -- Yes --> M{Both valid results<br/>match canonically?}
+    L --> M
+    M -- Yes --> N[Accept range<br/>credit accepted results once]
+    M -- No --> O{Exactly one result<br/>is from a trusted worker?}
+    O -- Yes --> P[Accept trusted worker's<br/>submitted result verbatim]
+    P --> Q[Reject and negatively rate<br/>the untrusted result; no tie-break]
+    O -- No --> S[Continue to tie-break flow<br/>both untrusted or both trusted]
 ```
 
 ### Tie-break and cleanup
@@ -304,7 +307,8 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - Freeze the accepted payload for that job ID and lease generation. A retry with the same submission identity returns the previous outcome.
 - Validate the schema, account/job ownership, lease generation, candidate-range bounds, evaluator version, complete processing evidence, and exact accounting invariants.
 - On a transient server/evaluator failure, keep the job in `validating` or a retryable processing state; do not classify the worker as failed and do not issue credit.
-- On an invalid or incomplete on-time worker result, transition the job to `failed`, give it no credit, and let the submission decision choose recovery or review. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default.
+- An individually invalid trusted-worker result is rejected with no vote or credit, and raises a critical investigation alert. Set the range to `needs_review` with reason `trusted_result_invalid`; do not accept the response verbatim, override it with the other result, or continue automatic tie-break adjudication until the investigation resolves it. Trusted status never bypasses individual validation.
+- On an invalid or incomplete on-time untrusted-worker result, transition the job to `failed`, give it no credit, and let the submission decision choose recovery or review. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default.
 - Reject a submission received after expiry as no submission at all. The queue job may already have a newer lease, but a submission carrying the old generation cannot be validated or counted. Reject submissions for cancelled, superseded, or terminal jobs as well; they cannot change a newer lease or range decision.
 
 ### 3. Process the concurrently queued replay
@@ -320,7 +324,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
 - If both jobs pass and their canonical results disagree, first compare their assignment-time trust snapshots. If exactly one worker was trusted, accept that worker's submitted result verbatim, mark the untrusted job rejected, and record one negative rating for that account; do not assign a tie-break. If both workers have the same trust status (both trusted or both untrusted), use the tie-break path.
-- If one job fails individual validation, it contributes no vote or credit. Apply any trusted-result override only to two individually passing, discrepant results; otherwise recover or escalate under Q2/Q3.
+- If a trusted job fails individual validation, reject its response, issue a critical investigation alert, and move the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. If an untrusted job fails individual validation, it contributes no vote or credit and recovery or review follows Q2/Q3. Apply the trusted-result override only to two individually passing, discrepant results.
 - Either result may arrive first. Compare only after both required independent results pass validation. An expired lease is replaced before comparison and is never treated as a disagreeing or failed result. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
 
 ### 5. Resolve a failed pair
@@ -351,6 +355,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - A candidate range receives contribution credit only after a valid trusted result satisfies the trusted assurance policy, two distinct accounts produce passing results that agree under the chosen canonicalization policy, a passing trusted result resolves a discrepancy against a passing untrusted result, or an explicitly authorized review resolves `needs_review`.
 - When two passing results disagree and exactly one assignment-time trust snapshot is trusted, accept that trusted worker's submitted result verbatim, reject the untrusted job, record one idempotent negative rating for the untrusted account, and do not assign a tie-break.
+- A trusted assignment's result must pass all individual validation before it can be accepted or used as an override. If it fails, reject it and raise a critical investigation alert; the range enters `needs_review` with no credit until investigated.
 - In a three-result adjudication, passing untrusted results cannot outvote a passing trusted result that disagrees with them; each discrepant untrusted job receives one idempotent negative rating.
 - An expired assignment lease is never counted as a failed validation result and never earns credit.
 - At most one active lease exists for a given queue job role at a time; reassignment keeps the queue-job ID and advances its lease generation.
