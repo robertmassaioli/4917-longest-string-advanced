@@ -8,6 +8,7 @@ import { accountForRequest, enforceSameOrigin, guestForRequest, HttpError, priva
 import { registerAuthRoutes } from "./http-api/routes/auth.ts";
 import { registerPublicRoutes } from "./http-api/routes/public.ts";
 import { registerRunRoutes } from "./http-api/routes/runs.ts";
+import { registerAdminRoutes } from "./http-api/routes/admin.ts";
 import type { LocalApiEnvironment, LocalApiOptions, LocalApiService } from "./http-api/types.ts";
 
 export type { LocalApiOptions } from "./http-api/types.ts";
@@ -40,7 +41,7 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
       const listeningPort = (address as AddressInfo).port;
       const origin = requestHostUrl(context.req.raw, listeningPort, options.publicOrigin);
       context.set("requestOrigin", origin);
-      if (context.req.method === "POST" && !context.req.path.startsWith("/api/auth/"))
+      if ((context.req.method === "POST" || context.req.method === "PATCH" || context.req.method === "DELETE") && !context.req.path.startsWith("/api/auth/"))
         enforceSameOrigin(context.req.raw, listeningPort, options.publicOrigin);
       await next();
     } finally {
@@ -61,6 +62,7 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
   });
 
   registerAuthRoutes(app, service, options, maxRequestBytes, idFactory, tokenFactory);
+  registerAdminRoutes(app, service, options, maxRequestBytes);
   registerPublicRoutes(app, service, options, leaseDurationMs, leaseRenewalIntervalMs, maxOutstandingUnits, maxOutstandingCandidates);
   registerRunRoutes(app, service, {
     maxRequestBytes, maxUnitSize, maxOutstandingUnits, maxOutstandingCandidates, leaseDurationMs,

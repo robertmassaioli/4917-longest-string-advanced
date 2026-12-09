@@ -11,6 +11,10 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
     if (options.accountAuth) {
       const accountId = await accountForRequest(context.req.raw, options);
       if (!accountId) throw new HttpError(401, "account sign-in required");
+      const authorization = await options.accountAuth.accounts.authorizationForAccount(accountId);
+      const isRequestingCandidates = context.req.method === "POST" && /^\/api\/runs\/[^/]+\/lease$/.test(context.req.path);
+      if (isRequestingCandidates && authorization.candidateAccess === "blocked")
+        throw new HttpError(403, "this account is not allowed to receive candidates");
       if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId }, guestId))
         throw new HttpError(403, "guest session is not linked to the signed-in account");
     }

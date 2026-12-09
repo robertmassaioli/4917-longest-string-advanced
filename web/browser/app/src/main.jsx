@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from
 import { createSiteController } from "./controllers/site-controller.js";
 import { AppStyles } from "./app-styles.jsx";
 import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
+import { AdminPageView, loadAdminOverview } from "./admin-pages.jsx";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -17,6 +18,7 @@ function RoutedApp() {
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
   const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
+  const [adminOverview, setAdminOverview] = useState(null);
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
@@ -35,6 +37,16 @@ function RoutedApp() {
       controller.dispose();
     };
   }, [controller]);
+  useEffect(() => {
+    let active = true;
+    if (state.account.state !== "signed-in") { setAdminOverview(null); return () => { active = false; }; }
+    void loadAdminOverview().then(value => { if (active) setAdminOverview(value); }).catch(() => { if (active) setAdminOverview(null); });
+    return () => { active = false; };
+  }, [state.account.state, state.account.user?.email]);
+  const refreshAdminOverview = async () => {
+    try { const value = await loadAdminOverview(); setAdminOverview(value); return value; }
+    catch { setAdminOverview(null); return null; }
+  };
   const onGetStarted = () => {
     if (state.account.state !== "signed-in") {
       navigate("/login");
@@ -43,7 +55,7 @@ function RoutedApp() {
     navigate("/run-configuration");
   };
   const onSignOut = () => void controller.signOut();
-  return <AppShell account={state.account} onSignOut={onSignOut} liveRun={liveRun}>
+  return <AppShell account={state.account} onSignOut={onSignOut} liveRun={liveRun} adminOverview={adminOverview}>
     <div hidden={location.pathname !== "/"}>
       <CampaignPageView
         account={state.account}
@@ -80,6 +92,8 @@ function RoutedApp() {
       <Route path="/account" element={<AccountPageView account={state.account} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
+      <Route path="/admin/campaign-operations" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
+      <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   </AppShell>;

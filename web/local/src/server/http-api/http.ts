@@ -8,7 +8,7 @@ import type { LocalApiEnvironment } from "./types.ts";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 export const SESSION_COOKIE = "p18_guest";
-export const CLIENT_APP_ROUTES = new Set(["account", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
+export const CLIENT_APP_ROUTES = new Set(["account", "admin", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
 
 export class HttpError extends Error {
   readonly status: ContentfulStatusCode;

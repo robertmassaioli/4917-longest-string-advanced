@@ -1,9 +1,9 @@
 import Database from "better-sqlite3";
-import type { Account, AccountSession, AccountStore, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity } from "../../../../shared/account.ts";
+import type { Account, AccountAuthorization, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AccountSession, AuthorizationChange, CandidateAccess, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
 
 /** SQLite account adapter sharing the local campaign database and guest table. */
-export class SqliteAccountStore implements AccountStore {
+export class SqliteAccountStore implements AccountAuthorizationStore {
   readonly #db: Database.Database;
   readonly #clock: () => number;
 
@@ -26,6 +26,39 @@ export class SqliteAccountStore implements AccountStore {
         account_id TEXT PRIMARY KEY,
         created_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS account_authorization (
+        account_id TEXT PRIMARY KEY REFERENCES app_accounts(account_id),
+        role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'administrator')),
+        trust_status TEXT NOT NULL DEFAULT 'untrusted' CHECK (trust_status IN ('untrusted', 'trusted')),
+        candidate_access TEXT NOT NULL DEFAULT 'allowed' CHECK (candidate_access IN ('allowed', 'blocked')),
+        authorization_version INTEGER NOT NULL DEFAULT 1 CHECK (authorization_version > 0),
+        trust_changed_at_ms INTEGER,
+        trust_changed_by_account_id TEXT,
+        trust_reason TEXT
+      );
+      CREATE TABLE IF NOT EXISTS account_admin_capabilities (
+        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        capability TEXT NOT NULL,
+        granted_at_ms INTEGER NOT NULL,
+        granted_by_account_id TEXT NOT NULL,
+        PRIMARY KEY (account_id, capability)
+      );
+      CREATE TABLE IF NOT EXISTS admin_audit_events (
+        event_id TEXT PRIMARY KEY,
+        actor_account_id TEXT NOT NULL,
+        target_account_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        old_value_json TEXT NOT NULL,
+        new_value_json TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS admin_audit_events_by_target ON admin_audit_events(target_account_id, created_at_ms DESC);
+      CREATE TRIGGER IF NOT EXISTS admin_audit_events_no_update BEFORE UPDATE ON admin_audit_events
+        BEGIN SELECT RAISE(ABORT, 'administrator audit events are append-only'); END;
+      CREATE TRIGGER IF NOT EXISTS admin_audit_events_no_delete BEFORE DELETE ON admin_audit_events
+        BEGIN SELECT RAISE(ABORT, 'administrator audit events are append-only'); END;
       CREATE TABLE IF NOT EXISTS better_auth_account_mappings (
         better_auth_user_id TEXT PRIMARY KEY,
         account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
@@ -79,6 +112,7 @@ export class SqliteAccountStore implements AccountStore {
     `);
     this.#db.exec(`INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms)
       SELECT account_id, created_at_ms FROM accounts`);
+    this.#db.exec(`INSERT OR IGNORE INTO account_authorization(account_id) SELECT account_id FROM app_accounts`);
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
       SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
@@ -89,6 +123,166 @@ export class SqliteAccountStore implements AccountStore {
   }
 
   close(): void { this.#db.close(); }
+
+  async authorizationForAccount(accountId: string): Promise<AccountAuthorization> {
+    text(accountId, "accountId");
+    const row = this.#db.prepare(`SELECT account_id, role, trust_status, candidate_access, authorization_version,
+      trust_changed_at_ms, trust_changed_by_account_id, trust_reason FROM account_authorization WHERE account_id = ?`)
+      .get(accountId) as AuthorizationRow | undefined;
+    if (!row) throw new RangeError("application account does not exist");
+    const capabilities = (this.#db.prepare(`SELECT capability FROM account_admin_capabilities WHERE account_id = ? ORDER BY capability`)
+      .all(accountId) as Array<{ capability: string }>).map(item => capability(item.capability));
+    return authorization(row, capabilities);
+  }
+
+  async setAccountRole(input: AuthorizationChange & { role: AccountRole }): Promise<AccountAuthorization> {
+    if (input.role !== "user" && input.role !== "administrator") throw new TypeError("role is invalid");
+    return this.#changeAuthorization(input, "role.changed", input.role, () => {
+      this.#db.prepare("UPDATE account_authorization SET role = ? WHERE account_id = ?").run(input.role, input.targetAccountId);
+    });
+  }
+
+  async setTrustStatus(input: AuthorizationChange & { trustStatus: TrustStatus }): Promise<AccountAuthorization> {
+    if (input.trustStatus !== "trusted" && input.trustStatus !== "untrusted") throw new TypeError("trustStatus is invalid");
+    return this.#changeAuthorization(input, "trust.changed", input.trustStatus, now => {
+      this.#db.prepare(`UPDATE account_authorization SET trust_status = ?, trust_changed_at_ms = ?,
+        trust_changed_by_account_id = ?, trust_reason = ? WHERE account_id = ?`)
+        .run(input.trustStatus, now, input.actorAccountId, input.reason, input.targetAccountId);
+    });
+  }
+
+  async setCandidateAccess(input: AuthorizationChange & { candidateAccess: CandidateAccess }): Promise<AccountAuthorization> {
+    if (input.candidateAccess !== "allowed" && input.candidateAccess !== "blocked") throw new TypeError("candidateAccess is invalid");
+    return this.#changeAuthorization(input, "candidate_access.changed", input.candidateAccess, () => {
+      this.#db.prepare("UPDATE account_authorization SET candidate_access = ? WHERE account_id = ?")
+        .run(input.candidateAccess, input.targetAccountId);
+    });
+  }
+
+  async setAdminCapabilities(input: AuthorizationChange & { capabilities: AdminCapability[] }): Promise<AccountAuthorization> {
+    const desired = [...new Set(input.capabilities)].sort();
+    desired.forEach(capability);
+    return this.#changeAuthorization(input, "capabilities.changed", desired, now => {
+      this.#db.prepare("DELETE FROM account_admin_capabilities WHERE account_id = ?").run(input.targetAccountId);
+      const insert = this.#db.prepare(`INSERT INTO account_admin_capabilities(account_id, capability, granted_at_ms, granted_by_account_id)
+        VALUES (?, ?, ?, ?)`);
+      for (const item of desired) insert.run(input.targetAccountId, item, now, input.actorAccountId);
+    });
+  }
+
+  /** Idempotent local fixture/bootstrap provisioning. Defaults are never applied over existing state. */
+  async ensureAuthorization(accountId: string, values: { role?: AccountRole; capabilities?: AdminCapability[]; actorAccountId?: string }): Promise<AccountAuthorization> {
+    text(accountId, "accountId");
+    const role = values.role ?? "user";
+    if (role !== "user" && role !== "administrator") throw new TypeError("role is invalid");
+    const caps = [...new Set(values.capabilities ?? [])].sort(); caps.forEach(capability);
+    const actor = values.actorAccountId ?? accountId;
+    text(actor, "actorAccountId");
+    const now = checkedNow(this.#clock());
+    this.#db.transaction(() => {
+      const exists = this.#db.prepare("SELECT 1 AS found FROM account_authorization WHERE account_id = ?").get(accountId);
+      if (!exists) throw new RangeError("application account does not exist");
+      const before = this.#readAuthorization(accountId);
+      const beforeCaps = this.#readCapabilities(accountId);
+      const changed = before.role !== role || JSON.stringify(beforeCaps) !== JSON.stringify(caps);
+      if (changed) {
+        this.#db.prepare(`UPDATE account_authorization SET role = ? WHERE account_id = ?`).run(role, accountId);
+        this.#db.prepare("DELETE FROM account_admin_capabilities WHERE account_id = ?").run(accountId);
+        const insert = this.#db.prepare(`INSERT INTO account_admin_capabilities(account_id, capability, granted_at_ms, granted_by_account_id)
+          VALUES (?, ?, ?, ?)`);
+        for (const item of caps) insert.run(accountId, item, now, actor);
+        this.#db.prepare("UPDATE account_authorization SET authorization_version = authorization_version + 1 WHERE account_id = ?").run(accountId);
+        this.#insertAudit({ eventId: `bootstrap:${accountId}`, actorAccountId: actor, targetAccountId: accountId,
+          action: "authorization.bootstrapped", oldValue: { role: before.role, capabilities: beforeCaps }, newValue: { role, capabilities: caps },
+          reason: "Local development fixture provisioning", requestId: `bootstrap:${accountId}`, createdAtMs: now });
+      }
+    }).immediate();
+    return this.authorizationForAccount(accountId);
+  }
+
+  async auditHistory(options: { targetAccountId?: string; limit?: number; before?: string } = {}): Promise<AdminAuditEvent[]> {
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("audit page limit must be between 1 and 100");
+    const before = options.before === undefined ? undefined : Date.parse(options.before);
+    if (before !== undefined && !Number.isFinite(before)) throw new TypeError("audit cursor must be a valid timestamp");
+    const rows = (options.targetAccountId === undefined
+      ? before === undefined
+        ? this.#db.prepare(`SELECT * FROM admin_audit_events ORDER BY created_at_ms DESC, event_id DESC LIMIT ?`).all(limit)
+        : this.#db.prepare(`SELECT * FROM admin_audit_events WHERE created_at_ms < ? ORDER BY created_at_ms DESC, event_id DESC LIMIT ?`).all(before, limit)
+      : before === undefined
+        ? this.#db.prepare(`SELECT * FROM admin_audit_events WHERE target_account_id = ? ORDER BY created_at_ms DESC, event_id DESC LIMIT ?`).all(options.targetAccountId, limit)
+        : this.#db.prepare(`SELECT * FROM admin_audit_events WHERE target_account_id = ? AND created_at_ms < ? ORDER BY created_at_ms DESC, event_id DESC LIMIT ?`).all(options.targetAccountId, before, limit)) as AuditRow[];
+    return rows.map(row => ({ eventId: row.event_id, actorAccountId: row.actor_account_id, targetAccountId: row.target_account_id,
+      action: auditAction(row.action), oldValue: JSON.parse(row.old_value_json), newValue: JSON.parse(row.new_value_json),
+      reason: row.reason, requestId: row.request_id, createdAt: iso(row.created_at_ms) }));
+  }
+
+  async listAuthorizations(options: { query?: string; limit?: number; cursor?: string } = {}): Promise<{ accounts: AccountAuthorization[]; nextCursor: string | null }> {
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("account page limit must be between 1 and 100");
+    if (options.query !== undefined && (typeof options.query !== "string" || options.query.length > 200)) throw new TypeError("account query must be a bounded string");
+    if (options.cursor !== undefined) text(options.cursor, "cursor");
+    const query = options.query?.trim().toLocaleLowerCase();
+    const rows = (query
+      ? options.cursor === undefined
+        ? this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
+            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
+            WHERE lower(a.account_id) LIKE ? ORDER BY a.account_id LIMIT ?`).all(`%${query}%`, limit + 1)
+        : this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
+            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
+            WHERE lower(a.account_id) LIKE ? AND a.account_id > ? ORDER BY a.account_id LIMIT ?`).all(`%${query}%`, options.cursor, limit + 1)
+      : options.cursor === undefined
+        ? this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
+            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
+            ORDER BY a.account_id LIMIT ?`).all(limit + 1)
+        : this.#db.prepare(`SELECT a.account_id, a.role, a.trust_status, a.candidate_access, a.authorization_version,
+            a.trust_changed_at_ms, a.trust_changed_by_account_id, a.trust_reason FROM account_authorization a
+            WHERE a.account_id > ? ORDER BY a.account_id LIMIT ?`).all(options.cursor, limit + 1)) as AuthorizationRow[];
+    const more = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const accounts = page.map(row => authorization(row, this.#readCapabilities(row.account_id)));
+    return { accounts, nextCursor: more ? page.at(-1)!.account_id : null };
+  }
+
+  #changeAuthorization(input: AuthorizationChange, action: AdminAuditEvent["action"], next: unknown, mutate: (now: number) => void): Promise<AccountAuthorization> {
+    text(input.actorAccountId, "actorAccountId"); text(input.targetAccountId, "targetAccountId");
+    text(input.requestId, "requestId"); text(input.reason, "reason");
+    if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1) throw new RangeError("expectedVersion must be a positive integer");
+    const now = checkedNow(this.#clock());
+    this.#db.transaction(() => {
+      const prior = this.#db.prepare("SELECT actor_account_id, target_account_id FROM admin_audit_events WHERE event_id = ?").get(input.requestId) as
+        { actor_account_id: string; target_account_id: string } | undefined;
+      if (prior) {
+        if (prior.actor_account_id !== input.actorAccountId || prior.target_account_id !== input.targetAccountId) throw new RangeError("requestId was already used for another change");
+        return;
+      }
+      const old = this.#readAuthorization(input.targetAccountId);
+      if (old.authorizationVersion !== input.expectedVersion) throw new RangeError("authorization version conflict");
+      const oldValue = action === "capabilities.changed" ? old.capabilities : valueFor(old, action);
+      mutate(now);
+      this.#db.prepare("UPDATE account_authorization SET authorization_version = authorization_version + 1 WHERE account_id = ?")
+        .run(input.targetAccountId);
+      this.#insertAudit({ eventId: input.requestId, actorAccountId: input.actorAccountId, targetAccountId: input.targetAccountId,
+        action, oldValue, newValue: next, reason: input.reason, requestId: input.requestId, createdAtMs: now });
+    }).immediate();
+    return this.authorizationForAccount(input.targetAccountId);
+  }
+
+  #readAuthorization(accountId: string): AccountAuthorization {
+    const row = this.#db.prepare(`SELECT account_id, role, trust_status, candidate_access, authorization_version,
+      trust_changed_at_ms, trust_changed_by_account_id, trust_reason FROM account_authorization WHERE account_id = ?`)
+      .get(accountId) as AuthorizationRow | undefined;
+    if (!row) throw new RangeError("application account does not exist");
+    return authorization(row, this.#readCapabilities(accountId));
+  }
+  #readCapabilities(accountId: string): AdminCapability[] {
+    return (this.#db.prepare(`SELECT capability FROM account_admin_capabilities WHERE account_id = ? ORDER BY capability`).all(accountId) as Array<{ capability: string }>).map(row => capability(row.capability));
+  }
+  #insertAudit(event: { eventId: string; actorAccountId: string; targetAccountId: string; action: AdminAuditEvent["action"]; oldValue: unknown; newValue: unknown; reason: string; requestId: string; createdAtMs: number }): void {
+    this.#db.prepare(`INSERT OR IGNORE INTO admin_audit_events(event_id, actor_account_id, target_account_id, action, old_value_json, new_value_json, reason, request_id, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(event.eventId, event.actorAccountId, event.targetAccountId, event.action,
+      JSON.stringify(event.oldValue), JSON.stringify(event.newValue), event.reason, event.requestId, event.createdAtMs);
+  }
 
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
@@ -104,6 +298,7 @@ export class SqliteAccountStore implements AccountStore {
     try {
       this.#db.transaction(() => {
         this.#db.prepare("INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT OR IGNORE INTO account_authorization (account_id) VALUES (?)").run(accountId);
         this.#db.prepare("INSERT INTO accounts (account_id, provider, issuer, subject, created_at_ms) VALUES (?, ?, ?, ?, ?)")
           .run(accountId, identity.provider, identity.issuer, identity.subject, now);
       }).immediate();
@@ -124,6 +319,7 @@ export class SqliteAccountStore implements AccountStore {
           .get(userId) as { account_id: string } | undefined;
         if (prior) return prior.account_id;
         this.#db.prepare("INSERT INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO account_authorization (account_id) VALUES (?)").run(accountId);
         this.#db.prepare("INSERT INTO better_auth_account_mappings (better_auth_user_id, account_id, created_at_ms) VALUES (?, ?, ?)")
           .run(userId, accountId, now);
         return accountId;
@@ -302,11 +498,43 @@ function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
 }
 
 interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }
+interface AuthorizationRow { account_id: string; role: string; trust_status: string; candidate_access: string; authorization_version: number;
+  trust_changed_at_ms: number | null; trust_changed_by_account_id: string | null; trust_reason: string | null; }
+interface AuditRow { event_id: string; actor_account_id: string; target_account_id: string; action: string; old_value_json: string; new_value_json: string;
+  reason: string; request_id: string; created_at_ms: number; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }
 interface OAuthAttemptRow { state_hash: string; provider: "google" | "github"; expected_origin: string; guest_id: string | null;
   guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
 function account(row: AccountRow): Account {
   return { accountId: row.account_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
+}
+function authorization(row: AuthorizationRow, capabilities: AdminCapability[]): AccountAuthorization {
+  if (!(row.role === "user" || row.role === "administrator") || !(row.trust_status === "untrusted" || row.trust_status === "trusted") ||
+      !(row.candidate_access === "allowed" || row.candidate_access === "blocked")) throw new TypeError("stored authorization state is invalid");
+  return { accountId: row.account_id, role: row.role, trustStatus: row.trust_status, candidateAccess: row.candidate_access,
+    capabilities, authorizationVersion: row.authorization_version,
+    trustChangedAt: row.trust_changed_at_ms === null ? null : iso(row.trust_changed_at_ms),
+    trustChangedByAccountId: row.trust_changed_by_account_id, trustReason: row.trust_reason };
+}
+function capability(value: string): AdminCapability {
+  const known: AdminCapability[] = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted",
+    "campaign.block_candidates", "campaign.manage", "campaign.reset", "validation.read", "admin.audit.read"];
+  if (!known.includes(value as AdminCapability)) throw new TypeError(`unsupported administrator capability: ${value}`);
+  return value as AdminCapability;
+}
+function auditAction(value: string): AdminAuditEvent["action"] {
+  const known: AdminAuditEvent["action"][] = ["role.changed", "trust.changed", "candidate_access.changed", "capabilities.changed", "authorization.bootstrapped"];
+  if (!known.includes(value as AdminAuditEvent["action"])) throw new TypeError(`unsupported administrator audit action: ${value}`);
+  return value as AdminAuditEvent["action"];
+}
+function valueFor(state: AccountAuthorization, action: AdminAuditEvent["action"]): unknown {
+  switch (action) {
+    case "role.changed": return state.role;
+    case "trust.changed": return state.trustStatus;
+    case "candidate_access.changed": return state.candidateAccess;
+    case "capabilities.changed": return state.capabilities;
+    default: return null;
+  }
 }
 function session(row: SessionRow): AccountSession {
   return { accountId: row.account_id, createdAt: iso(row.created_at_ms), expiresAt: iso(row.expires_at_ms),

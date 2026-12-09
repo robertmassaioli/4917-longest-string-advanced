@@ -174,7 +174,7 @@ function useWakeLockWhile(active) {
   return begin;
 }
 
-export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
+export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, adminOverview, children }) {
   const location = useLocation();
   const [moreOpen, setMoreOpen] = React.useState(false);
   React.useEffect(() => setMoreOpen(false), [location.pathname]);
@@ -185,7 +185,8 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [moreOpen]);
   const hasLiveRun = liveRun.available && liveRun.state !== "idle";
-  const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login"].includes(location.pathname);
+  const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login", "/admin/campaign-operations", "/admin/trust-review"].includes(location.pathname);
+  const canOpenAdmin = account?.state === "signed-in" && adminOverview?.principal?.role === "administrator" && Array.isArray(adminOverview.principal.capabilities) && adminOverview.principal.capabilities.length > 0;
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>
@@ -198,6 +199,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/emulator">Program emulator</NavLink>
         <NavLink to="/generalize">Generalize</NavLink>
         {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
+        {canOpenAdmin && <NavLink to="/admin/campaign-operations">Administration</NavLink>}
       </nav>
       <div className="account-nav">
         {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span>{account.signOutError && <span className="sign-out-error" role="alert">{account.signOutError}</span>}<button className="button button-quiet account-header-signout" disabled={account.signingOut} onClick={onSignOut}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> :
@@ -215,6 +217,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/leaderboard" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Leaderboard</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/emulator" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Program emulator</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/generalize" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Generalize</span><span aria-hidden="true">↗</span></NavLink>
+        {canOpenAdmin && <><NavLink to="/admin/campaign-operations" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Campaign operations</span><span aria-hidden="true">↗</span></NavLink><NavLink to="/admin/trust-review" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Trust &amp; review</span><span aria-hidden="true">↗</span></NavLink></>}
         {account?.state === "signed-in" ? <><NavLink to="/account" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Account</span><span aria-hidden="true">↗</span></NavLink><button className="mobile-more-link mobile-more-signout" type="button" disabled={account.signingOut} onClick={() => { setMoreOpen(false); onSignOut(); }}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> : <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
       </div></>}
     </nav>

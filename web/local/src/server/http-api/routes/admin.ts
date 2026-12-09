@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import type { LocalApiApp, LocalApiOptions, LocalApiService } from "../types.ts";
+import { accountForRequest, HttpError, readJson, parseObject } from "../http.ts";
+import { AccountAuthorizationError, ADMIN_CAPABILITIES, type AdminCapability, type AccountAuthorization } from "../../../../../../shared/account.ts";
+
+export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, options: LocalApiOptions, maxRequestBytes: number): void {
+  app.get("/api/admin/overview", async context => {
+    const principal = await requireAdministrator(context.req.raw, options);
+    const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
+    return context.json({
+      principal: { accountId: principal.accountId, role: principal.authorization.role, capabilities: principal.authorization.capabilities },
+      campaigns: campaigns.map(campaign => ({ campaignId: campaign.campaignId, name: `Length ${campaign.length}`, length: campaign.length,
+        status: "configured", generation: null, activeLeases: null, pendingReviews: null,
+        serviceHealth: { api: "available", allocator: "unknown", replay: "unknown" } })),
+      health: { api: "available", checkedAt: new Date().toISOString() },
+      review: { pending: null, trustedSingleReportCoverage: null },
+      campaignOperationsSupported: false,
+    });
+  });
+
+  app.get("/api/admin/accounts", async context => {
+    const principal = await requireAdministrator(context.req.raw, options);
+    const mayManageAccounts = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates"]
+      .some(capability => principal.authorization.capabilities.includes(capability as AdminCapability));
+    if (!mayManageAccounts) throw new HttpError(403, "account-management capability is required");
+    const query = context.req.query("query")?.trim();
+    const cursor = context.req.query("cursor");
+    const limitText = context.req.query("limit");
+    const limit = limitText === undefined ? 50 : Number(limitText);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new HttpError(400, "limit must be an integer from 1 through 100");
+    if (query && query.length > 200) throw new HttpError(400, "query is too long");
+    if (cursor !== undefined && cursor.length > 2048) throw new HttpError(400, "cursor is too long");
+    const page = await options.accountAuth!.accounts.listAuthorizations({ query, limit, cursor });
+    return context.json({ items: page.accounts.map(accountRow), nextCursor: page.nextCursor });
+  });
+
+  app.patch("/api/admin/accounts/:accountId", async context => {
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["reason", "expectedVersion"],
+      ["role", "capabilities", "trustStatus", "candidateAccess"]);
+    const targetAccountId = context.req.param("accountId");
+    if (typeof body.reason !== "string" || body.reason.trim().length < 3 || body.reason.length > 500)
+      throw new HttpError(400, "reason must contain between 3 and 500 characters");
+    if (!Number.isSafeInteger(body.expectedVersion) || (body.expectedVersion as number) < 1)
+      throw new HttpError(400, "expectedVersion must be a positive integer");
+    const changes = ["role", "capabilities", "trustStatus", "candidateAccess"].filter(key => key in body);
+    if (changes.length !== 1) throw new HttpError(400, "submit exactly one authorization change at a time");
+
+    const principal = await requireAdministrator(context.req.raw, options);
+    const field = changes[0];
+    const capability = field === "role" ? "accounts.grant_admin"
+      : field === "capabilities" ? "accounts.manage_admin_capabilities"
+      : field === "trustStatus" ? "accounts.set_trusted" : "campaign.block_candidates";
+    await requirePrincipalCapability(principal.authorization, capability);
+    if (field === "capabilities") {
+      if (!Array.isArray(body.capabilities) || !body.capabilities.every(item => typeof item === "string" && ADMIN_CAPABILITIES.includes(item as AdminCapability)))
+        throw new HttpError(400, "capabilities must contain only known administrator capabilities");
+      if (!(body.capabilities as AdminCapability[]).every(item => principal.authorization.capabilities.includes(item)))
+        throw new HttpError(403, "you cannot delegate a capability you do not hold");
+    }
+    if (field === "role" || field === "capabilities") {
+      const target = await options.accountAuth!.accounts.authorizationForAccount(targetAccountId).catch(() => undefined);
+      const remainingAdminCapabilities = field === "role" && body.role === "user" ? []
+        : field === "capabilities" ? body.capabilities as AdminCapability[] : target?.capabilities ?? [];
+      if (target?.role === "administrator" &&
+          (!remainingAdminCapabilities.includes("accounts.grant_admin") || !remainingAdminCapabilities.includes("accounts.manage_admin_capabilities"))) {
+        const accounts = await options.accountAuth!.accounts.listAuthorizations({ limit: 100 });
+        const recoveryAdminRemains = accounts.accounts.some(account => account.accountId !== targetAccountId && account.role === "administrator" &&
+          account.capabilities.includes("accounts.grant_admin") && account.capabilities.includes("accounts.manage_admin_capabilities"));
+        if (!recoveryAdminRemains) throw new HttpError(409, "cannot remove the last administrator recovery account");
+      }
+    }
+
+    const change = { actorAccountId: principal.accountId, targetAccountId, reason: body.reason.trim(),
+      requestId: randomUUID(), expectedVersion: body.expectedVersion as number };
+    let updated: AccountAuthorization;
+    try {
+      if (field === "role") {
+        if (body.role !== "user" && body.role !== "administrator") throw new HttpError(400, "role is invalid");
+        updated = await options.accountAuth!.accounts.setAccountRole({ ...change, role: body.role });
+      } else if (field === "trustStatus") {
+        if (body.trustStatus !== "trusted" && body.trustStatus !== "untrusted") throw new HttpError(400, "trustStatus is invalid");
+        updated = await options.accountAuth!.accounts.setTrustStatus({ ...change, trustStatus: body.trustStatus });
+      } else if (field === "candidateAccess") {
+        if (body.candidateAccess !== "allowed" && body.candidateAccess !== "blocked") throw new HttpError(400, "candidateAccess is invalid");
+        updated = await options.accountAuth!.accounts.setCandidateAccess({ ...change, candidateAccess: body.candidateAccess });
+      } else {
+        updated = await options.accountAuth!.accounts.setAdminCapabilities({ ...change, capabilities: body.capabilities as AdminCapability[] });
+      }
+    } catch (error) {
+      if (error instanceof TypeError) throw new HttpError(400, error.message);
+      if (error instanceof RangeError) throw new HttpError(409, error.message);
+      if (error instanceof AccountAuthorizationError) throw new HttpError(403, error.message);
+      throw error;
+    }
+    return context.json(accountRow(updated));
+  });
+
+  app.get("/api/admin/audit", async context => {
+    await requireCapability(context.req.raw, options, "admin.audit.read");
+    const targetAccountId = context.req.query("targetAccountId");
+    const before = context.req.query("before");
+    const limitText = context.req.query("limit");
+    const limit = limitText === undefined ? 50 : Number(limitText);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new HttpError(400, "limit must be an integer from 1 through 100");
+    try {
+      const items = await options.accountAuth!.accounts.auditHistory({ targetAccountId, before, limit });
+      return context.json({ items });
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+  });
+
+  app.post("/api/admin/campaigns/:campaignId/dispatch", async context => {
+    await requireCapability(context.req.raw, options, "campaign.manage");
+    throw new HttpError(501, "campaign dispatch controls are not implemented yet");
+  });
+  app.post("/api/admin/campaigns/:campaignId/reset/preview", async context => {
+    await requireCapability(context.req.raw, options, "campaign.reset");
+    throw new HttpError(501, "campaign reset preview is not implemented yet");
+  });
+  app.post("/api/admin/campaigns/:campaignId/reset", async context => {
+    await requireCapability(context.req.raw, options, "campaign.reset");
+    throw new HttpError(501, "campaign reset is not implemented yet");
+  });
+}
+
+async function requireCapability(request: Request, options: LocalApiOptions, capability: AdminCapability) {
+  const principal = await requireAdministrator(request, options);
+  await requirePrincipalCapability(principal.authorization, capability);
+  return principal;
+}
+
+async function requireAdministrator(request: Request, options: LocalApiOptions) {
+  const accounts = options.accountAuth?.accounts;
+  if (!accounts) throw new HttpError(503, "account authorization is unavailable");
+  const accountId = await accountForRequest(request, options);
+  if (!accountId) throw new HttpError(401, "account sign-in required");
+  let authorization: AccountAuthorization;
+  try { authorization = await accounts.authorizationForAccount(accountId); }
+  catch { throw new HttpError(403, "administrator access is required"); }
+  if (authorization.role !== "administrator") throw new HttpError(403, "administrator access is required");
+  return { accountId, authorization };
+}
+
+async function requirePrincipalCapability(authorization: AccountAuthorization, capability: AdminCapability): Promise<void> {
+  if (!authorization.capabilities.includes(capability)) throw new HttpError(403, "administrator capability is required");
+}
+
+function accountRow(account: AccountAuthorization) {
+  return { accountId: account.accountId, role: account.role, capabilities: account.capabilities, trustStatus: account.trustStatus,
+    candidateAccess: account.candidateAccess, authorizationVersion: account.authorizationVersion,
+    trustChangedAt: account.trustChangedAt, trustChangedByAccountId: account.trustChangedByAccountId, trustReason: account.trustReason };
+}

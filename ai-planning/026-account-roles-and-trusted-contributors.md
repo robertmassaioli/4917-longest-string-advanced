@@ -1,6 +1,6 @@
 # 026: Account roles and trusted contributors
 
-**Status:** Proposed  
+**Status:** In progress
 **Created:** 2026-12-08
 
 ## Summary
@@ -56,6 +56,16 @@ and trusted-audited coverage.
   data.
 
 ## Proposed permission model
+
+The initial implementation adds persisted administrator capability grants:
+`accounts.grant_admin`, `accounts.manage_admin_capabilities`,
+`accounts.set_trusted`, `campaign.block_candidates`, `campaign.manage`,
+`campaign.reset`, `validation.read`, and `admin.audit.read`. New accounts
+receive no administrator capabilities. Local SQLite stores the grants and
+versioned append-only change history; the Hono account controls enforce the
+matching capability both at the route and AccountService boundaries.
+Campaign lifecycle/reset behavior, AWS DynamoDB persistence, and trusted-work
+assignment policy remain to be implemented.
 
 | Capability | User | Trusted contributor | Administrator |
 | --- | ---: | ---: | ---: |

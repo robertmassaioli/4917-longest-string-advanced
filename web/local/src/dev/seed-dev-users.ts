@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { resolve, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AccountService } from "../../../../shared/account.ts";
+import { ADMIN_CAPABILITIES, AccountService } from "../../../../shared/account.ts";
 import { SqliteAccountStore } from "../auth/account-store.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
 
@@ -18,6 +18,7 @@ if (process.env.P18_PROFILE !== "local" || process.env.AWS_LAMBDA_FUNCTION_NAME 
 const fixtures = [
   { name: "New Volunteer", email: "new-volunteer@example.test" },
   { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
+  { name: "Development Administrator", email: "admin@example.test", role: "administrator" as const },
 ];
 const store = new SqliteAccountStore(databasePath);
 const accounts = new AccountService(store);
@@ -39,7 +40,10 @@ try {
     if (!user?.emailVerified) throw new Error(`Magic link did not verify ${fixture.email}`);
     const accountId = await accounts.accountForBetterAuthUser(user.id);
     if (!accountId) throw new Error(`Application account mapping was not created for ${fixture.email}`);
-    console.log(`${fixture.email}: ready for magic-link sign-in (account ${accountId})`);
+    const authorization = await accounts.ensureAuthorization(accountId, fixture.role === "administrator"
+      ? { role: "administrator", capabilities: [...ADMIN_CAPABILITIES] }
+      : { role: "user", capabilities: [] });
+    console.log(`${fixture.email}: ready for magic-link sign-in (account ${accountId}, role ${authorization.role})`);
   }
 } finally {
   emailAuth.close();

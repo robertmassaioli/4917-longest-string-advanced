@@ -82,10 +82,15 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     const legacyAccount = accountToken && options.accountAuth
       ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken)) : undefined;
     const emailAccount = options.emailAuth ? await options.emailAuth.accountForRequest(context.req.raw.headers) : undefined;
-    const authenticated = !!(legacyAccount ?? emailAccount);
+    const accountId = legacyAccount ?? emailAccount;
+    const authenticated = !!accountId;
     const user = emailAccount && options.emailAuth?.profileForRequest
       ? await options.emailAuth.profileForRequest(context.req.raw.headers) : undefined;
-    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
+    const authorization = accountId && options.accountAuth ? await options.accountAuth.accounts.authorizationForAccount(accountId) : undefined;
+    return context.json({ authenticated, ...(user ? { user } : {}), ...(authorization ? { authorization: {
+      role: authorization.role, capabilities: authorization.capabilities, trustStatus: authorization.trustStatus,
+      candidateAccess: authorization.candidateAccess,
+    } } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
       devMagicLinksEnabled: options.emailAuth.devMagicLinksEnabled ?? false } : {}) }, authenticated ? 200 : 401);
   });
 }
