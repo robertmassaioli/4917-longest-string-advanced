@@ -169,50 +169,69 @@ Expiry ends an assignment lease, not the durable queue job: when a lease expires
 
 The exact persisted status names are a schema choice; these names describe the intended distinctions, not a required column layout. The queue job and lease are distinct concepts even if a first implementation stores some fields together. A trusted flag is captured per lease, not read retroactively at submission time, so a later trust change cannot silently change the assurance path for an in-flight job.
 
-## End-to-end flowchart
+## Flowcharts
+
+The earlier single chart mixed assignment expiry, validation, replay, tie-break, and cleanup in one graph. Mermaid routed its feedback edges across the diagram, making the reading order hard to follow. These smaller top-to-bottom charts separate those phases. Each shows one expiry; if a replacement lease also expires, repeat the same clear-and-reassign rule. Q2 defines when repeated expiries move to review.
+
+### Assignment and expiry
 
 ```mermaid
-flowchart TD
-    S([Candidate range available]) --> P[Assign primary job<br/>snapshot trusted status]
-    P --> PE{Lease expires<br/>before submission?}
-    PE -- Yes --> DEL[Clear expired lease<br/>keep queue job]
-    DEL --> PA[Return same job to queue<br/>fresh expiry on reassignment]
-    PA --> P
-    PE -- No --> SUB[Submission received before expiry]
-    SUB --> VAL[Validate submission]
-    VAL --> PASS{Individual validation passes?}
-    PASS -- No --> FAIL[Mark job failed<br/>no credit]
-    FAIL --> RECOVER[At submission decision point:<br/>replace primary or send to review per Q2]
-    RECOVER --> P
-    PASS -- Yes --> DECIDE{At submission acceptance:<br/>trusted snapshot?}
-    DECIDE -- Yes --> TRUST[Accept trusted result<br/>do not schedule routine replay]
-    DECIDE -- No --> ACTIVE{Independent job<br/>already active?}
-    ACTIVE -- Yes --> WAIT[Wait for active result]
-    ACTIVE -- No --> REPLAY[Assign replay to a distinct account]
-    REPLAY --> RE{Replay expires<br/>before submission?}
-    RE -- Yes --> RDEL[Clear expired replay lease<br/>keep job; no vote]
-    RDEL --> R3[Reassign replay to a third distinct account]
-    R3 --> RVAL[Validate submitted replay]
-    RE -- No --> RVAL
-    WAIT --> COMPARE{Two results pass and<br/>match canonically?}
-    RVAL --> COMPARE
-    COMPARE -- Yes --> ACCEPT[Range accepted<br/>credit accepted jobs once]
-    COMPARE -- No --> TIE[At submission decision point:<br/>assign one tie-break if needed]
-    TIE --> TEXP{Tie-break expires<br/>before submission?}
-    TEXP -- Yes --> TDEL[Clear expired tie-break lease<br/>keep job; no vote]
-    TDEL --> TIE
-    TEXP -- No --> TVAL[Validate tie-break result]
-    TVAL --> MAJ{Two of three completed<br/>valid results agree?}
-    MAJ -- Yes --> ACCEPT
-    MAJ -- No --> REVIEW[Range needs_review<br/>no credit until resolved]
-    REVIEW --> RESOLVE{Review outcome}
-    RESOLVE -- Accept supported result --> ACCEPT
-    RESOLVE -- Reject or close --> REJECT[Range rejected / closed<br/>no credit]
-    TRUST --> SURPLUS[Apply Q8 to any<br/>already-active verifier]
-    SURPLUS --> CLEAN[Cleanup when Q5 retention<br/>and dependencies permit]
-    ACCEPT --> CLEAN
-    REJECT --> CLEAN
-    CLEAN --> END([Compact range history remains])
+flowchart TB
+    A([Candidate-range work is queued]) --> B[Assign a worker lease<br/>generation n, expiry Tn]
+    B --> C{Submission arrives<br/>before Tn?}
+    C -- Yes --> D[Pass on-time submission<br/>to validation]
+    C -- No --> E[Clear expired lease<br/>keep the same queue job]
+    E --> F[Reassign that job<br/>with a fresh expiry and generation n+1]
+    E --> G[Reject any later result<br/>from generation n as no submission]
+    F --> H[Pass generation n+1 submission<br/>to validation]
+```
+
+### Submission and replay decision
+
+```mermaid
+flowchart TB
+    A[On-time submission received] --> B[Validate ownership, generation,<br/>range coverage, and result]
+    B --> C{Individual validation<br/>passes?}
+    C -- No --> D[No vote or credit]
+    D --> E{Another attempt allowed<br/>under Q2?}
+    E -- Yes --> F[Return same queue job<br/>for a fresh assignment]
+    E -- No --> G[Range needs review]
+    C -- Yes --> H{Trusted at assignment?}
+    H -- Yes --> I[Accept under trusted policy<br/>do not schedule routine replay]
+    I --> J[Resolve any existing verifier<br/>under Q8]
+    H -- No --> K{Independent verifier<br/>already active?}
+    K -- Yes --> L[Use its result when available]
+    K -- No --> M[Assign replay job<br/>to a distinct account]
+    M --> N{Replay lease expires<br/>before submission?}
+    N -- Yes --> O[Clear lease; keep replay job queued]
+    O --> P[Reassign to eligible distinct account<br/>with fresh expiry and generation]
+    P --> Q[Validate replay submission]
+    N -- No --> Q
+    L --> R{Two passing results<br/>match canonically?}
+    Q --> R
+    R -- Yes --> S[Accept range<br/>credit accepted results once]
+    R -- No --> T[Continue to tie-break flow]
+```
+
+### Tie-break and cleanup
+
+```mermaid
+flowchart TB
+    A[Pair disagrees or one result fails] --> B[Assign tie-break job<br/>to a third distinct account]
+    B --> C{Tie-break lease expires<br/>before submission?}
+    C -- Yes --> D[Clear lease; keep job queued]
+    D --> E[Reassign same job<br/>with fresh expiry and generation]
+    E --> F[Validate tie-break submission]
+    C -- No --> F
+    F --> G{Two of three completed<br/>valid results agree?}
+    G -- Yes --> H[Accept range<br/>credit accepted results once]
+    G -- No --> I[Range needs review<br/>no credit until resolved]
+    H --> J[Cleanup after Q5 retention<br/>and dependent work finish]
+    I --> K{Review outcome}
+    K -- Accept supported result --> J
+    K -- Reject or close --> L[Range rejected or closed<br/>no credit]
+    L --> J
+    J --> M([Compact range history remains])
 ```
 
 ## Web sequence diagram: one concurrent reattempt after expiry
