@@ -114,6 +114,20 @@
 
 **Recommendation: A — Record one negative outcome per resolved job and define trust changes separately.** Store the reason and the trusted comparison that established the discrepancy. The numeric weight and any trust-status transition remain open until the trust policy is designed.
 
+### Q9. How large should the Reliability decrease be when an individual result fails validation?
+
+**Why it matters:** Every individually invalid client result lowers the submitting account's Reliability, regardless of whether that account was trusted for the assignment. A consistent, retry-safe penalty is needed; an infrastructure or evaluator failure must not be misattributed to a worker.
+
+**Worked example:** A trusted account submits an on-time result that fails an exact accounting invariant. The server rejects it, applies one Reliability decrease to that account, raises a critical investigation alert, and puts the range into review. Retrying the same submission must not apply another decrease.
+
+**Options:**
+
+- **A — Apply a fixed, versioned decrease once per individually invalid job:** Easy to explain and make idempotent, but does not scale the penalty by severity or history.
+- **B — Apply a severity-weighted decrease under a versioned policy:** Distinguishes minor format defects from substantive invalid work, but requires stable severity categories and calibration.
+- **C — Accumulate invalid outcomes first, then apply a thresholded decrease:** Reduces the impact of isolated mistakes, but delays the Reliability signal and needs a threshold.
+
+**Recommendation: A — Apply a fixed, versioned decrease once per individually invalid job.** Decrease the submitting account's Reliability whether or not it was trusted. Keep trust-status changes separate from the score decrease; the exact amount must be selected as part of the Reliability policy. Do not reduce Reliability for transient service or evaluator failures.
+
 ## Decision inputs and scope
 
 - The user wants a standalone proposal that maps the job states and examines what can happen at each phase.
@@ -138,7 +152,7 @@ Define durable queue-job, assignment-lease, and candidate-range states separatel
 | `submitted` | A result arrived before expiry and is immutable for validation. The assignment lease is closed; expiry no longer applies. | `validating` |
 | `validating` | The server checks format, ownership, lease generation, evaluator version, range accounting, and result constraints. Validation may take any amount of time and is not subject to the assignment expiry. | `passed`, `failed` |
 | `passed` | This job's result passed its own validation. It is a valid vote, but not yet accepted or credited. | `accepted`, `rejected`, `cleanup_eligible` after adjudication |
-| `failed` | The submitted result failed an individual validation check. It cannot receive credit. | `rejected`, `cleanup_eligible` after range adjudication |
+| `failed` | The submitted result failed an individual validation check. It cannot receive credit and causes one idempotent decrease to the submitting account's Reliability, regardless of trust status. A trusted failure also requires critical investigation. | `rejected`, `cleanup_eligible` after range adjudication |
 | `accepted` | The range decision selected this passing job as part of the agreed result. Its contribution is applied once. | `cleanup_eligible` |
 | `rejected` | The job failed validation, was an outlier, or was not selected by the terminal range decision. It receives no credit. | `cleanup_eligible` |
 | `cancelled` | The assignment was withdrawn before a valid result could be submitted, for example because the campaign was stopped. | `cleanup_eligible` when no late submission can be accepted |
@@ -209,14 +223,15 @@ The expiry clock runs only while the job is `assigned` and no submission has arr
 flowchart TB
     A[On-time result received] --> B[Validate owner, generation,<br/>range coverage, and result]
     B --> C{Individual result<br/>passes validation?}
-    C -- No --> D{Was the assigned<br/>worker trusted?}
-    D -- Yes --> E[Reject response; no vote or credit<br/>raise critical investigation alert]
-    E --> F[Set range to needs_review<br/>reason: trusted_result_invalid]
-    D -- No --> R[Reject response; no vote or credit<br/>recover or escalate under Q2/Q3]
-    C -- Yes --> G{Was this the trusted<br/>primary path?}
-    G -- Yes --> H[Accept under trusted policy<br/>do not create routine replay]
+    C -- No --> D[Reject response; no vote or credit<br/>decrease account Reliability once]
+    D --> E{Was the assigned<br/>worker trusted?}
+    E -- Yes --> F[Raise critical investigation alert]
+    F --> T[Set range to needs_review<br/>reason: trusted_result_invalid]
+    E -- No --> R[Recover or escalate under Q2/Q3]
+    C -- Yes --> K{Was this the trusted<br/>primary path?}
+    K -- Yes --> H[Accept under trusted policy<br/>do not create routine replay]
     H --> I[Let an already-active verifier finish<br/>and apply Q7 without reopening range]
-    G -- No --> J{Other independent result<br/>is valid and available?}
+    K -- No --> J{Other independent result<br/>is valid and available?}
     J -- No --> K[Keep the other job active<br/>or requeue its expired lease]
     K --> L[Compare when its valid result arrives]
     J -- Yes --> M{Both valid results<br/>match canonically?}
@@ -310,8 +325,9 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - Freeze the accepted payload for that job ID and lease generation. A retry with the same submission identity returns the previous outcome.
 - Validate the schema, account/job ownership, lease generation, candidate-range bounds, evaluator version, complete processing evidence, and exact accounting invariants.
 - On a transient server/evaluator failure, keep the job in `validating` or a retryable processing state; do not classify the worker as failed and do not issue credit.
-- An individually invalid trusted-worker result is rejected with no vote or credit, and raises a critical investigation alert. Set the range to `needs_review` with reason `trusted_result_invalid`; do not accept the response verbatim, override it with the other result, or continue automatic tie-break adjudication until the investigation resolves it. Trusted status never bypasses individual validation.
-- On an invalid or incomplete on-time untrusted-worker result, transition the job to `failed`, give it no credit, and let the submission decision choose recovery or review. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default.
+- On any individually invalid on-time worker result, transition the job to `failed`, reject it with no vote or credit, and decrease the submitting account's Reliability exactly once, regardless of assignment trust status. This does not apply to transient server/evaluator failures.
+- If the invalid result came from a trusted worker, also raise a critical investigation alert and set the range to `needs_review` with reason `trusted_result_invalid`; do not accept the response, override it with the other result, or continue automatic tie-break adjudication until the investigation resolves it. Trusted status never bypasses individual validation.
+- If the invalid result came from an untrusted worker, let the submission decision choose recovery or review. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default. See Q9 for the Reliability decrease amount and policy version.
 - Reject a submission received after expiry as no submission at all. The queue job may already have a newer lease, but a submission carrying the old generation cannot be validated or counted. Reject submissions for cancelled, superseded, or terminal jobs as well; they cannot change a newer lease or range decision.
 
 ### 3. Process the concurrently queued replay
@@ -327,7 +343,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
 - If both jobs pass and their canonical results disagree, first compare their assignment-time trust snapshots. If exactly one worker was trusted, accept that worker's submitted result verbatim, mark the untrusted job rejected, and record one negative rating for that account; do not assign a tie-break. If both workers have the same trust status (both trusted or both untrusted), use the tie-break path.
-- If a trusted job fails individual validation, reject its response, issue a critical investigation alert, and move the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. If an untrusted job fails individual validation, it contributes no vote or credit and recovery or review follows Q2/Q3. Apply the trusted-result override only to two individually passing, discrepant results.
+- If any job fails individual validation, reject its response and decrease its account's Reliability once, regardless of whether that worker was trusted. A trusted failure also issues a critical investigation alert and moves the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. An untrusted failure contributes no vote or credit and recovery or review follows Q2/Q3. Apply the trusted-result override only to two individually passing, discrepant results.
 - Either result may arrive first. Compare only after both required independent results pass validation. A lease with no submission received before expiry is replaced before comparison and is never treated as a disagreeing or failed result; an on-time submission remains eligible for validation afterward. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
 
 ### 5. Resolve a failed pair
@@ -359,6 +375,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - A candidate range receives contribution credit only after a valid trusted result satisfies the trusted assurance policy, two distinct accounts produce passing results that agree under the chosen canonicalization policy, a passing trusted result resolves a discrepancy against a passing untrusted result, or an explicitly authorized review resolves `needs_review`.
 - When two passing results disagree and exactly one assignment-time trust snapshot is trusted, accept that trusted worker's submitted result verbatim, reject the untrusted job, record one idempotent negative rating for the untrusted account, and do not assign a tie-break.
 - A trusted assignment's result must pass all individual validation before it can be accepted or used as an override. If it fails, reject it and raise a critical investigation alert; the range enters `needs_review` with no credit until investigated.
+- Every individually invalid on-time result decreases the submitting account's Reliability once, whether that assignment was trusted or untrusted. Infrastructure/evaluator failures do not count against the account; the decrease is idempotent per job.
 - In a three-result adjudication, passing untrusted results cannot outvote a passing trusted result that disagrees with them; each discrepant untrusted job receives one idempotent negative rating.
 - The assignment expiry applies only until the server receives a submission. An on-time submission closes the lease; later validation or adjudication time cannot expire or requeue that submitted job.
 - An expired assignment lease is never counted as a failed validation result and never earns credit.
@@ -374,13 +391,13 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 ## Implementation sequencing
 
-1. Resolve Q1–Q5 and Q6–Q8, and record the remaining policies.
+1. Resolve Q1–Q5 and Q6–Q9, and record the remaining policies.
 2. Implement explicit job-state and candidate-range-state transitions with guarded, idempotent database updates.
 3. Implement lease expiry by returning the persistent queue job to `queued`, issuing a fresh expiry on reassignment, rejecting stale generations, and enforcing replay account distinctness and the chosen expiry cap.
 4. At primary assignment, create the replay queue job immediately only for an untrusted assignee. Make submission acceptance transactionally inspect both role states, compare results as they become available, and avoid duplicate work.
-5. Implement pair comparison, trusted-result override and negative rating, tie-break, `needs_review`, credit application, and public assurance provenance.
+5. Implement pair comparison, trusted-result override and negative rating, idempotent Reliability decreases for individually invalid results, tie-break, `needs_review`, credit application, and public assurance provenance.
 6. Implement cleanup eligibility and payload retention only after all state readers use compact summaries.
-7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, concurrent submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
+7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, individually invalid trusted and untrusted results, idempotent Reliability decreases, concurrent submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
 
 ## Status
 
