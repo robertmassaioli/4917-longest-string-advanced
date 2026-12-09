@@ -235,7 +235,7 @@ sequenceDiagram
     Note over OldTab: J1 work continues locally past T1
 
     Note over Alloc,DB: At T1 the lease expires with no valid submission
-    Alloc->>DB: Delete J1 and bulky payload; release primary role for R
+    Alloc->>DB: Delete J1 and bulky payload, release primary role for R
 
     Worker->>Alloc: Request work again
     Alloc->>DB: Create J2 for R with a new job ID and lease generation
@@ -245,11 +245,11 @@ sequenceDiagram
         OldTab->>API: Submit J1 after T1
         API->>DB: Look up J1 / check lease generation and expiry
         DB-->>API: J1 absent or expired generation
-        API-->>OldTab: Reject as no submission; no validation or credit
+        API-->>OldTab: Reject as no submission, no validation or credit
     and New attempt completes
         NewTab->>API: Submit J2 before its expiry
         API->>DB: Atomically validate lease and record immutable submission
-        DB-->>API: J2 is live; trusted_at_assignment=false
+        DB-->>API: J2 is live, trusted_at_assignment=false
     end
 
     API->>DB: Decide next step using range state and active jobs
