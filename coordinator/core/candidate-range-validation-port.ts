@@ -17,7 +17,7 @@ export interface CandidateRangeValidationPort {
   jobs(rangeId: string): CandidateValidationJob[];
   assign(rangeId: string, role: CandidateValidationRole, accountId: string, leaseMs: number): CandidateValidationJob;
   expire(jobId: string, generation: number): CandidateValidationRange;
-  submit(jobId: string, generation: number, finding: string, valid: boolean): CandidateValidationJob;
+  submitValidation(jobId: string, generation: number, finding: string, valid: boolean): CandidateValidationJob;
   adminSelect(rangeId: string, jobId: string): void;
   adminRejectAllAndRestart(rangeId: string): void;
   cleanup(rangeId: string, ingestionComplete: boolean): number;
