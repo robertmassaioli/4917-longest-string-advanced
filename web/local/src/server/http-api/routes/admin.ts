@@ -54,7 +54,10 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     if (field === "capabilities") {
       if (!Array.isArray(body.capabilities) || !body.capabilities.every(item => typeof item === "string" && ADMIN_CAPABILITIES.includes(item as AdminCapability)))
         throw new HttpError(400, "capabilities must contain only known administrator capabilities");
-      if (!(body.capabilities as AdminCapability[]).every(item => principal.authorization.capabilities.includes(item)))
+      const target = await options.accountAuth!.accounts.authorizationForAccount(targetAccountId).catch(() => undefined);
+      if (!target) throw new HttpError(404, "account not found");
+      const newlyGranted = (body.capabilities as AdminCapability[]).filter(item => !target.capabilities.includes(item));
+      if (!newlyGranted.every(item => principal.authorization.capabilities.includes(item)))
         throw new HttpError(403, "you cannot delegate a capability you do not hold");
     }
     if (field === "role" || field === "capabilities") {

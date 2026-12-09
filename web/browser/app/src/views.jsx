@@ -186,7 +186,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
   }, [moreOpen]);
   const hasLiveRun = liveRun.available && liveRun.state !== "idle";
   const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login", "/admin/campaign-operations", "/admin/trust-review"].includes(location.pathname);
-  const canOpenAdmin = account?.state === "signed-in" && adminOverview?.principal?.role === "administrator" && Array.isArray(adminOverview.principal.capabilities) && adminOverview.principal.capabilities.length > 0;
+  const canOpenAdmin = account?.state === "signed-in" && adminOverview?.principal?.role === "administrator";
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
     <header className="topbar">
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>

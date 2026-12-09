@@ -228,8 +228,9 @@ export class AccountService {
   }
   async setAdminCapabilities(input: AuthorizationChange & { capabilities: AdminCapability[] }): Promise<AccountAuthorization> {
     await this.#requireAdministratorCapability(input.actorAccountId, "accounts.manage_admin_capabilities");
-    const actor = await this.authorizationForAccount(input.actorAccountId);
-    if (!input.capabilities.every(capability => actor.capabilities.includes(capability)))
+    const [actor, target] = await Promise.all([this.authorizationForAccount(input.actorAccountId), this.authorizationForAccount(input.targetAccountId)]);
+    const newlyGranted = input.capabilities.filter(capability => !target.capabilities.includes(capability));
+    if (!newlyGranted.every(capability => actor.capabilities.includes(capability)))
       throw new AccountAuthorizationError("administrator cannot delegate a capability they do not hold");
     return this.#authorizationStore().setAdminCapabilities(input);
   }
