@@ -6,11 +6,11 @@ async function openDiagnostics(page) {
   await page.locator(".diagnostic-lab > summary").click();
 }
 
-async function setRangeCount(page, count, { backend, intensity } = {}) {
+async function setRangeCount(page, count, { backend, intensity, requestRanges = 1 } = {}) {
   await page.goto("/run-configuration");
   await page.locator('input[name="run-type"][value="count"]').check();
   await page.locator("#solve-count").fill(String(count));
-  await page.locator("#solve-requested-ranges").fill("1");
+  await page.locator("#solve-requested-ranges").fill(String(requestRanges));
   await page.locator("#solve-cpu-workers").selectOption("1");
   if (backend) await page.locator("#solve-backend").selectOption(backend);
   if (intensity) await page.locator("#solve-intensity").selectOption(intensity);
@@ -43,6 +43,11 @@ const fulfillAccountSession = (route, authenticated) => route.fulfill(accountSes
 function decodeSubmission(request) {
   const value = Runs.SubmitCandidateRangeRequest.deserializeBinary(request.postDataBuffer()).toObject();
   return { ...value, assignment: value.assignment };
+}
+
+function decodeBatchSubmission(request) {
+  const value = Runs.SubmitCandidateRangeBatchRequest.deserializeBinary(request.postDataBuffer()).toObject();
+  return value.submissionsList;
 }
 
 function contributionLeaderboardFixture() {
@@ -562,6 +567,64 @@ test("CPU completes a full candidate range with a durable pending-validation rec
   expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
 });
 
+test("fast client processes all leased ranges sequentially and uploads one batch", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
+  const batches = [];
+  let singleSubmissions = 0, leases = 0, queueAtBatch;
+  await page.route("**/api/v1/runs/*/results:batch", async route => {
+    queueAtBatch = await page.evaluate(async () => {
+      const { getPendingUploads } = await import("/upload-queue.js");
+      return (await getPendingUploads()).map(record => record.submissionId);
+    });
+    await route.continue();
+  });
+  page.on("request", request => {
+    if (request.method() !== "POST") return;
+    if (/\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leases++;
+    if (/\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) batches.push(decodeBatchSubmission(request));
+    if (/\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) singleSubmissions++;
+  });
+  await page.goto("/");
+  await setRangeCount(page, "2", { backend: "cpu", requestRanges: 2 });
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${2n * CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
+  expect(leases).toBe(1);
+  expect(batches).toHaveLength(1);
+  expect(batches[0]).toHaveLength(2);
+  expect(singleSubmissions).toBe(0);
+  expect(queueAtBatch).toHaveLength(2);
+  expect(new Set(batches[0].map(item => item.assignment.prefix)).size).toBe(2);
+});
+
+test("client with a range estimate over thirty minutes uploads each completed result promptly", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
+  let singleSubmissions = 0, batchSubmissions = 0;
+  page.on("request", request => {
+    if (request.method() !== "POST") return;
+    if (/\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) batchSubmissions++;
+    if (/\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) singleSubmissions++;
+  });
+  await page.goto("/run-configuration");
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-count").fill("1");
+  await page.locator("#solve-requested-ranges").fill("5");
+  await page.locator("#solve-cpu-workers").selectOption("1");
+  await page.locator("#solve-backend").selectOption("cpu");
+  await installSavedSpeedTest(page, "cpu");
+  await page.evaluate(() => {
+    const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v1"));
+    speed.cpu.rate = Math.floor(Number(1n << 36n) * 1000 / (45 * 60 * 1000));
+    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(speed));
+  });
+  await page.goto("/");
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
+  expect(singleSubmissions).toBe(1);
+  expect(batchSubmissions).toBe(0);
+});
+
 test("count mode allocates full candidate ranges and reuses the same guest and run after reload", async ({ page }) => {
   await mockAssignedSolveWorker(page);
   await signInDevelopmentAccount(page);
@@ -666,12 +729,19 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
   });
   expect(queuedBeforeAck).not.toBeNull();
   const queueLimits = await page.evaluate(async () => {
-    const { getPendingUpload, putPendingUpload, MAX_UPLOAD_RECORD_BYTES } = await import("/upload-queue.js");
+    const { getPendingUpload, putPendingUpload, deletePendingUploads, MAX_UPLOAD_RECORD_BYTES } = await import("/upload-queue.js");
     const current = (await getPendingUpload()).payload;
     const oversized = { ...current, result: { ...current.result, padding: "x".repeat(MAX_UPLOAD_RECORD_BYTES) } };
     const sizeError = await putPendingUpload(oversized).then(() => null, error => error.message);
-    const second = { ...current, submissionId: crypto.randomUUID() };
-    const fullError = await putPendingUpload(second).then(() => null, error => error.message);
+    let fullError = null;
+    const added = [];
+    for (let index = 0; index < 5; index++) {
+      const next = { ...current, submissionId: crypto.randomUUID() };
+      const error = await putPendingUpload(next).then(() => null, failure => failure.message);
+      if (error) { fullError = error; break; }
+      added.push(next.submissionId);
+    }
+    await deletePendingUploads(added);
     return { sizeError, fullError };
   });
   expect(queueLimits.sizeError).toContain("exceeds 1048576 bytes");

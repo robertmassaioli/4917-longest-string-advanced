@@ -1,10 +1,10 @@
 import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
 import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-resolver.js";
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
-import { deletePendingUpload, getPendingUpload, putPendingUpload, receiptMatchesPayload } from "./upload-queue.js";
+import { deletePendingUploads, getPendingUpload, getPendingUploads, putPendingUpload, receiptMatchesPayload } from "./upload-queue.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
-import { DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
+import { DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
 import { ApiError, CampaignListResponse, ConfigurationResponse, GuestSessionRequest, GuestSessionResponse, runsProtobuf } from "./protobuf-api.js";
 
 const output = document.querySelector("#output");
@@ -159,6 +159,8 @@ async function runStartPreflight(config) {
   });
   if (plan.batchSize < 1) throw new Error("Thank you for offering to help. This device cannot finish one full candidate range within the time remaining and the twofold lease safety margin. Choose a faster evaluator or adjust the run time settings.");
   config.backend = result.recommendedBackend;
+  config.batchUploadEligible = plan.batchUploadEligible;
+  config.requestedRanges = plan.batchSize;
   activeSpeedTestResult = result;
   config.cpuWorkers = result.recommendedBackend === "cpu" && result.fastestCpuBackend === "cpu"
     ? "1" : String(result.cpuWorkers ?? config.cpuWorkers ?? solveCpuWorkers.value);
@@ -172,7 +174,7 @@ async function requestedRangesForLease() {
     if (plan.remainingRanges === 0) return { requestedRanges: 0 };
     throw new Error("The remaining run time is too short to safely request another full candidate range.");
   }
-  return { requestedRanges: plan.batchSize };
+  return { requestedRanges: plan.batchSize, batchUploadEligible: plan.batchUploadEligible };
 }
 
 function readSavedSolveRun() {
@@ -290,7 +292,7 @@ async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
 function runRequestMessage(path, body) {
   if (!path.startsWith("/api/v1/runs")) return null;
   const P = runsProtobuf;
-  const action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results)$/)?.[1];
+  const action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results(?::batch)?)$/)?.[1];
   if (path === "/api/v1/runs") {
     const message = new P.CreateRunRequest().setCampaignId(body.campaignId).setCandidateAllowance(String(body.candidateAllowance));
     message.setStopCondition(stopConditionMessage(body.stopCondition));
@@ -299,6 +301,9 @@ function runRequestMessage(path, body) {
   if (action === "lease") return new P.LeaseCandidateRangesRequest().setRequestedRanges(body.requestedRanges);
   if (action === "results") return new P.SubmitCandidateRangeRequest().setSubmissionId(body.submissionId)
     .setAssignment(assignmentMessage(body.assignment)).setResult(candidateResultMessage(body.result));
+  if (action === "results:batch") return new P.SubmitCandidateRangeBatchRequest().setSubmissionsList(body.submissions.map(item =>
+    new P.SubmitCandidateRangeRequest().setSubmissionId(item.submissionId)
+      .setAssignment(assignmentMessage(item.assignment)).setResult(candidateResultMessage(item.result))));
   if (action) {
     const Type = action === "pause" ? P.PauseRunRequest : action === "resume" ? P.ResumeRunRequest : P.StopRunRequest;
     return new Type().setRunId(decodeURIComponent(path.split("/")[4]));
@@ -339,9 +344,10 @@ function candidateResultMessage(value) {
 }
 
 function decodeRunResponse(path, bytes) {
-  const P = runsProtobuf, action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results)$/)?.[1];
+  const P = runsProtobuf, action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results(?::batch)?)$/)?.[1];
   const Type = path === "/api/v1/runs" ? P.CreateRunResponse
     : action === "lease" ? P.LeaseCandidateRangesResponse
+      : action === "results:batch" ? P.SubmitCandidateRangeBatchResponse
       : action === "results" ? P.SubmitCandidateRangeResponse
         : action === "pause" ? P.PauseRunResponse : action === "resume" ? P.ResumeRunResponse
           : action === "stop" ? P.StopRunResponse : P.ReadRunResponse;
@@ -351,6 +357,11 @@ function decodeRunResponse(path, bytes) {
   if (action === "lease") return { status: leaseOutcomeName(value.outcome), reason: value.waitingReason === P.LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT ? "reservation-limit" : undefined,
     assignments: value.assignmentsList.map(assignmentObject) };
   if (action === "results") return { receipt: receiptObject(value.receipt) };
+  if (action === "results:batch") return { outcomes: value.outcomesList.map(item => ({
+    submissionId: item.submissionId, status: Object.entries(P.BatchSubmissionStatus)
+      .find(([, number]) => number === item.status)?.[0]?.replace("BATCH_SUBMISSION_STATUS_", "").toLowerCase(),
+    errorCode: item.errorCode, receipt: receiptObject(item.receipt),
+  })) };
   return { run: runObject(value.run), outstandingLeases: value.outstandingLeasesList.map(x => x),
     outstandingCandidates: value.outstandingCandidates, outstandingUnits: value.outstandingUnits,
     submittedCandidates: value.submittedCandidates, receipts: value.receiptsList.map(receiptObject),
@@ -403,42 +414,63 @@ async function migrateLegacyPendingUpload() {
 }
 
 async function deliverPendingUploadOnce() {
-  let record;
+  let records;
   try {
     await migrateLegacyPendingUpload();
-    record = await getPendingUpload();
-    if (!record) {
+    records = await getPendingUploads();
+    if (!records?.length) {
       showUploadQueueMessage("No pending candidate-range upload.");
       return true;
     }
+    const runId = records[0].runId;
     if (!navigator.onLine) {
-      showUploadQueueMessage(`One complete candidate range is safely queued (${record.byteLength} bytes); waiting for a connection.`);
+      showUploadQueueMessage(`${records.length} complete candidate range${records.length === 1 ? " is" : "s are"} safely queued; waiting for a connection.`);
       return false;
     }
-    showUploadQueueMessage(`Uploading saved complete candidate range ${record.submissionId}…`);
-    const { contentHash: _legacyContentHash, ...savedPayload } = record.payload;
-    const wirePayload = { ...savedPayload, assignment: assignmentToWire(record.payload.assignment) };
-    const response = await solveRequest(`/api/v1/runs/${encodeURIComponent(record.runId)}/results`, wirePayload);
-    if (!receiptMatchesPayload(response?.receipt, record.payload))
-      throw new Error("Server acknowledgement did not match the saved receipt; evidence remains queued");
-    await deletePendingUpload(record.submissionId);
-    if (solveRunInfo?.runId === record.runId) {
-      const active = solveRunInfo.activeAssignment;
-      if (!active || active.jobId === record.payload.assignment.jobId) {
-        delete solveRunInfo.activeRequestId;
-        delete solveRunInfo.activeRequestedRanges;
-        delete solveRunInfo.activeAssignment;
-        localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+    if (records.some(record => record.runId !== runId)) throw new Error("Saved results from different runs cannot share a batch");
+    const singleFastPath = records.length === 1;
+    showUploadQueueMessage(singleFastPath
+      ? `Uploading saved complete candidate range ${records[0].submissionId}…`
+      : `Uploading ${records.length} saved candidate-range result${records.length === 1 ? "" : "s"} in one request…`);
+    const outcomes = singleFastPath
+      ? await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results`, {
+        ...records[0].payload, assignment: assignmentToWire(records[0].payload.assignment),
+      }).then(value => [{ submissionId: records[0].submissionId, status: "accepted", receipt: value.receipt }])
+      : (await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results:batch`, {
+        submissions: records.map(record => ({ ...record.payload,
+          assignment: assignmentToWire(record.payload.assignment) })),
+      })).outcomes;
+    if (!Array.isArray(outcomes) || outcomes.length !== records.length)
+      throw new Error("Server acknowledgement did not include every saved result; evidence remains queued");
+    const byId = new Map(outcomes.map(outcome => [outcome.submissionId, outcome]));
+    const acceptedIds = [];
+    for (const record of records) {
+      const outcome = byId.get(record.submissionId);
+      if (!outcome) throw new Error("Server acknowledgement did not match a saved result; evidence remains queued");
+      if (["accepted", "already_recorded"].includes(outcome.status)) {
+        if (!receiptMatchesPayload(outcome.receipt, record.payload))
+          throw new Error(`Server acknowledgement did not match saved result ${record.submissionId}; evidence remains queued`);
+        acceptedIds.push(record.submissionId);
+      } else {
+        showUploadQueueMessage(`Candidate range ${record.submissionId} was rejected (${outcome.errorCode || "unknown_error"}); its evidence remains stored locally.`);
       }
     }
-      showUploadQueueMessage(`Candidate range ${record.submissionId} has a durable server receipt; validation is pending.`);
-    if (solveRunInfo?.runId === record.runId) await refreshSolveStatus().catch(() => null);
-    return true;
+    if (acceptedIds.length) await deletePendingUploads(acceptedIds);
+    if (solveRunInfo?.runId === runId) {
+      const acceptedJobs = new Set(records.filter(record => acceptedIds.includes(record.submissionId))
+        .map(record => record.payload.assignment.jobId));
+      if (acceptedJobs.has(solveRunInfo.activeAssignment?.jobId)) delete solveRunInfo.activeAssignment;
+      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+      await refreshSolveStatus().catch(() => null);
+    }
+    const allAccepted = acceptedIds.length === records.length;
+    if (allAccepted) showUploadQueueMessage(`durable server receipt recorded for ${acceptedIds.length} candidate-range result${acceptedIds.length === 1 ? "" : "s"}; validation is pending.`);
+    return allAccepted;
   } catch (error) {
-    if (record && (error.status === 400 || error.status === 409)) {
-      showUploadQueueMessage(`Saved candidate range ${record.submissionId} is stale or rejected. It remains stored locally and has not been credited: ${error.message}`);
+    if (records?.length && (error.status === 400 || error.status === 409)) {
+      showUploadQueueMessage(`Saved candidate range${records.length === 1 ? "" : " batch"} is stale or rejected. Its evidence remains stored locally and has not been credited: ${error.message}`);
     } else {
-      showUploadQueueMessage(`Upload remains queued locally${record ? ` (${record.byteLength} bytes)` : ""}; no new candidate range will be leased: ${error.message}`);
+      showUploadQueueMessage(`Upload remains queued locally${records?.length ? ` (${records.length} results)` : ""}; no new candidate range will be leased: ${error.message}`);
     }
     return false;
   }
@@ -1081,8 +1113,15 @@ async function solveLoop(config) {
       await createSolveRun(newConfig);
       status = await refreshSolveStatus();
     }
-    // Drain the one durable payload before looking at lifecycle state or asking for any new work.
-    if (!await deliverPendingUpload()) return;
+    // Resume any still-active sequential allocation before flushing its partial
+    // batch, provided the saved speed plan and 30-minute window still permit it.
+    const savedUploads = await getPendingUploads();
+    const hasLiveSavedAssignment = [solveRunInfo.activeAssignment, ...(solveRunInfo.pendingAssignments ?? [])]
+      .some(assignment => assignment && Date.parse(assignment.lease.expiresAt) > Date.now());
+    const canResumeSavedBatch = status?.run.state === "active" && savedUploads?.length && hasLiveSavedAssignment &&
+      solveRunInfo.activeBatchUploadEligible === true && solveRunInfo.activeBatchStartedAt &&
+      Date.now() - solveRunInfo.activeBatchStartedAt < DEFAULT_BATCH_PROCESSING_WINDOW_MS;
+    if (!canResumeSavedBatch && !await deliverPendingUpload()) return;
     if (status?.run.state === "paused") throw new Error("This run is paused. Choose Resume to continue it.");
     if (["stopped", "expired", "completed"].includes(status?.run.state)) throw new Error(`This run is ${status.run.state}. Choose New run to create another.`);
     if (solvePauseRequested && solveRunInfo) {
@@ -1100,8 +1139,11 @@ async function solveLoop(config) {
       if (!assignment) assignment = solveRunInfo.pendingAssignments?.shift();
       if (assignment) localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (!assignment) {
+        const queued = await getPendingUploads();
+        if (queued?.length && !await deliverPendingUpload()) return;
         const requestPayload = solveRunInfo.activeRequestId && solveRunInfo.activeRequestedRanges
-          ? { requestedRanges: solveRunInfo.activeRequestedRanges } : await requestedRangesForLease();
+          ? { requestedRanges: solveRunInfo.activeRequestedRanges,
+            batchUploadEligible: solveRunInfo.activeBatchUploadEligible } : await requestedRangesForLease();
         if (requestPayload.requestedRanges < 1) {
           solveOutput.textContent = "Run allowance complete. No further candidate ranges will be requested.";
           break;
@@ -1109,6 +1151,7 @@ async function solveLoop(config) {
         const requestId = solveRunInfo.activeRequestId ?? crypto.randomUUID();
         solveRunInfo.activeRequestId = requestId;
         solveRunInfo.activeRequestedRanges = requestPayload.requestedRanges;
+        solveRunInfo.activeBatchUploadEligible = requestPayload.batchUploadEligible;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
         const lease = await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, requestPayload);
         if (solvePauseRequested || solveStopRequested) break;
@@ -1117,6 +1160,8 @@ async function solveLoop(config) {
           delete solveRunInfo.activeRequestId;
           delete solveRunInfo.activeRequestedRanges;
           solveRunInfo.pendingAssignments = lease.assignments.map(assignmentFromWire);
+          solveRunInfo.activeBatchUploadEligible = requestPayload.batchUploadEligible === true;
+          solveRunInfo.activeBatchStartedAt = Date.now();
           assignment = solveRunInfo.pendingAssignments.shift();
           localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
         } else {
@@ -1200,9 +1245,24 @@ async function solveLoop(config) {
         result: evaluated.result,
       };
       await putPendingUpload(payload);
-      showUploadQueueMessage("Complete candidate range saved locally before upload.");
-      if (!await deliverPendingUpload()) break;
       delete solveRunInfo.activeAssignment;
+      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+      const queued = await getPendingUploads();
+      const hasMoreAssigned = solveRunInfo.pendingAssignments?.some(next => Date.parse(next.lease.expiresAt) > Date.now());
+      const batchWindowElapsed = solveRunInfo.activeBatchStartedAt &&
+        Date.now() - solveRunInfo.activeBatchStartedAt >= DEFAULT_BATCH_PROCESSING_WINDOW_MS;
+      if (queued?.length && hasMoreAssigned && solveRunInfo.activeBatchUploadEligible && !batchWindowElapsed &&
+          !solvePauseRequested && !solveStopRequested) {
+        showUploadQueueMessage(`${queued.length} complete result${queued.length === 1 ? "" : "s"} safely saved; processing the remaining assigned ranges for one batch upload.`);
+        continue;
+      }
+      showUploadQueueMessage(`${queued?.length ?? 1} complete result${queued?.length === 1 ? "" : "s"} safely saved before upload.`);
+      if (!await deliverPendingUpload()) break;
+      if (hasMoreAssigned) solveRunInfo.activeBatchStartedAt = Date.now();
+      else {
+        delete solveRunInfo.activeBatchStartedAt;
+        delete solveRunInfo.activeBatchUploadEligible;
+      }
       localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
       if (solvePauseRequested || solveStopRequested) break;
     }

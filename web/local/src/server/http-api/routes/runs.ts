@@ -12,6 +12,8 @@ const { CreateRunRequest, CreateRunResponse, Run: RunMessage, RunStopCondition: 
   LeaseCandidateRangesResponse, AssignedCandidateRange, LeaseMetadata, EvaluatorIdentity,
   CandidateRangeResult, OutcomeCounts, LengthResult, WinningCandidate, ResultValidation,
   SubmitCandidateRangeRequest, SubmitCandidateRangeResponse, SubmissionReceipt: ReceiptMessage,
+  SubmitCandidateRangeBatchRequest, SubmitCandidateRangeBatchResponse, CandidateRangeSubmissionOutcome,
+  BatchSubmissionStatus,
   PauseRunRequest, PauseRunResponse, ResumeRunRequest, ResumeRunResponse, StopRunRequest,
   StopRunResponse, ListRunReceiptsRequest, ListRunReceiptsResponse, RunEvidenceSummary,
   ListRunEvidenceRequest, ListRunEvidenceResponse, EvidenceWinner, ListEvidenceWinnersRequest,
@@ -88,6 +90,50 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
     return protobufResponse(response);
   });
 
+  app.post("/api/v1/runs/:runId/results:batch", async context => {
+    const runId = context.req.param("runId");
+    await ownedRun(context, service, runId);
+    // A batch may contain five individually valid requests, each of which is
+    // bounded by the ordinary request limit.
+    const request = await decodeProtobufRequest(context.req.raw,
+      options.maxRequestBytes * MAX_BATCH_SUBMISSIONS, SubmitCandidateRangeBatchRequest);
+    const submissions = request.getSubmissionsList();
+    if (submissions.length < 1 || submissions.length > MAX_BATCH_SUBMISSIONS)
+      throw new HttpError(400, `submissions must contain between 1 and ${MAX_BATCH_SUBMISSIONS} items`);
+
+    const items = submissions.map(message => ({ value: message.toObject(), byteLength: message.serializeBinary().byteLength }));
+    const submissionIdCounts = countBy(items, item => item.value.submissionId);
+    const rangeCounts = countBy(items, item => {
+      const assignment = item.value.assignment;
+      if (!assignment?.campaignId || !assignment.prefix) return null;
+      return `${assignment.campaignId}:${assignment.prefix}`;
+    });
+    const outcomes: InstanceType<typeof CandidateRangeSubmissionOutcome>[] = [];
+    for (const { value: item, byteLength } of items) {
+      const submissionId = item.submissionId ?? "";
+      let outcome: InstanceType<typeof CandidateRangeSubmissionOutcome>;
+      if (byteLength > options.maxRequestBytes) {
+        outcome = batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "item_too_large");
+      } else if (!submissionId) {
+        outcome = batchOutcome("", BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "invalid_submission_id");
+      } else if ((submissionIdCounts.get(submissionId) ?? 0) > 1) {
+        outcome = batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED,
+          "duplicate_submission_id_in_batch");
+      } else {
+        const rangeKey = item.assignment?.campaignId && item.assignment?.prefix
+          ? `${item.assignment.campaignId}:${item.assignment.prefix}` : null;
+        if (rangeKey && (rangeCounts.get(rangeKey) ?? 0) > 1) {
+          outcome = batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED,
+            "duplicate_range_in_batch");
+        } else {
+          outcome = await submitBatchItem(service, runId, item);
+        }
+      }
+      outcomes.push(outcome);
+    }
+    return protobufResponse(new SubmitCandidateRangeBatchResponse().setOutcomesList(outcomes));
+  });
+
   app.post("/api/v1/runs/:runId/:action", async context => {
     const runId = context.req.param("runId");
     await ownedRun(context, service, runId);
@@ -147,6 +193,59 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
       .setWinnerCount(String(e.winnerCount)))).setNextCursor(page.nextCursor ?? "");
     return protobufResponse(response);
   });
+}
+
+const MAX_BATCH_SUBMISSIONS = 5;
+
+function countBy<T>(items: T[], keyFor: (item: T) => string | null | undefined): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const key = keyFor(item);
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+async function submitBatchItem(service: RunRouteService, runId: string, item: any): Promise<InstanceType<typeof CandidateRangeSubmissionOutcome>> {
+  const submissionId = item.submissionId ?? "";
+  try {
+    if (!submissionId) return batchOutcome("", BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "invalid_submission_id");
+    if (!item.assignment || !item.result)
+      return batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "invalid_submission");
+    const assignment = parseAssignedInterval(assignmentDomain(item.assignment));
+    if (assignment.runId !== runId)
+      return batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "job_mismatch");
+    const canonical = parseCanonicalUnitResult(resultDomain(item.result), assignment);
+    const { validation: _validation, ...workerResult } = canonical;
+    const existingResult = service.getReceipt?.(submissionId);
+    const existing = existingResult && typeof (existingResult as Promise<unknown>).then === "function"
+      ? await existingResult : existingResult;
+    const submitResult = service.submit({ submissionId, assignment, result: workerResult });
+    const receipt = await submitResult;
+    return batchOutcome(submissionId,
+      existing ? BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED : BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED,
+      "", receiptMessage(receipt));
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)) throw error;
+    return batchOutcome(submissionId, BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, batchErrorCode(error));
+  }
+}
+
+function batchOutcome(submissionId: string, status: number, errorCode: string, receipt?: any): InstanceType<typeof CandidateRangeSubmissionOutcome> {
+  const outcome = new CandidateRangeSubmissionOutcome().setSubmissionId(submissionId).setStatus(status).setErrorCode(errorCode);
+  if (receipt) outcome.setReceipt(receipt);
+  return outcome;
+}
+
+function batchErrorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  if (message.includes("submission id") && (message.includes("different") || message.includes("conflict"))) return "submission_id_conflict";
+  if (message.includes("stale") || message.includes("generation")) return "stale_lease_generation";
+  if (message.includes("expired")) return "lease_expired";
+  if (message.includes("already has a submission receipt") || message.includes("terminal") || message.includes("does not accept new results")) return "job_terminal";
+  if (message.includes("owner") || message.includes("account") || message.includes("caller")) return "not_job_owner";
+  if (message.includes("job") && message.includes("mismatch")) return "job_mismatch";
+  return "invalid_result";
 }
 
 function runMessage(run: any): any {

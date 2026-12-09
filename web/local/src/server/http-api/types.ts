@@ -1,7 +1,7 @@
 import type { HttpBindings } from "@hono/node-server";
 import type { Hono } from "hono";
 import type { ApplicationPort } from "../../../../../coordinator/core/application-port.ts";
-import type { Campaign } from "../../../../../coordinator/core/contracts.ts";
+import type { Campaign, SubmissionReceipt } from "../../../../../coordinator/core/contracts.ts";
 import type { AccountService } from "../../../../../shared/account.ts";
 import type { AccountLoginService } from "../../../../../shared/account-login.ts";
 import type { ContributionService } from "../../../../../shared/contribution.ts";
@@ -54,4 +54,6 @@ export interface RunRouteOptions {
   emailAuth?: LocalApiOptions["emailAuth"];
 }
 
-export type RunRouteService = LocalApiService;
+export type RunRouteService = LocalApiService & {
+  getReceipt?(submissionId: string): SubmissionReceipt | undefined | Promise<SubmissionReceipt | undefined>;
+};

@@ -41,3 +41,24 @@ test("run lease transport uses requested ranges and prefix-only assignments", ()
   assert.equal("interval" in decodedAssignment, false);
   assert.equal("length" in decodedAssignment, false);
 });
+
+test("batch submission messages round trip independent items and partial outcomes", () => {
+  const request = new Runs.SubmitCandidateRangeBatchRequest().setSubmissionsList([
+    new Runs.SubmitCandidateRangeRequest().setSubmissionId("sub-a"),
+    new Runs.SubmitCandidateRangeRequest().setSubmissionId("sub-b"),
+  ]);
+  const decodedRequest = Runs.SubmitCandidateRangeBatchRequest.deserializeBinary(request.serializeBinary()).toObject();
+  assert.deepEqual(decodedRequest.submissionsList.map(item => item.submissionId), ["sub-a", "sub-b"]);
+
+  const response = new Runs.SubmitCandidateRangeBatchResponse().setOutcomesList([
+    new Runs.CandidateRangeSubmissionOutcome().setSubmissionId("sub-a")
+      .setStatus(Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED),
+    new Runs.CandidateRangeSubmissionOutcome().setSubmissionId("sub-b")
+      .setStatus(Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED).setErrorCode("lease_expired"),
+  ]);
+  const decodedResponse = Runs.SubmitCandidateRangeBatchResponse.deserializeBinary(response.serializeBinary()).toObject();
+  assert.deepEqual(decodedResponse.outcomesList.map(item => [item.submissionId, item.status, item.errorCode]), [
+    ["sub-a", Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED, ""],
+    ["sub-b", Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "lease_expired"],
+  ]);
+});

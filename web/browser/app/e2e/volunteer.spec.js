@@ -137,7 +137,8 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   const dialog = page.getByRole("dialog", { name: "Your run is ready" });
   await expect(dialog).toBeVisible({ timeout: 20_000 });
   await expect(dialog).toContainText("WebGPU");
-  await expect(dialog).toContainText("10 candidate ranges at a time");
+  await expect(dialog).toContainText("5 candidate ranges at a time");
+  await expect(dialog).toContainText("30-minute window");
   await expect(dialog).toContainText("sequentially");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("p18-last-speed-test-v1") !== null)).toBe(true);
   const completedSpeedSearches = await page.evaluate(() => window.__speedSearchCount);

@@ -12,8 +12,8 @@ adjudication lifecycle. Batching reduces request overhead for clients that
 finish multiple ranges before they can upload, without creating a new unit of
 validation or credit.
 
-This proposal specifies an API contract only. It does not implement batching
-or change the result, lease, account, or adjudication rules.
+Implementation status: implemented in the browser and local Protobuf API.
+Batching does not change the result, lease, account, or adjudication rules.
 
 ## Goals
 
@@ -186,18 +186,29 @@ that item.
 - Require between one and five items per call.
 - Apply the existing maximum decoded request-body size, and bound aggregate
   repeated winner IDs across the whole request as well as each result's
-  existing per-result limits. The implementation must choose concrete byte
-  and aggregate-field ceilings before release; five maximum-size results must
-  not multiply memory use without bound.
+  existing per-result limits. The batch route allows at most five times the
+  configured single-request byte ceiling, preserving a fixed upper bound on
+  decoded batch size.
 - A client should batch only completed results that it is already entitled to
   submit. It may continue sequential candidate-range execution and accumulate
   completed results while an upload is pending. Batching does not require
   parallel candidate execution, and the client must not start extra work to
   fill a batch.
-- A client may send a batch before it reaches five items. It should flush on
-  five items, an existing upload/queue durability boundary, or a bounded
-  delay chosen by the client implementation. Batching must not delay a result
-  beyond its existing lease submission deadline.
+- A client may send a batch before it reaches five items. The browser's default
+  speed plan requests up to five ranges whose sequential estimated processing
+  time fits within 30 minutes. It also honors the configured maximum, remaining
+  run allowance and time, and the existing half-expiry safety rule. If one
+  range alone is estimated to exceed 30 minutes, the browser requests one
+  range and uploads that result promptly with the single-item operation.
+- A fast browser processes the assignments from one lease response
+  sequentially, stores each complete result locally, then sends them together
+  once all those assignments finish within 30 minutes. If observed processing
+  crosses that window, it uploads completed results and continues with the
+  still-active assignments. A one-item upload uses the single-item operation
+  because batching cannot reduce request count.
+- Flush when the client pauses or stops, or when it must resolve saved uploads
+  before leasing new work. Batching must not delay a result beyond its existing
+  lease submission deadline.
 - Following a timeout or lost connection, retry items whose outcomes were not
   observed with the same submission IDs and unchanged payloads. Do not create
   new submission IDs for retries. Items already durably accepted return their
@@ -217,6 +228,19 @@ the existing single-submit contract. An item first received after expiry is
 rejected as `lease_expired`; an old generation after reassignment is rejected
 as `stale_lease_generation`. A valid sibling item remains eligible even if
 another item's lease is expired or stale.
+
+## Implemented local behavior
+
+The browser uses `POST /api/v1/runs/{runId}/results:batch` for two through five
+completed items. The route validates each item independently and returns an
+ordered per-item outcome with a durable receipt for accepted or already-recorded
+items. Expected item errors do not roll back successful siblings. The browser
+retries saved items with their original submission IDs, and only removes items
+whose receipts match the saved payloads.
+
+The Protobuf source is `shared/proto/longest_string/v1/runs.proto`. Generated
+JavaScript remains a build artifact; run `npm --prefix shared run generate`
+before building or testing code that imports generated messages.
 
 Batching does not extend, renew, or reserve leases, and the client should not
 wait for a full batch if doing so risks expiry. A stale, cancelled, superseded,

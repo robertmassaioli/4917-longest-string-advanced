@@ -226,31 +226,37 @@ function encodeApiRequest(path: string, raw: any): Uint8Array {
     return request.serializeBinary();
   }
   if (path.endsWith("/lease")) return new R.LeaseCandidateRangesRequest().setRequestedRanges(raw.requestedRanges).serializeBinary();
+  if (path.endsWith("/results:batch")) return new R.SubmitCandidateRangeBatchRequest()
+    .setSubmissionsList(raw.submissions.map((item: any) => candidateSubmissionMessage(item))).serializeBinary();
   if (path.endsWith("/results")) {
     if (!raw.assignment || !raw.result) return new R.SubmitCandidateRangeRequest().serializeBinary();
-    const assignment = raw.assignment;
-    const wireAssignment = new R.AssignedCandidateRange().setJobId(assignment.jobId).setCampaignId(assignment.campaignId)
-      .setRunId(assignment.runId).setPrefix(assignment.prefix ?? (BigInt(assignment.interval.startId) >> 36n).toString(16).padStart(7, "0"))
-      .setLease(new R.LeaseMetadata().setGeneration(String(assignment.lease.generation)).setToken(assignment.lease.token)
-        .setExpiresAtMs(String(Date.parse(assignment.lease.expiresAt))))
-      .setEvaluator(new R.EvaluatorIdentity().setSemanticsRevision(assignment.evaluator.semanticsRevision).setBuildId(assignment.evaluator.buildId));
-    const result = raw.result;
-    const wireResult = new R.CandidateRangeResult().setJobId(result.jobId).setCampaignId(result.campaignId).setRunId(result.runId)
-      .setLeaseGeneration(String(result.leaseGeneration))
-      .setEvaluator(new R.EvaluatorIdentity().setSemanticsRevision(result.evaluator.semanticsRevision).setBuildId(result.evaluator.buildId))
-      .setOutcomes(new R.OutcomeCounts().setHalted(result.outcomes.halted).setCycled(result.outcomes.cycled)
-        .setPruned(result.outcomes.pruned).setErrors(result.outcomes.errors));
-    wireResult.setWinnersByLengthList(Object.entries(result.winnersByLength).map(([length, bucket]: [string, any]) =>
-      new R.LengthResult().setEffectiveProgramLength(Number(length)).setBestScore(bucket.bestScore)
-        .setWinnersList(bucket.winners.map((winner: any) => new R.WinningCandidate().setId(winner.id)))));
-    return new R.SubmitCandidateRangeRequest().setSubmissionId(raw.submissionId).setAssignment(wireAssignment)
-      .setResult(wireResult).serializeBinary();
+    return candidateSubmissionMessage(raw).serializeBinary();
   }
   if (path.endsWith("/pause")) return new R.PauseRunRequest().serializeBinary();
   if (path.endsWith("/resume")) return new R.ResumeRunRequest().serializeBinary();
   if (path.endsWith("/stop")) return new R.StopRunRequest().serializeBinary();
   if (path === "/api/v1/account/logout") return new Uint8Array();
   throw new Error(`No Protobuf request mapping for ${path}`);
+}
+
+function candidateSubmissionMessage(raw: any) {
+  const R = RunsProtobuf;
+  const assignment = raw.assignment;
+  const wireAssignment = new R.AssignedCandidateRange().setJobId(assignment.jobId).setCampaignId(assignment.campaignId)
+    .setRunId(assignment.runId).setPrefix(assignment.prefix ?? (BigInt(assignment.interval.startId) >> 36n).toString(16).padStart(7, "0"))
+    .setLease(new R.LeaseMetadata().setGeneration(String(assignment.lease.generation)).setToken(assignment.lease.token)
+      .setExpiresAtMs(String(Date.parse(assignment.lease.expiresAt))))
+    .setEvaluator(new R.EvaluatorIdentity().setSemanticsRevision(assignment.evaluator.semanticsRevision).setBuildId(assignment.evaluator.buildId));
+  const result = raw.result;
+  const wireResult = new R.CandidateRangeResult().setJobId(result.jobId).setCampaignId(result.campaignId).setRunId(result.runId)
+    .setLeaseGeneration(String(result.leaseGeneration))
+    .setEvaluator(new R.EvaluatorIdentity().setSemanticsRevision(result.evaluator.semanticsRevision).setBuildId(result.evaluator.buildId))
+    .setOutcomes(new R.OutcomeCounts().setHalted(result.outcomes.halted).setCycled(result.outcomes.cycled)
+      .setPruned(result.outcomes.pruned).setErrors(result.outcomes.errors));
+  wireResult.setWinnersByLengthList(Object.entries(result.winnersByLength).map(([length, bucket]: [string, any]) =>
+    new R.LengthResult().setEffectiveProgramLength(Number(length)).setBestScore(bucket.bestScore)
+      .setWinnersList(bucket.winners.map((winner: any) => new R.WinningCandidate().setId(winner.id)))));
+  return new R.SubmitCandidateRangeRequest().setSubmissionId(raw.submissionId).setAssignment(wireAssignment).setResult(wireResult);
 }
 
 async function protobufMessage<T extends { toObject(): any }>(response: Response, Message: { deserializeBinary(bytes: Uint8Array): T }): Promise<T> {
@@ -353,6 +359,53 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   const status = await protobufObject(statusResponse, RunsProtobuf.ReadRunResponse);
   assert.equal(status.run.state, RunsProtobuf.RunState.RUN_STATE_COMPLETED);
   assert.deepEqual(status.receiptsList.map(item => [item.submissionId, item.validation]), [["http-submission-1", RunsProtobuf.SubmissionValidation.SUBMISSION_VALIDATION_PENDING]]);
+});
+
+test("batch submission records valid results independently and reports idempotent retries", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1",
+    candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie);
+  const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
+  const leaseResponse = await post(api.baseUrl, `/api/v1/runs/${run.runId}/lease`, { requestedRanges: 2 }, guest.cookie);
+  const { assignmentsList } = await protobufObject(leaseResponse, RunsProtobuf.LeaseCandidateRangesResponse);
+  assert.equal(assignmentsList.length, 2);
+  const assignments = assignmentsList.map(expandProtobufAssignment);
+  const submissions = assignments.map((assignment, index) => ({ submissionId: `batch-${index}`,
+    assignment, result: cycleReport(assignment) }));
+  submissions[1].result.outcomes.errors = "1";
+
+  const response = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, guest.cookie);
+  assert.equal(response.status, 200, await response.clone().text());
+  const decoded = await protobufObject(response, RunsProtobuf.SubmitCandidateRangeBatchResponse);
+  assert.deepEqual(decoded.outcomesList.map(item => [item.submissionId, item.status, item.errorCode]), [
+    ["batch-0", RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED, ""],
+    ["batch-1", RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED, "invalid_result"],
+  ]);
+  assert.equal(service.getReceipt("batch-0")?.validation, "pending");
+  assert.equal(service.getReceipt("batch-1"), undefined);
+
+  const retry = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, guest.cookie);
+  assert.equal(retry.status, 200);
+  const retried = await protobufObject(retry, RunsProtobuf.SubmitCandidateRangeBatchResponse);
+  assert.equal(retried.outcomesList[0].status, RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED);
+  assert.equal(retried.outcomesList[1].status, RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED);
+});
+
+test("batch submission rejects an envelope with more than five results before writing", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service);
+  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1" }, guest.cookie);
+  const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
+  const request = new RunsProtobuf.SubmitCandidateRangeBatchRequest().setSubmissionsList(Array.from({ length: 6 }, () =>
+    new RunsProtobuf.SubmitCandidateRangeRequest()));
+  const response = await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, request.serializeBinary(), { cookie: guest.cookie });
+  assert.equal(response.status, 400);
+  const error = await protobufObject(response, Protobuf.ApiError);
+  assert.equal(error.code, "request_failed");
+  assert.equal(service.pendingOutbox().length, 0);
 });
 
 test("missing cookies and foreign run owners cannot read or write run state", async context => {
