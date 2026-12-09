@@ -63,6 +63,50 @@ test("campaign dispatch state is persisted and reflected in the administrator ov
   assert.equal(campaign.dispatchReason, "maintenance window");
 });
 
+test("validation readers can inspect persisted run data without owning the run", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, domain, cookies } = fixture;
+  domain.createGuest("another-users-guest");
+  const run = domain.createRun({ runId: "another-users-run", guestId: "another-users-guest", campaignId: "campaign-1",
+    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+
+  const response = await fetch(`${baseUrl}/api/admin/runs/${run.runId}/validation?limit=1&receiptLimit=2&evidenceLimit=3`, {
+    headers: { Cookie: cookies.admin },
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const body = await response.json() as { run: { runId: string; guestId: string }; outstandingLeases: unknown[];
+    receipts: { items: unknown[]; nextCursor: string | null }; evidence: { items: unknown[]; nextCursor: string | null };
+    pendingIngestionCount: number };
+  assert.equal(body.run.runId, "another-users-run");
+  assert.equal(body.run.guestId, "another-users-guest");
+  assert.deepEqual(body.outstandingLeases, []);
+  assert.deepEqual(body.receipts, { items: [], nextCursor: null });
+  assert.deepEqual(body.evidence, { items: [], nextCursor: null });
+  assert.equal(body.pendingIngestionCount, 0);
+});
+
+test("validation reads require the validation capability and validate bounded page limits", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, domain, cookies } = fixture;
+  domain.createGuest("validation-guest");
+  domain.createRun({ runId: "validation-run", guestId: "validation-guest", campaignId: "campaign-1",
+    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const endpoint = `${baseUrl}/api/admin/runs/validation-run/validation`;
+
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(endpoint, { headers: { Cookie: cookies.regular } })).status, 403);
+  assert.equal((await fetch(endpoint, { headers: { Cookie: cookies.limited } })).status, 403);
+  const invalidLimit = await fetch(`${endpoint}?receiptLimit=101`, { headers: { Cookie: cookies.admin } });
+  assert.equal(invalidLimit.status, 400);
+  assert.match((await invalidLimit.json() as { error: string }).error, /receiptLimit/);
+
+  const missingRun = await fetch(`${baseUrl}/api/admin/runs/does-not-exist/validation`, { headers: { Cookie: cookies.admin } });
+  assert.equal(missingRun.status, 404);
+  assert.equal((await missingRun.json() as { error: string }).error, "run not found");
+});
+
 test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {
   const fixture = await setup();
   t.after(fixture.close);
@@ -109,7 +153,7 @@ async function setup() {
     await store.createAccount({ provider: "google", issuer: "https://accounts.google.com", subject }, accountId);
     assert.equal(await store.ensureAuthorization(accountId, { role: "user" }).then(item => item.accountId), accountId);
   }
-  const adminCapabilities = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates", "campaign.manage"] as const;
+  const adminCapabilities = ["accounts.grant_admin", "accounts.manage_admin_capabilities", "accounts.set_trusted", "campaign.block_candidates", "campaign.manage", "validation.read"] as const;
   await store.ensureAuthorization("admin", { role: "administrator", capabilities: [...adminCapabilities] });
   await store.ensureAuthorization("limited", { role: "administrator" });
   domain.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });

@@ -117,6 +117,24 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     }
   });
 
+  app.get("/api/admin/runs/:runId/validation", async context => {
+    await requireCapability(context.req.raw, options, "validation.read");
+    const runId = context.req.param("runId");
+    const run = await service.getRun(runId);
+    if (!run) throw new HttpError(404, "run not found");
+
+    const statusLimit = pageLimit(context.req.query("limit"), "limit");
+    const receiptLimit = pageLimit(context.req.query("receiptLimit"), "receiptLimit");
+    const evidenceLimit = pageLimit(context.req.query("evidenceLimit"), "evidenceLimit");
+    const [status, receipts, evidence, pendingIngestionCount] = await Promise.all([
+      service.runStatus(runId, { limit: statusLimit, cursor: context.req.query("cursor") }),
+      service.listRunReceipts(runId, { limit: receiptLimit, cursor: context.req.query("receiptCursor") }),
+      service.listRunEvidence(runId, { limit: evidenceLimit, cursor: context.req.query("evidenceCursor") }),
+      service.pendingIngestionCount(runId),
+    ]);
+    return context.json({ run, ...status, receipts, evidence, pendingIngestionCount });
+  });
+
   app.post("/api/admin/campaigns/:campaignId/dispatch", async context => {
     const principal = await requireCapability(context.req.raw, options, "campaign.manage");
     const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["paused", "reason"]);
@@ -163,6 +181,14 @@ async function requireAdministrator(request: Request, options: LocalApiOptions) 
 
 async function requirePrincipalCapability(authorization: AccountAuthorization, capability: AdminCapability): Promise<void> {
   if (!authorization.capabilities.includes(capability)) throw new HttpError(403, "administrator capability is required");
+}
+
+function pageLimit(value: string | undefined, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new HttpError(400, `${name} must be an integer from 1 through 100`);
+  return limit;
 }
 
 function accountRow(account: AccountAuthorization | AccountAuthorizationListItem) {
