@@ -1,6 +1,32 @@
 # 029: Candidate-range validation state machine
 
-## Open questions
+## Accepted decisions
+
+- **Q1 — A:** Compare canonical range findings under the same evaluator version.
+- **Q2 — B:** Requeue the same job after expiry and escalate a candidate range
+  after **50 expired assignment leases in one validation cycle**. Count
+  expiries across primary, replay, and tie-break jobs. On the 50th expiry,
+  pause automatic assignments and move the range to `needs_review`. An
+  administrator may close the range without credit or explicitly start a new
+  validation cycle; preserve the previous cycle's expiry count in its history.
+- **Q3 — A:** Send indecisive three-way results to admin review with no credit
+  until an administrator selects a passing result or rejects all attempts.
+- **Q4 — A:** Credit each accepted job once.
+- **Q5 — B:** Delete raw receipts after adjudication and ingestion finish; keep
+  compact decision evidence. Do not clean up evidence while admin review or
+  another dependent operation remains open.
+- **Q6 — A:** Permit at most one active job per range role.
+- **Q7 — B:** Let already-active verification finish, but create no additional
+  jobs after the trusted result is accepted.
+- **Q8 — A:** Record one idempotent negative outcome and define trust changes
+  separately.
+- **Q9 — A:** Apply a fixed, versioned Reliability decrease once per
+  individually invalid job.
+
+## Decision rationale
+
+The alternatives below explain the accepted decisions. The accepted-decision
+paragraphs and the summary above control where an older recommendation differs.
 
 ### Q1. What counts as two results agreeing?
 
@@ -67,7 +93,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Compare only the winning candidate and score:** Easier to implement, but can miss discrepancies in coverage or accounting evidence.
 - **C — Let an operator decide whether two results are equivalent:** Flexible for edge cases, but slows routine acceptance and makes automatic credit harder to explain.
 
-**Recommendation: A — Compare canonical range findings under the same evaluator version.** Validate each result's job and lease identity against its own assignment, then compare the shared range scope, evaluator, complete outcome counts, and per-effective-length best scores and full tied winner sets. Canonicalize decimal values, order effective-length keys numerically, and sort winner IDs numerically so JSON property order and array order do not affect agreement. Compute any per-submission digest internally for storage integrity; define a separate, versioned canonical agreement form that omits job/run/lease-specific identifiers.
+**Accepted decision: A — Compare canonical range findings under the same evaluator version.** Validate each result's job and lease identity against its own assignment, then compare the shared range scope, evaluator, complete outcome counts, and per-effective-length best scores and full tied winner sets. Canonicalize decimal values, order effective-length keys numerically, and sort winner IDs numerically so JSON property order and array order do not affect agreement. Compute any per-submission digest internally for storage integrity; define a separate, versioned canonical agreement form that omits job/run/lease-specific identifiers.
 
 ### Q2. How should repeated expired assignments be bounded?
 
@@ -81,7 +107,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Return it to the pool and escalate after a fixed number of expiries:** Allows the same account to take it again while bounding repeated non-submissions, but requires a threshold and a review path.
 - **C — Retain an expiry counter and assign only to a different account each time:** Avoids repeated assignment to the same account, but can unnecessarily exclude a willing contributor who is available again.
 
-**Recommendation: B — Return it to the pool and escalate after a fixed number of expiries.** Keep the same queue job and clear its expired assignment; do not exclude the previous account from a later primary assignment. Keep the agreed replay behavior that an expired replay assignment is cleared and the queued replay is offered to a third distinct account. Expired assignments do not count as validation results. Choose the expiry limit based on lease duration and observed completion rates.
+**Accepted decision: B — Return it to the pool and escalate after 50 expiries in one validation cycle.** Count each expired assignment lease for the candidate range across its primary, replay, and tie-break jobs. For expiries 1–49, clear the expired lease, keep the same queue job, and make it available for reassignment with a fresh expiry; do not exclude the previous account from a later primary assignment. On expiry 50, clear the lease, pause automatic assignments, and move the range to `needs_review` before another assignment is issued. An administrator may close the range without credit or explicitly start a new validation cycle that requeues the pending job; keep the prior cycle's count and decision in compact history. An expired assignment is never a validation result. Replay replacements continue to use a distinct account.
 
 ### Q3. What happens if three completed validation results produce no two-result agreement after applying the trusted-result rule?
 
@@ -95,7 +121,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Automatically assign more validators until a majority appears:** Can resolve more cases without operators, but creates unbounded work and allows a coordinated majority to dominate.
 - **C — Accept the earliest passing result:** Keeps progress moving, but discards the purpose of independent validation when results disagree.
 
-**Recommendation: A — Mark the range `needs_review` and withhold credit pending an administrator decision.** Provide an admin review screen for indecisive three-way checks. It shows the results and individual validation outcomes for all three jobs. An administrator can select one individually valid result as the winner, or reject all three results and restart the same candidate range from a fresh primary assignment. No credit is applied unless a result is selected and accepted; rejected attempts retain their evidence for the Q5 retention window before cleanup.
+**Accepted decision: A — Mark the range `needs_review` and withhold credit pending an administrator decision.** Provide an admin review screen for indecisive three-way checks. It shows the results and individual validation outcomes for all three jobs. An administrator can select one individually valid result as the winner, or reject all three results and restart the same candidate range from a fresh primary assignment. No credit is applied unless a result is selected and accepted. Preserve raw results while review is open; after the review decision and dependent ingestion finish, Q5 cleanup applies.
 
 ### Q4. How should contribution credit be allocated when two jobs are accepted?
 
@@ -109,7 +135,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Credit only the first job; treat the replay as verification overhead:** Keeps total range credit constant, but gives no contribution credit to the second worker even though they processed the range.
 - **C — Split one range credit between accepted jobs:** Keeps total credit constant while recognizing both, but needs a weighting and rounding rule.
 
-**Recommendation: A — Credit each accepted job once.** Store each applied amount and current credited state on that job, and update the account aggregate atomically with the acceptance decision. This matches the existing Q5 recommendation; the increased aggregate credit for redundantly processed work is the cost of recognizing both accepted jobs.
+**Accepted decision: A — Credit each accepted job once.** Store each applied amount and current credited state on that job, and update the account aggregate atomically with the acceptance decision. The increased aggregate credit for redundantly processed work is the cost of recognizing both accepted jobs.
 
 ### Q5. How long should raw evidence remain after the range reaches an outcome?
 
@@ -123,7 +149,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Delete raw receipts as soon as adjudication and ingestion finish:** Minimizes storage, but limits later investigation to compact evidence.
 - **C — Retain all raw receipts indefinitely:** Maximizes audit detail, but database usage grows with completed work.
 
-**Recommendation: A — Keep raw receipts for a fixed review window, then retain compact decision evidence.** Choose the window before implementation. Never delete evidence while it is needed by replay, tie-break, review, or an in-flight credit update.
+**Accepted decision: B — Delete raw receipts as soon as adjudication and ingestion finish.** Retain compact decision evidence and provenance. Keep raw evidence while validation, pair or three-way adjudication, admin review, credit application, or dependent ingestion remains incomplete; remove it in bounded, retry-safe cleanup once those operations finish. No fixed post-decision retention window is required.
 
 ### Q6. How many active attempts may run for the same candidate range?
 
@@ -137,7 +163,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Permit a configurable number of active jobs per range:** Can accelerate validation but needs a policy for reconciling many results and can spend substantial capacity on one range.
 - **C — Never overlap jobs for one range:** Simplifies ownership and result ordering, but increases latency when a worker is slow and discards useful parallelism.
 
-**Recommendation: A — Permit at most one active job per range role.** It allows parallel processing across primary/replay roles, prevents duplicate replay assignments, and gives submission handling a clear check before it schedules the next step.
+**Accepted decision: A — Permit at most one active job per range role.** It allows parallel processing across primary/replay roles, prevents duplicate replay assignments, and gives submission handling a clear check before it schedules the next step.
 
 ### Q7. What should happen to an independent job already active when a trusted result is accepted?
 
@@ -151,7 +177,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Let already-active verification finish, but create no additional jobs:** Preserves work already underway and may provide extra evidence, but the trusted path can still wait if the result is required before closing.
 - **C — Always wait for all active verifiers before accepting:** Uses all already-assigned work, but makes trusted treatment dependent on the slowest active job.
 
-**Recommendation: B — Let existing work finish, but do not create additional verification jobs.** A trusted result should not spawn a retry; work already assigned should not be silently deleted. The range may accept the trusted answer immediately, but keep the already-active verifier job eligible to submit until its own lease expires. If the server receives its submission before expiry, validate it without any further deadline. If its passing result disagrees, retain the trusted answer and negatively rate the untrusted result; if it matches, retain it as corroboration. This evidence may update the verifier's outcome and rating but cannot replace the accepted answer or reopen the range. A submission received after verifier-lease expiry remains no submission.
+**Accepted decision: B — Let existing work finish, but do not create additional verification jobs.** A trusted result should not spawn a retry; work already assigned should not be silently deleted. The range may accept the trusted answer immediately, but keep the already-active verifier job eligible to submit until its own lease expires. If the server receives its submission before expiry, validate it without any further deadline. If its passing result disagrees, retain the trusted answer and negatively rate the untrusted result; if it matches, retain it as corroboration. This evidence may update the verifier's outcome and rating but cannot replace the accepted answer or reopen the range. A submission received after verifier-lease expiry remains no submission.
 
 ### Q8. How should a negative rating for a discrepant untrusted result in a trusted two-way override affect future trust?
 
@@ -165,7 +191,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Decrement a numeric reliability score and demote at a configured threshold:** Makes ratings actionable and accumulative, but requires score weights, thresholds, and protections against coordinated manipulation.
 - **C — Revoke trusted status after one discrepant result:** Responds quickly to possible misconduct, but risks overreacting to evaluator defects or exceptional errors.
 
-**Recommendation: A — Record one negative outcome per resolved job and define trust changes separately.** Store the reason and the trusted comparison that established the discrepancy. The numeric weight and any trust-status transition remain open until the trust policy is designed.
+**Accepted decision: A — Record one negative outcome per resolved job and define trust changes separately.** Store the reason and the trusted comparison that established the discrepancy. The numeric weight and any trust-status transition remain open until the trust policy is designed.
 
 ### Q9. How large should the Reliability decrease be when an individual result fails validation?
 
@@ -179,7 +205,7 @@ The server's internal canonical digest binds a submission to the range derived f
 - **B — Apply a severity-weighted decrease under a versioned policy:** Distinguishes minor format defects from substantive invalid work, but requires stable severity categories and calibration.
 - **C — Accumulate invalid outcomes first, then apply a thresholded decrease:** Reduces the impact of isolated mistakes, but delays the Reliability signal and needs a threshold.
 
-**Recommendation: A — Apply a fixed, versioned decrease once per individually invalid job.** Decrease the submitting account's Reliability whether or not it was trusted. Keep trust-status changes separate from the score decrease; the exact amount must be selected as part of the Reliability policy. Do not reduce Reliability for transient service or evaluator failures.
+**Accepted decision: A — Apply a fixed, versioned decrease once per individually invalid job.** Decrease the submitting account's Reliability whether or not it was trusted. Keep trust-status changes separate from the score decrease; the exact amount must be selected as part of the Reliability policy. Do not reduce Reliability for transient service or evaluator failures.
 
 ## Decision inputs and scope
 
@@ -187,12 +213,12 @@ The server's internal canonical digest binds a submission to the range derived f
 - The user wants expired work to remain queued for reassignment with a fresh expiry. Any account, including the same account, may receive the next primary assignment. A result received by the server after the old lease expires is rejected and treated as no submission. Replay replacements still use a distinct third account to preserve independent verification.
 - The user agrees that when a replay assignment expires before submission, the assignment should be cleared and the same queued replay offered to a third distinct account. An expired assignment is not a failed validation result and does not count toward agreement.
 - **Agreed behavior:** Record each assignment's trust status. A trusted primary assignment does not create routine replay; a validated on-time trusted result can satisfy the trusted assurance path. An untrusted primary assignment creates one replay queue job immediately, before either result is submitted. The replay can be claimed by a distinct account and processed concurrently. If two passing results disagree and exactly one worker was trusted at assignment time, accept that trusted worker's result verbatim, reject and negatively rate the untrusted result, and do not assign a tie-break. A tie-break is available only when both results passed individual validation and disagree, with no trusted override. Invalid results follow failure recovery or review and never count as a vote toward tie-break or majority. If a lease expires, return that same queue job for reassignment with a fresh expiry. Q7 proposes letting an already-active verifier finish and applying the same comparison rule without reopening an accepted range.
-- The current Q5/Q7 text in [027 database structure improvements](027-database-structure-improvements.md) records the starting policy: two matching independent results can be accepted; after disagreement, one more completed validation result is used for two-of-three agreement; unresolved disagreement receives no credit and goes to review. This proposal expands that policy and makes related choices reviewable; its recommendations are not implementation or additional user-approved decisions.
+- The current Q5/Q7 text in [027 database structure improvements](027-database-structure-improvements.md) records the starting policy: two matching independent results can be accepted; after disagreement, one more completed validation result is used for two-of-three agreement; unresolved disagreement receives no credit and goes to review. This proposal expands that policy. Its accepted decisions are recorded above; implementation remains separate.
 - This proposal covers candidate-range work assignment, validation, adjudication, contribution credit, and cleanup. It does not define account sign-in, candidate-range generation, campaign eligibility, the database migration, or the details of an operator review tool.
 
 ## Summary
 
-Define durable queue-job, assignment-lease, and candidate-range states separately. The queue job represents work for a range and role; it remains in the queue across expiry. Each assignment lease identifies the worker, trust snapshot, generation, and expiry. Expiry applies only while waiting for that assignment's submission to arrive: receiving a submission before the deadline closes the lease and moves the job to `submitted`. Validation and adjudication then continue without any lease expiry, regardless of how long they take. When the first worker is trusted, queue only that job; when the first worker is untrusted, atomically create and queue one independent replay immediately. The two jobs can run concurrently. If no submission arrives by expiry, clear only that lease and return its same queue job to `queued`; assign it later with a fresh expiry and higher generation. Reject submissions received after expiry against the expired generation as no submission. At submission acceptance, inspect both roles' states and compare valid results when available.
+Define durable queue-job, assignment-lease, and candidate-range states separately. The queue job represents work for a range and role; it remains in the queue across expiry. Each assignment lease identifies the worker, trust snapshot, generation, and expiry. Expiry applies only while waiting for that assignment's submission to arrive: receiving a submission before the deadline closes the lease and moves the job to `submitted`. Validation and adjudication then continue without any lease expiry, regardless of how long they take. When the first worker is trusted, queue only that job; when the first worker is untrusted, atomically create and queue one independent replay immediately. The two jobs can run concurrently. If no submission arrives by expiry, clear only that lease and return its same queue job to `queued`; assign it later with a fresh expiry and higher generation. Count expiries for all job roles against the candidate range's current validation cycle. After the 50th expiry, pause new assignments and escalate to `needs_review`; allow already-active leases to resolve. An administrator can close the range without credit or explicitly start a new validation cycle, preserving the prior cycle's expiry count in history. Reject submissions received after expiry against the expired generation as no submission. At submission acceptance, inspect both roles' states and compare valid results when available.
 
 ## State model
 
@@ -228,12 +254,12 @@ Expiry ends an assignment lease, not the durable queue job. The lease's only dea
 | `tie_break_assigned` | A third distinct account is validating the range after two individually valid results disagree without a trusted-result override. | `adjudicating_three_results` if the tie-break result passes; `needs_review` if it fails; or remain pending after expiry/reassignment |
 | `adjudicating_three_results` | The completed validation results are compared. | `accepted` or `needs_review` |
 | `accepted` | The assurance policy is satisfied: a trusted result was validated, two independent passing results agree, a trusted result resolved a discrepancy against an untrusted result, or review authorized acceptance. | `cleanup_pending` |
-| `needs_review` | No two-of-three agreement was reached, or a critical validation condition requires investigation. No credit is applied pending review. | `accepted` if an administrator selects a passing result; `primary_available` if all three attempts are rejected and the same range restarts; or `rejected` if investigation closes it without credit |
+| `needs_review` | No two-of-three agreement was reached, a critical validation condition requires investigation, or 50 assignment leases expired during the current validation cycle. No credit is applied pending review. At the expiry cap, new assignments pause while already-active leases resolve. | `accepted` if an administrator selects a passing result; `primary_available` if an administrator starts a new validation cycle; or `rejected` if review closes it without credit |
 | `rejected` | Review resolved the range as invalid or not creditable. | `cleanup_pending` |
-| `cleanup_pending` | Range outcome is settled and raw payload retention/dependency conditions are being checked. | `cleaned` |
+| `cleanup_pending` | Range outcome is settled and all validation, review, credit, and ingestion dependencies are being checked. | `cleaned` |
 | `cleaned` | Raw job payloads are removed and compact range history remains. | Terminal |
 
-The exact persisted status names are a schema choice; these names describe the intended distinctions, not a required column layout. The queue job and lease are distinct concepts even if a first implementation stores some fields together. A trusted flag is captured per lease, not read retroactively at submission time, so a later trust change cannot silently change the assurance path for an in-flight job.
+The exact persisted status names are a schema choice; these names describe the intended distinctions, not a required column layout. The queue job and lease are distinct concepts even if a first implementation stores some fields together. A trusted flag is captured per lease, not read retroactively at submission time, so a later trust change cannot silently change the assurance path for an in-flight job. Persist an expiry count for each validation cycle and a compact lifetime history; increment it once for each lease that actually expires, including primary, replay, and tie-break leases. When the count reaches 50, issue no new assignments for that range. Let leases already active resolve under their existing deadlines, then move the range to `needs_review`. An administrator's explicit restart starts a new cycle with its own count; the historical count is retained and is never reset silently.
 
 ### Account Reliability score
 
@@ -243,7 +269,7 @@ Reliability is an account-level integer score, separate from contribution credit
 - Each job that passes individual result validation adds **1 point** to its submitting account, whether the account was trusted or untrusted. A result can earn this point even if later pair adjudication finds it inconsistent.
 - When exactly two of three individually valid results agree, add **1 additional Reliability point to each of the two agreeing accounts** when the three-way decision is recorded. This agreement bonus is separate from each account's individual-validation point and applies regardless of trust status.
 - When a three-way check finds two matching, individually valid results and one individually valid outlier, immediately subtract **10 points** from the outlier account, whether or not that account was trusted. This score penalty is separate from the trusted-result rule that selects the accepted answer. Apply it once when the three-way decision is recorded. If no two results agree, there is no identified outlier and this penalty does not apply.
-- Any individually invalid result decreases the submitting account's Reliability regardless of trust status; Q9 leaves the exact decrease amount to be selected. Do not change Reliability for a transient server or evaluator failure.
+- Any individually invalid result decreases the submitting account's Reliability regardless of trust status; Q9 accepts a fixed, versioned, idempotent decrease, with its numeric value to be set in implementation. Do not change Reliability for a transient server or evaluator failure.
 - Do not grant new candidate-range assignments to an account whose Reliability is below zero. An account at exactly zero remains eligible. This gate applies to new assignments; it does not cancel jobs already assigned to that account.
 - A Reliability change does not by itself grant or revoke trusted-contributor status or an administrator role. Trusted invalid results still trigger the critical investigation path.
 
@@ -251,7 +277,7 @@ Reliability is an account-level integer score, separate from contribution credit
 
 ## Flowcharts
 
-The earlier single chart mixed assignment expiry, validation, replay, tie-break, and cleanup in one graph. Mermaid routed its feedback edges across the diagram, making the reading order hard to follow. These smaller top-to-bottom charts separate those phases. The shared assignment-lease loop below applies to primary, replay, and tie-break jobs; the other diagrams refer to it as one block instead of duplicating its transitions. Repeat the loop for every expiry. Q2 defines when repeated expiries move to review.
+The earlier single chart mixed assignment expiry, validation, replay, tie-break, and cleanup in one graph. Mermaid routed its feedback edges across the diagram, making the reading order hard to follow. These smaller top-to-bottom charts separate those phases. The shared assignment-lease loop below applies to primary, replay, and tie-break jobs; the other diagrams refer to it as one block instead of duplicating its transitions. Repeat the loop for every expiry. Q2 moves the range to review at 50 expired assignment leases in one validation cycle.
 
 ### Initial assignment and concurrent replay
 
@@ -279,14 +305,22 @@ flowchart TB
     C -- On-time submission for g --> D[Close lease at receipt<br/>mark job submitted]
     D --> E[Validate asynchronously<br/>expiry no longer applies]
     E --> F([Lease loop ends])
-    C -- Expiry Tg before submission --> G[Clear expired lease<br/>keep the same queue job]
-    G --> H[Reassign the same job<br/>with fresh expiry and generation g+1]
-    H --> B
-    C -- Late submission from an older generation --> I[Reject stale result<br/>as no submission]
-    I --> C
+    C -- Expiry Tg before submission --> G[Record one expiry<br/>for this range and cycle]
+    G --> X{Is this the 50th expiry<br/>in the current cycle?}
+    X -- No --> H[Clear expired lease<br/>keep the same queue job]
+    H --> P[Reassign the same job<br/>with fresh expiry and generation g+1]
+    P --> B
+    X -- Yes --> J[Clear expired lease<br/>pause new assignments;<br/>let other active leases resolve]
+    J --> K[Escalate range to needs_review]
+    K --> L{What does the admin decide?}
+    L -- Start new validation cycle --> M[Preserve prior cycle history;<br/>queue range for a fresh primary job]
+    M --> A
+    L -- Close without credit --> N([Range closed; no credit])
+    C -- Late submission from an older generation --> O[Reject stale result<br/>as no submission]
+    O --> C
 ```
 
-The same loop applies to a primary, replay, or tie-break queue job. The expiry clock runs only while the current generation is assigned and has no submission. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. If expiry wins, the same queue job is reassigned with a fresh expiry and higher generation. A late result from any older generation is rejected as no submission and does not interrupt the current generation's loop. Role-specific account-distinctness rules still apply on reassignment.
+The same loop applies to a primary, replay, or tie-break queue job. The expiry clock runs only while the current generation is assigned and has no submission. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. Expiry 1–49 in the current range cycle clears the lease and reassigns the same queue job with a fresh expiry and higher generation. Expiry 50 pauses new assignments for the range and escalates it; other leases already active may resolve, but no additional leases are issued until an administrator explicitly starts a new cycle. A late result from any older generation is rejected as no submission and does not interrupt the current generation's loop. Role-specific account-distinctness rules still apply on reassignment.
 
 ### Submission and pair decision
 
@@ -333,9 +367,9 @@ flowchart TB
     K --> N{Which review outcome is selected?}
     N -- Select a passing result --> O[Accept selected result<br/>apply credit under Q4]
     N -- Reject all three --> L[Reject all three attempts<br/>no credit]
-    L --> P[Queue the same candidate range<br/>for a fresh primary assignment;<br/>retain old attempts under Q5]
+    L --> P[Queue the same candidate range<br/>for a fresh primary assignment;<br/>retain evidence until dependencies finish]
     P --> J
-    R --> J[Cleanup old job evidence<br/>after Q5 retention and dependencies finish]
+    R --> J[Cleanup old job evidence<br/>after adjudication and ingestion finish]
     O --> J
     J --> M([Compact range history remains])
 ```
@@ -393,7 +427,8 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - Before granting any new primary, replay, or tie-break assignment, require account Reliability to be at least zero. Skip accounts below zero; do not cancel assignments they already hold.
 - Record the account, candidate range, campaign, lease generation, expiry, evaluator version, and assignment role (`primary`, `replay`, or `tie_break`).
 - Capture whether the primary assignee is trusted at assignment time. If trusted, do not queue routine replay. If untrusted, atomically create one replay queue job immediately and make it available to a distinct account, while the primary continues processing.
-- If the lease expires without a submission, clear the lease and return the same durable primary queue job to `queued`. The next assignment gets a fresh expiry and higher generation. Any account, including the same account, may receive it. The expired lease is not a failed vote.
+- If the lease expires without a submission, increment the candidate range's current-cycle expiry count and clear the lease. For expiries 1–49, return the same durable primary queue job to `queued`; a later assignment gets a fresh expiry and higher generation. Any account, including the same account, may receive it. The expired lease is not a failed vote.
+- On expiry 50 in the current cycle, pause new assignments for the range and set it to `needs_review`. Do not cancel other leases already active; let them submit before their own expiry or return to the queue on expiry. Once active leases have resolved, an administrator may close the range without credit or restart it as a new validation cycle with a fresh primary job. Preserve the prior cycle's exact expiry count and admin decision in compact history.
 - If a replay job is already queued or active when the primary is reassigned, keep that same replay job; do not create a duplicate. The primary and replay may then continue concurrently.
 - If the service crashes after creating the job but before returning the response, an idempotent retry returns the same assignment while the lease remains valid. It must not create a second primary job.
 - If the campaign stops or the range is withdrawn, cancel unsubmitted work and reject late results for the cancelled generation.
@@ -412,9 +447,9 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - For an untrusted primary assignment, create the replay queue job immediately, before waiting for the primary result. Assign it to an account distinct from the primary worker so both jobs can run concurrently.
 - If the primary result arrives first, validate and record it, then wait for the active replay result. If the replay result arrives first, validate and retain it while the primary remains active.
-- If no submission reaches the server before replay lease expiry, clear the lease and keep the replay queue job in `queued`; assign it with a fresh expiry to a third distinct account. Once the server receives an on-time submission, expiry no longer applies while that submission is validated.
+- If no submission reaches the server before replay lease expiry, count it toward the range cycle, clear the lease, and keep the replay queue job in `queued`; before expiry 50, assign it with a fresh expiry to a third distinct account. At expiry 50, pause new range assignments under Q2. Once the server receives an on-time submission, expiry no longer applies while that submission is validated.
 - If the primary receives no submission before its lease expires while replay is active, return only the primary job to `queued`; leave the replay running. If the primary submission arrived on time and is still being validated, its lease is already closed and it is not requeued. When assigning a replacement primary, exclude any account whose result is already being used as the independent counterpart.
-- Expiry creates no validation vote. Keep only compact assignment history needed to enforce distinct-account validation; apply Q2's cap/escalation once chosen.
+- Expiry creates no validation vote. Keep compact assignment history needed to enforce distinct-account validation and the per-cycle expiry count. At the 50th expiry in that cycle, pause new assignments and escalate under Q2.
 - If the replay submits, validate it under the same evaluator version and range definition as the primary. A version mismatch is not an agreement; route to review or issue comparable work under one supported version according to Q1.
 
 ### 4. Decide the pair
@@ -426,13 +461,13 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 ### 5. Resolve a failed pair
 
-- Assign a tie-break only after two original results have both passed individual validation, disagree, and have no trusted-result override. Assign it to an account distinct from the first two accounts. If its lease expires without a submission, return the same tie-break queue job to `queued` and assign it with a fresh expiry; expiry never counts as a vote.
+- Assign a tie-break only after two original results have both passed individual validation, disagree, and have no trusted-result override. Assign it to an account distinct from the first two accounts. Each tie-break lease expiry counts toward the range cycle; for expiries 1–49, return the same tie-break queue job to `queued` and assign it with a fresh expiry. At expiry 50, pause new assignments and escalate under Q2; expiry never counts as a vote.
 - Individually validate the tie-break submission before adjudicating three results. If it fails, reject it, decrease that account's Reliability once, and do not treat it as a vote or apply three-way agreement/outlier scoring. A trusted tie-break failure also raises a critical investigation alert and sends the range to `needs_review`. Do not assign another tie-break for an invalid result; it is not a valid disagreement or vote.
 - Compare up to three completed validation results. A result only counts if it passed individual validation under the same evaluator version.
 - If an exactly one trusted passing result conflicts with one or more passing untrusted results, accept the trusted result verbatim, reject and negatively rate each discrepant untrusted job, and do not use a majority of untrusted results to overrule it.
 - If a three-way check finds exactly two matching passing results, add 1 additional Reliability point to each agreeing account and immediately subtract 10 points from the unique outlier account when recording the decision, regardless of trust status or which result is selected under the trusted-result rule. The agreement bonus and outlier penalty are separate from answer selection. Each passing result already earned its +1 for individual validation; the outlier's earlier +1 is not reversed, and the -10 is applied in addition.
-- Otherwise, with two matching passing results, accept those matching jobs, reject the outlier if one exists, and credit each accepted job once. If no two agree and no trusted override applied, set the range to `needs_review` and apply no credit. The admin screen shows the three jobs, their accounts, submitted results, and individual validation outcomes. An administrator may select one passing result as the winner, applying credit under Q4, or reject all three attempts, apply no credit, and queue the same candidate range for a fresh primary assignment in a new validation cycle. Retain the rejected attempts under Q5 before cleanup. Two trusted results that disagree have no single trusted answer and continue through this tie-break/review policy. If no two of the three agree, there is no identified outlier, no agreement bonus, and no -10 penalty.
-- Do not automatically run an unbounded number of validations. Q3 recommends human review after three completed results without two-result agreement.
+- Otherwise, with two matching passing results, accept those matching jobs, reject the outlier if one exists, and credit each accepted job once. If no two agree and no trusted override applied, set the range to `needs_review` and apply no credit. The admin screen shows the three jobs, their accounts, submitted results, and individual validation outcomes. An administrator may select one passing result as the winner, applying credit under Q4, or reject all three attempts, apply no credit, and queue the same candidate range for a fresh primary assignment in a new validation cycle. Keep rejected attempts available while review or dependent ingestion remains open; after resolution, apply Q5 cleanup. Two trusted results that disagree have no single trusted answer and continue through this tie-break/review policy. If no two of the three agree, there is no identified outlier, no agreement bonus, and no -10 penalty.
+- Do not automatically run an unbounded number of validations. Q3 sends three completed results without two-result agreement to human review; Q2 pauses new assignments after 50 expired leases in one cycle.
 - Majority agreement tolerates one incorrect result. It does not protect against collusion between two accounts; this remains a trust limitation of this policy.
 
 ### 6. Apply credit and publish results
@@ -440,15 +475,15 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - Update each accepted job's credited amount/category/state and the associated account aggregate in one transaction.
 - A retry after a crash must observe the persisted decision and not increment the aggregate again.
 - Publish winning results only after the range decision reaches `accepted`; retain the validation group and evaluator version as provenance.
-- Failed, expired, outlier, cancelled, or unresolved attempts receive no contribution credit. A discrepant untrusted result overridden by a passing trusted result also receives one negative rating, recorded idempotently; Q8 leaves the rating's future trust impact open. See Q4 for whether accepted replay jobs receive full, split, or no credit.
+- Failed, expired, outlier, cancelled, or unresolved attempts receive no contribution credit. A discrepant untrusted result overridden by a passing trusted result also receives one negative rating, recorded idempotently; Q8 leaves the rating's future trust impact open. Under Q4, each accepted job receives its contribution credit once.
 
 ### 7. Mark cleanup eligibility and remove raw payloads
 
 - A job's individual result may be `passed` or `failed` before its range is settled. Do not remove the evidence needed for pair comparison, a replacement replay, tie-break, or review.
-- Once the range decision and credit transaction are terminal, mark eligible submitted jobs `cleanup_eligible` only after the raw-evidence review window and all dependent ingestion/outbox work has ended. Expired lease data is cleared immediately; the durable queue job remains available for reassignment and does not wait for the raw-evidence retention window.
+- Once the range decision and credit transaction are terminal, mark eligible submitted jobs `cleanup_eligible` as soon as all dependent ingestion/outbox work has ended. For `needs_review`, keep raw results available until an administrator resolves the review. Expired lease data is cleared immediately; the durable queue job remains available for reassignment and does not wait for cleanup of completed evidence.
 - Delete bulky receipts and transient lease data in bounded, retry-safe batches. Keep compact job outcomes, accepted/rejected attribution, range-level adjudication, account credit state, evaluator version, and winner provenance.
 - If cleanup fails partway through, resume without reopening the job, dropping the compact decision, or applying credit a second time.
-- Keep raw evidence for the selected review window (Q5), then remove it unless a documented review/dispute hold applies.
+- Remove raw receipts as soon as adjudication and ingestion finish (Q5). Keep compact decision evidence and provenance. A documented review hold keeps the required raw evidence until that review is resolved.
 
 ## Invariants
 
@@ -470,22 +505,22 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 ## Relationship to existing proposals
 
-- [027 database structure improvements](027-database-structure-improvements.md#q5-how-should-job-validation-and-contribution-credit-work-without-an-award-ledger) records the current Q5/Q7 direction. This proposal expands it into separate job and range state machines and exposes decisions that still need review.
+- [027 database structure improvements](027-database-structure-improvements.md#q5-how-should-job-validation-and-contribution-credit-work-without-an-award-ledger) records the current Q5/Q7 direction. This proposal expands it into separate job and range state machines and records the accepted policy decisions above.
 - [018 browser volunteer search website](018-browser-volunteer-search-website.md) defines the broader assignment and assurance context; this proposal does not replace its campaign completeness or assurance policy decisions.
 
 ## Implementation sequencing
 
-1. Resolve Q1–Q5 and Q6–Q9, including the individually invalid-result penalty amount, and record the remaining policies.
+1. Implement the accepted Q1–Q9 policies. Set the numeric value for Q9's fixed, versioned invalid-result Reliability decrease as an implementation parameter.
 2. Implement explicit job-state and candidate-range-state transitions with guarded, idempotent database updates.
-3. Implement lease expiry by returning the persistent queue job to `queued`, issuing a fresh expiry on reassignment, rejecting stale generations, and enforcing replay account distinctness and the chosen expiry cap.
+3. Implement lease expiry by returning the persistent queue job to `queued` for expiries 1–49, issuing a fresh expiry on reassignment, rejecting stale generations, enforcing replay account distinctness, and pausing/escalating all range work at expiry 50 in a validation cycle.
 4. At primary assignment, create the replay queue job immediately only for an untrusted assignee. Make submission acceptance transactionally inspect both role states, compare results as they become available, and avoid duplicate work.
 5. Implement pair comparison, trusted-result override and negative rating, individual-validation Reliability gains, the three-way agreement bonus and outlier penalty, the below-zero assignment gate, tie-break, admin review and restart, credit application, and public assurance provenance.
-6. Implement cleanup eligibility and payload retention only after all state readers use compact summaries.
+6. Implement cleanup eligibility and remove raw receipts as soon as adjudication and ingestion finish, only after all state readers use compact summaries and any admin review is resolved.
 7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, individually invalid trusted and untrusted results, +1 validation gains, +1 agreement bonuses for both matching accounts, the -10 three-way outlier penalty, below-zero assignment blocking, idempotent Reliability updates, concurrent submissions, pair mismatch, tie-break, admin selection of a passing result, reject-all restart of the same range, no-majority credit withholding, credit retries, and interrupted cleanup.
 
 ## Status
 
-**Status:** Proposed<br>
+**Status:** Policy decisions accepted; implementation not started<br>
 **Created:** 2026-12-09<br>
-**Decision carried forward:** Immediately queue one replay for an untrusted primary assignment; reassign that same queued replay job after lease expiry to a third distinct account with a fresh expiry. An expired lease is not a validation vote.<br>
+**Decision carried forward:** Immediately queue one replay for an untrusted primary assignment; reassign that same queued replay job after lease expiry to a third distinct account with a fresh expiry until the 50th expiry in the current validation cycle. At 50 expiries, pause new assignments, allow already-active leases to resolve, then send the range to admin review. An expired lease is not a validation vote.<br>
 **Implementation:** Not started
