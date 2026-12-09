@@ -181,10 +181,12 @@ flowchart TB
     B --> C{Submission arrives<br/>before Tn?}
     C -- Yes --> D[Pass on-time submission<br/>to validation]
     C -- No --> E[Clear expired lease<br/>keep the same queue job]
-    E --> F[Reassign that job<br/>with a fresh expiry and generation n+1]
-    E --> G[Reject any later result<br/>from generation n as no submission]
+    E -->|Always: requeue the work| F[Reassign that job<br/>with a fresh expiry and generation n+1]
+    E -->|Only if generation n later submits| G[Reject that stale result<br/>as no submission]
     F --> H[Pass generation n+1 submission<br/>to validation]
 ```
+
+These are not alternative decisions: expiry always makes the queue job available for reassignment. The second path applies only if the old worker later sends a result for generation `n`.
 
 ### Submission and replay decision
 
