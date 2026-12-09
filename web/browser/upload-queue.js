@@ -51,8 +51,7 @@ function validatePayload(payload) {
       typeof assignment.lease?.generation !== "string" || typeof result.runId !== "string" ||
       typeof result.jobId !== "string" || typeof result.leaseGeneration !== "string" ||
       assignment.runId !== result.runId || assignment.jobId !== result.jobId ||
-      assignment.lease.generation !== result.leaseGeneration ||
-      assignment.interval?.startId !== result.interval?.startId || assignment.interval?.endId !== result.interval?.endId) {
+      assignment.lease.generation !== result.leaseGeneration) {
     throw new TypeError("Complete upload record identity does not match its result");
   }
 }

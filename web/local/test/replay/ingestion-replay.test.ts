@@ -70,8 +70,8 @@ async function candidateInFirstRange(f: Awaited<ReturnType<typeof fixture>>, cla
   assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   const candidateId = assignment.interval.startId;
   const result = {
-    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     bestScore: claimedScore, winners: [{ id: candidateId, score: claimedScore }],
   };
@@ -143,8 +143,8 @@ test("semantic replay identity deduplicates the same claimed candidate across re
     assert.ok(assignment);
     const candidateId = assignment.interval.startId;
     const result = {
-      protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-      runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+      protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+      runId, length: 16, leaseGeneration: assignment.lease.generation,
       evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
       bestScore: "0", winners: [{ id: candidateId, score: "0" }],
     };
@@ -169,8 +169,8 @@ test("an empty claimed winner set records the interval but leaves assurance unse
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const result = {
-    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" },
     bestScore: null, winners: [],
   };
@@ -328,8 +328,8 @@ test("replay claims follow durable ready order and a failed job yields to later 
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
-  const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: 16, interval: assignment.interval,
+  const result = { protocolVersion: 2 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+    campaignId: assignment.campaignId, runId: assignment.runId, length: 16,
     leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
     outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" }, bestScore: "0",
     winners: [{ id: candidateId, score: "0" }] };
@@ -359,8 +359,8 @@ test("ingestion bursts yield to ready replay work", async context => {
     const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);
-    const result = { protocolVersion: 1 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-      campaignId: assignment.campaignId, runId, length: 16, interval: assignment.interval,
+    const result = { protocolVersion: 2 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+      campaignId: assignment.campaignId, runId, length: 16,
       leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
       outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" }, bestScore: null, winners: [] };
     service.submit({ submissionId: `empty-submission-${index}`, assignment, result,

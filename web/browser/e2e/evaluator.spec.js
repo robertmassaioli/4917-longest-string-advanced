@@ -71,14 +71,15 @@ async function mockAssignedSolveWorker(page, { gpuFailure = false, delayMs = 0 }
           const result = {
             protocolVersion: assignment.protocolVersion, kind: "unit-result",
             jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
-            length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+            length: assignment.length, leaseGeneration: assignment.lease.generation,
             evaluator: assignment.evaluator,
             outcomes: { halted: "0", cycled: "0", pruned: width, errors: "0" },
             bestScore: null, winners: [],
           };
           const { hashUnitResult } = await import("/canonical-result.js");
           this.onmessage?.({ data: { type: "solve-result", poolProtocolVersion: active.poolProtocolVersion,
-            chunkId: active.chunkId, result, contentHash: await hashUnitResult(result),
+            chunkId: active.chunkId, chunkInterval: assignment.interval, result,
+            contentHash: await hashUnitResult(result, assignment),
             backendUsed: "cpu", fallbackReason: null } });
         };
         const timer = setTimeout(() => void complete(), delayMs);
@@ -217,7 +218,7 @@ const nativeSearchGoldens = [
 
 function syntheticAssignment(length, startId, endId) {
   return {
-    protocolVersion: "proposal18-wire-v1", kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
+    protocolVersion: 2, kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
     campaignId: "demo-length-2", runId: `test-run-${length}-${startId}`, length,
     interval: { startId: String(startId), endId: String(endId) }, lease: { generation: "1" },
     evaluator: { semanticsRevision: "4917-machine-v1", buildId: "playwright-test" },

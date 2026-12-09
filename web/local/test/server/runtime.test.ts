@@ -347,8 +347,8 @@ test("SIGTERM stops an active replay child before closing durable state", async 
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const result = {
-    protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     bestScore: "0", winners: [{ id: candidateId, score: "0" }],
   };

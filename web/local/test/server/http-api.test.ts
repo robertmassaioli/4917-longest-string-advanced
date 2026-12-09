@@ -160,8 +160,8 @@ test("evidence summary avoids winners and nested route pages a large tie set", a
   const { assignments } = await leased.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
   const assignment = assignments[0] && expandAssignment(assignments[0]);
   assert.ok(assignment);
-  const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+  const result = { protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: (rangeSize - 105n).toString(), pruned: "0", errors: "0" }, bestScore: "1",
     winners: Array.from({ length: 105 }, (_, index) => ({ id: (BigInt(assignment.interval.startId) + BigInt(index)).toString(), score: "1" })) };
   service.submit({ submissionId: "large-tie-report", assignment, result, contentHash: hashUnitResult(result, assignment) });
@@ -211,13 +211,12 @@ async function newGuest(baseUrl: string): Promise<{ cookie: string; token: strin
 function cycleReport(assignment: AssignedInterval) {
   const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
     length: assignment.length,
-    interval: assignment.interval,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
@@ -377,9 +376,9 @@ test("browser and shared canonical result bytes have exact parity", async contex
   const { assignments } = await lease.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
   const assignment = expandAssignment(assignments[0]!);
   const result = cycleReport(assignment);
-  assert.equal(browserCanonicalBytes(result), canonicalUnitResultBytes({ ...result, validation: {
+  assert.equal(browserCanonicalBytes(result, assignment), canonicalUnitResultBytes({ ...result, validation: {
     report: "reported", winnerReplay: "pending", assurance: "unselected",
-  } }));
+  } }, assignment));
   await api.close();
 });
 

@@ -249,7 +249,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     if (leased) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "exhausted" }) });
     leased = true;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "leased", assignments: [{
-      protocolVersion: 1, jobId: "job-multicore", campaignId: "longest-program-search", runId: "run-multicore", length: 1,
+      protocolVersion: 2, jobId: "job-multicore", campaignId: "longest-program-search", runId: "run-multicore", length: 1,
       interval: { startId: "8", endId: "10" }, lease: { generation: "1", token: "test-token" },
       evaluator: { semanticsRevision: "test-v1", buildId: "test-build" },
     }] }) });
@@ -268,7 +268,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
   await expect(page.getByRole("dialog", { name: "Your run is ready" })).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect.poll(() => submitted, { timeout: 15_000 }).not.toBeUndefined();
-  expect(submitted.result.interval).toEqual({ startId: "8", endId: "10" });
+  expect(submitted.result).not.toHaveProperty("interval");
   expect(BigInt(submitted.result.outcomes.halted) + BigInt(submitted.result.outcomes.cycled) +
     BigInt(submitted.result.outcomes.pruned) + BigInt(submitted.result.outcomes.errors)).toBe(2n);
   await expect(page.locator("#solve-backend-status")).toContainText("multicore WASM CPU (2 workers)");

@@ -563,7 +563,7 @@ async function refreshSolveStatus() {
   const reported = evidence.reduce((sum, item) => {
     const receipt = receiptById.get(item.submissionId);
     return item.intervalReported && receipt
-      ? sum + BigInt(receipt.result.interval.endId) - BigInt(receipt.result.interval.startId) : sum;
+      ? sum + FIXED_CANDIDATE_RANGE_SIZE : sum;
   }, 0n);
   const received = BigInt(status.submittedCandidates ?? "0");
   const pendingValidation = receipts.filter(receipt => receipt.validation === "pending").length;
@@ -773,7 +773,7 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
     if (solveWorker === poolControl) solveWorker = undefined;
     if (value?.partialResults) {
       const result = mergeUnitResults(assignment, value.partialResults);
-      const contentHash = await hashUnitResult(result);
+      const contentHash = await hashUnitResult(result, assignment);
       solvePoolSessions.delete(key);
       resolveRun({ result, contentHash, backendUsed: maxWorkers > 1 ? "cpu-multicore" : "cpu",
         cpuWorkers: maxWorkers, fallbackReason: null });
@@ -830,7 +830,7 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
           (index === undefined || data.poolProtocolVersion !== 1 || data.chunkId !== index)) return;
       if (data.type === "solve-result") {
         const expected = session.chunks[index];
-        if (data.result?.interval?.startId !== expected.startId || data.result?.interval?.endId !== expected.endId) {
+        if (data.chunkInterval?.startId !== expected.startId || data.chunkInterval?.endId !== expected.endId) {
           fail(new Error("CPU worker returned a result for the wrong candidate chunk"));
           return;
         }

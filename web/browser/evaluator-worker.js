@@ -411,12 +411,13 @@ async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason 
   const result = {
     protocolVersion: assignment.protocolVersion, kind: "unit-result",
     jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
-    length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    length: assignment.length, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },
     bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
   };
-  return { result, contentHash: await hashUnitResult(result), backendUsed, fallbackReason };
+  return { result, chunkInterval: assignment.interval,
+    contentHash: await hashUnitResult(result, assignment), backendUsed, fallbackReason };
 }
 
 async function evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice) {

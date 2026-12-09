@@ -31,7 +31,6 @@ function resultFor(assignment: AssignedInterval, mode: "pruned" | "halted" = "pr
     campaignId: assignment.campaignId,
     runId: assignment.runId,
     length: assignment.length,
-    interval: assignment.interval,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: isPruned ? "0" : "1", cycled: isPruned ? "0" : (BigInt(count) - 1n).toString(),
@@ -46,7 +45,7 @@ function resultFor(assignment: AssignedInterval, mode: "pruned" | "halted" = "pr
 
 function contentHash(result: unknown, assignment: AssignedInterval): string {
   const canonical = parseCanonicalUnitResult(result, assignment);
-  return createHash("sha256").update(canonicalUnitResultBytes(canonical), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalUnitResultBytes(canonical, assignment), "utf8").digest("hex");
 }
 
 async function rejects(action: () => Awaitable<unknown>, pattern: RegExp): Promise<void> {

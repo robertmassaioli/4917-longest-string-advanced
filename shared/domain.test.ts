@@ -10,7 +10,7 @@ import {
 } from "./domain.ts";
 
 const assignment = {
-  protocolVersion: 1,
+  protocolVersion: 2,
   kind: "assigned-interval",
   jobId: "job-1",
   campaignId: "campaign-1",
@@ -23,13 +23,12 @@ const assignment = {
 
 function result(overrides: Record<string, unknown> = {}) {
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     kind: "unit-result",
     jobId: "job-1",
     campaignId: "campaign-1",
     runId: "run-1",
     length: 2,
-    interval: { startId: "14", endId: "16" },
     leaseGeneration: "3",
     evaluator: { semanticsRevision: "semantics-1", buildId: "build-1" },
     outcomes: { halted: "2", cycled: "0", pruned: "0", errors: "0" },
@@ -75,7 +74,6 @@ test("unit result accounts exactly for a full 2^64-candidate domain", () => {
   const fullResult = {
     ...result(),
     length: 16,
-    interval: { startId: "0", endId: UINT64_EXCLUSIVE_END.toString() },
     outcomes: { halted: UINT64_EXCLUSIVE_END.toString(), cycled: "0", pruned: "0", errors: "0" },
     bestScore: null,
     winners: [],
@@ -88,7 +86,7 @@ test("assignment rejects empty, reversed, out-of-domain and malformed wire data"
   assert.throws(() => parseAssignedInterval({ ...assignment, interval: { startId: "15", endId: "14" } }), /non-empty/);
   assert.throws(() => parseAssignedInterval({ ...assignment, interval: { startId: "0", endId: "257" } }), /maximum/);
   assert.throws(() => parseAssignedInterval({ ...assignment, length: 0 }), /length/);
-  assert.throws(() => parseAssignedInterval({ ...assignment, protocolVersion: 2 }), /protocolVersion/);
+  assert.throws(() => parseAssignedInterval({ ...assignment, protocolVersion: 1 }), /protocolVersion/);
   assert.throws(() => parseAssignedInterval({ ...assignment, extra: true }), /unknown field/);
   assert.throws(() => parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, generation: "0" } }), /positive/);
   assert.throws(() => parseAssignedInterval({ ...assignment, lease: { ...assignment.lease, expiresAt: "tomorrow" } }), /ISO-8601/);
@@ -117,6 +115,7 @@ test("unit result rejects duplicate, out-of-range, and wrong-score winners", () 
 });
 
 test("unit result requires exact terminal accounting and matching assignment identity", () => {
+  assert.throws(() => parseCanonicalUnitResult(result({ interval: assignment.interval }), assignment), /unknown field interval/);
   assert.throws(() => parseCanonicalUnitResult(result({
     outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "0" },
   }), assignment), /exactly cover/);

@@ -51,13 +51,12 @@ async function lease(app: ApplicationPort, requestId: string, leaseDurationMs?: 
 function resultFor(assignment: AssignedInterval) {
   const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
   return {
-    protocolVersion: 1,
+    protocolVersion: 2,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
     length: assignment.length,
-    interval: assignment.interval,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },

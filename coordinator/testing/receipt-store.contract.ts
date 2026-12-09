@@ -16,7 +16,7 @@ export interface ReceiptStoreContractFixture {
 export type ReceiptStoreContractFactory = () => Awaitable<ReceiptStoreContractFixture>;
 
 function digest(result: CanonicalUnitResult, assignment: AssignedInterval): string {
-  return createHash("sha256").update(canonicalUnitResultBytes(result), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalUnitResultBytes(result, assignment), "utf8").digest("hex");
 }
 
 function report(assignment: AssignedInterval): Omit<CanonicalUnitResult, "validation"> {
@@ -24,7 +24,7 @@ function report(assignment: AssignedInterval): Omit<CanonicalUnitResult, "valida
   const result = parseCanonicalUnitResult({
     protocolVersion: assignment.protocolVersion, kind: "unit-result", jobId: assignment.jobId,
     campaignId: assignment.campaignId, runId: assignment.runId, length: assignment.length,
-    interval: assignment.interval, leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+    leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, bestScore: null, winners: [],
   }, assignment);
   const { validation: _validation, ...wire } = result;

@@ -206,7 +206,7 @@ function decodeEvidenceWinnersCursor(submissionId: string, cursor?: string): str
 /** Hash a normalized result manifest for stable submission idempotency. */
 export function hashUnitResult(value: unknown, assignment: unknown): string {
   const canonical = parseCanonicalUnitResult(value, assignment);
-  return createHash("sha256").update(canonicalUnitResultBytes(canonical), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalUnitResultBytes(canonical, assignment), "utf8").digest("hex");
 }
 
 /**
@@ -1040,8 +1040,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const existingReport = this.#db.prepare("SELECT * FROM reported_intervals WHERE job_id = ?")
         .get(job.job_id) as { submission_id: string; start_id: string; end_id: string; outcomes_json: string; best_score: string | null; winner_count: number } | undefined;
       if (existingReport) {
-        if (existingReport.submission_id !== submissionId || existingReport.start_id !== canonical.interval.startId ||
-            existingReport.end_id !== canonical.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
+        if (existingReport.submission_id !== submissionId || existingReport.start_id !== assignment.interval.startId ||
+            existingReport.end_id !== assignment.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
             existingReport.best_score !== canonical.bestScore || existingReport.winner_count !== canonical.winners.length) {
           throw new RangeError("reported interval conflicts with the immutable receipt");
         }
@@ -1049,7 +1049,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         this.#db.prepare(`INSERT INTO reported_intervals
           (job_id, submission_id, start_id, end_id, outcomes_json, best_score, winner_count, recorded_at_ms)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(job.job_id, submissionId, canonical.interval.startId, canonical.interval.endId,
+          .run(job.job_id, submissionId, assignment.interval.startId, assignment.interval.endId,
             JSON.stringify(canonical.outcomes), canonical.bestScore, canonical.winners.length, recordedAt);
       }
 
@@ -1474,7 +1474,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   #assignment(job: JobRow): AssignedInterval {
     const assigned = {
-      protocolVersion: 1,
+      protocolVersion: 2,
       kind: "assigned-interval",
       jobId: job.job_id,
       campaignId: job.campaign_id,

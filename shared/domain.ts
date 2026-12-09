@@ -1,6 +1,6 @@
 /** Shared, versioned domain wire types for assigned search intervals. */
 
-export const DOMAIN_PROTOCOL_VERSION = 1 as const;
+export const DOMAIN_PROTOCOL_VERSION = 2 as const;
 export const UINT64_MAX = (1n << 64n) - 1n;
 export const UINT64_EXCLUSIVE_END = 1n << 64n;
 export const CANDIDATE_PREFIX_NIBBLES = 7;
@@ -51,7 +51,6 @@ export interface CanonicalUnitResult {
   campaignId: string;
   runId: string;
   length: number;
-  interval: { startId: DecimalUint; endId: DecimalUint };
   leaseGeneration: DecimalUint;
   evaluator: { semanticsRevision: string; buildId: string };
   outcomes: {
@@ -60,7 +59,7 @@ export interface CanonicalUnitResult {
     pruned: DecimalUint;
     errors: DecimalUint;
   };
-  /** Null means the interval reported no halting candidates. */
+  /** Null means the assigned range reported no halting candidates. */
   bestScore: DecimalUint | null;
   /** Complete claimed tie set, sorted by candidate ID; never a first/count-only summary. */
   winners: Array<{ id: DecimalUint; score: DecimalUint }>;
@@ -72,21 +71,23 @@ export interface CanonicalUnitResult {
 }
 
 /**
- * Exact v1 content-hash bytes: UTF-8 JSON for this fixed-order array. The
- * worker and coordinator implement the same array in plain browser JS. The
- * coordinator-only validation state is deliberately excluded.
+ * Exact v2 content-hash bytes: UTF-8 JSON for this fixed-order array. The
+ * assigned range is hashed from the assignment rather than repeated in the
+ * result. The worker and coordinator implement the same array in plain JS.
+ * Coordinator-only validation state is deliberately excluded.
  */
-export function canonicalUnitResultBytes(result: CanonicalUnitResult): string {
+export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignmentValue: unknown): string {
+  const assignment = parseAssignedInterval(assignmentValue);
   return JSON.stringify([
-    "proposal18-unit-result-v1",
+    "proposal18-unit-result-v2",
     result.protocolVersion,
     result.kind,
     result.jobId,
     result.campaignId,
     result.runId,
     result.length,
-    result.interval.startId,
-    result.interval.endId,
+    assignment.interval.startId,
+    assignment.interval.endId,
     result.leaseGeneration,
     result.evaluator.semanticsRevision,
     result.evaluator.buildId,
@@ -215,7 +216,7 @@ export function parseAssignedInterval(value: unknown): AssignedInterval {
 export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknown): CanonicalUnitResult {
   const assignment = parseAssignedInterval(assignmentValue);
   const wire = object(value, "unit result", [
-    "protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "interval", "leaseGeneration",
+    "protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "leaseGeneration",
     "evaluator", "outcomes", "bestScore", "winners",
   ]);
   if (wire.protocolVersion !== DOMAIN_PROTOCOL_VERSION) throw new RangeError("unsupported protocolVersion");
@@ -228,12 +229,8 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
   }
   if (wire.length !== assignment.length) throw new RangeError("unit result length does not match its assignment");
 
-  const interval = object(wire.interval, "interval", ["startId", "endId"]);
-  const start = parseDecimalUint(interval.startId, "interval.startId", UINT64_MAX);
-  const end = parseDecimalUint(interval.endId, "interval.endId", candidateSpaceSize(assignment.length));
-  if (start.toString() !== assignment.interval.startId || end.toString() !== assignment.interval.endId) {
-    throw new RangeError("unit result interval does not match its assignment");
-  }
+  const start = BigInt(assignment.interval.startId);
+  const end = BigInt(assignment.interval.endId);
   const leaseGeneration = parseDecimalUint(wire.leaseGeneration, "leaseGeneration", UINT64_MAX);
   if (leaseGeneration.toString() !== assignment.lease.generation) {
     throw new RangeError("unit result lease generation does not match its assignment");
@@ -294,7 +291,6 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
     campaignId,
     runId,
     length: assignment.length,
-    interval: { startId: start.toString(), endId: end.toString() },
     leaseGeneration: leaseGeneration.toString(),
     evaluator: { semanticsRevision, buildId },
     outcomes: {
