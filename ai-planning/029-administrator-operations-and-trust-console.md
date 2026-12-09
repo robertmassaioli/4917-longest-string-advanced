@@ -255,10 +255,8 @@ avoid revealing whether an account exists.
 7. [ ] Add API and browser coverage for permission denial, capability delegation,
    reason/confirmation flows, reset races/retries, mobile behavior, and stale
    receipts. Local API coverage for permission denial, delegation, account
-   changes, candidate blocking, and dispatch state is implemented. Initial
-   Playwright coverage now checks regular-user denial, dispatch pause/status,
-   and mobile navigation; browser account-change flows and reset-specific
-   coverage remain.
+   changes, candidate blocking, and dispatch state is implemented. Browser
+   coverage and reset-specific coverage remain.
 8. [x] Cross-link this proposal from Proposal 026 and keep the permission registry
    there aligned with the local Hono routes.
 
