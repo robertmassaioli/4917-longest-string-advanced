@@ -1,15 +1,8 @@
 import Database from "better-sqlite3";
-
-export type ValidationRole = "primary" | "replay" | "tie_break";
-export type ValidationState = "queued" | "assigned" | "submitted" | "passed" | "failed" | "accepted" | "rejected";
-export interface ValidationJob {
-  jobId: string; rangeId: string; role: ValidationRole; accountId: string; trusted: boolean;
-  generation: number; expiresAt: number; state: ValidationState; finding?: string; valid?: boolean;
-}
-export interface ValidationRange { rangeId: string; state: string; cycle: number; expiries: number; reason: string | null; }
+import type { CandidateRangeValidationPort, CandidateValidationJob as ValidationJob, CandidateValidationRange as ValidationRange, CandidateValidationRole as ValidationRole, CandidateValidationState as ValidationState } from "../../../../coordinator/core/candidate-range-validation-port.ts";
 
 /** SQLite-backed policy service for candidate-range assignment, validation and adjudication. */
-export class CandidateRangeValidationService {
+export class CandidateRangeValidationService implements CandidateRangeValidationPort {
   readonly #db: Database.Database;
   readonly #clock: () => number;
   readonly #id: () => string;
