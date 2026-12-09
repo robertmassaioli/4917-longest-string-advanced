@@ -76,7 +76,8 @@ test("snapshot refresh resumes across bounded batches and publishes exact bigint
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
   seedAccount(path, "acct", "00000000-0000-4000-8000-000000000002");
   let store = new SqliteContributionStore(path); await new ContributionService(store).setAlias("acct", "Big Int", true); store.close();
-  const db = new Database(path); const insert = db.prepare(`INSERT INTO contribution_ledger
+  const db = new Database(path);
+  const insert = db.prepare(`INSERT INTO contribution_ledger
     (ledger_event_id,source_event_id,identity_key,identity_kind,category,amount,occurred_at_ms,policy_version,evidence_refs_json)
     VALUES(?,?,?,'account','search','9007199254740993',1800000000000,'assurance-v2','[]')`);
   const add = db.transaction(() => { for (let i=0;i<10_001;i++) insert.run(`l-${i}`,`e-${i}`,"account:acct"); }); add(); db.close();

@@ -13,6 +13,7 @@ import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 import { CANDIDATE_RANGE_SIZE, effectiveProgramLength } from "../../../../shared/domain.ts";
 import Protobuf from "../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
+import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -107,19 +108,23 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   }
   const response = await fetch(`${origin}/api/v1/campaigns`, { headers: { Accept: "application/protobuf" } });
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/protobuf");
   const body = Protobuf.CampaignListResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
   assert.deepEqual(body.itemsList.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
-  assert.ok(body.itemsList.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-length16-v1"));
-  const guestResponse = await fetch(`${origin}/api/v1/guest-session`, { method: "POST", headers: { Origin: origin,
-    Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: new Uint8Array() });
+  assert.ok(body.itemsList.every(item => item.evaluator?.semanticsRevision === "canonical-4917-v1" && item.evaluator?.buildId === "browser-wasm-length16-v1"));
+  const guestResponse = await fetch(`${origin}/api/v1/guest-session`, {
+    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new Protobuf.GuestSessionRequest().serializeBinary(),
+  });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
   assert.ok(cookie);
   const unsupportedRun = await fetch(`${origin}/api/v1/runs`, {
     method: "POST", headers: { Origin: origin, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Uint8Array(),
+    body: new RunsProtobuf.CreateRunRequest().setCampaignId("stale-unclaimed-length-7").setCandidateAllowance("1").serializeBinary(),
   });
   assert.equal(unsupportedRun.status, 401);
+  assert.equal(unsupportedRun.headers.get("content-type"), "application/protobuf");
 });
 
 test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {
@@ -289,7 +294,8 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
   };
   const first = await launchRuntime(env);
   const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/v1/guest-session`, {
-    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: new Uint8Array(),
+    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new Protobuf.GuestSessionRequest().serializeBinary(),
   });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
@@ -300,9 +306,11 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
   const create = await fetch(`http://127.0.0.1:${second.port}/api/v1/runs`, {
     method: "POST",
     headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Uint8Array(),
+    body: new RunsProtobuf.CreateRunRequest().setCampaignId("longest-program-search-v1")
+      .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString()).serializeBinary(),
   });
   assert.equal(create.status, 401);
+  assert.equal(create.headers.get("content-type"), "application/protobuf");
   assert.equal(await stopTwice(second.child), 0);
 });
 
