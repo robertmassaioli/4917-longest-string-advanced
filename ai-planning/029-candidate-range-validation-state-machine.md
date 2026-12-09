@@ -16,19 +16,19 @@
 
 **Recommendation: A — Compare a canonical result under the same evaluator version.** Agreement should cover all fields that establish correct range processing, not only the reported winner. The canonicalization rule must be versioned and shared by all validators.
 
-### Q2. How many times may an unsubmitted assignment expire before the range is escalated?
+### Q2. How should repeated expired assignments be bounded?
 
-**Why it matters:** A replay that disappears must not strand the range, but unlimited reassignment can consume work and allow an unreliable range to cycle forever.
+**Why it matters:** An expired job should be deleted and its range made available immediately. A new assignment may go to a different person or to the same person if they request it next. A replay that disappears must not strand the range, but unlimited expiries can consume work and leave a range cycling forever.
 
 **Worked example:** The first replay lease expires without a submission. A third account receives the replacement as agreed. That account also disappears, and subsequent accounts do the same. Without a cap or escalation rule, the range has no bounded path to a terminal outcome.
 
 **Options:**
 
-- **A — Reassign to a new account until a valid result arrives:** Maximizes the chance of completing the range, but has no bound on assignment churn.
-- **B — Allow a fixed number of expired assignments, then move the range to review:** Bounds churn and gives an operator a clear escalation point, but can require review when contributors are merely offline.
-- **C — Return the range to the ordinary unassigned pool after each expiry:** Reuses the general allocator, but may assign the range repeatedly to accounts that already handled a related job unless exclusion rules are added.
+- **A — Return the range to the available pool after each expiry, without a retry counter:** Keeps expiry recovery simple and allows any account to take the work, but has no bound on assignment churn.
+- **B — Return it to the pool and escalate after a fixed number of expiries:** Allows the same account to take it again while bounding repeated non-submissions, but requires a threshold and a review path.
+- **C — Retain an expiry counter and assign only to a different account each time:** Avoids repeated assignment to the same account, but can unnecessarily exclude a willing contributor who is available again.
 
-**Recommendation: B — Allow a fixed number of expired assignments, then move the range to review.** Keep the user's agreed rule that the first expired replay is replaced by a third distinct account. Choose the maximum during implementation based on lease duration and observed completion rates; expired jobs do not count as validation results.
+**Recommendation: B — Return it to the pool and escalate after a fixed number of expiries.** Do not exclude the previous account: it may reacquire the range as a new job. Keep the agreed replay behavior that the first expired replay is cleaned up and the replacement is offered to a third distinct account. Expired jobs do not count as validation results. Choose the expiry limit based on lease duration and observed completion rates.
 
 ### Q3. What happens if three completed validation results produce no two-result agreement?
 
@@ -72,16 +72,61 @@
 
 **Recommendation: A — Keep raw receipts for a fixed review window, then retain compact decision evidence.** Choose the window before implementation. Never delete evidence while it is needed by replay, tie-break, review, or an in-flight credit update.
 
+### Q6. Should the server decide the next validation action when it accepts a submission?
+
+**Why it matters:** A fixed retry chain can create unnecessary jobs, especially when a verifier is already active or the submitting account is trusted. The submission transaction can inspect the latest range state and choose only the work still needed, but it must handle simultaneous submissions without issuing duplicate verifiers.
+
+**Worked example:** Two workers are already processing range R in parallel. Worker A submits first. If the server always creates a retry, it may assign a third job even though worker B is already available to verify the range. If it checks active attempts and trust status at submission acceptance, it can wait for B instead.
+
+**Options:**
+
+- **A — Pre-create the full set of verifier jobs when the range is assigned:** Makes the required work visible immediately, but can waste assignments when a job expires or a trusted submission does not need routine replay.
+- **B — Decide transactionally when each submission is accepted:** Record the submission outcome, inspect the trust snapshot, active jobs, and other accepted results, then create only the next needed job. This avoids most speculative work but requires concurrency-safe range updates.
+- **C — Let a periodic scheduler infer what work is missing:** Keeps submission handling small, but adds delay and another recovery process that must avoid duplicate jobs.
+
+**Recommendation: B — Decide transactionally when each submission is accepted.** Treat expiry recovery, independent replay, and disagreement tie-break as separate actions. A submission acceptance should not create a duplicate action if equivalent work is already active or the assignment's trust snapshot waives routine replay.
+
+### Q7. How many active attempts may run for the same candidate range?
+
+**Why it matters:** Parallel work can reduce waiting after a slow or uncertain result, but too many active attempts waste solver capacity and create more results to adjudicate.
+
+**Worked example:** A range has one valid submission and one replay already active. If a second concurrent submission handler also schedules a replay without checking the active-job set, both handlers may create extra assignments.
+
+**Options:**
+
+- **A — Permit at most one active job per range role:** Allows a primary, replay, and tie-break to overlap when their roles differ, while preventing duplicate assignments for one role. Requires a transactional uniqueness rule.
+- **B — Permit a configurable number of active jobs per range:** Can accelerate validation but needs a policy for reconciling many results and can spend substantial capacity on one range.
+- **C — Never overlap jobs for one range:** Simplifies ownership and result ordering, but increases latency when a worker is slow and discards useful parallelism.
+
+**Recommendation: A — Permit at most one active job per range role.** It allows parallel processing across primary/replay roles, prevents duplicate replay assignments, and gives submission handling a clear check before it schedules the next step.
+
+### Q8. What should happen to an independent job already active when a trusted result is accepted?
+
+**Why it matters:** A trusted submission may waive routine replay, but a replay might already be running because the range was assigned in parallel or the other submission arrived first. The system needs to decide whether that work remains required, is canceled, or can still contribute evidence.
+
+**Worked example:** A trusted worker submits a valid result while a replay job for the same range is still assigned to another account. If the server accepts the trusted result immediately, the replay may finish after the range is closed. If the server waits for it, trusted status has not avoided the replay delay.
+
+**Options:**
+
+- **A — Cancel any unsubmitted verifier and ignore any later result:** Lets a trusted result finish without routine replay, but may discard work already in progress.
+- **B — Let already-active verification finish, but create no additional jobs:** Preserves work already underway and may provide extra evidence, but the trusted path can still wait if the result is required before closing.
+- **C — Always wait for all active verifiers before accepting:** Uses all already-assigned work, but makes trusted treatment dependent on the slowest active job.
+
+**Recommendation: B — Let existing work finish, but do not create additional verification jobs.** A trusted result should not spawn a retry; work already assigned should not be silently deleted. Decide whether its outcome can overturn or merely annotate the trusted acceptance before implementation, and fence any result arriving after the range is terminal.
+
 ## Decision inputs and scope
 
 - The user wants a standalone proposal that maps the job states and examines what can happen at each phase.
-- The user agrees that when a replay assignment expires before submission, the server should assign a replacement replay to a third distinct account. An expired job is not a failed validation result and does not count toward agreement.
+- The user wants an expired job cleaned up and its range made available for another attempt. Any account, including the same account, may receive the next primary assignment. A result submitted after lease expiry is rejected and treated as no submission. Replay replacements still use a distinct third account to preserve independent verification.
+- The user agrees that when a replay assignment expires before submission, the replay job should be cleaned up and the replacement offered to a third distinct account. An expired job is not a failed validation result and does not count toward agreement.
+- The user wants assignments made to trusted accounts marked as trusted so an accepted trusted submission does not automatically trigger routine verification. Expiry still makes the range available because no submission was received.
+- The user is open to attempts running in parallel and suggests deciding the next action when a submission is accepted; the exact submission decision, concurrency limit, and already-active trusted-path behavior remain open under Q6–Q8.
 - The current Q5/Q7 text in [027 database structure improvements](027-database-structure-improvements.md) records the starting policy: two matching independent results can be accepted; after disagreement, one more completed validation result is used for two-of-three agreement; unresolved disagreement receives no credit and goes to review. This proposal expands that policy and makes related choices reviewable; its recommendations are not implementation or additional user-approved decisions.
 - This proposal covers candidate-range work assignment, validation, adjudication, contribution credit, and cleanup. It does not define account sign-in, candidate-range generation, campaign eligibility, the database migration, or the details of an operator review tool.
 
 ## Summary
 
-Define job-level and candidate-range-level state separately. A job records what happened to one worker assignment. The candidate range records whether enough independent jobs agree to accept the result. A replay lease expiry ends that assignment but leaves the range awaiting replay; the allocator gives the replacement to a new account. Only submitted results that finish validation count toward agreement.
+Define job-level and candidate-range-level state separately. A job records one worker assignment; the candidate range records whether enough independent results agree. Expiry recovery is not a validation retry: delete the expired job, return its role to the pool, and reject any late result as if no submission occurred. A new primary assignment may go to the same account. Independent replay and tie-break assignments are separate actions. At submission acceptance, the server checks the trust snapshot, accepted results, and active jobs before deciding whether more work is needed.
 
 ## State model
 
@@ -89,28 +134,29 @@ Define job-level and candidate-range-level state separately. A job records what 
 
 | State | Meaning | Allowed next states |
 | --- | --- | --- |
-| `assigned` | A worker account has an active lease for the range. | `submitted`, `expired`, `cancelled` |
+| `assigned` | A worker account has an active lease for the range. Store a snapshot of whether the account was trusted when this job was assigned, plus the trust-policy version. | `submitted`, `cancelled`, or deleted on expiry |
 | `submitted` | A result was received and made immutable for validation. | `validating` |
 | `validating` | The server checks format, ownership, lease generation, evaluator version, range accounting, and result constraints. | `passed`, `failed` |
 | `passed` | This job's result passed its own validation. It is a valid vote, but not yet accepted or credited. | `accepted`, `rejected`, `cleanup_eligible` after adjudication |
 | `failed` | The submitted result failed an individual validation check. It cannot receive credit. | `rejected`, `cleanup_eligible` after range adjudication |
-| `expired` | The lease expired without a valid submission. This is an assignment outcome, not a validation vote. | Terminal for this job; range may receive a replacement assignment |
 | `accepted` | The range decision selected this passing job as part of the agreed result. Its contribution is applied once. | `cleanup_eligible` |
 | `rejected` | The job failed validation, was an outlier, or was not selected by the terminal range decision. It receives no credit. | `cleanup_eligible` |
 | `cancelled` | The assignment was withdrawn before a valid result could be submitted, for example because the campaign was stopped. | `cleanup_eligible` when no late submission can be accepted |
 | `cleanup_eligible` | No pending validation, range decision, credit write, review, or other dependent operation needs its raw operational data. | `cleaned` |
 | `cleaned` | Bulky operational payloads are removed; compact state and required provenance remain. | Terminal |
 
-An expired job must be fenced by its lease generation. A late submission from an expired generation cannot replace a newer assignment, affect the vote count, or earn credit. A duplicate submission for the same job is idempotent and cannot change its terminal outcome.
+Expiry is a deletion transition, not a retained job state: when a lease expires without a submission, delete the job and its bulky payload and make that role available again. Keep job IDs unique and never reuse an expired lease generation. A late submission for the deleted job is rejected as no submission; it cannot replace a newer assignment, affect the vote count, or earn credit. A duplicate submission for a live job is idempotent and cannot change its terminal outcome.
 
 ### Candidate-range states
 
 | State | Meaning | Typical next state |
 | --- | --- | --- |
-| `primary_assigned` | The first worker assignment is active. | `awaiting_primary_result` |
-| `awaiting_primary_result` | The first job is assigned but has not passed validation. | `awaiting_replay`, replacement assignment, or review |
+| `primary_available` | No live primary job exists; the range can be claimed again after expiry. | `primary_assigned` |
+| `primary_assigned` | The first worker assignment is active. | `awaiting_primary_result` or `primary_available` |
+| `awaiting_primary_result` | The current primary job is assigned but has not passed validation. | `awaiting_replay`, `primary_available`, or review |
 | `awaiting_replay` | A first job passed; an independent replay is required. | `replay_assigned` |
-| `replay_assigned` | The replay lease is active on a distinct account. | `pair_validation`, or remain awaiting replay after expiry/reassignment |
+| `replay_available` | No live replay job exists because its previous lease expired and was deleted. | `replay_assigned` |
+| `replay_assigned` | The replay lease is active on a distinct account. | `pair_validation` or `replay_available` |
 | `pair_validation` | Two submitted results are being compared under the same evaluator version. | `accepted` or `tie_break_assigned` |
 | `tie_break_assigned` | A third distinct account is validating the range after pair disagreement/failure. | `adjudicating_three_results`, or remain pending after expiry/reassignment |
 | `adjudicating_three_results` | The completed validation results are compared. | `accepted` or `needs_review` |
@@ -120,55 +166,106 @@ An expired job must be fenced by its lease generation. A late submission from an
 | `cleanup_pending` | Range outcome is settled and raw payload retention/dependency conditions are being checked. | `cleaned` |
 | `cleaned` | Raw job payloads are removed and compact range history remains. | Terminal |
 
-The exact persisted status names are a schema choice (Q1); these names describe the intended distinctions, not a required column layout.
+The exact persisted status names are a schema choice; these names describe the intended distinctions, not a required column layout. A trusted flag is captured per assignment, not read retroactively at submission time, so a later trust change cannot silently change the assurance path for an in-flight job.
 
 ## End-to-end flowchart
 
 ```mermaid
 flowchart TD
-    S([Candidate range selected]) --> P[Create primary job: assigned]
-    P --> PE{Primary lease expires before submission?}
-    PE -- Yes --> PX[Primary job: expired<br/>No vote and no credit]
-    PX --> PR[Assign replacement to a new account]
-    PR --> P
-    PE -- No --> PS[Job: submitted]
-    PS --> PV[Job: validating]
-    PV --> PP{Individual validation passes?}
-    PP -- No --> PF[Job: failed / rejected<br/>No credit]
-    PF --> RF{Can primary be replaced<br/>under Q2 policy?}
-    RF -- Yes --> PR
-    RF -- No --> NR[Range: needs_review<br/>No credit]
-    PP -- Yes --> AR[Range: awaiting_replay]
-    AR --> R[Assign replay to a distinct account]
-    R --> RE{Replay lease expires<br/>before submission?}
-    RE -- Yes --> RX[Replay job: expired<br/>Not a failed vote]
-    RX --> R3[Assign replacement replay<br/>to third distinct account]
-    R3 --> RS[Replay job: submitted]
-    RE -- No --> RS
-    RS --> RV[Replay job: validating]
-    RV --> RP{Replay passes individual validation?}
-    RP -- No --> TB[Assign tie-break to another account]
-    RP -- Yes --> AG{Same canonical result<br/>as primary?}
-    AG -- Yes --> AC[Range: accepted<br/>Accept both jobs and credit once each]
-    AG -- No --> TB
-    TB --> TEXP{Tie-break lease expires?}
-    TEXP -- Yes --> TX[Mark assignment expired<br/>No vote; reassign per Q2]
-    TX --> TB
-    TEXP -- No --> TS[Tie-break submitted and validated]
-    TS --> MAJ{Two completed passing results<br/>agree under Q1?}
-    MAJ -- Yes --> AC3[Range: accepted<br/>Accept matching jobs and credit once each]
-    MAJ -- No --> NR
-    NR --> RVW{Review decision}
-    RVW -- Accept supported result --> AC3
-    RVW -- Reject / unresolved --> RJ[Range: rejected or closed<br/>No credit]
-    AC --> CR[Range: cleanup_pending]
-    AC3 --> CR
-    RJ --> CR
-    CR --> CE{No pending work and<br/>retention conditions met?}
-    CE -- No --> CR
-    CE -- Yes --> CL[Remove bulky payloads;<br/>retain compact provenance]
-    CL --> END([Range: cleaned])
+    S([Candidate range available]) --> P[Assign primary job<br/>snapshot trusted status]
+    P --> PE{Lease expires<br/>before submission?}
+    PE -- Yes --> DEL[Delete expired job and payload<br/>make role available]
+    DEL --> PA[Range role available]
+    PA --> P
+    PE -- No --> SUB[Submission received before expiry]
+    SUB --> VAL[Validate submission]
+    VAL --> PASS{Individual validation passes?}
+    PASS -- No --> FAIL[Mark job failed<br/>no credit]
+    FAIL --> RECOVER[At submission decision point:<br/>replace primary or send to review per Q2]
+    RECOVER --> P
+    PASS -- Yes --> DECIDE{At submission acceptance:<br/>trusted snapshot?}
+    DECIDE -- Yes --> TRUST[Accept trusted result<br/>do not schedule routine replay]
+    DECIDE -- No --> ACTIVE{Independent job<br/>already active?}
+    ACTIVE -- Yes --> WAIT[Wait for active result]
+    ACTIVE -- No --> REPLAY[Assign replay to a distinct account]
+    REPLAY --> RE{Replay expires<br/>before submission?}
+    RE -- Yes --> RDEL[Delete expired replay job and payload<br/>no vote]
+    RDEL --> R3[Reassign replay to a third distinct account]
+    R3 --> RVAL[Validate submitted replay]
+    RE -- No --> RVAL
+    WAIT --> COMPARE{Two results pass and<br/>match canonically?}
+    RVAL --> COMPARE
+    COMPARE -- Yes --> ACCEPT[Range accepted<br/>credit accepted jobs once]
+    COMPARE -- No --> TIE[At submission decision point:<br/>assign one tie-break if needed]
+    TIE --> TEXP{Tie-break expires<br/>before submission?}
+    TEXP -- Yes --> TDEL[Delete expired tie-break job and payload<br/>no vote; role available]
+    TDEL --> TIE
+    TEXP -- No --> TVAL[Validate tie-break result]
+    TVAL --> MAJ{Two of three completed<br/>valid results agree?}
+    MAJ -- Yes --> ACCEPT
+    MAJ -- No --> REVIEW[Range needs_review<br/>no credit until resolved]
+    REVIEW --> RESOLVE{Review outcome}
+    RESOLVE -- Accept supported result --> ACCEPT
+    RESOLVE -- Reject or close --> REJECT[Range rejected / closed<br/>no credit]
+    TRUST --> SURPLUS[Apply Q8 to any<br/>already-active verifier]
+    SURPLUS --> CLEAN[Cleanup when Q5 retention<br/>and dependencies permit]
+    ACCEPT --> CLEAN
+    REJECT --> CLEAN
+    CLEAN --> END([Compact range history remains])
 ```
+
+## Web sequence diagram: one concurrent reattempt after expiry
+
+The two browser tabs below belong to the same account. The old tab keeps computing after its lease expires while the new assignment runs, so client work overlaps. Only the new job is live; a late old result is rejected as no submission. The accepted new submission then decides whether independent verification is needed.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Worker as Worker account W
+    participant OldTab as Old browser tab
+    participant NewTab as Retry browser tab
+    participant API as Submission API
+    participant Alloc as Range allocator
+    participant DB as State store
+    actor Verifier as Verifier account V
+
+    Worker->>Alloc: Request candidate range R
+    Alloc->>DB: Create J1, role=primary, trusted_at_assignment=false
+    Alloc-->>OldTab: Assign J1 with lease expiry T1
+    Note over OldTab: J1 work continues locally past T1
+
+    Note over Alloc,DB: At T1 the lease expires with no valid submission
+    Alloc->>DB: Delete J1 and bulky payload; release primary role for R
+
+    Worker->>Alloc: Request work again
+    Alloc->>DB: Create J2 for R with a new job ID and lease generation
+    Alloc-->>NewTab: Assign J2 (same account is allowed after expiry)
+
+    par Old attempt finishes late
+        OldTab->>API: Submit J1 after T1
+        API->>DB: Look up J1 / check lease generation and expiry
+        DB-->>API: J1 absent or expired generation
+        API-->>OldTab: Reject as no submission; no validation or credit
+    and New attempt completes
+        NewTab->>API: Submit J2 before its expiry
+        API->>DB: Atomically validate lease and record immutable submission
+        DB-->>API: J2 is live; trusted_at_assignment=false
+    end
+
+    API->>DB: Decide next step using range state and active jobs
+    DB-->>API: No independent verifier is active
+    API->>Alloc: Create replay job J3 for R
+    Alloc->>DB: Assign J3 to distinct account V
+    Alloc-->>Verifier: Assign J3 with its own expiry
+    Verifier->>API: Submit J3 before expiry
+    API->>DB: Validate J3 and compare canonical results
+    DB-->>API: J2 and J3 pass and agree
+    API->>DB: Atomically accept J2/J3 and apply each credit once
+    API-->>NewTab: Range accepted
+    API-->>Verifier: Range accepted
+```
+
+If `trusted_at_assignment=true`, the submission decision can accept the trusted result under the trusted policy without creating J3. If another live job already exists, Q8 addresses whether it is allowed to finish; the server must not create an additional verifier. Q6 and Q7 propose the transaction and concurrency rules for this decision.
 
 ## Phase-by-phase behavior and edge cases
 
@@ -176,7 +273,7 @@ flowchart TD
 
 - Create the job and lease atomically so the range cannot receive duplicate active primary assignments.
 - Record the account, candidate range, campaign, lease generation, expiry, evaluator version, and assignment role (`primary`, `replay`, or `tie_break`).
-- If the lease expires without a submission, transition the job to `expired`. Reassign the primary role to another account, subject to Q2's proposed cap. The expired job is not a failed vote.
+- If the lease expires without a submission, delete the job and bulky payload and release the primary role to the available pool. Any account, including the same account, may receive the new assignment. The expired job is not a failed vote, and its job ID/generation can never be reused.
 - If the service crashes after creating the job but before returning the response, an idempotent retry returns the same assignment while the lease remains valid. It must not create a second primary job.
 - If the campaign stops or the range is withdrawn, cancel unsubmitted work and reject late results for the cancelled generation.
 
@@ -185,25 +282,25 @@ flowchart TD
 - Freeze the accepted payload for that job ID and lease generation. A retry with the same submission identity returns the previous outcome.
 - Validate the schema, account/job ownership, lease generation, candidate-range bounds, evaluator version, complete processing evidence, and exact accounting invariants.
 - On a transient server/evaluator failure, keep the job in `validating` or a retryable processing state; do not classify the worker as failed and do not issue credit.
-- On an invalid or incomplete worker result, transition the job to `failed`, give it no credit, and follow the primary/replay recovery path. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default.
-- Ignore or quarantine submissions for expired, cancelled, superseded, or already terminal jobs. They cannot change a newer lease or range decision.
+- On an invalid or incomplete on-time worker result, transition the job to `failed`, give it no credit, and let the submission decision choose recovery or review. Repeated invalid results reach `needs_review` under Q2/Q3 rather than being accepted by default.
+- Reject a submission received after expiry as no submission at all. The deleted job is not recreated, validated, or counted. Reject submissions for cancelled, superseded, or terminal jobs as well; they cannot change a newer lease or range decision.
 
 ### 3. Schedule and process the replay
 
 - After the primary job reaches `passed`, set the range to `awaiting_replay` and assign a replay job to a different account.
-- On replay lease expiry before a valid submission, transition that replay job to `expired`; keep the range in `awaiting_replay` and assign a replacement replay to the third distinct account. This replacement behavior is the user's agreed direction.
-- Each expiry creates a terminal job record but not a validation vote. Apply Q2's cap/escalation once chosen.
+- On replay lease expiry before a valid submission, delete that replay job and bulky payload; keep the range in `awaiting_replay` and assign a replacement replay to a third distinct account. This replacement behavior is the user's agreed direction.
+- Expiry leaves no retained job record and creates no validation vote. Apply Q2's cap/escalation once chosen.
 - If the replay submits, validate it under the same evaluator version and range definition as the primary. A version mismatch is not an agreement; route to review or issue comparable work under one supported version according to Q1.
 
 ### 4. Decide the pair
 
 - If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
 - If one job fails or both passing results disagree, do not credit either yet. The jobs have completed their individual execution; the range moves to `tie_break_assigned`.
-- A replay that expires before submission is replaced before pair comparison; it is not treated as the disagreeing or failed validation result.
+- A replay that expires before submission is replaced before pair comparison; it is not treated as the disagreeing or failed validation result. A trusted snapshot can waive routine replay after an accepted result, but it does not change expiry recovery for a job with no submission.
 
 ### 5. Resolve a failed pair
 
-- Assign a tie-break to an account distinct from the first two accounts. Replace an expired tie-break assignment under Q2 without counting it as a vote.
+- Assign a tie-break to an account distinct from the first two accounts. If it expires without a submission, delete its job and payload, return the tie-break role to the pool, and assign a new job; expiry never counts as a vote.
 - Compare up to three completed validation results. A result only counts if it passed individual validation under the same evaluator version.
 - With two matching passing results, accept those matching jobs, reject the outlier if one exists, and credit each accepted job once. If no two agree, set the range to `needs_review` and apply no credit.
 - Do not automatically run an unbounded number of validations. Q3 recommends human review after three completed results without two-result agreement.
@@ -214,12 +311,12 @@ flowchart TD
 - Update each accepted job's credited amount/category/state and the associated account aggregate in one transaction.
 - A retry after a crash must observe the persisted decision and not increment the aggregate again.
 - Publish winning results only after the range decision reaches `accepted`; retain the validation group and evaluator version as provenance.
-- Failed, expired, outlier, cancelled, or unresolved jobs receive no contribution credit. See Q4 for whether accepted replay jobs receive full, split, or no credit.
+- Failed, expired, outlier, cancelled, or unresolved attempts receive no contribution credit. See Q4 for whether accepted replay jobs receive full, split, or no credit.
 
 ### 7. Mark cleanup eligibility and remove raw payloads
 
 - A job's individual result may be `passed` or `failed` before its range is settled. Do not remove the evidence needed for pair comparison, a replacement replay, tie-break, or review.
-- Once the range decision and credit transaction are terminal, mark eligible jobs `cleanup_eligible` only after their retry window and all dependent ingestion/outbox work has ended.
+- Once the range decision and credit transaction are terminal, mark eligible submitted jobs `cleanup_eligible` only after the raw-evidence review window and all dependent ingestion/outbox work has ended. Expired jobs are deleted immediately and do not wait for this retention window.
 - Delete bulky receipts and transient lease data in bounded, retry-safe batches. Keep compact job outcomes, accepted/rejected attribution, range-level adjudication, account credit state, evaluator version, and winner provenance.
 - If cleanup fails partway through, resume without reopening the job, dropping the compact decision, or applying credit a second time.
 - Keep raw evidence for the selected review window (Q5), then remove it unless a documented review/dispute hold applies.
@@ -240,12 +337,13 @@ flowchart TD
 
 ## Implementation sequencing
 
-1. Resolve Q1–Q5 and record the accepted policy.
+1. Resolve Q1–Q8 and record the accepted policy.
 2. Implement explicit job-state and candidate-range-state transitions with guarded, idempotent database updates.
-3. Add replay expiry replacement, distinct-account enforcement, and the chosen retry cap.
-4. Implement pair comparison, tie-break, `needs_review`, credit application, and public assurance provenance.
-5. Implement cleanup eligibility and payload retention only after all state readers use compact summaries.
-6. Add tests and stories for every state and transition, including expiry, stale submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
+3. Implement expiry deletion and role release, including late-submission rejection, replay replacement to a distinct account, and the chosen expiry cap.
+4. Make submission acceptance transactionally choose the next action from the trust snapshot, passing results, and active jobs. Enforce the chosen per-role parallelism limit.
+5. Implement pair comparison, tie-break, `needs_review`, credit application, and public assurance provenance.
+6. Implement cleanup eligibility and payload retention only after all state readers use compact summaries.
+7. Add tests and stories for every state and transition, including expiry, stale submissions, concurrent submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
 
 ## Status
 
