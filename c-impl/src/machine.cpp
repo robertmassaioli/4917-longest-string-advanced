@@ -865,12 +865,10 @@ bool read_u64(const uint8_t *&cursor, const uint8_t *end, uint64_t &value) {
     return true;
 }
 bool valid_resume_key(const i4917_resume_key &key) {
-    i4917_state state{};
-    std::memcpy(state.memory, key.data(), I4917_MEMORY_SIZE);
-    state.r0 = key[I4917_MEMORY_SIZE];
-    state.r1 = key[I4917_MEMORY_SIZE + 1];
-    state.pc = key[I4917_MEMORY_SIZE + 2];
-    return i4917_state_valid(&state);
+    for (size_t i = 0; i < I4917_MEMORY_SIZE; ++i)
+        if (key[i] > 15) return false;
+    return key[I4917_MEMORY_SIZE] <= 15 && key[I4917_MEMORY_SIZE + 1] <= 15 &&
+           key[I4917_MEMORY_SIZE + 2] <= 15;
 }
 } // namespace
 

@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 static void compare(const std::array<uint8_t, I4917_MEMORY_SIZE> &memory) {
