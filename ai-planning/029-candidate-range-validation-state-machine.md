@@ -98,7 +98,7 @@
 - **B — Let already-active verification finish, but create no additional jobs:** Preserves work already underway and may provide extra evidence, but the trusted path can still wait if the result is required before closing.
 - **C — Always wait for all active verifiers before accepting:** Uses all already-assigned work, but makes trusted treatment dependent on the slowest active job.
 
-**Recommendation: B — Let existing work finish, but do not create additional verification jobs.** A trusted result should not spawn a retry; work already assigned should not be silently deleted. The range may accept the trusted answer immediately, but keep the already-active verifier job eligible to finish before its own lease expires. If its passing result disagrees, retain the trusted answer and negatively rate the untrusted result; if it matches, retain it as corroboration. This evidence may update the verifier's outcome and rating but cannot replace the accepted answer or reopen the range. An expired verifier submission remains no submission.
+**Recommendation: B — Let existing work finish, but do not create additional verification jobs.** A trusted result should not spawn a retry; work already assigned should not be silently deleted. The range may accept the trusted answer immediately, but keep the already-active verifier job eligible to submit until its own lease expires. If the server receives its submission before expiry, validate it without any further deadline. If its passing result disagrees, retain the trusted answer and negatively rate the untrusted result; if it matches, retain it as corroboration. This evidence may update the verifier's outcome and rating but cannot replace the accepted answer or reopen the range. A submission received after verifier-lease expiry remains no submission.
 
 ### Q8. How should a negative rating for a discrepant untrusted result affect future trust?
 
@@ -117,7 +117,7 @@
 ## Decision inputs and scope
 
 - The user wants a standalone proposal that maps the job states and examines what can happen at each phase.
-- The user wants expired work to remain queued for reassignment with a fresh expiry. Any account, including the same account, may receive the next primary assignment. A result submitted after the old lease expires is rejected and treated as no submission. Replay replacements still use a distinct third account to preserve independent verification.
+- The user wants expired work to remain queued for reassignment with a fresh expiry. Any account, including the same account, may receive the next primary assignment. A result received by the server after the old lease expires is rejected and treated as no submission. Replay replacements still use a distinct third account to preserve independent verification.
 - The user agrees that when a replay assignment expires before submission, the assignment should be cleared and the same queued replay offered to a third distinct account. An expired assignment is not a failed validation result and does not count toward agreement.
 - **Agreed behavior:** Record each assignment's trust status. A trusted primary assignment does not create routine replay; a validated on-time trusted result can satisfy the trusted assurance path. An untrusted primary assignment creates one replay queue job immediately, before either result is submitted. The replay can be claimed by a distinct account and processed concurrently. If two passing results disagree and exactly one worker was trusted at assignment time, accept that trusted worker's result verbatim, reject and negatively rate the untrusted result, and do not assign a tie-break. Other disagreements continue through tie-break. If a lease expires, return that same queue job for reassignment with a fresh expiry. Q7 proposes letting an already-active verifier finish and applying the same comparison rule without reopening an accepted range.
 - The current Q5/Q7 text in [027 database structure improvements](027-database-structure-improvements.md) records the starting policy: two matching independent results can be accepted; after disagreement, one more completed validation result is used for two-of-three agreement; unresolved disagreement receives no credit and goes to review. This proposal expands that policy and makes related choices reviewable; its recommendations are not implementation or additional user-approved decisions.
@@ -125,7 +125,7 @@
 
 ## Summary
 
-Define durable queue-job, assignment-lease, and candidate-range states separately. The queue job represents work for a range and role; it remains in the queue across expiry. Each assignment lease identifies the worker, trust snapshot, generation, and expiry. When the first worker is trusted, queue only that job; when the first worker is untrusted, atomically create and queue one independent replay immediately. The two jobs can run concurrently. On expiry, clear only that lease and return its same queue job to `queued`; assign it later with a fresh expiry and higher generation. Reject late submissions against the expired generation as no submission. At submission acceptance, inspect both roles' states and compare valid results when available.
+Define durable queue-job, assignment-lease, and candidate-range states separately. The queue job represents work for a range and role; it remains in the queue across expiry. Each assignment lease identifies the worker, trust snapshot, generation, and expiry. Expiry applies only while waiting for that assignment's submission to arrive: receiving a submission before the deadline closes the lease and moves the job to `submitted`. Validation and adjudication then continue without any lease expiry, regardless of how long they take. When the first worker is trusted, queue only that job; when the first worker is untrusted, atomically create and queue one independent replay immediately. The two jobs can run concurrently. If no submission arrives by expiry, clear only that lease and return its same queue job to `queued`; assign it later with a fresh expiry and higher generation. Reject submissions received after expiry against the expired generation as no submission. At submission acceptance, inspect both roles' states and compare valid results when available.
 
 ## State model
 
@@ -134,9 +134,9 @@ Define durable queue-job, assignment-lease, and candidate-range states separatel
 | State | Meaning | Allowed next states |
 | --- | --- | --- |
 | `queued` | Durable work for one candidate range and role is waiting for an assignment. This queue job remains when an assignment expires. | `assigned`, `cancelled` |
-| `assigned` | A worker account has the current lease for the range. Store the lease generation, expiry, and a snapshot of whether the account was trusted when assigned, plus the trust-policy version. | `submitted`, `cancelled`, or `queued` on lease expiry |
-| `submitted` | A result was received and made immutable for validation. | `validating` |
-| `validating` | The server checks format, ownership, lease generation, evaluator version, range accounting, and result constraints. | `passed`, `failed` |
+| `assigned` | A worker account has the current lease for the range. The expiry deadline applies only until the server receives a submission. Store the lease generation, expiry, and a snapshot of whether the account was trusted when assigned, plus the trust-policy version. | `submitted`, `cancelled`, or `queued` if expiry occurs first |
+| `submitted` | A result arrived before expiry and is immutable for validation. The assignment lease is closed; expiry no longer applies. | `validating` |
+| `validating` | The server checks format, ownership, lease generation, evaluator version, range accounting, and result constraints. Validation may take any amount of time and is not subject to the assignment expiry. | `passed`, `failed` |
 | `passed` | This job's result passed its own validation. It is a valid vote, but not yet accepted or credited. | `accepted`, `rejected`, `cleanup_eligible` after adjudication |
 | `failed` | The submitted result failed an individual validation check. It cannot receive credit. | `rejected`, `cleanup_eligible` after range adjudication |
 | `accepted` | The range decision selected this passing job as part of the agreed result. Its contribution is applied once. | `cleanup_eligible` |
@@ -145,7 +145,7 @@ Define durable queue-job, assignment-lease, and candidate-range states separatel
 | `cleanup_eligible` | No pending validation, range decision, credit write, review, or other dependent operation needs its raw operational data. | `cleaned` |
 | `cleaned` | Bulky operational payloads are removed; compact state and required provenance remain. | Terminal |
 
-Expiry ends an assignment lease, not the durable queue job: when a lease expires without a submission, clear its worker/expiry fields and move the same job back to `queued`. The next assignment gets a fresh expiry and a strictly higher lease generation. A late submission carrying the expired generation is rejected as no submission even if the same queue job has already been reassigned. Where distinct-account replay rules require it, retain only the compact account/generation assignment history needed to enforce them; bulky payloads are not retained. A duplicate submission for a live generation is idempotent and cannot change its terminal outcome.
+Expiry ends an assignment lease, not the durable queue job. The lease's only deadline is submission receipt: if the server receives the submission before expiry, it closes the lease and records the job as `submitted`; all later validation, comparison, review, and credit work is independent of that deadline. If expiry occurs before any submission arrives, clear the worker/expiry fields and move the same job back to `queued`. The next assignment gets a fresh expiry and a strictly higher lease generation. A submission received after expiry carrying the old generation is rejected as no submission even if the same queue job has already been reassigned. Where distinct-account replay rules require it, retain only the compact account/generation assignment history needed to enforce them; bulky payloads are not retained. A duplicate submission for a live generation is idempotent and cannot change its terminal outcome.
 
 ### Candidate-range states
 
@@ -153,7 +153,7 @@ Expiry ends an assignment lease, not the durable queue job: when a lease expires
 | --- | --- | --- |
 | `primary_available` | The durable primary job is queued with no active lease. | `primary_assigned` |
 | `primary_assigned` | The primary queue job has an active worker lease. | `awaiting_primary_result`, `awaiting_replay`, or `primary_available` |
-| `awaiting_primary_result` | The current primary lease is active but has not passed validation. | `awaiting_replay`, `pair_validation`, `primary_available`, `accepted`, or review |
+| `awaiting_primary_result` | The primary submission has not arrived yet, or an on-time submission is still being validated. Once a submission arrives, its lease is closed and cannot expire during validation. | `awaiting_replay`, `pair_validation`, `primary_available`, `accepted`, or review |
 | `awaiting_replay` | An independent replay is required; for an untrusted first assignment its queue job is created immediately, before the primary submission. | `replay_available`, `replay_assigned`, or `pair_validation` |
 | `replay_available` | The durable replay job is queued with no active lease, created on an untrusted first assignment or returned after expiry. | `replay_assigned` |
 | `replay_assigned` | The replay lease is active on a distinct account. | `pair_validation` or `replay_available` |
@@ -193,14 +193,15 @@ The trust snapshot controls whether a replay is created when the primary lease i
 ```mermaid
 flowchart TB
     A[Primary or replay lease is active<br/>generation n, expiry Tn] --> B{Submission arrives<br/>before Tn?}
-    B -- Yes --> C[Pass on-time submission<br/>to validation]
+    B -- Yes --> C[Close lease at receipt<br/>mark job submitted]
+    C --> H[Validate asynchronously<br/>expiry no longer applies]
     B -- No --> D[Clear expired lease<br/>keep the same queue job]
     D -->|Always: requeue the work| E[Reassign that job<br/>with a fresh expiry and generation n+1]
     D -->|Only if generation n later submits| F[Reject that stale result<br/>as no submission]
     E --> G[Pass generation n+1 submission<br/>to validation]
 ```
 
-These are not alternative decisions: expiry always makes the queue job available for reassignment. The second path applies only if the old worker later sends a result for generation `n`.
+The expiry clock runs only while the job is `assigned` and no submission has arrived. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. If no submission arrived before expiry, the queue job is reassigned. A later receipt from generation `n` is rejected as no submission.
 
 ### Submission and pair decision
 
@@ -250,7 +251,7 @@ flowchart TB
 
 ## Web sequence diagram: immediate parallel replay
 
-The first worker is untrusted, so the server makes a replay job available as soon as it creates the primary assignment. A distinct second worker starts before the primary worker submits. Each result is validated on arrival; the first accepted result waits for the other active job, and the second causes the pair comparison. When both pass but disagree, exactly one trusted assignment makes that worker's submitted result authoritative and produces a negative rating for the untrusted worker; no tie-break is assigned.
+The first worker is untrusted, so the server makes a replay job available as soon as it creates the primary assignment. A distinct second worker starts before the primary worker submits. Each on-time submission closes its own assignment lease when received; validation then continues asynchronously without an expiry deadline. The first passing result waits for the other active job, and the second passing result causes the pair comparison. When both pass but disagree, exactly one trusted assignment makes that worker's submitted result authoritative and produces a negative rating for the untrusted worker; no tie-break is assigned.
 
 ```mermaid
 sequenceDiagram
@@ -272,13 +273,13 @@ sequenceDiagram
     Alloc->>DB: Assign J2 to distinct account B with expiry T2
     Alloc-->>RetryTab: Assign J2 with expiry T2
 
-    par Primary finishes first
-        PrimaryTab->>API: Submit J1 before T1
+    par Primary submits first
+        PrimaryTab->>API: Submit J1 (API receipt before T1)
         API->>DB: Validate J1 and record passing result
         DB-->>API: J1 passed, J2 is still active
         API-->>PrimaryTab: Result accepted for validation, awaiting replay
-    and Replay finishes second
-        RetryTab->>API: Submit J2 before T2
+    and Replay submits second
+        RetryTab->>API: Submit J2 (API receipt before T2)
         API->>DB: Validate J2 and record passing result
         DB-->>API: J1 and J2 are both valid
         API->>DB: Compare canonical results and accept matching jobs
@@ -287,6 +288,8 @@ sequenceDiagram
         API-->>PrimaryTab: Range accepted
     end
 ```
+
+The submission receipt time is the lease boundary: when the API receives an on-time result, it closes that assignment lease and records the job as `submitted`. All validation and pair comparison after that point may take as long as necessary; neither the old expiry nor reassignment applies to that job.
 
 If the primary assignee is trusted, the server does not create J2 for routine replay. If an active replay already exists from an earlier untrusted assignment, Q7 covers how that in-flight work interacts with the trusted result. If either lease expires, its same queue job is reassigned with a fresh expiry and generation.
 
@@ -315,8 +318,8 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 - For an untrusted primary assignment, create the replay queue job immediately, before waiting for the primary result. Assign it to an account distinct from the primary worker so both jobs can run concurrently.
 - If the primary result arrives first, validate and record it, then wait for the active replay result. If the replay result arrives first, validate and retain it while the primary remains active.
-- On replay lease expiry before a valid submission, clear the lease and keep the replay queue job in `queued`; assign it with a fresh expiry to a third distinct account. This replacement behavior is the user's agreed direction.
-- If the primary lease expires while replay is active, return only the primary job to `queued`; leave the replay running. When assigning a replacement primary, exclude any account whose result is already being used as the independent counterpart.
+- If no submission reaches the server before replay lease expiry, clear the lease and keep the replay queue job in `queued`; assign it with a fresh expiry to a third distinct account. Once the server receives an on-time submission, expiry no longer applies while that submission is validated.
+- If the primary receives no submission before its lease expires while replay is active, return only the primary job to `queued`; leave the replay running. If the primary submission arrived on time and is still being validated, its lease is already closed and it is not requeued. When assigning a replacement primary, exclude any account whose result is already being used as the independent counterpart.
 - Expiry creates no validation vote. Keep only compact assignment history needed to enforce distinct-account validation; apply Q2's cap/escalation once chosen.
 - If the replay submits, validate it under the same evaluator version and range definition as the primary. A version mismatch is not an agreement; route to review or issue comparable work under one supported version according to Q1.
 
@@ -325,7 +328,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
 - If both jobs pass and their canonical results disagree, first compare their assignment-time trust snapshots. If exactly one worker was trusted, accept that worker's submitted result verbatim, mark the untrusted job rejected, and record one negative rating for that account; do not assign a tie-break. If both workers have the same trust status (both trusted or both untrusted), use the tie-break path.
 - If a trusted job fails individual validation, reject its response, issue a critical investigation alert, and move the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. If an untrusted job fails individual validation, it contributes no vote or credit and recovery or review follows Q2/Q3. Apply the trusted-result override only to two individually passing, discrepant results.
-- Either result may arrive first. Compare only after both required independent results pass validation. An expired lease is replaced before comparison and is never treated as a disagreeing or failed result. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
+- Either result may arrive first. Compare only after both required independent results pass validation. A lease with no submission received before expiry is replaced before comparison and is never treated as a disagreeing or failed result; an on-time submission remains eligible for validation afterward. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
 
 ### 5. Resolve a failed pair
 
@@ -357,6 +360,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - When two passing results disagree and exactly one assignment-time trust snapshot is trusted, accept that trusted worker's submitted result verbatim, reject the untrusted job, record one idempotent negative rating for the untrusted account, and do not assign a tie-break.
 - A trusted assignment's result must pass all individual validation before it can be accepted or used as an override. If it fails, reject it and raise a critical investigation alert; the range enters `needs_review` with no credit until investigated.
 - In a three-result adjudication, passing untrusted results cannot outvote a passing trusted result that disagrees with them; each discrepant untrusted job receives one idempotent negative rating.
+- The assignment expiry applies only until the server receives a submission. An on-time submission closes the lease; later validation or adjudication time cannot expire or requeue that submitted job.
 - An expired assignment lease is never counted as a failed validation result and never earns credit.
 - At most one active lease exists for a given queue job role at a time; reassignment keeps the queue-job ID and advances its lease generation.
 - One account cannot satisfy two independent validation roles for the same range.
@@ -376,7 +380,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 4. At primary assignment, create the replay queue job immediately only for an untrusted assignee. Make submission acceptance transactionally inspect both role states, compare results as they become available, and avoid duplicate work.
 5. Implement pair comparison, trusted-result override and negative rating, tie-break, `needs_review`, credit application, and public assurance provenance.
 6. Implement cleanup eligibility and payload retention only after all state readers use compact summaries.
-7. Add tests and stories for every state and transition, including expiry, stale submissions, concurrent submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
+7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, concurrent submissions, pair mismatch, tie-break, no majority, credit retries, and interrupted cleanup.
 
 ## Status
 
