@@ -38,6 +38,7 @@ import type {
   SubmitUnitResultInput,
 } from "../../../../coordinator/core/contracts.ts";
 import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
+import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { normalizeRunCreateInput } from "../../../../coordinator/core/run-input.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
@@ -223,6 +224,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #clock: () => number;
   readonly #idFactory: () => string;
   readonly #objectStore: ObjectStore;
+  readonly #candidateValidation: CandidateRangeValidationService;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
@@ -492,11 +494,28 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle
       (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms)
       SELECT run_id, state, 'manual', NULL, NULL, NULL FROM runs`).run();
+    this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
   }
 
   close(): void {
+    this.#candidateValidation.close();
     this.#db.close();
   }
+
+  ensureAccount(accountId: string, trusted = false) { return this.#candidateValidation.ensureAccount(accountId, trusted); }
+  account(accountId: string) { return this.#candidateValidation.account(accountId); }
+  createRange(rangeId: string) { return this.#candidateValidation.createRange(rangeId); }
+  range(rangeId: string) { return this.#candidateValidation.range(rangeId); }
+  job(jobId: string) { return this.#candidateValidation.job(jobId); }
+  jobs(rangeId: string) { return this.#candidateValidation.jobs(rangeId); }
+  assign(rangeId: string, role: "primary" | "replay" | "tie_break", accountId: string, leaseMs: number) { return this.#candidateValidation.assign(rangeId, role, accountId, leaseMs); }
+  expire(jobId: string, generation: number) { return this.#candidateValidation.expire(jobId, generation); }
+  submitValidation(jobId: string, generation: number, finding: string, valid: boolean) { return this.#candidateValidation.submitValidation(jobId, generation, finding, valid); }
+  adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
+  adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
+  cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
+  rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
+  cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 
   createCampaign(campaign: Campaign): Campaign {
     const campaignId = requireText(campaign.campaignId, "campaignId");
