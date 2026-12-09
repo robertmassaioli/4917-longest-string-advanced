@@ -70,6 +70,10 @@ interface CampaignRow {
   next_id: string;
   semantics_revision: string;
   build_id: string;
+  dispatch_paused: number;
+  dispatch_reason: string | null;
+  dispatch_changed_at_ms: number | null;
+  dispatch_changed_by: string | null;
 }
 
 interface RunRow {
@@ -236,7 +240,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         length INTEGER NOT NULL,
         next_id TEXT NOT NULL,
         semantics_revision TEXT NOT NULL,
-        build_id TEXT NOT NULL
+        build_id TEXT NOT NULL,
+        dispatch_paused INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_paused IN (0, 1)),
+        dispatch_reason TEXT,
+        dispatch_changed_at_ms INTEGER,
+        dispatch_changed_by TEXT
+      );
+      CREATE TABLE IF NOT EXISTS campaign_admin_events (
+        event_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        actor_account_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('paused', 'resumed')),
+        reason TEXT NOT NULL,
+        occurred_at_ms INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS guests (
         guest_id TEXT PRIMARY KEY,
@@ -403,6 +419,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         PRIMARY KEY (semantics_revision, length)
       );
     `);
+    const campaignColumns = this.#db.prepare("PRAGMA table_info(campaigns)").all() as Array<{ name: string }>;
+    for (const [name, definition] of [["dispatch_paused", "INTEGER NOT NULL DEFAULT 0"], ["dispatch_reason", "TEXT"],
+      ["dispatch_changed_at_ms", "INTEGER"], ["dispatch_changed_by", "TEXT"]]) {
+      if (!campaignColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE campaigns ADD COLUMN ${name} ${definition}`);
+    }
     const jobColumns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
     if (!jobColumns.some(column => column.name === "reservation_owner_id")) {
       this.#db.exec("ALTER TABLE jobs ADD COLUMN reservation_owner_id TEXT");
@@ -538,6 +559,31 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       .all() as Array<Pick<CampaignRow, "campaign_id" | "length" | "semantics_revision" | "build_id">>;
     return rows.map(row => ({ campaignId: row.campaign_id, length: row.length,
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
+  }
+
+  setCampaignDispatch(input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }): { campaignId: string; paused: boolean; reason: string | null; changedAt: string; changedBy: string } {
+    const campaignId = requireText(input.campaignId, "campaignId");
+    const actorAccountId = requireText(input.actorAccountId, "actorAccountId");
+    const reason = requireText(input.reason, "reason").trim();
+    if (reason.length < 3 || reason.length > 500) throw new TypeError("reason must contain between 3 and 500 characters");
+    const now = this.#clock();
+    const changedAt = isoTime(now);
+    return this.#db.transaction(() => {
+      const campaign = this.#db.prepare("SELECT campaign_id, dispatch_paused, dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by FROM campaigns WHERE campaign_id = ?").get(campaignId) as
+        { campaign_id: string; dispatch_paused: number; dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null } | undefined;
+      if (!campaign) throw new RangeError("campaign does not exist");
+      const desired = input.paused ? 1 : 0;
+      if (campaign.dispatch_paused !== desired) {
+        this.#db.prepare(`UPDATE campaigns SET dispatch_paused = ?, dispatch_reason = ?, dispatch_changed_at_ms = ?, dispatch_changed_by = ?
+          WHERE campaign_id = ? AND dispatch_paused = ?`).run(desired, reason, now, actorAccountId, campaignId, campaign.dispatch_paused);
+        this.#db.prepare(`INSERT INTO campaign_admin_events (event_id, campaign_id, actor_account_id, action, reason, occurred_at_ms)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(this.#idFactory(), campaignId, actorAccountId, input.paused ? "paused" : "resumed", reason, now);
+      }
+      const current = this.#db.prepare("SELECT dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by FROM campaigns WHERE campaign_id = ?").get(campaignId) as
+        { dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null };
+      return { campaignId, paused: input.paused, reason: input.paused ? current.dispatch_reason : null,
+        changedAt: isoTime(current.dispatch_changed_at_ms ?? now), changedBy: current.dispatch_changed_by ?? actorAccountId };
+    }).immediate();
   }
 
   createGuest(guestId = this.#idFactory()): GuestSession {
@@ -790,6 +836,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }
 
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
+      if (campaign.dispatch_paused) return { status: "paused" };
       const fixedRangeSize = CANDIDATE_RANGE_SIZE;
       if (campaign.length !== 16 || requested !== fixedRangeSize)
         throw new RangeError("clients must request exactly one full length-16 candidate range");
