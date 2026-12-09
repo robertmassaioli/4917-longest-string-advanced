@@ -3,6 +3,50 @@ const STORE_NAME = "complete-units";
 const QUEUE_KEY = "pending";
 export const MAX_UPLOAD_RECORD_BYTES = 1_048_576;
 
+function canonicalReceiptResult(result) {
+  if (!result || typeof result !== "object") return null;
+  const winners = result.winnersByLength;
+  if (!winners || typeof winners !== "object" || Array.isArray(winners)) return null;
+  const outcomes = result.outcomes;
+  const evaluator = result.evaluator;
+  if (!outcomes || !evaluator) return null;
+  return JSON.stringify({
+    kind: result.kind,
+    jobId: result.jobId,
+    campaignId: result.campaignId,
+    runId: result.runId,
+    leaseGeneration: String(result.leaseGeneration),
+    evaluator: { semanticsRevision: evaluator.semanticsRevision, buildId: evaluator.buildId },
+    outcomes: {
+      halted: String(outcomes.halted),
+      cycled: String(outcomes.cycled),
+      pruned: String(outcomes.pruned),
+      errors: String(outcomes.errors),
+    },
+    winnersByLength: Object.keys(winners)
+      .sort((left, right) => Number(left) - Number(right))
+      .map((length) => {
+        const bucket = winners[length];
+        if (!bucket || !Array.isArray(bucket.winners)) return null;
+        return [length, String(bucket.bestScore), bucket.winners.map(winner => String(winner.id))
+          .sort((left, right) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0)];
+      }),
+  });
+}
+
+export function receiptMatchesPayload(receipt, payload) {
+  const receiptResult = receipt?.result && typeof receipt.result === "object" ? receipt.result : null;
+  const envelopeMatches = receipt?.state === "received" && receipt.validation === "pending" &&
+    receipt.submissionId === payload?.submissionId &&
+    receipt.jobId === payload?.assignment?.jobId &&
+    receiptResult?.runId === payload.assignment.runId &&
+    receiptResult.jobId === payload.assignment.jobId &&
+    String(receiptResult.leaseGeneration) === String(payload.assignment.lease.generation);
+  const resultMatches = canonicalReceiptResult(receiptResult) !== null &&
+    canonicalReceiptResult(receiptResult) === canonicalReceiptResult(payload?.result);
+  return envelopeMatches && resultMatches;
+}
+
 let openDatabasePromise;
 
 function openDatabase() {

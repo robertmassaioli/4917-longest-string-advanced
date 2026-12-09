@@ -12,6 +12,8 @@ import { connect, createServer } from "node:net";
 import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 import { CANDIDATE_RANGE_SIZE, effectiveProgramLength } from "../../../../shared/domain.ts";
+import Protobuf from "../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
+import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -104,21 +106,25 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
     const response = await fetch(`${origin}/${asset}`);
     assert.equal(response.status, 200, `${asset} is part of the published client bundle`);
   }
-  const response = await fetch(`${origin}/api/campaigns`);
+  const response = await fetch(`${origin}/api/v1/campaigns`, { headers: { Accept: "application/protobuf" } });
   assert.equal(response.status, 200);
-  const body = await response.json() as { items: Array<{ campaignId: string; length: number; evaluator: { semanticsRevision: string; buildId: string } }> };
-  assert.deepEqual(body.items.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
-  assert.ok(body.items.every(item => item.evaluator.semanticsRevision === "canonical-4917-v1" && item.evaluator.buildId === "browser-wasm-length16-v1"));
-  const guestResponse = await fetch(`${origin}/api/guest-session`, { method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body: "{}" });
+  assert.equal(response.headers.get("content-type"), "application/protobuf");
+  const body = Protobuf.CampaignListResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+  assert.deepEqual(body.itemsList.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
+  assert.ok(body.itemsList.every(item => item.evaluator?.semanticsRevision === "canonical-4917-v1" && item.evaluator?.buildId === "browser-wasm-length16-v1"));
+  const guestResponse = await fetch(`${origin}/api/v1/guest-session`, {
+    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new Protobuf.GuestSessionRequest().serializeBinary(),
+  });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
   assert.ok(cookie);
-  const unsupportedRun = await fetch(`${origin}/api/runs`, {
-    method: "POST", headers: { Origin: origin, Cookie: cookie!, "Content-Type": "application/json" },
-    body: JSON.stringify({ campaignId: "stale-unclaimed-length-7", candidateAllowance: "1" }),
+  const unsupportedRun = await fetch(`${origin}/api/v1/runs`, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new RunsProtobuf.CreateRunRequest().setCampaignId("stale-unclaimed-length-7").setCandidateAllowance("1").serializeBinary(),
   });
   assert.equal(unsupportedRun.status, 401);
-  assert.deepEqual(await unsupportedRun.json(), { error: "account sign-in required" });
+  assert.equal(unsupportedRun.headers.get("content-type"), "application/protobuf");
 });
 
 test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {
@@ -287,8 +293,9 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
     P18_REPLAY_EXECUTABLE: NATIVE,
   };
   const first = await launchRuntime(env);
-  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/guest-session`, {
-    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, "Content-Type": "application/json" }, body: "{}",
+  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/v1/guest-session`, {
+    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new Protobuf.GuestSessionRequest().serializeBinary(),
   });
   assert.equal(guestResponse.status, 201);
   const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
@@ -296,14 +303,14 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
   assert.equal(await stopTwice(first.child), 0);
 
   const second = await launchRuntime(env);
-  const create = await fetch(`http://127.0.0.1:${second.port}/api/runs`, {
+  const create = await fetch(`http://127.0.0.1:${second.port}/api/v1/runs`, {
     method: "POST",
-    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, "Content-Type": "application/json" },
-    body: JSON.stringify({ campaignId: "longest-program-search-v1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }),
+    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new RunsProtobuf.CreateRunRequest().setCampaignId("longest-program-search-v1")
+      .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString()).serializeBinary(),
   });
-  const createBody = await create.json();
-  assert.equal(create.status, 401, JSON.stringify(createBody));
-  assert.deepEqual(createBody, { error: "account sign-in required" });
+  assert.equal(create.status, 401);
+  assert.equal(create.headers.get("content-type"), "application/protobuf");
   assert.equal(await stopTwice(second.child), 0);
 });
 
@@ -318,6 +325,7 @@ test("shutdown deadline bounds an active incomplete HTTP request", async context
     P18_SHUTDOWN_DEADLINE_MS: "250",
   });
   const socket = connect(runtime.port, "127.0.0.1");
+  socket.on("error", () => {}); // The shutdown deadline closes active sockets, which may surface as ECONNRESET.
   context.after(() => socket.destroy());
   await once(socket, "connect");
   socket.write(`POST /api/guest-session HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{`);

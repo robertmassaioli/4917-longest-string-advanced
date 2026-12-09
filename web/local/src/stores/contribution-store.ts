@@ -320,7 +320,7 @@ export class SqliteContributionStore implements ContributionStore {
       .run(accountId,alias,aliasSelected?1:0,robohashId,values.search.toString(),values.validation.toString(),values.recent_search.toString(),values.recent_validation.toString());
   }
   #publishBuild(build:any):void {
-    const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,aliasSelected:r.alias_selected===1,
+    const rows=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({rank:i+1,alias:r.alias,aliasSelected:r.aliasSelected === true || r.aliasSelected === 1 || r.alias_selected===1,
       robohashId:r.robohash_id,lifetime:values(BigInt(r.search),BigInt(r.validation)),last30Days:values(BigInt(r.recentSearch),BigInt(r.recentValidation))}));
     const memberships=(JSON.parse(build.top_rows_json) as any[]).map((r,i)=>({accountId:r.accountId,rank:i+1}));
     this.#db.transaction(()=>{

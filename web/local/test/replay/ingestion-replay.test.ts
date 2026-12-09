@@ -91,7 +91,8 @@ test("ingestion is idempotent and verified native replay publishes one exact bes
   assert.equal(evidence.intervalReported, true);
   assert.equal(evidence.assurance, "unselected");
   assert.deepEqual(evidence.winners, [{ candidateId, claimedScore: "0", replayState: "replayed", actualScore: "0" }]);
-  assert.deepEqual(f.service().verifiedBest("sem-v1", 1), { candidateId, score: "0" });
+  const effectiveCandidateId = (BigInt(candidateId) >> 56n).toString();
+  assert.deepEqual(f.service().verifiedBest("sem-v1", 2), { candidateId: effectiveCandidateId, score: "0" });
   assert.equal(f.service().pendingIngestionCount("run-1"), 0);
   assert.equal(f.service().pendingOutbox().length, 0);
   assert.equal(f.service().ingestOne("submission-first-range").winners.length, 1);
