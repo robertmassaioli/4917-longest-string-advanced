@@ -211,10 +211,9 @@ avoid revealing whether an account exists.
   relevant. Do not store authentication secrets.
 - Use conditional writes/version checks so concurrent administration cannot
   overwrite a newer state without detection.
-- Implement equivalent behavior in local SQLite and AWS DynamoDB. Use
-  transactions where available; for multi-step reset, use a durable,
+- Implement behavior in local SQLite. For multi-step reset, use a durable,
   resumable operation record and idempotent stages rather than claiming an
-  atomic all-at-once delete where the storage backend cannot provide one.
+  atomic all-at-once delete where SQLite cannot provide one.
 - Bind reset confirmation to the exact campaign generation and preview
   version. Make stale receipts from an earlier generation rejectable.
 
@@ -282,8 +281,7 @@ avoid revealing whether an account exists.
   reset campaign.
 - A reset interrupted partway can be safely resumed and is never shown as
   completed until all required stages finish.
-- Local SQLite and AWS DynamoDB persist equivalent authorization, audit, and
-  reset behavior.
+- The local SQLite service persists authorization, audit, and reset behavior.
 - Both screens work at desktop and mobile widths and expose accessible labels,
   focus handling, status messages, and errors.
 

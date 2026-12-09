@@ -50,7 +50,8 @@ and trusted-audited coverage.
 - Give every registered account a predictable least-privilege default.
 - Let administrators grant and revoke trust for a specific contributor.
 - Apply trust only to work owned by that account, with an auditable decision.
-- Preserve the current local SQLite and AWS DynamoDB deployment profiles.
+- Preserve the local SQLite deployment profile. AWS is outside the scope of this
+  repository's current implementation.
 - Make role and trust state visible to the signed-in account owner and to
   administrators without exposing provider secrets or unnecessary personal
   data.
@@ -67,8 +68,8 @@ The initial implementation adds persisted administrator capability grants:
 receive no administrator capabilities. Local SQLite stores the grants and
 versioned append-only change history; the Hono account controls enforce the
 matching capability both at the route and AccountService boundaries.
-Campaign lifecycle/reset behavior, AWS DynamoDB persistence, and trusted-work
-assignment policy remain to be implemented.
+Campaign lifecycle/reset behavior and trusted-work assignment policy remain to
+be implemented in the local service.
 
 | Capability | User | Trusted contributor | Administrator |
 | --- | ---: | ---: | ---: |
@@ -139,13 +140,10 @@ actor account ID, target account ID, old and new values, reason, timestamp, and
 request correlation ID. Do not put email addresses, OAuth tokens, magic-link
 tokens, or session secrets in these events.
 
-Implement equivalent migrations in local SQLite and AWS DynamoDB. Keep account
-identity and Better Auth session records compatible with the existing design.
-DynamoDB remains the authoritative AWS persistence layer. Use conditional writes
+Implement migrations in local SQLite. Keep account identity and Better Auth
+session records compatible with the existing design. Use conditional writes
 for concurrent updates and idempotent audit event IDs; a partially failed
-status change must not leave the account and audit history inconsistent. Where
-the available storage transaction boundary cannot cover both writes, use a
-durable outbox/event pattern and expose the change as pending until committed.
+status change must not leave the account and audit history inconsistent.
 
 ## Authentication and authorization
 
@@ -279,12 +277,11 @@ Trusted contributor status does not bypass replay.
 
 ## Implementation sequence
 
-1. Extend the shared account domain contract and local SQLite/AWS DynamoDB
-   adapters with defaulted role/trust fields, version checks, migrations, and
+1. Extend the shared account domain contract and local SQLite adapter with
+   defaulted role/trust fields, version checks, migrations, and
    append-only audit events.
-2. Add initial administrator provisioning for local development and a
-   deployment-operator workflow for AWS. Ensure there is no open signup path
-   to the administrator role.
+2. Add initial administrator provisioning for local development. Ensure there
+   is no open signup path to the administrator role.
 3. Add Hono session principal resolution, administrator middleware, and
    service-level guards for management operations.
 4. Add administrator APIs for bounded account search, role changes, and trust
@@ -327,8 +324,7 @@ Trusted contributor status does not bypass replay.
   evidence, failed winner replay, or policy anomaly remains rejectable,
   disputed, or eligible for independent audit.
 - Guests and ordinary accounts remain on the existing checking path.
-- Both local SQLite and AWS DynamoDB deployments enforce the same rules and
-  persist equivalent audit evidence.
+- The local SQLite service enforces these rules and persists audit evidence.
 - Signed-in account pages show the user's own role and trust state; the admin
   interface and admin APIs are inaccessible to regular users.
 - Existing account IDs, provider identities, guest claims, run ownership,
