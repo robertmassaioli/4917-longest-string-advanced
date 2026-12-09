@@ -17,6 +17,7 @@ export interface CandidateRangeValidationPort {
   jobs(rangeId: string): CandidateValidationJob[];
   assign(rangeId: string, role: CandidateValidationRole, accountId: string, leaseMs: number): CandidateValidationJob;
   expire(jobId: string, generation: number): CandidateValidationRange;
+  /** Supply the canonical range-finding key after validating this job's own result and assignment. Exact retries are idempotent; conflicting payloads are rejected. */
   submitValidation(jobId: string, generation: number, finding: string, valid: boolean): CandidateValidationJob;
   adminSelect(rangeId: string, jobId: string): void;
   adminRejectAllAndRestart(rangeId: string): void;

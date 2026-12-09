@@ -103,6 +103,38 @@ export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignment
   ]);
 }
 
+/**
+ * Canonical content used to decide whether two independently assigned jobs
+ * found the same range result. Unlike the per-submission digest above, this
+ * omits job, run, and lease identity while retaining the campaign, assigned
+ * range, evaluator version, every outcome count, every best score, and every
+ * tied winner ID. Parsing first validates each result against its own
+ * assignment and normalizes decimal values and winner ordering.
+ */
+export function canonicalRangeFindingBytes(resultValue: unknown, assignmentValue: unknown): string {
+  const assignment = parseAssignedInterval(assignmentValue);
+  const result = parseCanonicalUnitResult(resultValue, assignment);
+  return JSON.stringify([
+    "proposal29-range-finding-v1",
+    result.protocolVersion,
+    result.campaignId,
+    assignment.length,
+    assignment.interval.startId,
+    assignment.interval.endId,
+    result.evaluator.semanticsRevision,
+    result.evaluator.buildId,
+    result.outcomes.halted,
+    result.outcomes.cycled,
+    result.outcomes.pruned,
+    result.outcomes.errors,
+    Object.keys(result.winnersByLength).sort((a, b) => Number(a) - Number(b)).map(length => [
+      length,
+      result.winnersByLength[length]!.bestScore,
+      result.winnersByLength[length]!.winners.map(winner => winner.id),
+    ]),
+  ]);
+}
+
 /** Effective length trims zero padding at the end of a fixed-width program. */
 export function effectiveProgramLength(candidateId: bigint, declaredLength: number): number {
   let length = declaredLength;
