@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
 import { HttpError, cookieToken, parseObject, publicRequestOrigin, readJson, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
-import type { ApplicationPort } from "../../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../../coordinator/core/application-port.ts";
 
 export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, options: LocalApiOptions, maxRequestBytes: number,
   idFactory: () => string, tokenFactory: () => string): void {

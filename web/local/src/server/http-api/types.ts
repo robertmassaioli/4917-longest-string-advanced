@@ -1,6 +1,7 @@
 import type { HttpBindings } from "@hono/node-server";
 import type { Hono } from "hono";
-import type { ApplicationPort, Campaign } from "../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../coordinator/core/application-port.ts";
+import type { Campaign } from "../../../../../coordinator/core/contracts.ts";
 import type { AccountService } from "../../../../../shared/account.ts";
 import type { AccountLoginService } from "../../../../../shared/account-login.ts";
 import type { ContributionService } from "../../../../../shared/contribution.ts";
@@ -8,7 +9,6 @@ import type { SqliteWinnerReadStore } from "../../stores/winner-read-store.ts";
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
-  maxCandidatesPerUnit?: string;
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
   idFactory?: () => string;
@@ -46,7 +46,6 @@ export type LocalApiApp = Hono<LocalApiEnvironment>;
 
 export interface RunRouteOptions {
   maxRequestBytes: number;
-  maxUnitSize: bigint;
   maxOutstandingUnits: number;
   maxOutstandingCandidates: bigint;
   idFactory: () => string;

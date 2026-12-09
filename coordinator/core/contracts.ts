@@ -60,6 +60,20 @@ export interface LeaseRequest {
   maxOutstandingCandidates?: DecimalUint;
 }
 
+/** User-facing request for candidate work; the application fixes range size and lease duration. */
+export interface RequestCandidateRangesInput {
+  runId: string;
+  requestId: string;
+  /** Number of sequential full candidate ranges requested (1–10). */
+  requestedRanges: number;
+  /** Stable account identity used to enforce account-wide concurrent range limits. */
+  reservationOwnerId?: string;
+  /** Adapter-enforced per-run cap for newly issued concurrent units. */
+  maxOutstandingUnits?: number;
+  /** Adapter-enforced per-run cap for newly issued concurrent candidate IDs. */
+  maxOutstandingCandidates?: DecimalUint;
+}
+
 export interface ReservationLimits {
   maxOutstandingUnits: number;
   maxOutstandingCandidates: DecimalUint;
@@ -126,25 +140,3 @@ export interface EvidenceWinnerPage { items: ReportEvidenceStatus["winners"]; ne
 export interface RunListOptions { limit?: number; cursor?: string; }
 export interface RunReceiptPage { items: SubmissionReceipt[]; nextCursor: string | null; }
 export interface RunEvidencePage { items: RunEvidenceSummary[]; nextCursor: string | null; }
-
-/**
- * Public application boundary used by the HTTP adapter. It intentionally
- * excludes persistence handles, transaction callbacks, replay checkpoints,
- * outbox payloads, and policy/credit decisions.
- */
-export interface ApplicationPort {
-  createGuestSession(tokenHash: string, guestId: string): Awaitable<GuestSession>;
-  guestForTokenHash(tokenHash: string): Awaitable<string | undefined>;
-  createRun(input: CreateRunInput): Awaitable<Run>;
-  getRun(runId: string): Awaitable<Run | undefined>;
-  runStatus(runId: string, options?: RunStatusOptions): Awaitable<RunStatus>;
-  pauseRun(runId: string): Awaitable<Run>;
-  resumeRun(runId: string): Awaitable<Run>;
-  stopRun(runId: string): Awaitable<Run>;
-  leaseOutcome(input: LeaseRequest): Awaitable<LeaseOutcome>;
-  submit(input: SubmitUnitResultInput): Awaitable<SubmissionReceipt>;
-  listRunReceipts(runId: string, options?: RunListOptions): Awaitable<RunReceiptPage>;
-  listRunEvidence(runId: string, options?: RunListOptions): Awaitable<RunEvidencePage>;
-  listEvidenceWinners(runId: string, submissionId: string, options?: RunListOptions): Awaitable<EvidenceWinnerPage>;
-  pendingIngestionCount(runId: string): Awaitable<number>;
-}

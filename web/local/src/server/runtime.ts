@@ -60,7 +60,7 @@ export interface LocalRuntimeOptions {
   port?: number;
   shutdownDeadlineMs?: number;
   contributionSnapshotRefreshIntervalMs?: number;
-  apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
+  apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerRun" |
     "maxOutstandingCandidatesPerRun">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
   emailAuthEnabled?: boolean;
@@ -261,7 +261,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
     server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
-      staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "68719476736",
+      staticDirectory: paths.staticDirectory,
       maxOutstandingUnitsPerRun: 10,
       maxOutstandingCandidatesPerRun: "687194767360",
       ...options.apiOptions });

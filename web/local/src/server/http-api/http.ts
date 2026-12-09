@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import type { Context } from "hono";
-import type { ApplicationPort } from "../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../coordinator/core/application-port.ts";
 import { accountSessionTokenHash } from "../../../../../shared/account-login.ts";
 import type { LocalApiEnvironment } from "./types.ts";
 import type { ContentfulStatusCode } from "hono/utils/http-status";

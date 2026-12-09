@@ -1,4 +1,4 @@
-import { assignedPrefixWire, CANDIDATE_RANGE_LEASE_DURATION_MS, CANDIDATE_RANGE_SIZE, parseAssignedInterval } from "../../../../../../shared/domain.ts";
+import { assignedPrefixWire, parseAssignedInterval } from "../../../../../../shared/domain.ts";
 import type { RunStopCondition } from "../../../../../../coordinator/core/contracts.ts";
 import type { Context } from "hono";
 import type { LocalApiApp, LocalApiEnvironment, RunRouteOptions, RunRouteService } from "../types.ts";
@@ -77,14 +77,12 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
       const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["requestedRanges"]);
       const requestId = context.req.header("Idempotency-Key");
       if (!requestId) throw new HttpError(400, "Idempotency-Key header is required");
-      if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
-        throw new HttpError(400, "requestedRanges must be an integer between 1 and 10");
-      const outcome = await service.leaseOutcome({
+      if (typeof body.requestedRanges !== "number" || !Number.isSafeInteger(body.requestedRanges))
+        throw new HttpError(400, "requestedRanges must be an integer");
+      const outcome = await service.requestCandidateRanges({
         runId,
         requestId,
         requestedRanges: body.requestedRanges,
-        requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
-        leaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS,
         maxOutstandingUnits: options.maxOutstandingUnits,
         maxOutstandingCandidates: options.maxOutstandingCandidates.toString(),
       });

@@ -1,7 +1,8 @@
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
 import { accountForRequest, HttpError, cookieToken, parseObject, readJson } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
-import type { ApplicationPort, Campaign } from "../../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../../coordinator/core/application-port.ts";
+import type { Campaign } from "../../../../../../coordinator/core/contracts.ts";
 import { CANDIDATE_RANGE_LEASE_DURATION_MS } from "../../../../../../shared/domain.ts";
 
 export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> },

@@ -17,7 +17,7 @@ interface Harness {
   now: { value: number };
   makeService(): LocalDomainService;
   makeApi(service: LocalDomainService, options?: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    maxOutstandingCandidatesPerRun?: string;
     staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
@@ -39,15 +39,13 @@ async function harness(context: TestContext): Promise<Harness> {
     return service;
   };
   const makeApi = async (service: LocalDomainService, options: { maxRequestBytes?: number; maxOutstandingUnitsPerRun?: number;
-    maxOutstandingCandidatesPerRun?: string; maxCandidatesPerUnit?: string; leaseDurationMs?: number; leaseRenewalIntervalMs?: number;
+    maxOutstandingCandidatesPerRun?: string;
     staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
     winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
     accountAuth?: any } = {}) => {
     const server = createLocalApiServer(service, {
-      maxCandidatesPerUnit: CANDIDATE_RANGE_SIZE.toString(),
-      leaseDurationMs: 30_000,
       ...options,
       idFactory: () => `api-id-${++id}`,
       tokenFactory: () => `opaque_guest_token_${++session}_abcdefghijklmnopqrstuvwx`,
@@ -257,7 +255,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   const assignment = assignments[0] && expandAssignment(assignments[0]);
   assert.ok(assignment);
   assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
-  assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 30_000);
+  assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 86_400_000);
   const duplicateLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
     requestedRanges: 1,
   }, guest.cookie, undefined, "lease-stable-1");
@@ -424,14 +422,14 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
   assert.deepEqual(await expiredLease.json(), { status: "expired" });
 });
 
-test("server caps new reservations and renews a current lease without invalidating its original assignment", async context => {
+test("server applies fixed one-day leases, caps reservations, and rejects expired generations", async context => {
   const h = await harness(context);
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service, { maxOutstandingUnitsPerRun: 1, maxOutstandingCandidatesPerRun: CANDIDATE_RANGE_SIZE.toString() });
   const apiConfig = await (await fetch(`${api.baseUrl}/api/config`)).json() as
-    { leaseDurationMs: number; leaseRenewalIntervalMs: number; maxOutstandingUnits: number; maxOutstandingCandidates: string };
-  assert.deepEqual(apiConfig, { leaseDurationMs: 30_000, leaseRenewalIntervalMs: 10_000,
+    { maxLeaseDurationMs: number; maxOutstandingUnits: number; maxOutstandingCandidates: string };
+  assert.deepEqual(apiConfig, { maxLeaseDurationMs: 86_400_000,
     maxOutstandingUnits: 1, maxOutstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
   const guest = await newGuest(api.baseUrl);
   const run = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie)).json() as { run: { runId: string } };
@@ -451,44 +449,22 @@ test("server caps new reservations and renews a current lease without invalidati
   assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
     { outstandingUnits: 1, outstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
 
-  h.now.value += 500;
-  const renewalRequest = { requestId: "renew-once", assignment: first.assignment };
-  const renewedResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie);
-  const renewedWire = await renewedResponse.json() as { status: string; assignment: AssignedInterval | AssignedPrefix };
-  const renewed = { ...renewedWire, assignment: expandAssignment(renewedWire.assignment) };
-  assert.equal(renewed.status, "renewed");
-  assert.ok(Date.parse(renewed.assignment.lease.expiresAt) > Date.parse(first.assignment.lease.expiresAt));
-  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewedWire);
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, {}, guest.cookie)).status, 404,
+    "the HTTP adapter does not expose a renewal action");
 
-  const receiptResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
-    submissionId: "renewal-original-assignment", assignment: first.assignment,
+  h.now.value += 86_400_001;
+  const late = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
+    submissionId: "expired-generation-result", assignment: first.assignment,
     result: cycleReport(first.assignment), contentHash: hashUnitResult(cycleReport(first.assignment), first.assignment),
   }, guest.cookie);
-  assert.equal(receiptResponse.status, 202, "the current server expiry governs the original identity snapshot");
-  const afterSubmit = await (await fetch(`${api.baseUrl}/api/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie } })).json() as
-    { outstandingUnits: number; outstandingCandidates: string };
-  assert.deepEqual({ outstandingUnits: afterSubmit.outstandingUnits, outstandingCandidates: afterSubmit.outstandingCandidates },
-    { outstandingUnits: 0, outstandingCandidates: "0" });
-  assert.deepEqual(await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`, renewalRequest, guest.cookie)).json(), renewedWire,
-    "a committed renewal outcome remains replayable after submission");
-  assert.equal((await (await post(api.baseUrl, `/api/runs/${run.run.runId}/renew`,
-    { ...renewalRequest, requestId: "new-renewal-after-submit" }, guest.cookie)).json() as { status: string }).status, "stale");
-
-  const nextRun = await (await post(api.baseUrl, "/api/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie)).json() as { run: { runId: string } };
-  const shortLease = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
-    { requestedRanges: 1 }, guest.cookie, undefined, "short")).json() as { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
-  const shortAssignment = expandAssignment(shortLease.assignments[0]!);
-  assert.equal(shortLease.status, "leased");
-  h.now.value += 30_001;
-  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
-    { requestId: "expired-renewal", assignment: shortAssignment }, guest.cookie)).json() as { status: string }).status, "stale");
-  const replacement = await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/lease`,
-    { requestedRanges: 1 }, guest.cookie, undefined, "replacement")).json() as { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
+  assert.equal(late.status, 400);
+  const replacement = await (await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request,
+    guest.cookie, undefined, "replacement-after-expiry")).json() as
+      { status: string; assignments: Array<AssignedInterval | AssignedPrefix> };
   const replacementAssignment = expandAssignment(replacement.assignments[0]!);
   assert.equal(replacement.status, "leased");
-  assert.ok(BigInt(replacementAssignment.lease.generation) > BigInt(shortAssignment.lease.generation));
-  assert.equal((await (await post(api.baseUrl, `/api/runs/${nextRun.run.runId}/renew`,
-    { requestId: "stale-renewal", assignment: shortAssignment }, guest.cookie)).json() as { status: string }).status, "stale");
+  assert.deepEqual(replacementAssignment.interval, first.assignment.interval);
+  assert.ok(BigInt(replacementAssignment.lease.generation) > BigInt(first.assignment.lease.generation));
 });
 
 test("local OAuth routes bind the initiating guest and require its account for campaign APIs", async context => {

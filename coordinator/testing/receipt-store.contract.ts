@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, parseCanonicalUnitResult, type AssignedInterval, type CanonicalUnitResult } from "../../shared/domain.ts";
-import type { ApplicationPort, Awaitable, Campaign } from "../core/contracts.ts";
+import type { ApplicationPort } from "../core/application-port.ts";
+import type { Awaitable, Campaign } from "../core/contracts.ts";
 import { prepareReceiptCommand, type ReceiptStore } from "../core/receipt-store.ts";
 
 export interface ReceiptStoreContractFixture {

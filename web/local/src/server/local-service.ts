@@ -6,6 +6,7 @@ import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../../..
 import {
   candidateSpaceSize,
   candidatePrefixRangeEnd,
+  CANDIDATE_RANGE_LEASE_DURATION_MS,
   CANDIDATE_RANGE_SIZE,
   canonicalUnitResultBytes,
   parseAssignedInterval,
@@ -17,7 +18,6 @@ import {
   type CanonicalUnitResult,
 } from "../../../../shared/domain.ts";
 import type {
-  ApplicationPort,
   Campaign,
   CreateRunInput,
   EvidenceWinnerPage,
@@ -32,10 +32,12 @@ import type {
   RunReceiptPage,
   RunStatus,
   RunStatusOptions,
+  RequestCandidateRangesInput,
   RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
 } from "../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { normalizeRunCreateInput } from "../../../../coordinator/core/run-input.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
@@ -703,6 +705,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return outcome.status === "leased" ? outcome.assignment : null;
   }
 
+  /** Apply the public candidate-range policy outside the HTTP adapter. */
+  requestCandidateRanges(input: RequestCandidateRangesInput): LeaseOutcome {
+    return this.leaseOutcome({
+      ...input,
+      requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
+      leaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS,
+    });
+  }
+
   leaseOutcome(input: LeaseRequest): LeaseOutcome {
     const requestedRanges = input.requestedRanges ?? 1;
     if (!Number.isSafeInteger(requestedRanges) || requestedRanges < 1 || requestedRanges > 10)
@@ -739,7 +750,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     isoTime(expiresAtMs);
 
     return this.#db.transaction((): LeaseOutcome => {
-      const run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+      let run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
       if (!run) throw new RangeError("run does not exist");
       this.#refreshRunLifecycle(runId, now);
       const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
@@ -749,6 +760,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
       }
       this.#returnExpiredLeases(now, 32, runId);
+      // Expiry reclamation releases this run's allocated allowance. Reload the
+      // row inside the same transaction before deciding whether work remains.
+      run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow;
       const reservationOwnerId = input.reservationOwnerId === undefined ? run.guest_id : requireText(input.reservationOwnerId, "reservationOwnerId");
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
