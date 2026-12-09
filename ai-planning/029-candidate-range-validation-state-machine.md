@@ -225,9 +225,10 @@ flowchart TB
     B -- Yes --> C[Close lease at receipt<br/>mark job submitted]
     C --> H[Validate asynchronously<br/>expiry no longer applies]
     B -- No --> D[Clear expired lease<br/>keep the same queue job]
-    D -->|Always: requeue the work| E[Reassign that job<br/>with a fresh expiry and generation n+1]
-    D -->|Only if generation n later submits| F[Reject that stale result<br/>as no submission]
-    E --> G[Pass generation n+1 submission<br/>to validation]
+    D --> E[Reassign that job<br/>with a fresh expiry and generation n+1]
+    E --> H{Which generation submits next?}
+    H -- n --> F[Reject that stale result<br/>as no submission]
+    H -- n+1 --> G[Pass generation n+1 submission<br/>to validation]
 ```
 
 The expiry clock runs only while the job is `assigned` and no submission has arrived. An on-time receipt closes that lease immediately; validation can continue for as long as needed without requeueing the job. If no submission arrived before expiry, the queue job is reassigned. A later receipt from generation `n` is rejected as no submission.
@@ -277,11 +278,11 @@ flowchart TB
     H --> R[Add 1 Reliability to each agreeing account<br/>subtract 10 from the unique outlier]
     G -- No --> I[Range needs review<br/>no credit until resolved]
     I --> K[Admin review screen<br/>show all three jobs, results,<br/>and individual validation outcomes]
-    K --> N{Admin decision}
+    K --> N{Which review outcome is selected?}
     N -- Select a passing result --> O[Accept selected result<br/>apply credit under Q4]
     N -- Reject all three --> L[Reject all three attempts<br/>no credit]
-    L --> P[Queue the same candidate range<br/>for a fresh primary assignment]
-    L --> J
+    L --> P[Queue the same candidate range<br/>for a fresh primary assignment;<br/>retain old attempts under Q5]
+    P --> J
     R --> J[Cleanup old job evidence<br/>after Q5 retention and dependencies finish]
     O --> J
     J --> M([Compact range history remains])
