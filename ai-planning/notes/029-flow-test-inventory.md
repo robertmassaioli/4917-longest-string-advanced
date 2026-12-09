@@ -1,6 +1,6 @@
 # Proposal 029 flow test inventory
 
-These direct SQLite business-service scenarios cover the accepted state machine in `029-candidate-range-validation-state-machine.md`. They call `CandidateRangeValidationService` directly; no HTTP server or browser is involved.
+This inventory tracks executable coverage of the accepted state machine in `029-candidate-range-validation-state-machine.md`. It distinguishes direct SQLite business-service tests, application-port and adapter-contract tests, and browser/E2E coverage; those layers cover different portions of the flow.
 
 | Flow / decision | Scenarios |
 | --- | --- |
