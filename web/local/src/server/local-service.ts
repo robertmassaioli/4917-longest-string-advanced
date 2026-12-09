@@ -587,11 +587,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       WHERE j.campaign_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
       .get(campaignId) as { count: number };
     const validation = this.#db.prepare(`SELECT
-        SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS queued,
-        SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END) AS running,
-        MIN(CASE WHEN state IN ('queued', 'running') THEN created_at_ms END) AS oldest_created_at_ms
-      FROM replay_jobs WHERE length = ? AND semantics_revision = ?`)
-      .get(campaign.length, campaign.semantics_revision) as { queued: number | null; running: number | null; oldest_created_at_ms: number | null };
+        COUNT(DISTINCT CASE WHEN replay.state = 'queued' THEN replay.replay_id END) AS queued,
+        COUNT(DISTINCT CASE WHEN replay.state = 'running' THEN replay.replay_id END) AS running,
+        MIN(CASE WHEN replay.state IN ('queued', 'running') THEN replay.created_at_ms END) AS oldest_created_at_ms
+      FROM submission_replay_claims claim
+      JOIN submission_receipts receipt ON receipt.submission_id = claim.submission_id
+      JOIN jobs j ON j.job_id = receipt.job_id
+      JOIN replay_jobs replay ON replay.replay_id = claim.replay_id
+      WHERE j.campaign_id = ? AND replay.length = ? AND replay.semantics_revision = ?`)
+      .get(campaignId, campaign.length, campaign.semantics_revision) as { queued: number; running: number; oldest_created_at_ms: number | null };
     const queued = validation.queued ?? 0;
     const running = validation.running ?? 0;
     return {

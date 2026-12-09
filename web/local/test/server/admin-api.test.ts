@@ -97,6 +97,33 @@ test("administrator overview reports campaign-scoped persisted lease and ingesti
   assert.equal(campaign.activeLeasesStatus, "available");
   assert.equal(campaign.pendingReviews, null);
   assert.equal(campaign.pendingReviewsStatus, "unknown");
+  assert.deepEqual(campaign.serviceHealth, { api: "available", allocator: "unknown", replay: "unknown", operationalReadModel: "available" });
+});
+
+test("pending validation metrics follow replay claims back to their source campaign", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { domain } = fixture;
+  domain.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
+  const guest = domain.createGuest("validation-guest");
+  const run = domain.createRun({ runId: "validation-run", guestId: guest.guestId, campaignId: "campaign-2",
+    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const assignment = domain.lease({ runId: run.runId, requestId: "validation-lease",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  assert.ok(assignment);
+  const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+    bestScore: "1", winners: [{ id: assignment.interval.startId, score: "1" }] };
+  domain.submit({ submissionId: "validation-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  domain.ingestOne("validation-submission");
+
+  const campaign1 = domain.campaignOperationalSummary("campaign-1");
+  const campaign2 = domain.campaignOperationalSummary("campaign-2");
+  assert.deepEqual(campaign1.pendingValidation, { queued: 0, running: 0, total: 0, oldestCreatedAt: null });
+  assert.deepEqual({ queued: campaign2.pendingValidation.queued, running: campaign2.pendingValidation.running,
+    total: campaign2.pendingValidation.total }, { queued: 1, running: 0, total: 1 });
+  assert.equal(typeof campaign2.pendingValidation.oldestCreatedAt, "string");
 });
 
 test("administrator overview distinguishes unavailable operational metrics from zero", async t => {
@@ -111,7 +138,7 @@ test("administrator overview distinguishes unavailable operational metrics from 
   assert.equal(campaign.pendingIngestion, null);
   assert.equal(campaign.pendingIngestionStatus, "unavailable");
   assert.equal(campaign.operationalObservedAt, null);
-  assert.deepEqual(campaign.serviceHealth, { api: "available", allocator: "unknown", replay: "unknown" });
+  assert.deepEqual(campaign.serviceHealth, { api: "available", allocator: "unknown", replay: "unknown", operationalReadModel: "unavailable" });
 });
 
 test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {

@@ -27,8 +27,8 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
           pendingIngestion: operations?.pendingIngestion ?? null, pendingIngestionStatus: operationalStatus,
           pendingValidation: operations?.pendingValidation ?? null, pendingValidationStatus: operationalStatus,
           pendingReviews: null, pendingReviewsStatus: "unknown", operationalObservedAt: operations?.observedAt ?? null,
-          serviceHealth: { api: "available", allocator: operationalStatus === "available" ? "available" : "unknown",
-            replay: operationalStatus === "available" ? "available" : "unknown" } };
+          serviceHealth: { api: "available", allocator: "unknown", replay: "unknown",
+            operationalReadModel: operationalStatus } };
       }),
       health: { api: "available", checkedAt: new Date().toISOString() },
       review: { pending: null, trustedSingleReportCoverage: null },
