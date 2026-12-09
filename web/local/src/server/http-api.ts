@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAdaptorServer } from "@hono/node-server";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
 import { accountForRequest, enforceSameOrigin, guestForRequest, HttpError, privateHeaders, requestHostUrl, serveStatic } from "./http-api/http.ts";
 import { registerAuthRoutes } from "./http-api/routes/auth.ts";
 import { registerPublicRoutes } from "./http-api/routes/public.ts";
 import { registerRunRoutes } from "./http-api/routes/runs.ts";
 import type { LocalApiEnvironment, LocalApiOptions, LocalApiService } from "./http-api/types.ts";
+import { protobufError, ProtobufTransportError } from "../../../../shared/protobuf.ts";
 
 export type { LocalApiOptions } from "./http-api/types.ts";
 
@@ -40,7 +41,17 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
     }
   });
 
+  app.use("/api/v1/*", requireProtobufAccept);
+
   app.onError((error, context) => {
+    if (isProtobufRoute(context.req.path)) {
+      if (error instanceof ProtobufTransportError)
+        return protobufError(error.code, error.message, error.status);
+      if (error instanceof HttpError) return protobufError("request_failed", error.message, error.status);
+      if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)
+        return protobufError("invalid_request", error.message, 400);
+      return protobufError("internal_error", "internal server error", 500, true);
+    }
     if (error instanceof HttpError) return context.json({ error: error.message }, error.status);
     if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)
       return context.json({ error: error.message }, 400);
@@ -73,6 +84,17 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
 
   return createAdaptorServer({ fetch: (request, bindings) => app.fetch(request, bindings) }) as Server;
 }
+
+function isProtobufRoute(path: string): boolean {
+  return path.startsWith("/api/v1/");
+}
+
+const requireProtobufAccept: MiddlewareHandler<LocalApiEnvironment> = async (context, next) => {
+  const accept = context.req.header("Accept")?.split(",").some(value =>
+    value.trim().split(";", 1)[0]?.toLowerCase() === "application/protobuf");
+  if (!accept) return protobufError("unsupported_media_type", "Accept must include application/protobuf", 406);
+  await next();
+};
 
 /** Bind the adapted server to IPv4 loopback only. */
 export function listenLocalApi(server: ReturnType<typeof createLocalApiServer>, port = 0): Promise<AddressInfo> {

@@ -6,9 +6,14 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test domain.test.ts"
+    "test": "node --experimental-strip-types --test domain.test.ts protobuf.test.ts",
+    "generate:protobuf": "node generate-protobuf.mjs"
   },
   "dependencies": {
+    "google-protobuf": "^4.0.3",
     "openid-client": "^6.9.1"
+  },
+  "devDependencies": {
+    "protoc-gen-js": "^4.0.3"
   }
 }

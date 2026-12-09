@@ -4,10 +4,22 @@ Created: 2026-12-09
 
 ## Status
 
-Proposed. This is a fully breaking protocol change. The application is not in
+Accepted for implementation. This is a fully breaking protocol change. The application is not in
 production, so the implementation may replace the current JSON API in one
 coordinated change without supporting old clients or migrating stored
 production data.
+
+### Accepted implementation decisions
+
+- **Q1 A:** App-owned data APIs use Protobuf; provider redirects and callbacks
+  keep standard HTTP. Better Auth's own `/api/auth/*` JSON/form protocol is an
+  explicit named exception because the library owns that protocol boundary.
+- **Q2 B:** Use the standard Google `protoc` compiler, its official
+  `protoc-gen-js` plugin, and the `google-protobuf` runtime. Generation is
+  pinned to `protoc 36.2` and checked-in `.proto` files remain authoritative.
+- **Q3 A:** Keep HTTPS methods and resource-oriented routes under `/api/v1/`
+  and exchange binary Protobuf messages with the `application/protobuf` media
+  type.
 
 ## Purpose
 
@@ -27,8 +39,9 @@ client, local server, and any future coordinator service. HTTP headers, URLs,
 cookies, static files, email content, and browser redirects remain their
 standard HTTP or text forms. OAuth provider redirects and callbacks, in
 particular, must continue to use the protocol those providers require. The
-browser-facing application endpoints around those flows should use Protobuf
-where they exchange application data.
+app-owned session and data endpoints around those flows use Protobuf. Better
+Auth's own magic-link request/response remains in its required JSON/form
+protocol as an explicit named exception.
 
 ## Goals
 
@@ -87,21 +100,18 @@ fields merely because Protobuf makes them cheaper.
 | --- | --- |
 | Public data | Campaign list, contribution leaderboard, winner leaderboard, personal winners |
 | Account | Session state, alias update, account settings or identity state used by the app |
-| Guest and development access | Guest-session creation and development magic-link request/response |
+| Guest and development access | Guest-session creation and the app-owned development magic-link helper |
 | Runs | Create, read status, pause, resume, stop, and paged receipt/evidence reads |
 | Candidate ranges | Lease request and outcome, assigned-prefix response, candidate-range submission, submission receipt |
 | Administration | Trust, reliability, adjudication, and review messages as those APIs are added |
 | Errors | Shared `ApiError` and field-level validation details |
 
-The UI-facing wrapper endpoints for Better Auth should use Protobuf for
-application data where practical. Provider-start routes and provider callback
-routes that perform browser redirects remain conventional HTTP endpoints.
-Better Auth's own required protocol must be handled as an explicit integration
-boundary; do not silently send a custom Protobuf body to a Better Auth endpoint
-that expects JSON or form data. The implementation should either add a
-Protobuf application adapter that calls Better Auth server-side, or document a
-small, named auth exception if an adapter is not supported. This decision is
-captured in Q1 below.
+Better Auth's `/api/auth/*` magic-link and sign-out operations retain their
+library-required JSON/form protocol. This is the accepted named exception to
+the Protobuf application-data rule. App-owned guest-session, development
+magic-link helper, account-session, alias, and other data endpoints use the
+versioned Protobuf API. Provider-start routes and provider callbacks that
+perform browser redirects remain conventional HTTP endpoints.
 
 ## Message schema design
 
@@ -270,15 +280,15 @@ cookies, and provider-specific exchanges. A literal binary-only endpoint
 policy could conflict with those mechanisms or create an unnecessary custom
 auth adapter.
 
-**Worked example:** The browser requests a magic link through the app, follows
-an OAuth provider-start route, receives a provider callback, then loads its
-account session. The app can encode the magic-link and session API bodies as
-Protobuf, but the OAuth handoff and callback are redirects governed by HTTP and
-the provider.
+**Worked example:** The browser requests a Better Auth magic link using its
+existing JSON/form protocol, follows an OAuth provider-start route, receives a
+provider callback, then loads its account session through the app-owned
+Protobuf API. The Better Auth request/response and OAuth handoff are named
+protocol boundaries; the app-owned session response is Protobuf.
 
 **Options:**
 
-- **A — Protobuf for app-owned data APIs, standard HTTP only for redirects and provider callbacks (recommended):** Keeps all application data messages typed while respecting required browser and OAuth flows.
+- **A — Protobuf for app-owned data APIs, standard HTTP for redirects/provider callbacks, and Better Auth's required JSON/form exchange (recommended):** Keeps app-owned data messages typed while respecting library and OAuth protocol boundaries.
 - **B — Add Protobuf adapters around every auth operation where the library permits:** Maximizes consistency but adds custom integration work and still cannot encode redirects or provider traffic as Protobuf.
 - **C — Keep all Better Auth browser endpoints in their existing format:** Minimizes auth risk but leaves a larger JSON/form exception surface.
 
@@ -346,7 +356,8 @@ normalization; never rely on raw Protobuf byte equality.
 - Cross-worker agreement is independent of Protobuf field ordering and
   repeated winner ordering.
 - There is no JSON fallback for the versioned application API.
-- OAuth redirects and callbacks are documented as standard HTTP integration
-  boundaries; application data around them uses Protobuf where feasible.
+- Better Auth's required magic-link/sign-out JSON/form exchange and OAuth
+  redirects/callbacks are documented integration boundaries; other app-owned
+  data around them uses Protobuf.
 - Traffic and browser bundle measurements are recorded for representative
   normal and large-result payloads.

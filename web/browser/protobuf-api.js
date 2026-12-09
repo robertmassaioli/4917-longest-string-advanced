@@ -1,0 +1,26 @@
+import Protobuf from "../../shared/generated/proto/longest_string/v1/transport_pb.js";
+import runsProtobuf from "../../shared/generated/proto/longest_string/v1/runs_pb.js";
+
+export const {
+  AccountSessionResponse,
+  ApiError,
+  CandidateRange,
+  Campaign,
+  CampaignListResponse,
+  ConfigurationResponse,
+  ContributionLeaderboardResponse,
+  ContributionRow,
+  ContributionTotals,
+  DevMagicLinkRequest,
+  DevMagicLinkResponse,
+  Evaluator,
+  GuestSessionRequest,
+  GuestSessionResponse,
+  PersonalWinnersResponse,
+  SetAliasRequest,
+  SetAliasResponse,
+  ValidatedWinner,
+  WinnerLeaderboardResponse,
+} = Protobuf;
+
+export { runsProtobuf };
