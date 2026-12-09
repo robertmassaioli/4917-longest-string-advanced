@@ -216,7 +216,7 @@ test("scheduled run does not request work outside its selected window", async ({
   await page.locator("#solve-schedule-end").fill("00:01");
   await page.getByRole("link", { name: "Campaign", exact: true }).click();
   await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("The schedule is active. This page will start work during its configured window.");
+  await expect(page.locator("#solve-output")).toContainText("Waiting for the next scheduled window");
   expect(runRequests).toEqual([]);
   await expect(page.locator("#solve-unit")).toHaveText(/Cancel schedule/);
 });
