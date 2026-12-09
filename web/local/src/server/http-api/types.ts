@@ -31,7 +31,10 @@ export interface LocalApiOptions {
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
 
-export type LocalApiService = ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> };
+export type LocalApiService = ApplicationPort & {
+  listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
+  setCampaignDispatch?: (input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }) => unknown;
+};
 
 export interface LocalApiVariables {
   requestOrigin: URL;

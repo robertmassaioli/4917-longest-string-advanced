@@ -14,7 +14,7 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
         serviceHealth: { api: "available", allocator: "unknown", replay: "unknown" } })),
       health: { api: "available", checkedAt: new Date().toISOString() },
       review: { pending: null, trustedSingleReportCoverage: null },
-      campaignOperationsSupported: false,
+      campaignOperationsSupported: Boolean(service.setCampaignDispatch),
     });
   });
 
@@ -115,16 +115,28 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
   });
 
   app.post("/api/admin/campaigns/:campaignId/dispatch", async context => {
-    await requireCapability(context.req.raw, options, "campaign.manage");
-    throw new HttpError(501, "campaign dispatch controls are not implemented yet");
+    const principal = await requireCapability(context.req.raw, options, "campaign.manage");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["paused", "reason"]);
+    if (typeof body.paused !== "boolean") throw new HttpError(400, "paused must be a boolean");
+    if (typeof body.reason !== "string" || body.reason.trim().length < 3 || body.reason.length > 500)
+      throw new HttpError(400, "reason must contain between 3 and 500 characters");
+    if (!service.setCampaignDispatch) throw new HttpError(501, "campaign dispatch controls are unavailable in this service");
+    try {
+      return context.json(await service.setCampaignDispatch({ campaignId: context.req.param("campaignId"), paused: body.paused,
+        reason: body.reason.trim(), actorAccountId: principal.accountId }));
+    } catch (error) {
+      if (error instanceof RangeError) throw new HttpError(404, error.message);
+      if (error instanceof TypeError) throw new HttpError(400, error.message);
+      throw error;
+    }
   });
   app.post("/api/admin/campaigns/:campaignId/reset/preview", async context => {
     await requireCapability(context.req.raw, options, "campaign.reset");
-    throw new HttpError(501, "campaign reset preview is not implemented yet");
+    throw new HttpError(501, "campaign reset is unsupported by the local SQLite service: it has no verified backup, generation fencing, or durable resumable reset workflow");
   });
   app.post("/api/admin/campaigns/:campaignId/reset", async context => {
     await requireCapability(context.req.raw, options, "campaign.reset");
-    throw new HttpError(501, "campaign reset is not implemented yet");
+    throw new HttpError(501, "campaign reset is unsupported by the local SQLite service: it has no verified backup, generation fencing, or durable resumable reset workflow");
   });
 }
 
