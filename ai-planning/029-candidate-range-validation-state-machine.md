@@ -6,7 +6,7 @@
 
 **Why it matters:** The system must compare replay results consistently across workers and evaluator versions. A loose comparison could accept different outputs; an exact byte comparison could reject equivalent results whose serialization order differs.
 
-**Worked example:** The results endpoint accepts an envelope with `submissionId`, `assignment`, `result`, and `contentHash`. For a length-16 assignment, the wire assignment can identify the range with its seven-nibble `prefix`; the submitted `result` still carries the explicit interval and accounting data. Here are two submissions for prefix `0000000` (interval `[0, 68719476736)`). They came from different jobs and leases, but report the same range findings. The second worker also reports its winners in a different order:
+**Worked example:** The results endpoint accepts an envelope with `submissionId`, `assignment`, `result`, and `contentHash`. For a declared-length-16 assignment, the wire assignment can identify the range with its seven-nibble `prefix`; the submitted `result` still carries the explicit interval and accounting data. The nine varying suffix nibbles mean candidates in the same assignment can have different effective program lengths: remove trailing zero nibbles from each 16-cell memory image to get that candidate's effective length. The result therefore reports the best score and the complete tied winner set separately for each effective program length. Here are two submissions for prefix `0000000` (interval `[0, 68719476736)`). They came from different jobs and leases, but report the same range findings. The second worker also reports winner IDs in a different order:
 
 ```json
 {
@@ -31,15 +31,19 @@
     "interval": { "startId": "0", "endId": "68719476736" },
     "leaseGeneration": "1",
     "evaluator": { "semanticsRevision": "sem-3", "buildId": "build-8" },
-    "outcomes": { "halted": "2", "cycled": "30", "pruned": "68719476704", "errors": "0" },
-    "bestScore": "42",
-    "winners": [{ "id": "17", "score": "42" }, { "id": "91", "score": "42" }]
+    "outcomes": { "halted": "4", "cycled": "28", "pruned": "68719476704", "errors": "0" },
+    "winnersByLength": {
+      "15": { "bestScore": "37", "winners": [{ "id": "16" }, { "id": "32" }] },
+      "16": { "bestScore": "42", "winners": [{ "id": "17" }, { "id": "255" }] }
+    }
   },
   "contentHash": "<hash of this submission's canonical result>"
 }
 ```
 
-The replay has its own submission, job, run, and lease identifiers. Its `result` otherwise has the same values, with `winners` listed as `91` then `17`. The server first validates each envelope and result against that worker's assignment. It then compares the canonical range findings as follows:
+The replay has its own submission, job, run, and lease identifiers. Its `result` otherwise has the same values, with the IDs in the length-15 tie listed as `32` then `16` and the length-16 tie listed as `255` then `17`. The server first validates each envelope and result against that worker's assignment. It then compares the canonical range findings as follows:
+
+This is the proposed result shape for Q1. The current worker implementation emits one global `bestScore` and winner list; implementing this proposal requires changing it to report per-effective-length results. Where a tie set is too large to enumerate, the protocol will need an exact compact representation rather than silently omitting tied candidates.
 
 | Field(s) | Equality rule for the two results |
 | --- | --- |
@@ -51,16 +55,15 @@ The replay has its own submission, job, run, and lease identifiers. Its `result`
 | `submissionId` | Must identify the individual submission for idempotency; it is not expected to match another worker's ID. |
 | `protocolVersion`, `kind` | Must be exactly equal and supported (`1`, `unit-result`). |
 | `campaignId` | Must be equal; both jobs must belong to the same campaign. |
-| `length`, `interval.startId`, `interval.endId` | Must be equal; both results must cover the same candidate range. The interval must also match that result's own assignment (the assignment's `prefix` is expanded to the interval before checking). |
+| `length`, `interval.startId`, `interval.endId` | Must be equal; `length` is the declared 16-cell search domain, and both results must cover the same candidate range. It is not the effective length of every candidate. The interval must also match that result's own assignment (the assignment's `prefix` is expanded to the interval before checking). |
 | `evaluator.semanticsRevision`, `evaluator.buildId` | Must be equal; results produced under different evaluator semantics/builds are not comparable as agreement. Each must also match its own assignment. |
 | `outcomes.halted`, `outcomes.cycled`, `outcomes.pruned`, `outcomes.errors` | Each count must be numerically equal. Counts must cover the interval exactly, and `errors` must be zero for an individually valid result. |
-| `bestScore` | Must be equal, including `null` when there are no winners. |
-| `winners` | Compare as a set sorted by numeric candidate ID, with each winner's `id` and `score` equal. Array order is ignored. Duplicate IDs are invalid, and every winner score must equal `bestScore`. |
+| `winnersByLength` | The effective-length keys must match. For each key, `bestScore` and the complete set of tied winner IDs must match. Compare IDs as sets sorted numerically, so array order is ignored. A candidate ID may appear under only the key matching its effective program length. Duplicate IDs within or across length buckets are invalid. Omit a length key when the range contains no halting candidate of that effective length. |
 | `jobId`, `runId`, `leaseGeneration` | Validate each against that result's own assignment, but do not require equality between workers: these identify separate jobs/leases, not the range findings. |
 | `contentHash` | Recompute and verify separately for each submission. It is an integrity check, not a value expected to match across workers. |
 | `validation` | Not sent by the worker; the coordinator adds this state after parsing, so it is excluded from comparison. |
 
-The current v1 per-submission `contentHash` encoding includes `jobId`, `runId`, and `leaseGeneration`, so hashes from independent jobs are expected to differ even when their findings agree. Q1's cross-job comparison therefore needs its own versioned canonical agreement form: validate job-bound identity first, then canonicalize and compare the shared range fields above. This also makes object-key order irrelevant and sorts `winners` before comparison.
+The current v1 per-submission `contentHash` encoding includes `jobId`, `runId`, and `leaseGeneration`, so hashes from independent jobs are expected to differ even when their findings agree. Q1's cross-job comparison therefore needs its own versioned canonical agreement form: validate job-bound identity first, then canonicalize and compare the shared range fields above. This also makes object-key order irrelevant, orders effective-length keys numerically, and sorts winner IDs within each length bucket before comparison. Every tied maximum for each effective length must be returned; returning only one representative or only a tie count is insufficient to detect disagreement in the winner set.
 
 **Options:**
 
@@ -68,7 +71,7 @@ The current v1 per-submission `contentHash` encoding includes `jobId`, `runId`, 
 - **B — Compare only the winning candidate and score:** Easier to implement, but can miss discrepancies in coverage or accounting evidence.
 - **C — Let an operator decide whether two results are equivalent:** Flexible for edge cases, but slows routine acceptance and makes automatic credit harder to explain.
 
-**Recommendation: A — Compare canonical range findings under the same evaluator version.** Validate each result's job and lease identity against its own assignment, then compare the shared range scope, evaluator, complete outcome counts, best score, and full winner set. Canonicalize decimal values and sort winners by numeric candidate ID so JSON property order and winner-array order do not affect agreement. Keep the per-submission content hash for integrity; define a separate, versioned canonical agreement form that omits job/run/lease-specific identifiers.
+**Recommendation: A — Compare canonical range findings under the same evaluator version.** Validate each result's job and lease identity against its own assignment, then compare the shared range scope, evaluator, complete outcome counts, and per-effective-length best scores and full tied winner sets. Canonicalize decimal values, order effective-length keys numerically, and sort winner IDs numerically so JSON property order and array order do not affect agreement. Keep the per-submission content hash for integrity; define a separate, versioned canonical agreement form that omits job/run/lease-specific identifiers.
 
 ### Q2. How should repeated expired assignments be bounded?
 
