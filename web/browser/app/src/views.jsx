@@ -6,6 +6,7 @@ import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMUL
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
 import { encodeProgramId } from "../../candidate-range.js";
+import { ApiError, DevMagicLinkRequest, DevMagicLinkResponse, GuestSessionRequest, GuestSessionResponse } from "../../protobuf-api.js";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -480,7 +481,7 @@ export function AccountView({ state = "guest", error = "", user, processedRanges
   </div>
   <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
     {bestByProgramLength.length ? <div className="table-wrap"><table><caption className="visually-hidden">Your longest-output program for each program length and the candidate range where it was found</caption><thead><tr><th scope="col">Program length</th><th scope="col">Output length</th><th scope="col">Best program</th><th scope="col">Candidate range found</th></tr></thead><tbody>{bestByProgramLength.map(record => <tr key={record.programLength}><th scope="row">{record.programLength} nibbles</th><td className="total-cell">{record.outputLength?.toLocaleString() ?? "—"}</td><td className="program-cell"><code>{record.program ?? "—"}</code></td><td>{record.candidateRange ?? "—"}</td></tr>)}</tbody></table></div> : <p className="personal-bests-empty">No personal bests have been recorded yet. Completed candidate ranges will update this table.</p>}
-  </div></div>{showSignOut && <form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
+  </div></div>{showSignOut && <form id="account-logout" action="/api/v1/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
   if (state === "unavailable") return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Sign-in status unavailable</h3><p id="account-status" role="status">{error || "Account status is temporarily unavailable."} You need an account to participate.</p></div></section>;
   return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Create an account to participate</h3><p id="account-status" role="status">You need to sign in before your browser can reserve candidate ranges.</p><p>Your processed ranges and longest finds will be tracked on your account.</p></div>
     <div id="account-sign-in" className="provider-actions"><form action="/api/account/google/start" method="post"><button className="button button-light" type="submit">Continue with Google</button></form><form action="/api/account/github/start" method="post"><button className="button button-dark" type="submit">Continue with GitHub</button></form></div>
@@ -694,13 +695,16 @@ async function prepareGuestSession() {
     localStorage.setItem(guestStorageKey, "ready");
     return;
   }
-  const response = await fetch("/api/guest-session", {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+  const response = await fetch("/api/v1/guest-session", {
+    method: "POST", credentials: "same-origin", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new GuestSessionRequest().serializeBinary(),
   });
   if (!response.ok) {
-    const result = await response.json().catch(() => ({}));
-    throw new Error(result.message || result.error || "Could not prepare this browser session.");
+    const result = response.headers.get("content-type")?.includes("application/protobuf")
+      ? ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject() : {};
+    throw new Error(result.message || "Could not prepare this browser session.");
   }
+  GuestSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer()));
   localStorage.setItem(guestStorageKey, "ready");
 }
 
@@ -717,10 +721,15 @@ function DevelopmentQuickLogin() {
     setBusy(true); setError(""); setDevLink("");
     try {
       await prepareGuestSession();
-      const response = await fetch("/api/dev/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }) });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not create a development sign-in link.");
+      const response = await fetch("/api/v1/dev/magic-link", { method: "POST", credentials: "same-origin",
+        headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+        body: new DevMagicLinkRequest().setEmail(email).serializeBinary() });
+      if (!response.ok) {
+        const result = response.headers.get("content-type")?.includes("application/protobuf")
+          ? ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject() : {};
+        throw new Error(result.message || "Could not create a development sign-in link.");
+      }
+      const result = DevMagicLinkResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
       setDevLink(result.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create a development sign-in link.");

@@ -1,9 +1,18 @@
 import { access, cp, copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const browserRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const dist = resolve(browserRoot, "dist");
+await build({
+  entryPoints: [resolve(browserRoot, "protobuf-api.js")],
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  target: "es2022",
+  outfile: resolve(dist, "protobuf-api.js"),
+});
 await mkdir(dist, { recursive: true });
 for (const asset of ["candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js",
   "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",

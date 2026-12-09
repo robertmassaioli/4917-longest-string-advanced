@@ -206,7 +206,12 @@ function decodeEvidenceWinnersCursor(submissionId: string, cursor?: string): str
 
 /** Hash a normalized result manifest for stable submission idempotency. */
 export function hashUnitResult(value: unknown, assignment: unknown): string {
-  const canonical = parseCanonicalUnitResult(value, assignment);
+  // Canonical domain results carry coordinator validation state. It is part
+  // of durable receipt state, but never part of the worker submission/hash.
+  const workerResult = value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "validation"))
+    : value;
+  const canonical = parseCanonicalUnitResult(workerResult, assignment);
   return createHash("sha256").update(canonicalUnitResultBytes(canonical, assignment), "utf8").digest("hex");
 }
 
