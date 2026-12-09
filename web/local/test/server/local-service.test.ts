@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { CANDIDATE_RANGE_SIZE, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
-import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 
 const RANGE = CANDIDATE_RANGE_SIZE;
 const ranges = (count: number) => (RANGE * BigInt(count)).toString();
@@ -67,17 +67,15 @@ function leaseMany(service: LocalDomainService, runId: string, requestId: string
 function reportFor(assignment: AssignedInterval) {
   const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
-    length: assignment.length,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
-    bestScore: null,
-    winners: [],
+    winnersByLength: {},
   };
 }
 
@@ -133,7 +131,7 @@ test("expired lease reissue increments generation and rejects the stale generati
   h.now.value += 6;
   const staleResult = reportFor(oldAssignment);
   assert.throws(() => service.submit({ submissionId: "expired-before-reclaim", assignment: oldAssignment,
-    result: staleResult, contentHash: hashUnitResult(staleResult, oldAssignment) }), /expired/);
+    result: staleResult }), /expired/);
 
   assert.equal(service.sweepExpiredRuns(), 1);
   const newAssignment = service.lease(leaseInput("run-1", "retry"));
@@ -142,7 +140,7 @@ test("expired lease reissue increments generation and rejects the stale generati
   assert.deepEqual(newAssignment.interval, oldAssignment.interval);
   assert.ok(BigInt(newAssignment.lease.generation) > BigInt(oldAssignment.lease.generation));
   assert.throws(() => service.submit({ submissionId: "stale-submission", assignment: oldAssignment,
-    result: staleResult, contentHash: hashUnitResult(staleResult, oldAssignment) }), /stale/);
+    result: staleResult }), /stale/);
   assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "first", 1, 5)), { status: "waiting" });
 });
 
@@ -222,11 +220,11 @@ test("stopping preserves received work and fences reassignment of unsubmitted wo
   assert.ok(old && received);
   const receivedResult = reportFor(received);
   const receipt = service.submit({ submissionId: "received-before-stop", assignment: received,
-    result: receivedResult, contentHash: hashUnitResult(receivedResult, received) });
+    result: receivedResult });
   const stopped = service.stopRun("run-1");
   assert.equal(stopped.state, "stopped");
   assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
-  assert.equal(service.getReceipt("received-before-stop")?.contentHash, receipt.contentHash);
+  assert.equal(service.getReceipt("received-before-stop")?.submissionId, receipt.submissionId);
   assert.equal(service.runStatus("run-1").submittedCandidates, RANGE.toString());
   assert.deepEqual({ units: service.runStatus("run-1").outstandingUnits,
     candidates: service.runStatus("run-1").outstandingCandidates }, { units: 0, candidates: "0" });
@@ -241,8 +239,7 @@ test("stopping preserves received work and fences reassignment of unsubmitted wo
   assert.notEqual(reassigned.jobId, old.jobId);
   assert.ok(BigInt(reassigned.lease.generation) > BigInt(old.lease.generation));
   const stale = reportFor(old);
-  assert.throws(() => service.submit({ submissionId: "stale-after-stop", assignment: old, result: stale,
-    contentHash: hashUnitResult(stale, old) }), /stopped|stale/);
+  assert.throws(() => service.submit({ submissionId: "stale-after-stop", assignment: old, result: stale }), /stopped|stale/);
 });
 
 test("duration expiry returns unfinished work and blocks idempotent leases", async context => {
@@ -277,20 +274,19 @@ test("a count-limited run completes after its assigned range is received", async
   assert.ok(assignment);
   assert.equal(service.getRun("run-1")?.state, "active");
   const result = reportFor(assignment);
-  service.submit({ submissionId: "count-complete", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  service.submit({ submissionId: "count-complete", assignment, result });
   assert.equal(service.getRun("run-1")?.state, "completed");
   assert.equal(service.leaseOutcome(leaseInput("run-1", "next" )).status, "exhausted");
 });
 
-test("submission is idempotent by hash and conflicting content is rejected", async context => {
+test("submission is idempotent by ID and conflicting content is rejected", async context => {
   const h = await harness(context);
   const service = h.makeService();
   setup(service);
   const assignment = service.lease(leaseInput("run-1", "lease"));
   assert.ok(assignment);
   const result = reportFor(assignment);
-  const contentHash = hashUnitResult(result, assignment);
-  const input = { submissionId: "submission-1", assignment, result, contentHash };
+  const input = { submissionId: "submission-1", assignment, result };
   const first = service.submit(input);
   assert.equal(first.state, "received");
   assert.equal(first.validation, "pending");
@@ -298,10 +294,8 @@ test("submission is idempotent by hash and conflicting content is rejected", asy
   assert.equal(service.pendingOutbox().length, 1);
 
   const conflictingResult = { ...result, outcomes: { halted: "1", cycled: (RANGE - 1n).toString(), pruned: "0", errors: "0" },
-    bestScore: "0", winners: [{ id: assignment.interval.startId, score: "0" }] };
-  const conflictingHash = hashUnitResult(conflictingResult, assignment);
-  assert.notEqual(conflictingHash, contentHash);
-  assert.throws(() => service.submit({ ...input, result: conflictingResult, contentHash: conflictingHash }), /conflicting/);
+    winnersByLength: { "16": { bestScore: "0", winners: [{ id: (BigInt(assignment.interval.startId) + 1n).toString() }] } } };
+  assert.throws(() => service.submit({ ...input, result: conflictingResult }), /conflicting/);
   assert.equal(service.pendingOutbox().length, 1);
 });
 
@@ -312,8 +306,7 @@ test("receipt and ingestion outbox survive closing and reopening SQLite", async 
   const assignment = service.lease(leaseInput("run-1", "lease"));
   assert.ok(assignment);
   const result = reportFor(assignment);
-  const receipt = service.submit({ submissionId: "durable-submission", assignment, result,
-    contentHash: hashUnitResult(result, assignment) });
+  const receipt = service.submit({ submissionId: "durable-submission", assignment, result });
   service.close();
 
   const reopened = h.makeService();

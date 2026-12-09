@@ -9,9 +9,9 @@ import test from "node:test";
 import { parseEvaluatorManifest, startLocalRuntime } from "../../src/server/runtime.ts";
 import { writeEvaluatorManifest } from "../../src/artifacts/write-evaluator-manifest.ts";
 import { connect, createServer } from "node:net";
-import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
-import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, effectiveProgramLength } from "../../../../shared/domain.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -347,12 +347,14 @@ test("SIGTERM stops an active replay child before closing durable state", async 
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const result = {
-    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
-    bestScore: "0", winners: [{ id: candidateId, score: "0" }],
+    winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
+      bestScore: "0", winners: [{ id: candidateId }],
+    } },
   };
-  service.submit({ submissionId: "runtime-replay-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  service.submit({ submissionId: "runtime-replay-submission", assignment, result });
   service.close();
 
   const sentinel = join(f.directory, "child-started");

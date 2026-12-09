@@ -5,10 +5,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { type AssignedInterval } from "../../../../shared/domain.ts";
+import { effectiveProgramLength, type AssignedInterval } from "../../../../shared/domain.ts";
 import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
 import type { ObjectStore } from "../../../../coordinator/core/object-store.ts";
-import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 import { NativeReplayExecutor, ReplaySupervisor } from "../../src/replay/replay-supervisor.ts";
 import { FileObjectStore } from "../../src/stores/file-object-store.ts";
 
@@ -70,13 +70,14 @@ async function candidateInFirstRange(f: Awaited<ReturnType<typeof fixture>>, cla
   assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   const candidateId = assignment.interval.startId;
   const result = {
-    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
-    bestScore: claimedScore, winners: [{ id: candidateId, score: claimedScore }],
+    winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
+      bestScore: claimedScore, winners: [{ id: candidateId }],
+    } },
   };
-  const receipt = service.submit({ submissionId: "submission-first-range", assignment, result,
-    contentHash: hashUnitResult(result, assignment) });
+  const receipt = service.submit({ submissionId: "submission-first-range", assignment, result });
   return { assignment, candidateId, result, receipt };
 }
 
@@ -90,7 +91,7 @@ test("ingestion is idempotent and verified native replay publishes one exact bes
   assert.equal(evidence.intervalReported, true);
   assert.equal(evidence.assurance, "unselected");
   assert.deepEqual(evidence.winners, [{ candidateId, claimedScore: "0", replayState: "replayed", actualScore: "0" }]);
-  assert.deepEqual(f.service().verifiedBest("sem-v1", 16), { candidateId, score: "0" });
+  assert.deepEqual(f.service().verifiedBest("sem-v1", 1), { candidateId, score: "0" });
   assert.equal(f.service().pendingIngestionCount("run-1"), 0);
   assert.equal(f.service().pendingOutbox().length, 0);
   assert.equal(f.service().ingestOne("submission-first-range").winners.length, 1);
@@ -143,13 +144,14 @@ test("semantic replay identity deduplicates the same claimed candidate across re
     assert.ok(assignment);
     const candidateId = assignment.interval.startId;
     const result = {
-      protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-      runId, length: 16, leaseGeneration: assignment.lease.generation,
+      protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+      runId, leaseGeneration: assignment.lease.generation,
       evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
-      bestScore: "0", winners: [{ id: candidateId, score: "0" }],
+      winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
+        bestScore: "0", winners: [{ id: candidateId }],
+      } },
     };
-    service.submit({ submissionId: `submission-${runId}`, assignment, result,
-      contentHash: hashUnitResult(result, assignment) });
+    service.submit({ submissionId: `submission-${runId}`, assignment, result });
   }
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(await f.supervisor.runOne(), "ingested");
@@ -169,13 +171,12 @@ test("an empty claimed winner set records the interval but leaves assurance unse
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const result = {
-    protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
+    protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" },
-    bestScore: null, winners: [],
+    winnersByLength: {},
   };
-  f.service().submit({ submissionId: "empty-report", assignment, result,
-    contentHash: hashUnitResult(result, assignment) });
+  f.service().submit({ submissionId: "empty-report", assignment, result });
   await f.supervisor.runOne();
   assert.deepEqual(f.service().reportEvidence("empty-report"), {
     submissionId: "empty-report", intervalReported: true, assurance: "unselected", winnerCount: 0, winners: [], winnersNextCursor: null,
@@ -328,13 +329,14 @@ test("replay claims follow durable ready order and a failed job yields to later 
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
-  const result = { protocolVersion: 2 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: 16,
+  const result = { protocolVersion: 3 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+    campaignId: assignment.campaignId, runId: assignment.runId,
     leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-    outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" }, bestScore: "0",
-    winners: [{ id: candidateId, score: "0" }] };
-  service.submit({ submissionId: "submission-second-evaluator", assignment, result,
-    contentHash: hashUnitResult(result, assignment) });
+    outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+    winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
+      bestScore: "0", winners: [{ id: candidateId }],
+    } } };
+  service.submit({ submissionId: "submission-second-evaluator", assignment, result });
   assert.equal(await f.supervisor.runOne(), "ingested");
   assert.equal(await f.supervisor.runOne(), "ingested");
 
@@ -359,12 +361,11 @@ test("ingestion bursts yield to ready replay work", async context => {
     const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);
-    const result = { protocolVersion: 2 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-      campaignId: assignment.campaignId, runId, length: 16,
+    const result = { protocolVersion: 3 as const, kind: "unit-result" as const, jobId: assignment.jobId,
+      campaignId: assignment.campaignId, runId,
       leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-      outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" }, bestScore: null, winners: [] };
-    service.submit({ submissionId: `empty-submission-${index}`, assignment, result,
-      contentHash: hashUnitResult(result, assignment) });
+      outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" }, winnersByLength: {} };
+    service.submit({ submissionId: `empty-submission-${index}`, assignment, result });
   }
   const scheduler = f.makeSupervisor(service, { ingestionBurst: 2 });
   assert.equal(await scheduler.runOne(), "ingested");

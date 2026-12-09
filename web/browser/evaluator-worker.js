@@ -2,7 +2,6 @@ import createMachine from "./wasm/machine.js";
 import { decodeProgramId, splitU64 } from "./candidate-range.js";
 import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
   mergeWasmCompletion } from "./wasm-completion-pool.js";
-import { hashUnitResult } from "./canonical-result.js";
 import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 
 let machinePromise;
@@ -393,31 +392,41 @@ function makeUnitStopCheck(remainingMs, deadlineEpochMs) {
 }
 
 function createUnitTotals() {
-  return { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, best: null, winners: [] };
+  return { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n, winnersByLength: Object.create(null) };
 }
 
-function recordUnitCandidate(totals, id, status, score = 0n) {
+function effectiveLengthForId(id, declaredLength) {
+  let length = declaredLength;
+  while (length > 1 && id % 16n === 0n) { length -= 1; id >>= 4n; }
+  return length;
+}
+
+function recordUnitCandidate(totals, id, declaredLength, status, score = 0n) {
   if (status === 0) {
     totals.halted++;
-    if (totals.best === null || score > totals.best) {
-      totals.best = score;
-      totals.winners = [{ id: id.toString(), score: score.toString() }];
-    } else if (score === totals.best) totals.winners.push({ id: id.toString(), score: score.toString() });
+    const key = String(effectiveLengthForId(id, declaredLength));
+    const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [] };
+    if (bucket.bestScore === null || score > bucket.bestScore) {
+      bucket.bestScore = score;
+      bucket.winners = [{ id: id.toString() }];
+    } else if (score === bucket.bestScore) bucket.winners.push({ id: id.toString() });
   } else if (status === 1) totals.cycled++;
   else totals.errors++;
 }
 
 async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason = null) {
+  const winnersByLength = Object.fromEntries(Object.keys(totals.winnersByLength)
+    .sort((a, b) => Number(a) - Number(b))
+    .map(key => [key, { bestScore: totals.winnersByLength[key].bestScore.toString(), winners: totals.winnersByLength[key].winners }]));
   const result = {
     protocolVersion: assignment.protocolVersion, kind: "unit-result",
     jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
-    length: assignment.length, leaseGeneration: assignment.lease.generation,
+    leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },
-    bestScore: totals.best === null ? null : totals.best.toString(), winners: totals.winners,
+    winnersByLength,
   };
-  return { result, chunkInterval: assignment.interval,
-    contentHash: await hashUnitResult(result, assignment), backendUsed, fallbackReason };
+  return { result, chunkInterval: assignment.interval, backendUsed, fallbackReason };
 }
 
 async function evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice) {
@@ -458,13 +467,14 @@ async function solveAssignedUnitCpu(assignment, stopCheck, intensity) {
     while (id < end) {
       const reason = stopCheck();
       if (reason) return { [reason]: true };
-      const program = decodeProgramId(id.toString(), length).slice(0, length);
+      const effectiveLength = effectiveLengthForId(id, length);
+      const program = decodeProgramId(id.toString(), length).slice(0, effectiveLength);
       if (!program.some(op => op === 8 || op === 11 || op === 12)) {
         totals.pruned++;
       } else {
         const evaluated = await evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice);
         if (typeof evaluated === "string") return { [evaluated]: true };
-        recordUnitCandidate(totals, id, evaluated.status, evaluated.score);
+        recordUnitCandidate(totals, id, length, evaluated.status, evaluated.score);
       }
       id++;
       if ((id - start) % 10n === 0n || id === end) {
@@ -572,20 +582,22 @@ async function solveAssignedUnitGpu(assignment, stopCheck, intensity) {
     for (let id = start; id < end; id++) {
       const reasonBefore = stopCheck();
       if (reasonBefore) return { [reasonBefore]: true };
-      const program = decodeProgramId(id.toString(), length).slice(0, length);
+      const effectiveLength = effectiveLengthForId(id, length);
+      const program = decodeProgramId(id.toString(), length).slice(0, effectiveLength);
       if (!program.some(op => op === 8 || op === 11 || op === 12)) {
         totals.pruned++;
       } else {
-        const result = await dispatch(id, length, budget);
+        const effectiveId = id >> BigInt(4 * (length - effectiveLength));
+        const result = await dispatch(effectiveId, effectiveLength, budget);
         if (result.stop) return { [result.stop]: true };
         if (result.status === 2) {
           gpuFallbackCandidates++;
           const exact = await evaluateWasmCandidate(Module, program, outPtr, stopCheck,
             ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000);
           if (typeof exact === "string") return { [exact]: true };
-          recordUnitCandidate(totals, id, exact.status, exact.score);
+          recordUnitCandidate(totals, id, length, exact.status, exact.score);
         } else if (result.status === 0 || result.status === 1) {
-          recordUnitCandidate(totals, id, result.status, result.score);
+          recordUnitCandidate(totals, id, length, result.status, result.score);
         } else {
           throw new Error(`WebGPU returned uncertain candidate status ${result.status}; exact unit recomputation is required`);
         }

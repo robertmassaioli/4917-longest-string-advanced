@@ -42,7 +42,6 @@ function transactionResult(transaction) {
 function validatePayload(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
       typeof payload.submissionId !== "string" || payload.submissionId.length < 1 || payload.submissionId.length > 200 ||
-      typeof payload.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(payload.contentHash) ||
       !payload.assignment || !payload.result) {
     throw new TypeError("Complete upload record is malformed");
   }
@@ -71,7 +70,7 @@ export async function putPendingUpload(payload) {
     throw new RangeError("Upload queue is full; resolve its saved result before evaluating another unit");
   }
   if (!existing) {
-    store.put({ key: QUEUE_KEY, submissionId: payload.submissionId, contentHash: payload.contentHash,
+    store.put({ key: QUEUE_KEY, submissionId: payload.submissionId,
       runId: payload.assignment.runId, payloadText, byteLength: bytes, storedAt: new Date().toISOString() });
   }
   await transactionResult(transaction);
@@ -93,11 +92,11 @@ export async function getPendingUpload() {
   return { ...record, payload };
 }
 
-export async function deletePendingUpload(submissionId, contentHash) {
+export async function deletePendingUpload(submissionId) {
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
   const record = await requestResult(store.get(QUEUE_KEY));
-  if (record && record.submissionId === submissionId && record.contentHash === contentHash) store.delete(QUEUE_KEY);
+  if (record && record.submissionId === submissionId) store.delete(QUEUE_KEY);
   await transactionResult(transaction);
 }

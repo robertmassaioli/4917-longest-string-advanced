@@ -249,7 +249,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     if (leased) return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "exhausted" }) });
     leased = true;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "leased", assignments: [{
-      protocolVersion: 2, jobId: "job-multicore", campaignId: "longest-program-search", runId: "run-multicore", length: 1,
+      protocolVersion: 3, kind: "assigned-interval", jobId: "job-multicore", campaignId: "longest-program-search", runId: "run-multicore", length: 1,
       interval: { startId: "8", endId: "10" }, lease: { generation: "1", token: "test-token" },
       evaluator: { semanticsRevision: "test-v1", buildId: "test-build" },
     }] }) });
@@ -259,7 +259,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     const payload = submitted;
     return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ receipt: {
       state: "received", validation: "pending", submissionId: payload.submissionId,
-      contentHash: payload.contentHash, jobId: payload.assignment.jobId, result: payload.result,
+      jobId: payload.assignment.jobId, result: payload.result,
     } }) });
   });
 

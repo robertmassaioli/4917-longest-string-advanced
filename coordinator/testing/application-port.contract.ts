@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import {
   CANDIDATE_RANGE_SIZE,
-  canonicalUnitResultBytes,
+  effectiveProgramLength,
   parseCanonicalUnitResult,
   type AssignedInterval,
   type CanonicalUnitResult,
@@ -30,22 +29,17 @@ function resultFor(assignment: AssignedInterval, mode: "pruned" | "halted" = "pr
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
-    length: assignment.length,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: isPruned ? "0" : "1", cycled: isPruned ? "0" : (BigInt(count) - 1n).toString(),
       pruned: isPruned ? count : "0", errors: "0" },
-    bestScore: isPruned ? null : "0",
-    winners: isPruned ? [] : [{ id: winnerId, score: "0" }],
+    winnersByLength: isPruned ? {} : {
+      [effectiveProgramLength(BigInt(winnerId), assignment.length)]: { bestScore: "0", winners: [{ id: winnerId }] },
+    },
   };
   const canonical = parseCanonicalUnitResult(wire, assignment);
   const { validation: _validation, ...workerReport } = canonical;
   return workerReport;
-}
-
-function contentHash(result: unknown, assignment: AssignedInterval): string {
-  const canonical = parseCanonicalUnitResult(result, assignment);
-  return createHash("sha256").update(canonicalUnitResultBytes(canonical, assignment), "utf8").digest("hex");
 }
 
 async function rejects(action: () => Awaitable<unknown>, pattern: RegExp): Promise<void> {
@@ -148,11 +142,11 @@ export function registerApplicationPortContract(name: string, factory: Applicati
 
       const staleResult = resultFor(first.assignment);
       await rejects(() => fixture.port.submit({ submissionId: "stale", assignment: first.assignment,
-        result: staleResult, contentHash: contentHash(staleResult, first.assignment) }), /stale|expired/i);
+        result: staleResult }), /stale|expired/i);
 
       const result = resultFor(reassigned.assignment);
       const payload = { submissionId: "receipt-one", assignment: reassigned.assignment,
-        result, contentHash: contentHash(result, reassigned.assignment) };
+        result };
       const received = await fixture.port.submit(payload);
       const duplicate = await fixture.port.submit(payload);
       assert.deepEqual(duplicate, received);
@@ -162,8 +156,7 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       assert.equal((await fixture.port.listRunEvidence("run-fence")).items[0]?.assurance, "unselected");
 
       const conflictingResult = resultFor(reassigned.assignment, "halted");
-      await rejects(() => fixture.port.submit({ ...payload, result: conflictingResult,
-        contentHash: contentHash(conflictingResult, reassigned.assignment) }), /conflict/i);
+      await rejects(() => fixture.port.submit({ ...payload, result: conflictingResult }), /conflict/i);
     }));
 
     it("pages receipts and evidence with independent run-bound cursors", async () => withFixture(factory, async fixture => {
@@ -174,8 +167,7 @@ export function registerApplicationPortContract(name: string, factory: Applicati
         assert.equal(lease.status, "leased");
         if (lease.status !== "leased") return;
         const result = resultFor(lease.assignment);
-        await fixture.port.submit({ submissionId: `read-receipt-${index}`, assignment: lease.assignment, result,
-          contentHash: contentHash(result, lease.assignment) });
+        await fixture.port.submit({ submissionId: `read-receipt-${index}`, assignment: lease.assignment, result });
       }
       const receipts1 = await fixture.port.listRunReceipts("run-read-pages", { limit: 2 });
       assert.equal(receipts1.items.length, 2);
@@ -219,7 +211,7 @@ export function registerApplicationPortContract(name: string, factory: Applicati
 
       const report = resultFor(first.assignment, "halted");
       const receipt = await fixture.port.submit({ submissionId: "fixed-expiry-result", assignment: first.assignment,
-        result: report, contentHash: contentHash(report, first.assignment) });
+        result: report });
       assert.equal(receipt.validation, "pending");
       const released = await fixture.port.runStatus("run-renew");
       assert.deepEqual({ outstandingUnits: released.outstandingUnits, outstandingCandidates: released.outstandingCandidates },
@@ -236,7 +228,7 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       fixture.advanceClock(1001);
       const lateResult = resultFor(first.assignment);
       await rejects(() => fixture.port.submit({ submissionId: "late-expired-result", assignment: first.assignment,
-        result: lateResult, contentHash: contentHash(lateResult, first.assignment) }), /expired|stale/i);
+        result: lateResult }), /expired|stale/i);
       const replacement = await fixture.port.leaseOutcome({ ...request, requestId: "replacement" });
       assert.equal(replacement.status, "leased");
       if (replacement.status !== "leased") return;

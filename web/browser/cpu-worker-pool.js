@@ -46,12 +46,11 @@ export function mergeUnitResults(assignment, partials) {
   let cursor = BigInt(assignment.interval.startId);
   const expectedEnd = BigInt(assignment.interval.endId);
   const totals = { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n };
-  let bestScore = null;
-  let winners = [];
+  const winnersByLength = Object.create(null);
   for (const partial of sorted) {
     const result = partial?.result;
     if (!result || result.jobId !== assignment.jobId || result.campaignId !== assignment.campaignId ||
-      result.runId !== assignment.runId || result.length !== assignment.length ||
+      result.runId !== assignment.runId ||
       result.leaseGeneration !== assignment.lease.generation ||
       result.evaluator?.semanticsRevision !== assignment.evaluator?.semanticsRevision ||
       result.evaluator?.buildId !== assignment.evaluator?.buildId || BigInt(partial.chunkInterval.startId) !== cursor)
@@ -67,31 +66,52 @@ export function mergeUnitResults(assignment, partials) {
     const chunkOutcomes = Object.values(result.outcomes).reduce((sum, value) => sum + BigInt(value), 0n);
     if (chunkOutcomes !== end - BigInt(partial.chunkInterval.startId))
       throw new Error("CPU worker outcome totals do not match its completed interval");
-    if (result.bestScore !== null) {
-      const score = BigInt(result.bestScore);
-      if (!Array.isArray(result.winners) || result.winners.some(winner =>
-        BigInt(winner.id) < BigInt(partial.chunkInterval.startId) || BigInt(winner.id) >= end || BigInt(winner.score) !== score))
-        throw new Error("CPU worker winner summary is inconsistent with its chunk");
-      if (bestScore === null || score > bestScore) { bestScore = score; winners = [...result.winners]; }
-      else if (score === bestScore) winners.push(...result.winners);
-    } else if (result.winners?.length) throw new Error("CPU worker returned winners without a best score");
+    if (!result.winnersByLength || typeof result.winnersByLength !== "object" || Array.isArray(result.winnersByLength))
+      throw new Error("CPU worker returned invalid per-length winner summaries");
+    for (const [length, bucket] of Object.entries(result.winnersByLength)) {
+      if (!/^(?:[1-9]|1[0-6])$/.test(length) || Number(length) > assignment.length ||
+        !bucket || typeof bucket !== "object" || !Array.isArray(bucket.winners) ||
+        (bucket.bestScore === null) !== (bucket.winners.length === 0))
+        throw new Error("CPU worker returned an inconsistent per-length winner summary");
+      if (bucket.bestScore === null) continue;
+      const score = BigInt(bucket.bestScore);
+      for (const winner of bucket.winners) {
+        const id = BigInt(winner.id);
+        if (id < BigInt(partial.chunkInterval.startId) || id >= end || effectiveLengthForId(id, assignment.length) !== Number(length))
+          throw new Error("CPU worker winner is outside its chunk or has the wrong effective length");
+      }
+      const aggregate = winnersByLength[length] ??= { bestScore: null, winners: [] };
+      if (aggregate.bestScore === null || score > aggregate.bestScore) {
+        aggregate.bestScore = score;
+        aggregate.winners = [...bucket.winners];
+      } else if (score === aggregate.bestScore) aggregate.winners.push(...bucket.winners);
+    }
   }
   if (cursor !== expectedEnd) throw new Error("CPU worker results do not cover the complete assignment");
-  winners.sort((left, right) => {
-    const a = BigInt(left.id), b = BigInt(right.id);
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
+  const canonicalWinnersByLength = Object.fromEntries(Object.keys(winnersByLength)
+    .sort((a, b) => Number(a) - Number(b))
+    .map(length => [length, {
+      bestScore: winnersByLength[length].bestScore.toString(),
+      winners: winnersByLength[length].winners.sort((left, right) => {
+        const a = BigInt(left.id), b = BigInt(right.id);
+        return a < b ? -1 : a > b ? 1 : 0;
+      }),
+    }]));
   return {
     protocolVersion: sorted[0].result.protocolVersion,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
-    length: assignment.length,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value.toString()])),
-    bestScore: bestScore === null ? null : bestScore.toString(),
-    winners,
+    winnersByLength: canonicalWinnersByLength,
   };
+}
+
+function effectiveLengthForId(id, declaredLength) {
+  let length = declaredLength;
+  while (length > 1 && id % 16n === 0n) { length -= 1; id >>= 4n; }
+  return length;
 }

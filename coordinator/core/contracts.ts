@@ -101,7 +101,6 @@ export interface RunStatusOptions {
 export interface SubmissionReceipt {
   submissionId: string;
   jobId: string;
-  contentHash: string;
   state: "received";
   validation: "pending";
   receivedAt: string;
@@ -112,7 +111,6 @@ export interface SubmitUnitResultInput {
   submissionId: string;
   assignment: unknown;
   result: unknown;
-  contentHash: string;
 }
 
 export interface ReportEvidenceStatus {

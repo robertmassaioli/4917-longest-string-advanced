@@ -4,11 +4,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, type AssignedInterval, type AssignedPrefix } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, effectiveProgramLength, type AssignedInterval, type AssignedPrefix } from "../../../../shared/domain.ts";
 import { AccountService } from "../../../../shared/account.ts";
 import { AccountLoginService, accountSessionTokenHash } from "../../../../shared/account-login.ts";
 import type { ContributionSnapshot } from "../../../../shared/contribution.ts";
-import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteAccountStore } from "../../src/auth/account-store.ts";
 import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
 import { canonicalUnitResultBytes as browserCanonicalBytes } from "../../../browser/canonical-result.js";
@@ -160,11 +160,18 @@ test("evidence summary avoids winners and nested route pages a large tie set", a
   const { assignments } = await leased.json() as { assignments: Array<AssignedInterval | AssignedPrefix> };
   const assignment = assignments[0] && expandAssignment(assignments[0]);
   assert.ok(assignment);
-  const result = { protocolVersion: 2, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: 16, leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: (rangeSize - 105n).toString(), pruned: "0", errors: "0" }, bestScore: "1",
-    winners: Array.from({ length: 105 }, (_, index) => ({ id: (BigInt(assignment.interval.startId) + BigInt(index)).toString(), score: "1" })) };
-  service.submit({ submissionId: "large-tie-report", assignment, result, contentHash: hashUnitResult(result, assignment) });
+  const winnersByLength: Record<string, { bestScore: string; winners: Array<{ id: string }> }> = {};
+  for (let index = 0; index < 105; index++) {
+    const id = (BigInt(assignment.interval.startId) + BigInt(index)).toString();
+    const key = String(effectiveProgramLength(BigInt(id), assignment.length));
+    const bucket = winnersByLength[key] ??= { bestScore: "1", winners: [] };
+    bucket.winners.push({ id });
+  }
+  const result = { protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    evaluator: assignment.evaluator, outcomes: { halted: "105", cycled: (rangeSize - 105n).toString(), pruned: "0", errors: "0" },
+    winnersByLength };
+  service.submit({ submissionId: "large-tie-report", assignment, result });
   service.ingestOne("large-tie-report");
 
   const evidenceResponse = await fetch(`${api.baseUrl}/api/runs/${run.runId}?evidenceLimit=1`, { headers: { Cookie: guest.cookie } });
@@ -211,17 +218,15 @@ async function newGuest(baseUrl: string): Promise<{ cookie: string; token: strin
 function cycleReport(assignment: AssignedInterval) {
   const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
-    length: assignment.length,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
-    bestScore: null,
-    winners: [],
+    winnersByLength: {},
   };
 }
 
@@ -264,7 +269,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
 
   const result = cycleReport(assignment);
   const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
-    submissionId: "http-submission-1", assignment, result, contentHash: hashUnitResult(result, assignment),
+    submissionId: "http-submission-1", assignment, result,
   }, guest.cookie);
   assert.equal(submitted.status, 202);
   const { receipt } = await submitted.json() as { receipt: { state: string; validation: string } };
@@ -347,7 +352,7 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
   const assignment = expandAssignment(assignments[0]!);
   const result = cycleReport(assignment);
   const response = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
-    submissionId: "durable-http-result", assignment, result, contentHash: hashUnitResult(result, assignment),
+    submissionId: "durable-http-result", assignment, result,
   }, guest.cookie);
   assert.equal(response.status, 202);
   assert.equal(service.getReceipt("durable-http-result")?.validation, "pending");
@@ -454,7 +459,7 @@ test("server applies fixed one-day leases, caps reservations, and rejects expire
   h.now.value += 86_400_001;
   const late = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
     submissionId: "expired-generation-result", assignment: first.assignment,
-    result: cycleReport(first.assignment), contentHash: hashUnitResult(cycleReport(first.assignment), first.assignment),
+    result: cycleReport(first.assignment),
   }, guest.cookie);
   assert.equal(late.status, 400);
   const replacement = await (await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request,

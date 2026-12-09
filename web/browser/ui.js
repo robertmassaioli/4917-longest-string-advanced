@@ -3,7 +3,6 @@ import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-re
 import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
 import { deletePendingUpload, getPendingUpload, putPendingUpload } from "./upload-queue.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
-import { hashUnitResult } from "./canonical-result.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
 import { DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
 
@@ -283,7 +282,7 @@ function receiptMatchesPayload(receipt, payload) {
   const receiptResult = receipt?.result && typeof receipt.result === "object" ? { ...receipt.result } : null;
   if (receiptResult) delete receiptResult.validation;
   return receipt?.state === "received" && receipt.validation === "pending" &&
-    receipt.submissionId === payload.submissionId && receipt.contentHash === payload.contentHash &&
+    receipt.submissionId === payload.submissionId &&
     receipt.jobId === payload.assignment.jobId &&
     receiptResult?.runId === payload.assignment.runId && receiptResult.jobId === payload.assignment.jobId &&
     receiptResult.leaseGeneration === payload.assignment.lease.generation &&
@@ -304,11 +303,12 @@ async function deliverPendingUploadOnce() {
       return false;
     }
     showUploadQueueMessage(`Uploading saved complete candidate range ${record.submissionId}…`);
-    const wirePayload = { ...record.payload, assignment: assignmentToWire(record.payload.assignment) };
+    const { contentHash: _legacyContentHash, ...savedPayload } = record.payload;
+    const wirePayload = { ...savedPayload, assignment: assignmentToWire(record.payload.assignment) };
     const response = await solveRequest(`/api/runs/${encodeURIComponent(record.runId)}/results`, wirePayload);
     if (!receiptMatchesPayload(response?.receipt, record.payload))
       throw new Error("Server acknowledgement did not match the saved receipt; evidence remains queued");
-    await deletePendingUpload(record.submissionId, record.contentHash);
+    await deletePendingUpload(record.submissionId);
     if (solveRunInfo?.runId === record.runId) {
       const active = solveRunInfo.activeAssignment;
       if (!active || active.jobId === record.payload.assignment.jobId) {
@@ -773,9 +773,8 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
     if (solveWorker === poolControl) solveWorker = undefined;
     if (value?.partialResults) {
       const result = mergeUnitResults(assignment, value.partialResults);
-      const contentHash = await hashUnitResult(result, assignment);
       solvePoolSessions.delete(key);
-      resolveRun({ result, contentHash, backendUsed: maxWorkers > 1 ? "cpu-multicore" : "cpu",
+      resolveRun({ result, backendUsed: maxWorkers > 1 ? "cpu-multicore" : "cpu",
         cpuWorkers: maxWorkers, fallbackReason: null });
     } else resolveRun(value);
   };
@@ -1080,7 +1079,7 @@ async function solveLoop(config) {
       solveRunInfo.completedLocal = solveCompletedLocal.toString();
       const payload = {
         submissionId: crypto.randomUUID(), assignment,
-        result: evaluated.result, contentHash: evaluated.contentHash,
+        result: evaluated.result,
       };
       await putPendingUpload(payload);
       showUploadQueueMessage("Complete candidate range saved locally before upload.");

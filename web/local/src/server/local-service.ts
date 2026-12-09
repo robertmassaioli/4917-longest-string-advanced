@@ -918,22 +918,21 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   receive(command: ReceiptCommand): SubmissionReceipt {
     const { validation: _validation, ...workerResult } = command.result;
+    if (command.contentHash !== hashUnitResult(workerResult, command.assignment))
+      throw new RangeError("receipt command content digest does not match its canonical result");
     return this.#submitReceipt({
       submissionId: command.submissionId,
       assignment: command.assignment,
       result: workerResult,
-      contentHash: command.contentHash,
       ownerId: command.ownerId,
     });
   }
 
   #submitReceipt(input: SubmitUnitResultInput & { ownerId?: string }): SubmissionReceipt {
     const submissionId = requireText(input.submissionId, "submissionId");
-    if (!/^[a-f0-9]{64}$/.test(input.contentHash)) throw new TypeError("contentHash must be lowercase SHA-256 hex");
     const assignment = parseAssignedInterval(input.assignment);
     const result = parseCanonicalUnitResult(input.result, assignment);
-    const expectedHash = hashUnitResult(input.result, assignment);
-    if (input.contentHash !== expectedHash) throw new RangeError("contentHash does not match the canonical result manifest");
+    const contentHash = hashUnitResult(result, assignment);
     const resultJson = JSON.stringify(result);
     const now = this.#clock();
     const receivedAt = isoTime(now);
@@ -942,7 +941,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const existing = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
         .get(submissionId) as ReceiptRow | undefined;
       if (existing) {
-        if (existing.content_hash !== input.contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
+        if (existing.content_hash !== contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
           throw new RangeError("submissionId already exists with conflicting content or identity");
         }
         if (input.ownerId) {
@@ -981,7 +980,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         submission_id: submissionId,
         job_id: job.job_id,
         generation: job.generation,
-        content_hash: input.contentHash,
+        content_hash: contentHash,
         result_json: resultJson,
         received_at_ms: now,
       };
@@ -1039,10 +1038,14 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const recordedAt = this.#clock();
       const existingReport = this.#db.prepare("SELECT * FROM reported_intervals WHERE job_id = ?")
         .get(job.job_id) as { submission_id: string; start_id: string; end_id: string; outcomes_json: string; best_score: string | null; winner_count: number } | undefined;
+      const allWinners = Object.entries(canonical.winnersByLength).flatMap(([length, bucket]) =>
+        bucket.winners.map(winner => ({ id: winner.id, length: Number(length), score: bucket.bestScore })));
+      const bestScore = allWinners.reduce<string | null>((best, winner) =>
+        best === null || BigInt(winner.score) > BigInt(best) ? winner.score : best, null);
       if (existingReport) {
         if (existingReport.submission_id !== submissionId || existingReport.start_id !== assignment.interval.startId ||
             existingReport.end_id !== assignment.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
-            existingReport.best_score !== canonical.bestScore || existingReport.winner_count !== canonical.winners.length) {
+            existingReport.best_score !== bestScore || existingReport.winner_count !== allWinners.length) {
           throw new RangeError("reported interval conflicts with the immutable receipt");
         }
       } else {
@@ -1050,20 +1053,21 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           (job_id, submission_id, start_id, end_id, outcomes_json, best_score, winner_count, recorded_at_ms)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(job.job_id, submissionId, assignment.interval.startId, assignment.interval.endId,
-            JSON.stringify(canonical.outcomes), canonical.bestScore, canonical.winners.length, recordedAt);
+            JSON.stringify(canonical.outcomes), bestScore, allWinners.length, recordedAt);
       }
 
-      for (const winner of canonical.winners) {
+      for (const winner of allWinners) {
+        const normalizedCandidateId = (BigInt(winner.id) >> BigInt(4 * (job.length - winner.length))).toString();
         const readyOrder = this.#nextReplayOrder();
         this.#db.prepare(`INSERT OR IGNORE INTO replay_jobs
           (replay_id, semantics_revision, length, candidate_id, claimed_score, state, generation,
            attempts, checkpoint, next_attempt_at_ms, ready_order, created_at_ms, updated_at_ms)
           VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?, ?, ?, ?)`)
-          .run(this.#idFactory(), job.semantics_revision, job.length, winner.id, winner.score,
+          .run(this.#idFactory(), job.semantics_revision, winner.length, normalizedCandidateId, winner.score,
             recordedAt, readyOrder, recordedAt, recordedAt);
         const replay = this.#db.prepare(`SELECT replay_id, state FROM replay_jobs
           WHERE semantics_revision = ? AND length = ? AND candidate_id = ? AND claimed_score = ?`)
-          .get(job.semantics_revision, job.length, winner.id, winner.score) as { replay_id: string; state: string };
+          .get(job.semantics_revision, winner.length, normalizedCandidateId, winner.score) as { replay_id: string; state: string };
         this.#db.prepare(`INSERT OR IGNORE INTO submission_replay_claims
           (submission_id, replay_id, candidate_id, claimed_score) VALUES (?, ?, ?, ?)`)
           .run(submissionId, replay.replay_id, winner.id, winner.score);
@@ -1474,7 +1478,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   #assignment(job: JobRow): AssignedInterval {
     const assigned = {
-      protocolVersion: 2,
+      protocolVersion: 3,
       kind: "assigned-interval",
       jobId: job.job_id,
       campaignId: job.campaign_id,
@@ -1495,7 +1499,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return {
       submissionId: row.submission_id,
       jobId: row.job_id,
-      contentHash: row.content_hash,
       state: "received",
       validation: "pending",
       receivedAt,

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { CANDIDATE_RANGE_SIZE, type AssignedInterval } from "../../../../shared/domain.ts";
 import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
-import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
+import { LocalDomainService } from "../../src/server/local-service.ts";
 
 const RANGE = CANDIDATE_RANGE_SIZE;
 const rangeCount = (count: number) => (RANGE * BigInt(count)).toString();
@@ -51,22 +51,16 @@ async function lease(app: ApplicationPort, requestId: string, leaseDurationMs?: 
 function resultFor(assignment: AssignedInterval) {
   const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
   return {
-    protocolVersion: 2,
+    protocolVersion: 3,
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
     runId: assignment.runId,
-    length: assignment.length,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
-    bestScore: null,
-    winners: [],
+    winnersByLength: {},
   };
-}
-
-function contentHash(result: unknown, assignment: AssignedInterval): string {
-  return hashUnitResult(result, assignment);
 }
 
 async function rejects(action: () => unknown | Promise<unknown>, pattern: RegExp): Promise<void> {
@@ -91,14 +85,12 @@ test("an invalid individual result leaves its assignment available for a correct
   const assignment = await lease(app, "correctable-result");
   const invalidResult = { ...resultFor(assignment), outcomes: { halted: "0", cycled: "0", pruned: "0", errors: "1" } };
 
-  await rejects(() => app.submit({ submissionId: "invalid-result", assignment, result: invalidResult,
-    contentHash: "0".repeat(64) }), /exactly cover|errors block/);
+  await rejects(() => app.submit({ submissionId: "invalid-result", assignment, result: invalidResult }), /exactly cover|errors block/);
   assert.equal((await app.runStatus("run-flow")).outstandingLeases.length, 1);
   assert.equal((await app.listRunReceipts("run-flow")).items.length, 0);
 
   const validResult = resultFor(assignment);
-  const receipt = await app.submit({ submissionId: "corrected-result", assignment, result: validResult,
-    contentHash: contentHash(validResult, assignment) });
+  const receipt = await app.submit({ submissionId: "corrected-result", assignment, result: validResult });
   assert.equal(receipt.state, "received");
 });
 
@@ -106,8 +98,7 @@ test("an on-time submission closes the lease and persists a receipt", async cont
   const { app } = await fixture(context);
   const assignment = await lease(app, "on-time");
   const result = resultFor(assignment);
-  const receipt = await app.submit({ submissionId: "on-time-result", assignment, result,
-    contentHash: contentHash(result, assignment) });
+  const receipt = await app.submit({ submissionId: "on-time-result", assignment, result });
 
   assert.equal(receipt.validation, "pending");
   assert.equal((await app.runStatus("run-flow")).outstandingLeases.length, 0);
@@ -120,8 +111,7 @@ test("expiry permits a new generation and rejects the expired generation as no s
   const staleResult = resultFor(expired);
   now.value += 6;
 
-  await rejects(() => app.submit({ submissionId: "late-result", assignment: expired, result: staleResult,
-    contentHash: contentHash(staleResult, expired) }), /expired|stale/);
+  await rejects(() => app.submit({ submissionId: "late-result", assignment: expired, result: staleResult }), /expired|stale/);
   assert.equal((await app.listRunReceipts("run-flow")).items.length, 0);
 
   const reassigned = await lease(app, "fresh-generation");
@@ -134,8 +124,7 @@ test("a timely receipt does not expire while later ingestion waits", async conte
   const { app, service, now } = await fixture(context);
   const assignment = await lease(app, "received-before-expiry", 5);
   const result = resultFor(assignment);
-  await app.submit({ submissionId: "received-before-expiry-result", assignment, result,
-    contentHash: contentHash(result, assignment) });
+  await app.submit({ submissionId: "received-before-expiry-result", assignment, result });
   now.value += 6;
 
   const nextAssignment = await lease(app, "next-range");

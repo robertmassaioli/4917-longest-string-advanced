@@ -32,10 +32,10 @@ const assignment = {
 };
 function partial(startId, endId, bestScore, winners, halted = Number(BigInt(endId) - BigInt(startId))) {
   return { chunkInterval: { startId, endId }, result: {
-    protocolVersion: 2, kind: "unit-result", jobId: "job", campaignId: "campaign", runId: "run", length: 2,
+    protocolVersion: 3, kind: "unit-result", jobId: "job", campaignId: "campaign", runId: "run",
     leaseGeneration: "3", evaluator: assignment.evaluator,
     outcomes: { halted: String(halted), cycled: "0", pruned: "0", errors: "0" },
-    bestScore, winners: winners.map(id => ({ id, score: bestScore })),
+    winnersByLength: winners.length ? { "2": { bestScore, winners: winners.map(id => ({ id })) } } : {},
   } };
 }
 
@@ -45,8 +45,7 @@ test("partial summaries merge exact totals and sorted tied winners", () => {
   ]);
   assert.equal("interval" in merged, false);
   assert.deepEqual(merged.outcomes, { halted: "4", cycled: "0", pruned: "0", errors: "0" });
-  assert.equal(merged.bestScore, "8");
-  assert.deepEqual(merged.winners.map(winner => winner.id), ["101", "103"]);
+  assert.deepEqual(merged.winnersByLength, { "2": { bestScore: "8", winners: [{ id: "101" }, { id: "103" }] } });
 });
 
 test("partial summaries reject gaps, overlaps, and incomplete assignment coverage", () => {

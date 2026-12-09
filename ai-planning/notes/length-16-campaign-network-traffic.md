@@ -15,9 +15,9 @@ under the ideal double-validation path:
 - Lease requests ask for the maximum of 10 assignments, and the server fills
   every request except the final partial batch.
 - The representative payload sizes below use UUID-length identifiers, the
-  evaluator labels `sem-3` and `build-8`, and one winning candidate in each
-  result. Winner sets can be larger, so this is a baseline, not a strict upper
-  bound.
+  evaluator labels `sem-3` and `build-8`, and the two effective-length buckets
+  with four tied winners shown in proposal 029. Winner sets can be larger, so
+  this is a baseline, not a strict upper bound.
 - Sizes are uncompressed JSON body bytes. HTTP headers, TLS framing, and
   transport compression are excluded.
 
@@ -48,17 +48,17 @@ encoding:
 | --- | ---: |
 | One assignment | 388 |
 | Lease response with 10 assignments | 3,925 |
-| One submitted result, including assignment and content hash | 962 |
-| One receipt response, including the echoed result | 701 |
+| One submitted result, including assignment | 956 |
+| One receipt response, including the echoed result | 695 |
 
 Applying these sizes gives the following rounded campaign totals:
 
 | Direction and message | Approximate bytes | Decimal size |
 | --- | ---: | ---: |
 | Server → clients: lease assignments | 210,721,832,960 | 210.7 GB |
-| Clients → server: result submissions | 516,469,817,344 | 516.5 GB |
-| Server → clients: submission receipts | 376,346,509,312 | 376.3 GB |
-| **Both directions combined** | **1,103,538,159,616** | **1.10 TB** |
+| Clients → server: result submissions | 513,248,591,872 | 513.2 GB |
+| Server → clients: submission receipts | 373,125,283,840 | 373.1 GB |
+| **Both directions combined** | **1,097,095,708,672** | **1.10 TB** |
 
 The server-to-client portion is about **587.1 GB**. Actual totals depend on
 winner-set sizes and identifier lengths. Submission and receipt messages repeat
@@ -68,15 +68,16 @@ some assignment/result data, respectively.
 
 There is no protobuf schema in the current protocol, so this is a modeled
 estimate rather than a measurement. A compact protobuf schema could encode
-UUID identifiers as 16 raw bytes instead of 36-character text, content hashes
-as 32 bytes instead of 64 hexadecimal characters, candidate prefixes as a
-28-bit integer, numeric counts/IDs/generations as `uint64` varints, expiry
-timestamps as integer time values, and fixed message kinds as endpoint context
-rather than repeated strings. Evaluator identity strings would remain strings.
+UUID identifiers as 16 raw bytes instead of 36-character text, candidate
+prefixes as a 28-bit integer, numeric counts/IDs/generations/scores as `uint64`
+varints, expiry timestamps as integer time values, and fixed message kinds as
+endpoint context rather than repeated strings. `winnersByLength` would encode
+its length key and score once per bucket and each winner ID once. Evaluator
+identity strings would remain strings.
 
 Under those choices, a plausible encoding is roughly **100–120 bytes per
 assignment**, **240–300 bytes per submitted result envelope**, and **160–220
-bytes per receipt** for the one-winner example. That corresponds to roughly
+bytes per receipt** for the two-bucket example. That corresponds to roughly
 **65–75% fewer uncompressed body bytes** than the JSON sample. Using a central
 estimate of 70% savings:
 
@@ -94,12 +95,20 @@ protobuf would be smaller than this uncompressed comparison. Large winner tie
 sets add payload in either format; protobuf's per-winner savings would depend
 on the numeric ID and score encoding.
 
+## Removed result fields
+
+The result no longer repeats the fixed campaign `length`, and clients no longer
+send or receive a `contentHash`. The server derives campaign length from the
+assignment and computes a canonical digest internally for idempotency and
+stored-receipt integrity. These removals reduce application payload bytes
+beyond the protocol modeled in the initial estimate.
+
 ## Relevance of `leaseGeneration`
 
-The result currently repeats its assignment's lease generation, and the
-receipt echoes the result. The JSON property and one-digit value occupy about
-21 bytes each time. Across 536,870,912 jobs, that is approximately **11.3 GB
-per direction** or **22.5 GB combined**, before compression. The assignment
-already carries the generation, so this field is a useful candidate for
-removal from the result contract if the server continues validating the result
-against its attached assignment.
+The result still repeats its assignment's lease generation, and the receipt
+echoes the result. The JSON property and one-digit value occupy about 21 bytes
+each time. Across 536,870,912 jobs, that is approximately **11.3 GB per
+direction** or **22.5 GB combined**, before compression. The assignment already
+carries the generation, so this field remains a candidate for removal from the
+result contract if the server validates the result against its attached
+assignment.

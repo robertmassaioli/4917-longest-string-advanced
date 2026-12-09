@@ -94,14 +94,14 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
     }
 
     if (action === "results") {
-      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["submissionId", "assignment", "result", "contentHash"]);
-      if (typeof body.submissionId !== "string" || typeof body.contentHash !== "string") {
-        throw new HttpError(400, "submissionId and contentHash must be strings");
+      const body = parseObject(await readJson(context.req.raw, options.maxRequestBytes), ["submissionId", "assignment", "result"]);
+      if (typeof body.submissionId !== "string") {
+        throw new HttpError(400, "submissionId must be a string");
       }
       const assignment = parseAssignedInterval(body.assignment);
       if (assignment.runId !== runId) throw new HttpError(409, "submission does not belong to this run");
       const receipt = await service.submit({
-        submissionId: body.submissionId, assignment, result: body.result, contentHash: body.contentHash,
+        submissionId: body.submissionId, assignment, result: body.result,
       });
       return context.json({ receipt }, 202);
     }

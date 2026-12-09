@@ -71,15 +71,13 @@ async function mockAssignedSolveWorker(page, { gpuFailure = false, delayMs = 0 }
           const result = {
             protocolVersion: assignment.protocolVersion, kind: "unit-result",
             jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
-            length: assignment.length, leaseGeneration: assignment.lease.generation,
+            leaseGeneration: assignment.lease.generation,
             evaluator: assignment.evaluator,
             outcomes: { halted: "0", cycled: "0", pruned: width, errors: "0" },
-            bestScore: null, winners: [],
+            winnersByLength: {},
           };
-          const { hashUnitResult } = await import("/canonical-result.js");
           this.onmessage?.({ data: { type: "solve-result", poolProtocolVersion: active.poolProtocolVersion,
             chunkId: active.chunkId, chunkInterval: assignment.interval, result,
-            contentHash: await hashUnitResult(result, assignment),
             backendUsed: "cpu", fallbackReason: null } });
         };
         const timer = setTimeout(() => void complete(), delayMs);
@@ -218,7 +216,7 @@ const nativeSearchGoldens = [
 
 function syntheticAssignment(length, startId, endId) {
   return {
-    protocolVersion: 2, kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
+    protocolVersion: 3, kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
     campaignId: "demo-length-2", runId: `test-run-${length}-${startId}`, length,
     interval: { startId: String(startId), endId: String(endId) }, lease: { generation: "1" },
     evaluator: { semanticsRevision: "4917-machine-v1", buildId: "playwright-test" },
@@ -307,8 +305,7 @@ test("assigned CPU preserves every tied winner in a two-ID interval", async ({ p
   const assignment = syntheticAssignment(2, 128n, 130n);
   const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
   expect(cpu.result.outcomes).toEqual({ halted: "2", cycled: "0", pruned: "0", errors: "0" });
-  expect(cpu.result.bestScore).toBe("1");
-  expect(cpu.result.winners).toEqual([{ id: "128", score: "1" }, { id: "129", score: "1" }]);
+  expect(cpu.result.winnersByLength).toEqual({ "2": { bestScore: "1", winners: [{ id: "128" }, { id: "129" }] } });
 });
 
 test("invalid candidate IDs are rejected before a worker starts", async ({ page }) => {
@@ -612,7 +609,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     const current = (await getPendingUpload()).payload;
     const oversized = { ...current, result: { ...current.result, padding: "x".repeat(MAX_UPLOAD_RECORD_BYTES) } };
     const sizeError = await putPendingUpload(oversized).then(() => null, error => error.message);
-    const second = { ...current, submissionId: crypto.randomUUID(), contentHash: "a".repeat(64) };
+    const second = { ...current, submissionId: crypto.randomUUID() };
     const fullError = await putPendingUpload(second).then(() => null, error => error.message);
     return { sizeError, fullError };
   });
@@ -1046,9 +1043,9 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
     const gpu = await evaluateAssignedUnit(page, assignment, "gpu", intensity);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
-    expect(gpu.contentHash).toBe(cpu.contentHash);
+  expect(gpu.result).toEqual(cpu.result);
     if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (fixture.start === 128n) expect(gpu.result.winners).toHaveLength(2);
+    if (fixture.start === 128n) expect(gpu.result.winnersByLength["2"].winners).toHaveLength(2);
   }
 });
 

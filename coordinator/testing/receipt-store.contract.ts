@@ -23,9 +23,9 @@ function report(assignment: AssignedInterval): Omit<CanonicalUnitResult, "valida
   const count = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
   const result = parseCanonicalUnitResult({
     protocolVersion: assignment.protocolVersion, kind: "unit-result", jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: assignment.length,
+    campaignId: assignment.campaignId, runId: assignment.runId,
     leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-    outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, bestScore: null, winners: [],
+    outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, winnersByLength: {},
   }, assignment);
   const { validation: _validation, ...wire } = result;
   return wire;
@@ -48,9 +48,8 @@ export function registerReceiptStoreContract(name: string, factory: ReceiptStore
         assert.equal(lease.status, "leased");
         if (lease.status !== "leased") return;
         const result = report(lease.assignment);
-        const contentHash = digest(parseCanonicalUnitResult(result, lease.assignment), lease.assignment);
         const command = prepareReceiptCommand({ submissionId: "receipt-store-submission", ownerId: guest.guestId,
-          assignment: lease.assignment, result, contentHash }, digest);
+          assignment: lease.assignment, result }, digest);
         const first = await fixture.receipts.receive(command);
         assert.equal(first.state, "received");
         assert.equal(first.validation, "pending");

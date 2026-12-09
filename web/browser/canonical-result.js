@@ -1,17 +1,16 @@
 /**
- * Canonical v2 worker-result hash bytes. Keep this fixed-order JSON array in
- * sync with shared/domain.ts:canonicalUnitResultBytes. Every exact quantity
- * except the declared length is canonical decimal text.
+ * Canonical v3 result digest bytes. Keep this fixed-order JSON array in sync
+ * with shared/domain.ts:canonicalUnitResultBytes. This digest is server-side
+ * idempotency metadata; clients do not include it in submissions.
  */
 export function canonicalUnitResultBytes(result, assignment) {
   return JSON.stringify([
-    "proposal18-unit-result-v2",
+    "proposal18-unit-result-v3",
     result.protocolVersion,
     result.kind,
     result.jobId,
     result.campaignId,
     result.runId,
-    result.length,
     assignment.interval.startId,
     assignment.interval.endId,
     result.leaseGeneration,
@@ -21,8 +20,11 @@ export function canonicalUnitResultBytes(result, assignment) {
     result.outcomes.cycled,
     result.outcomes.pruned,
     result.outcomes.errors,
-    result.bestScore,
-    result.winners.map(winner => [winner.id, winner.score]),
+    Object.keys(result.winnersByLength).sort((a, b) => Number(a) - Number(b)).map(length => [
+      length,
+      result.winnersByLength[length].bestScore,
+      result.winnersByLength[length].winners.map(winner => winner.id),
+    ]),
   ]);
 }
 
