@@ -29,6 +29,34 @@ Keep the API path proportional to payload size, not the number of candidates
 covered. Reuse a long-lived trusted evaluator and verify winners in bounded
 batches. Do not run a full interval search in the HTTP request.
 
+## Start with the result-validation logic
+
+Make the pure validation boundary the first implementation slice. Most of it
+already exists:
+
+- `parseAssignedInterval` validates and canonicalizes the trusted assignment.
+- `parseCanonicalUnitResult` validates a client result against that assignment
+  and returns canonical result data.
+- `prepareReceiptCommand` validates the submission ID, owner ID, and content
+  hash, then returns the canonical command passed to a storage adapter.
+
+Keep this boundary independent of databases, queues, HTTP events, and evaluator
+execution. Its contract is:
+
+```ts
+prepareReceiptCommand(
+  input: { submissionId: unknown; ownerId: unknown; assignment: unknown;
+           result: unknown; contentHash: unknown },
+  hash: (result: CanonicalUnitResult, assignment: AssignedInterval) => string,
+): ReceiptCommand
+```
+
+The first work should review and harden this existing path against the
+invariants below, with focused validation cases before changing persistence or
+verification behavior. Invalid input must fail before `ReceiptStore.receive`
+is called. The returned command must contain only normalized values, so every
+storage adapter receives the same representation.
+
 ## Claims and states
 
 | State or claim | What it establishes | What it does not establish |
@@ -48,6 +76,7 @@ sequenceDiagram
     participant C as Client
     participant A as Results API
     participant D as Receipt store
+    participant O as Outbox relay
     participant Q as Ingestion queue
     participant I as Ingestion worker
     participant V as Trusted verifier
@@ -57,7 +86,8 @@ sequenceDiagram
     A->>D: conditional transaction: submit lease + receipt + outbox
     D-->>A: committed
     A-->>C: 202 Received (pending validation)
-    D->>Q: outbox relay, at least once
+    D-->>O: stream hint or scheduled repair finds pending outbox row
+    O->>Q: publish deterministic event, at least once
     Q->>I: submission reference
     I->>D: validate immutable job binding; record reported coverage + plan
     I->>V: bounded pages of winner claims
@@ -89,10 +119,11 @@ cheap compared with evaluating the assigned range.
    `halted + cycled + pruned + errors == endId - startId` exactly. Never use
    JavaScript floating-point numbers for candidate IDs, counts, or endpoints.
 5. **Check the winner manifest.** Require each winner ID to be inside the
-   assigned interval, each score to equal `bestScore`, IDs to be unique, and
-   the list to be canonically ordered. Require an empty winner list exactly
-   when `bestScore` is null, and reject a winner count greater than `halted`.
-   These checks establish consistency only; they do not prove execution.
+   assigned interval, each score to equal `bestScore`, and IDs to be unique.
+   Sort the canonical result by candidate ID for deterministic hashing and
+   storage. Require an empty winner list exactly when `bestScore` is null, and
+   reject a winner count greater than `halted`. These checks establish
+   consistency only; they do not prove execution.
 6. **Make retries deterministic.** A repeated `submissionId` with the same
    canonical content hash returns the original receipt. Reuse of that ID with
    a different hash is a conflict. A stale generation or already-submitted
@@ -188,8 +219,9 @@ batch protocol.
 
 ## Rollout
 
-1. Preserve the current strict canonical unit-result schema and bounded result
-   endpoint.
+1. Review and harden the pure validation path in `shared/domain.ts` and
+   `coordinator/core/receipt-store.ts`; establish its canonical input/output
+   contract before adding storage or evaluator behavior.
 2. Ensure all admission invariants run before the receipt transaction, including
    current job/lease binding and manifest size enforcement.
 3. Keep receipt creation and outbox publication atomic and idempotent.
