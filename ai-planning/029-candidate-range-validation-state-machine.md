@@ -266,8 +266,8 @@ flowchart TB
     B --> C{Tie-break lease expires<br/>before submission?}
     C -- Yes --> D[Clear lease; keep job queued]
     D --> E[Reassign same job<br/>with fresh expiry and generation]
-    E --> F[Validate tie-break submission]
-    C -- No --> F
+    E -->|Check the fresh lease| C
+    C -- No --> F[Validate tie-break submission]
     F --> G{Two of three completed<br/>valid results agree?}
     G -- Yes --> H[Apply the trusted-result rule<br/>and accept the selected result]
     H --> R[Immediately subtract 10 Reliability<br/>from the unique outlier account]
