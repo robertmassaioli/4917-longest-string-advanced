@@ -81,15 +81,15 @@ sequenceDiagram
     participant I as Ingestion worker
     participant V as Trusted verifier
 
-    C->>A: bounded result + assignment + content hash
+    C->>A: bounded result, assignment, and content hash
     A->>A: authenticate, canonicalize, validate structure and lease
-    A->>D: conditional transaction: submit lease + receipt + outbox
+    A->>D: conditional transaction to submit lease, receipt, and outbox
     D-->>A: committed
     A-->>C: 202 Received (pending validation)
     D-->>O: stream hint or scheduled repair finds pending outbox row
     O->>Q: publish deterministic event, at least once
     Q->>I: submission reference
-    I->>D: validate immutable job binding; record reported coverage + plan
+    I->>D: validate immutable job binding and record reported coverage and plan
     I->>V: bounded pages of winner claims
     V->>D: replay evidence and terminal claim states
 ```
