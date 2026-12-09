@@ -33,9 +33,18 @@ export interface LocalApiOptions {
 
 export type LocalApiService = ApplicationPort & {
   listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
+  campaignOperationalSummary?: (campaignId: string) => CampaignOperationalSummary | Promise<CampaignOperationalSummary>;
   campaignDispatchState?: (campaignId: string) => { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined;
   setCampaignDispatch?: (input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }) => unknown;
 };
+
+export interface CampaignOperationalSummary {
+  observedAt: string;
+  activeLeases: number;
+  expiredLeases: number;
+  pendingIngestion: number;
+  pendingValidation: { queued: number; running: number; total: number; oldestCreatedAt: string | null };
+}
 
 export interface LocalApiVariables {
   requestOrigin: URL;

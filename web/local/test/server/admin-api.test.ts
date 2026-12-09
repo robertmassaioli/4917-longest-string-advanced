@@ -7,7 +7,7 @@ import test from "node:test";
 import { AccountService } from "../../../../shared/account.ts";
 import { accountSessionTokenHash } from "../../../../shared/account-login.ts";
 import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
-import { LocalDomainService } from "../../src/server/local-service.ts";
+import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteAccountStore } from "../../src/auth/account-store.ts";
 import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
 
@@ -61,6 +61,57 @@ test("campaign dispatch state is persisted and reflected in the administrator ov
   assert.equal(campaign.status, "paused");
   assert.equal(campaign.dispatchPaused, true);
   assert.equal(campaign.dispatchReason, "maintenance window");
+  assert.equal(campaign.activeLeases, 0);
+  assert.equal(campaign.activeLeasesStatus, "available");
+  assert.equal(campaign.pendingIngestion, 0);
+  assert.equal(campaign.pendingIngestionStatus, "available");
+});
+
+test("administrator overview reports campaign-scoped persisted lease and ingestion metrics", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, domain, cookies } = fixture;
+  const guest = domain.createGuest("metrics-guest");
+  const run = domain.createRun({ runId: "metrics-run", guestId: guest.guestId, campaignId: "campaign-1",
+    candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() });
+  const leased = domain.lease({ runId: run.runId, requestId: "metrics-lease", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  assert.ok(leased);
+  const submitted = domain.lease({ runId: run.runId, requestId: "metrics-lease-2", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  assert.ok(submitted);
+  const result = { protocolVersion: 1, kind: "unit-result", jobId: submitted.jobId, campaignId: submitted.campaignId,
+    runId: submitted.runId, length: submitted.length, interval: submitted.interval, leaseGeneration: submitted.lease.generation,
+    evaluator: submitted.evaluator, outcomes: { halted: "0", cycled: CANDIDATE_RANGE_SIZE.toString(), pruned: "0", errors: "0" },
+    bestScore: null, winners: [] };
+  domain.submit({ submissionId: "metrics-submission", assignment: submitted, result, contentHash: hashUnitResult(result, submitted) });
+
+  const overview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.admin } });
+  assert.equal(overview.status, 200);
+  const campaign = (await overview.json() as { campaigns: Array<Record<string, unknown>> }).campaigns[0]!;
+  assert.equal(campaign.activeLeases, 1);
+  assert.equal(campaign.expiredLeases, 0);
+  assert.equal(campaign.pendingIngestion, 1);
+  assert.deepEqual(campaign.pendingValidation, { queued: 0, running: 0, total: 0, oldestCreatedAt: null });
+  assert.equal(typeof campaign.operationalObservedAt, "string");
+  assert.equal(campaign.generation, null);
+  assert.equal(campaign.generationStatus, "unavailable");
+  assert.equal(campaign.activeLeasesStatus, "available");
+  assert.equal(campaign.pendingReviews, null);
+  assert.equal(campaign.pendingReviewsStatus, "unknown");
+});
+
+test("administrator overview distinguishes unavailable operational metrics from zero", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  Object.defineProperty(fixture.domain, "campaignOperationalSummary", { value: undefined });
+  const response = await fetch(`${fixture.baseUrl}/api/admin/overview`, { headers: { Cookie: fixture.cookies.admin } });
+  assert.equal(response.status, 200);
+  const campaign = (await response.json() as { campaigns: Array<Record<string, unknown>> }).campaigns[0]!;
+  assert.equal(campaign.activeLeases, null);
+  assert.equal(campaign.activeLeasesStatus, "unavailable");
+  assert.equal(campaign.pendingIngestion, null);
+  assert.equal(campaign.pendingIngestionStatus, "unavailable");
+  assert.equal(campaign.operationalObservedAt, null);
+  assert.deepEqual(campaign.serviceHealth, { api: "available", allocator: "unknown", replay: "unknown" });
 });
 
 test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {

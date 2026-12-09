@@ -8,13 +8,28 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     const principal = await requireAdministrator(context.req.raw, options);
     const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
     const campaignStates = campaigns.map(campaign => service.campaignDispatchState?.(campaign.campaignId));
+    const campaignOperations = await Promise.all(campaigns.map(async campaign => {
+      if (!service.campaignOperationalSummary) return undefined;
+      try { return await service.campaignOperationalSummary(campaign.campaignId); }
+      catch { return undefined; }
+    }));
     return context.json({
       principal: { accountId: principal.accountId, role: principal.authorization.role, capabilities: principal.authorization.capabilities },
-      campaigns: campaigns.map((campaign, index) => ({ campaignId: campaign.campaignId, name: `Length ${campaign.length}`, length: campaign.length,
-        status: campaignStates[index]?.paused ? "paused" : "dispatch open", dispatchPaused: campaignStates[index]?.paused ?? false,
-        dispatchReason: campaignStates[index]?.reason ?? null, dispatchChangedAt: campaignStates[index]?.changedAt ?? null,
-        dispatchChangedBy: campaignStates[index]?.changedBy ?? null, generation: null, activeLeases: null, pendingReviews: null,
-        serviceHealth: { api: "available", allocator: "unknown", replay: "unknown" } })),
+      campaigns: campaigns.map((campaign, index) => {
+        const operations = campaignOperations[index];
+        const operationalStatus = operations ? "available" : "unavailable";
+        return { campaignId: campaign.campaignId, name: `Length ${campaign.length}`, length: campaign.length,
+          status: campaignStates[index]?.paused ? "paused" : "dispatch open", dispatchPaused: campaignStates[index]?.paused ?? false,
+          dispatchReason: campaignStates[index]?.reason ?? null, dispatchChangedAt: campaignStates[index]?.changedAt ?? null,
+          dispatchChangedBy: campaignStates[index]?.changedBy ?? null, generation: null, generationStatus: "unavailable",
+          activeLeases: operations?.activeLeases ?? null, activeLeasesStatus: operationalStatus,
+          expiredLeases: operations?.expiredLeases ?? null, expiredLeasesStatus: operationalStatus,
+          pendingIngestion: operations?.pendingIngestion ?? null, pendingIngestionStatus: operationalStatus,
+          pendingValidation: operations?.pendingValidation ?? null, pendingValidationStatus: operationalStatus,
+          pendingReviews: null, pendingReviewsStatus: "unknown", operationalObservedAt: operations?.observedAt ?? null,
+          serviceHealth: { api: "available", allocator: operationalStatus === "available" ? "available" : "unknown",
+            replay: operationalStatus === "available" ? "available" : "unknown" } };
+      }),
       health: { api: "available", checkedAt: new Date().toISOString() },
       review: { pending: null, trustedSingleReportCoverage: null },
       campaignOperationsSupported: Boolean(service.setCampaignDispatch),

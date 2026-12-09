@@ -561,6 +561,49 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
   }
 
+  /** Read campaign-scoped operational counters from durable local SQLite state. */
+  campaignOperationalSummary(campaignIdValue: string): {
+    observedAt: string;
+    activeLeases: number;
+    expiredLeases: number;
+    pendingIngestion: number;
+    pendingValidation: { queued: number; running: number; total: number; oldestCreatedAt: string | null };
+  } {
+    const campaignId = requireText(campaignIdValue, "campaignId");
+    const now = this.#clock();
+    const campaign = this.#db.prepare("SELECT length, semantics_revision FROM campaigns WHERE campaign_id = ?").get(campaignId) as
+      { length: number; semantics_revision: string } | undefined;
+    if (!campaign) throw new RangeError("campaign does not exist");
+
+    const leases = this.#db.prepare(`SELECT
+        SUM(CASE WHEN j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS active,
+        SUM(CASE WHEN j.lease_expires_at_ms <= ? THEN 1 ELSE 0 END) AS expired
+      FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL`)
+      .get(now, now, campaignId) as { active: number | null; expired: number | null };
+    const ingestion = this.#db.prepare(`SELECT COUNT(*) AS count FROM outbox o
+      JOIN submission_receipts receipt ON json_extract(o.payload_json, '$.submissionId') = receipt.submission_id
+      JOIN jobs j ON j.job_id = receipt.job_id
+      WHERE j.campaign_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
+      .get(campaignId) as { count: number };
+    const validation = this.#db.prepare(`SELECT
+        SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS queued,
+        SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END) AS running,
+        MIN(CASE WHEN state IN ('queued', 'running') THEN created_at_ms END) AS oldest_created_at_ms
+      FROM replay_jobs WHERE length = ? AND semantics_revision = ?`)
+      .get(campaign.length, campaign.semantics_revision) as { queued: number | null; running: number | null; oldest_created_at_ms: number | null };
+    const queued = validation.queued ?? 0;
+    const running = validation.running ?? 0;
+    return {
+      observedAt: isoTime(now),
+      activeLeases: leases.active ?? 0,
+      expiredLeases: leases.expired ?? 0,
+      pendingIngestion: ingestion.count,
+      pendingValidation: { queued, running, total: queued + running,
+        oldestCreatedAt: validation.oldest_created_at_ms === null ? null : isoTime(validation.oldest_created_at_ms) },
+    };
+  }
+
   campaignDispatchState(campaignId: string): { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined {
     const row = this.#db.prepare(`SELECT dispatch_paused, dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by
       FROM campaigns WHERE campaign_id = ?`).get(campaignId) as
