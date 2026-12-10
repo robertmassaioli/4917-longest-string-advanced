@@ -1,9 +1,17 @@
 # 034: Contribution credit allocation and trusted work
 
-**Status:** Proposed  
+**Status:** Implemented in the local SQLite runtime
 **Created:** 2026-12-10
 
 ## Summary
+
+The live submission path now uses this policy: assigned candidate-range jobs
+are linked to the validation state machine, and an on-time receipt is not
+adjudicated until ingestion and all claimed-winner replays finish. Accepted
+jobs update total, Search, and Validation Credit plus Reliability exactly once
+inside the same database transaction as product retention and operational
+cleanup. The state-machine tests remain useful for policy-level scenarios;
+local-service tests cover the live path.
 
 Define a simple, server-assigned starting credit for each successfully fully
 validated candidate-range job. Every such job increases both Contribution
