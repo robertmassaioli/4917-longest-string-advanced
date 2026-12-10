@@ -141,7 +141,7 @@ function RoutedApp() {
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
+    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} histories={state.speedTest.histories} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
       onCancel={() => window.dispatchEvent(new Event("p18:cancel-run-preflight"))}
       onContinue={() => window.dispatchEvent(new Event("p18:continue-run-preflight"))}/>
   </AppShell>;

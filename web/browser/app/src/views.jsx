@@ -548,7 +548,7 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
   </div>;
 }
 
-export function RunPreflightView({ state = "idle", progress, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
+export function RunPreflightView({ state = "idle", progress, histories = {}, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
   if (state === "idle") return null;
   const rate = plan?.fastest?.rate;
   const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
@@ -562,6 +562,11 @@ export function RunPreflightView({ state = "idle", progress, plan, reusedSavedSp
       {state === "testing" ? <>
         <p>We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size.</p>
         <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
+        <div className="speed-test-results speed-test-live-charts preflight-speed-test-live-charts" aria-label="Live throughput graphs">
+          {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu}/></div>}
+          {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]}/></div>}
+          {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
+        </div>
       </> : plan?.batchSize > 0 ? <>
         <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
         <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong> and process them sequentially. The estimated processing time is {plan.estimatedBatchTimeMs < 60 * 60 * 1000 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
