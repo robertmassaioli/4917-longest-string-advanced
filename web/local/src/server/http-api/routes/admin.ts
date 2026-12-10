@@ -124,10 +124,20 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     const before = context.req.query("before");
     const limitText = context.req.query("limit");
     const limit = limitText === undefined ? 50 : Number(limitText);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new HttpError(400, "limit must be an integer from 1 through 100");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new HttpError(400, "limit must be an integer from 1 through 200");
     try {
       const items = await options.accountAuth!.accounts.auditHistory({ targetAccountId, before, limit });
-      return context.json({ items });
+      const actorIds = [...new Set(items.map(item => item.actorAccountId))];
+      const actors = await Promise.all(actorIds.map(async accountId => {
+        const [page, robohashId] = await Promise.all([
+          options.accountAuth!.accounts.listAuthorizations({ query: accountId, limit: 1 }),
+          options.accountAuth!.accounts.robohashIdForAccount(accountId),
+        ]);
+        const account = page.accounts.find(candidate => candidate.accountId === accountId);
+        return [accountId, { accountId, email: account?.email, role: account?.role, robohashId }] as const;
+      }));
+      const actorById = new Map(actors);
+      return context.json({ items: items.map(item => ({ ...item, actor: actorById.get(item.actorAccountId) })) });
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
       throw error;

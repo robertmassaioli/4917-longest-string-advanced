@@ -57,6 +57,31 @@ function adminRobohashUrl(robohashId) {
   return `https://robohash.org/${encodeURIComponent(robohashId)}.png?size=80x80`;
 }
 
+function auditActionLabel(event) {
+  const value = event.newValue;
+  switch (event.action) {
+    case "role.changed": return value === "administrator" ? "Granted administrator access" : "Removed administrator access";
+    case "trust.changed": return value === "trusted" ? "Marked trusted contributor" : "Revoked trusted status";
+    case "candidate_access.changed": return value === "blocked" ? "Blocked future candidate assignments" : "Restored candidate access";
+    case "capabilities.changed": return "Updated administrator permissions";
+    case "authorization.bootstrapped": return "Provisioned account permissions";
+    default: return "Updated account";
+  }
+}
+
+function auditChangeDetail(event) {
+  if (event.action === "capabilities.changed") {
+    const count = Array.isArray(event.newValue) ? event.newValue.length : 0;
+    return `${count} administrator ${count === 1 ? "permission" : "permissions"} enabled`;
+  }
+  if (event.oldValue == null || event.newValue == null) return "";
+  return `${String(event.oldValue)} → ${String(event.newValue)}`;
+}
+
+function shortAccountId(accountId) {
+  return typeof accountId === "string" ? `${accountId.slice(0, 8)}…${accountId.slice(-4)}` : "Unknown account";
+}
+
 function AdminFrame({ overview, children }) {
   const location = useLocation();
   const allowed = overview?.principal?.role === "administrator";
@@ -151,7 +176,7 @@ function TrustReview({ overview }) {
   React.useEffect(() => {
     let active = true;
     if (!selected || !capabilities.has("admin.audit.read")) { setAuditEvents([]); return () => { active = false; }; }
-    const params = new URLSearchParams({ targetAccountId: selected.accountId, limit: "50" });
+    const params = new URLSearchParams({ targetAccountId: selected.accountId, limit: "200" });
     void adminRequest(`/api/admin/audit?${params}`).then(body => { if (active) setAuditEvents(Array.isArray(body?.items) ? body.items : []); })
       .catch(() => { if (active) setAuditEvents([]); });
     return () => { active = false; };
@@ -190,7 +215,15 @@ function TrustReview({ overview }) {
         </section>
         <section><h3>Submission checking</h3><div className="admin-current-values"><span>Checking status</span><strong>{value("trustStatus") === "trusted" ? "Trusted contributor" : "Standard review"}</strong></div>{value("trustChangedAt") && <p className="admin-muted">Status changed {new Date(value("trustChangedAt")).toLocaleString()}{value("trustReason") ? ` · ${value("trustReason")}` : ""}</p>}<p>Marking this account trusted records the status and audit reason. It does not bypass review checks in this service yet.</p>{can("accounts.set_trusted") && <button className="button button-secondary" disabled={api.pending || !reason.trim()} onClick={() => void change("trustStatus", value("trustStatus") === "trusted" ? "untrusted" : "trusted")}>{value("trustStatus") === "trusted" ? "Revoke trusted status" : "Mark trusted contributor"}</button>}</section>
         <section><h3>Candidate access</h3><div className="admin-current-values"><span>Future assignments</span><strong>{value("candidateAccess") || "allowed"}</strong></div><p>Blocking prevents future assignments. Existing receipts and contribution history are not erased.</p>{can("campaign.block_candidates") && <button className="button button-quiet" disabled={api.pending || !reason.trim()} onClick={() => void change("candidateAccess", value("candidateAccess") === "blocked" ? "allowed" : "blocked")}>{value("candidateAccess") === "blocked" ? "Allow future candidates" : "Block future candidates"}</button>}</section>
-        <section><h3>Activity &amp; audit</h3>{can("admin.audit.read") ? auditEvents.length ? <ol className="admin-audit-list">{auditEvents.map(event => <li key={event.eventId}><strong>{event.action}</strong><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time><p>{event.reason}</p><small>Actor {event.actorAccountId} · request {event.requestId}</small></li>)}</ol> : <p className="admin-muted">No recorded administrator changes for this account.</p> : <p className="admin-muted">Your account does not have admin.audit.read.</p>}</section>
+        <section className="admin-audit-panel"><header className="admin-audit-heading"><div><p className="eyebrow">ACCOUNT HISTORY</p><h3>Activity &amp; audit</h3><p>Who changed this account, what they changed, and why.</p></div>{can("admin.audit.read") && <span className="admin-audit-count">{auditEvents.length} {auditEvents.length === 1 ? "entry" : "entries"}</span>}</header>{can("admin.audit.read") ? auditEvents.length ? <ol className="admin-audit-list">{auditEvents.map(event => {
+          const actor = event.actor || {};
+          const actorLabel = actor.email || shortAccountId(event.actorAccountId);
+          const detail = auditChangeDetail(event);
+          return <li className="admin-audit-entry" key={event.eventId}>
+            <img className="admin-audit-avatar" src={adminRobohashUrl(actor.robohashId || event.actorAccountId)} alt="" aria-hidden="true" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>
+            <div className="admin-audit-copy"><div className="admin-audit-topline"><strong>{auditActionLabel(event)}</strong><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time></div><p className="admin-audit-actor">by <span>{actorLabel}</span>{actor.role ? ` · ${actor.role}` : ""}</p>{detail && <p className="admin-audit-change">{detail}</p>}<p className="admin-audit-reason">{event.reason || "No reason recorded."}</p><details className="admin-audit-technical"><summary>Technical details</summary><code>Actor {event.actorAccountId} · Request {event.requestId}</code></details></div>
+          </li>;
+        })}</ol> : <p className="admin-muted">No recorded administrator changes for this account.</p> : <p className="admin-muted">Your account does not have admin.audit.read.</p>}</section>
       </div></> : <div className="admin-detail-empty"><p className="eyebrow">SELECT AN ACCOUNT</p><h2>Review details</h2><p>Choose an account to inspect its role, trust state, candidate access, and available administrative actions.</p></div>}
       </section></div>
     {(api.error || api.status) && <div className={api.error ? "admin-feedback error" : "admin-feedback"} role={api.error ? "alert" : "status"} aria-live="polite">{api.error || api.status}</div>}

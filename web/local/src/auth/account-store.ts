@@ -198,7 +198,7 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
 
   async auditHistory(options: { targetAccountId?: string; limit?: number; before?: string } = {}): Promise<AdminAuditEvent[]> {
     const limit = options.limit ?? 50;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("audit page limit must be between 1 and 100");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new RangeError("audit page limit must be between 1 and 200");
     const before = options.before === undefined ? undefined : Date.parse(options.before);
     if (before !== undefined && !Number.isFinite(before)) throw new TypeError("audit cursor must be a valid timestamp");
     const rows = (options.targetAccountId === undefined
