@@ -32,7 +32,7 @@
 
 **Recommendation: A — Require an authenticated session and an explicit link action.** It proves control of both sides without treating email as a stable identity. The cost is an extra sign-in step when adding a provider.
 
-**Resolution: Accepted — Recommendation A.** Provider linking will require an authenticated session and an explicit action, with a fresh provider authorization flow. If the provider identity is already linked to another account, normal linking stops and offers the explicit account-merge flow in Q3; the accounts must never merge silently. This decision is recorded for future implementation; provider-linking behavior is not implemented yet.
+**Resolution: Accepted and implemented — Recommendation A.** Provider linking requires an authenticated session and an explicit action, with fresh provider authorization bound to the initiating account. If the provider identity is already linked to another account, normal linking stops and offers the explicit account-merge flow in Q3; accounts never merge silently.
 
 ### Q3. What should happen to existing accounts that a person wants to combine?
 
@@ -48,7 +48,7 @@
 
 **Recommendation: A — Support identity linking only, with a separate reviewed recovery/merge flow for existing duplicates.** It delivers multiple sign-in methods without making account merging an implicit side effect. The merge policy remains a separate design decision before any merge tooling is built.
 
-**Resolution: Accepted — Option B, with automatic self-serve consolidation after explicit confirmation.** A person must be signed in to one account, re-authenticate the identity attached to the other account, review the accounts being combined, and confirm the merge. After confirmation, the signed-in account remains the surviving account and the system performs the merge without a support review. All login identities and account-owned contribution history move to that account; accepted contributions, winning results, processed-range/run counts, and other numerical totals are combined so the public leaderboard shows one contributor row with the combined results. Keep the surviving account's account ID, RoboHash UUID, and alias when it has one; if it has no alias, the user may retain the other account's alias if it is still available. Release any non-retained alias. This is an accepted design decision only; account merging is not implemented yet.
+**Resolution: Accepted and implemented — Option B, with automatic self-serve consolidation after explicit confirmation.** A person must be signed in to one account, re-authenticate the identity attached to the other account, review the accounts being combined, and confirm the merge. After confirmation, the signed-in account remains the surviving account and the system performs the merge without a support review. Login identities and account-owned contribution/validation history move to that account; accepted contributions and reliability totals combine. The survivor keeps its account ID, RoboHash UUID, and alias when it has one; if it has no alias, the user may retain the other account's alias if it is still available. Release any non-retained alias. Historical validation worker IDs are rewritten to the survivor, and original assignment identities are retained as merge evidence so existing distinct-worker adjudications remain auditable without changing accepted outcomes.
 
 ### Q4. How should the system compare aliases when enforcing global uniqueness?
 
@@ -151,13 +151,13 @@
 
 ## Status and metadata
 
-**Status:** In progress — 1 recommendation implemented, 1 partially implemented, 6 not implemented<br>
+**Status:** In progress — 4 recommendations implemented, 1 partially implemented, 3 not implemented<br>
 **Created:** 2026-12-08<br>
 **Current improvement count:** 8
 
 ## Summary
 
-This proposal is a running register of database-structure improvements and their implementation status. Improvement 1 is partially implemented: provider identities are separated from canonical account rows and the duplicate `app_accounts` principal is migrated, but an authenticated provider-link flow is not implemented. Improvement 2 is implemented with a normalized unique alias key and safe collision handling during migration. Improvements 3–8 remain proposed: computed certified suffix skips, account contribution aggregates instead of an award ledger, removal of guest identities, cleanup of finished jobs, expiry of lease-request idempotency records, and removal of persistent runs. Q6 is decided: guest-owned data will be deleted without migration because the service has not launched in production. Q5's validation/credit policy and Q7's evidence-retention policy are resolved by Proposal 029; their implementation work, including scheduled cleanup, remains outstanding.
+This proposal is a running register of database-structure improvements and their implementation status. Improvements 1, 2, 3, and 5 are implemented: authenticated account identity linking and confirmed merging, globally unique aliases, cursor-derived certified suffix skips, and direct account ownership with guest identity removal. Improvement 6 is partially implemented: cleanup eligibility and bounded raw-evidence cleanup exist, but no periodic worker is installed because the worker decision remains open in Proposal 033. Improvements 4, 7, and 8 remain unimplemented: account contribution aggregates, bounded lease-request idempotency tombstones, and removal of persistent runs. Q6 is decided: guest-owned data is deleted without migration because the service has not launched in production. Q5's validation/credit policy and Q7's evidence-retention policy are resolved by Proposal 029.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). Each improvement below records whether its recommendation is implemented, partially implemented, or still proposed; a status only changes to implemented when its acceptance criteria are met.
 
