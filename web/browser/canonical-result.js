@@ -10,7 +10,6 @@ export function canonicalUnitResultBytes(result, assignment) {
     result.kind,
     result.jobId,
     result.campaignId,
-    result.runId,
     assignment.interval.startId,
     assignment.interval.endId,
     result.leaseGeneration,

@@ -54,36 +54,33 @@ i4917_run_result i4917_run_bounded(const i4917_state *initial, uint64_t limit);
 i4917_run_result i4917_run_until_halt_or_cycle(const i4917_state *initial);
 i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length);
 i4917_resumable *i4917_resume_create_from_state(const i4917_state *initial);
-i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
-                                         uint64_t instruction_budget);
+i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation, uint64_t instruction_budget);
 void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
-                              uint32_t output[6]);
+                               uint32_t output[6]);
 size_t i4917_resume_checkpoint_size(const i4917_resumable *evaluation);
-bool i4917_resume_checkpoint_write(const i4917_resumable *evaluation,
-                                   uint8_t *buffer, size_t buffer_size);
-i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer,
-                                                 size_t buffer_size);
+bool i4917_resume_checkpoint_write(const i4917_resumable *evaluation, uint8_t *buffer,
+                                   size_t buffer_size);
+i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer, size_t buffer_size);
 void i4917_resume_destroy(i4917_resumable *evaluation);
 
 /* Search a bounded candidate-ID range (length 1-6) using the exact aggregate
    search evaluator. output[0..9] are: IDs visited, statically pruned, halted,
    cycled, errors, best score low/high words, winner count, first winner ID,
    and a reserved zero word. */
-bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
-                       uint32_t output[10]);
+bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count, uint32_t output[10]);
 
 /* Evaluate an arbitrary batch of candidate IDs (length 1-8) with the exact
    aggregate search evaluator. IDs must belong to the nonzero-leading search
    domain for their length. output[0..9] use the same layout as search_range. */
-bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids,
-                      uint32_t count, uint32_t output[10]);
+bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids, uint32_t count,
+                      uint32_t output[10]);
 
 /* Versioned browser-facing evaluation with conservative access masks.
    output[0..10]: ABI version, termination, steps low/high, output characters
    low/high, accessed-memory mask, final R0, final R1, final PC, cells used
    exclusively as OUTPUT values. */
-bool i4917_evaluate_candidate_with_accesses(uint32_t length, uint32_t id_low,
-                                           uint32_t id_high, uint32_t output[11]);
+bool i4917_evaluate_candidate_with_accesses(uint32_t length, uint32_t id_low, uint32_t id_high,
+                                            uint32_t output[11]);
 
 #ifdef __cplusplus
 }

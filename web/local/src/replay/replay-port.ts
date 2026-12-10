@@ -5,7 +5,7 @@ export interface ReplayPort {
   nextPendingIngestion(): { outboxId: string; submissionId: string } | undefined;
   retryIngestion(outboxId: string, error: string): boolean;
   ingestOne(submissionId: string): unknown;
-  sweepExpiredRuns(limit?: number): number;
+  sweepExpiredLeases(limit?: number): number;
   recoverInterruptedReplays(limit?: number): number;
   claimReplayOne(leaseDurationMs?: number): ReplayWorkItem | undefined;
   readReplayCheckpoint(work: ReplayWorkItem): Promise<Buffer | null>;

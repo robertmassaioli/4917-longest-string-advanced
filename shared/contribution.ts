@@ -1,7 +1,7 @@
 /** Contribution accounting contracts. Public leaderboard rows never contain contributor IDs. */
 export type ContributionCategory = "search" | "validation";
 export type ContributionState = "pending" | "awarded" | "suppressed";
-export type ContributionIdentity = { kind: "guest"; guestId: string } | { kind: "account"; accountId: string };
+export type ContributionIdentity = { kind: "account"; accountId: string };
 
 export interface ContributionEvidence {
   eventId: string;
@@ -119,8 +119,8 @@ export function validateEvidence(e: ContributionEvidence): void {
   e.assuranceEvidenceRefs.forEach(ref => required(ref, "assuranceEvidenceRef"));
 }
 export function validateIdentity(identity: ContributionIdentity): void {
-  if (!identity || (identity.kind !== "guest" && identity.kind !== "account")) throw new TypeError("invalid contributor identity");
-  const value = identity.kind === "guest" ? identity.guestId : identity.accountId;
+  if (!identity || identity.kind !== "account") throw new TypeError("invalid contributor identity");
+  const value = identity.accountId;
   required(value, "contributorId");
   if (value.length > 1800) throw new RangeError("contributor identity is too long for portable ledger keys");
 }

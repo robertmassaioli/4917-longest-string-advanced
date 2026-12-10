@@ -19,40 +19,33 @@ import {
 } from "../../../../shared/domain.ts";
 import type {
   Campaign,
-  CreateRunInput,
   EvidenceWinnerPage,
-  GuestSession,
   LeaseOutcome,
   LeaseRequest,
   ReportEvidenceStatus,
-  RunEvidenceSummary,
-  RunEvidencePage,
-  RunListOptions,
-  Run,
-  RunReceiptPage,
-  RunStatus,
-  RunStatusOptions,
+  AccountCampaignEvidenceSummary,
+  AccountCampaignEvidencePage,
+  AccountCampaignListOptions,
+  AccountCampaignReceiptPage,
+  AccountCampaignStatus,
+  AccountCampaignStatusOptions,
   RequestCandidateRangesInput,
-  RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
 } from "../../../../coordinator/core/contracts.ts";
 import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
 import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
-import { normalizeRunCreateInput } from "../../../../coordinator/core/run-input.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
+import { SqliteLeaderboardProductStore, type AcceptedLeaderboardProgram } from "../stores/leaderboard-product-store.ts";
+
+const LEASE_REQUEST_RETRY_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export type {
   Campaign,
-  CreateRunInput,
-  GuestSession,
   LeaseOutcome,
   LeaseRequest,
   ReportEvidenceStatus,
-  Run,
-  RunStatus,
-  RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
 } from "../../../../coordinator/core/contracts.ts";
@@ -75,29 +68,10 @@ interface CampaignRow {
   dispatch_changed_by: string | null;
 }
 
-interface RunRow {
-  run_id: string;
-  guest_id: string;
-  campaign_id: string;
-  candidate_allowance: string;
-  allocated_candidates: string;
-  state: "created" | "active";
-  created_at_ms: number;
-}
-
-interface RunLifecycleRow {
-  run_id: string;
-  state: Run["state"];
-  stop_condition: RunStopCondition["kind"];
-  duration_ms: number | null;
-  deadline_at_ms: number | null;
-  expires_at_ms: number | null;
-}
-
 interface JobRow {
   job_id: string;
   campaign_id: string;
-  run_id: string;
+  account_id: string;
   length: number;
   start_id: string;
   end_id: string;
@@ -107,7 +81,6 @@ interface JobRow {
   state: "leased" | "submitted";
   semantics_revision: string;
   build_id: string;
-  reservation_owner_id: string | null;
 }
 
 interface LeaseRequestRow extends JobRow {
@@ -164,37 +137,37 @@ function statusPageLimit(value: number | undefined): number {
   return Math.min(value, 100);
 }
 
-function encodeRunStatusCursor(runId: string, lastJobId: string): string {
-  return Buffer.from(JSON.stringify({ v: 1, runId, lastJobId }), "utf8").toString("base64url");
+function encodeAccountCampaignCursor(scope: string, lastJobId: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, scope, lastJobId }), "utf8").toString("base64url");
 }
 
-function decodeRunStatusCursor(runId: string, cursor: string): string {
+function decodeAccountCampaignCursor(scope: string, cursor: string): string {
   try {
     const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
-    if (parsed.v !== 1 || parsed.runId !== runId || typeof parsed.lastJobId !== "string" || !parsed.lastJobId)
+    if (parsed.v !== 1 || parsed.scope !== scope || typeof parsed.lastJobId !== "string" || !parsed.lastJobId)
       throw new Error();
     return parsed.lastJobId;
   } catch {
-    throw new RangeError("run status cursor is invalid or belongs to another run");
+    throw new RangeError("status cursor is invalid or belongs to another account/campaign");
   }
 }
 
-function runListLimit(value: number | undefined): number {
+function accountCampaignListLimit(value: number | undefined): number {
   if (value === undefined) return 100;
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("run list page size must be a positive safe integer");
   return Math.min(value, 100);
 }
-function encodeRunListCursor(runId: string, kind: "receipts" | "evidence", receivedAtMs: number, submissionId: string): string {
-  return Buffer.from(JSON.stringify({ v: 1, runId, kind, receivedAtMs, submissionId }), "utf8").toString("base64url");
+function encodeAccountCampaignListCursor(scope: string, kind: "receipts" | "evidence", receivedAtMs: number, submissionId: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, scope, kind, receivedAtMs, submissionId }), "utf8").toString("base64url");
 }
-function decodeRunListCursor(runId: string, kind: "receipts" | "evidence", cursor?: string): { receivedAtMs: number; submissionId: string } | undefined {
+function decodeAccountCampaignListCursor(scope: string, kind: "receipts" | "evidence", cursor?: string): { receivedAtMs: number; submissionId: string } | undefined {
   if (cursor === undefined) return undefined;
   try {
     const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as Record<string, unknown>;
-    if (parsed.v !== 1 || parsed.runId !== runId || parsed.kind !== kind || !Number.isSafeInteger(parsed.receivedAtMs) ||
+    if (parsed.v !== 1 || parsed.scope !== scope || parsed.kind !== kind || !Number.isSafeInteger(parsed.receivedAtMs) ||
         typeof parsed.submissionId !== "string" || !parsed.submissionId) throw new Error();
     return { receivedAtMs: parsed.receivedAtMs as number, submissionId: parsed.submissionId };
-  } catch { throw new RangeError("run list cursor is invalid or belongs to another run/list"); }
+  } catch { throw new RangeError("list cursor is invalid or belongs to another account/campaign/list"); }
 }
 function encodeEvidenceWinnersCursor(submissionId: string, candidateId: string): string {
   return Buffer.from(JSON.stringify({ v: 1, submissionId, candidateId }), "utf8").toString("base64url");
@@ -229,6 +202,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #idFactory: () => string;
   readonly #objectStore: ObjectStore;
   readonly #candidateValidation: CandidateRangeValidationService;
+  readonly #leaderboardProducts: SqliteLeaderboardProductStore;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
@@ -239,6 +213,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.pragma("synchronous = FULL");
     this.#db.pragma("foreign_keys = ON");
     this.#db.pragma("busy_timeout = 5000");
+    this.#removeLegacyGuestSchema();
+    this.#removeLegacyRunSchema();
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS campaigns (
         campaign_id TEXT PRIMARY KEY,
@@ -259,28 +235,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         reason TEXT NOT NULL,
         occurred_at_ms INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS guests (
-        guest_id TEXT PRIMARY KEY,
-        created_at_ms INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS guest_sessions (
-        token_hash TEXT PRIMARY KEY,
-        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
-        created_at_ms INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS runs (
-        run_id TEXT PRIMARY KEY,
-        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
-        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
-        candidate_allowance TEXT NOT NULL,
-        allocated_candidates TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('created', 'active')),
-        created_at_ms INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS jobs (
         job_id TEXT PRIMARY KEY,
         campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
-        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        account_id TEXT NOT NULL,
         length INTEGER NOT NULL,
         start_id TEXT NOT NULL,
         end_id TEXT NOT NULL,
@@ -290,31 +248,20 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         state TEXT NOT NULL CHECK (state IN ('leased', 'submitted')),
         semantics_revision TEXT NOT NULL,
         build_id TEXT NOT NULL,
-        reservation_owner_id TEXT,
         CHECK (start_id <> end_id)
       );
-      CREATE INDEX IF NOT EXISTS jobs_expired_by_run
-        ON jobs(run_id, state, lease_expires_at_ms);
-      CREATE INDEX IF NOT EXISTS jobs_outstanding_by_run
-        ON jobs(run_id, state, job_id);
+      CREATE INDEX IF NOT EXISTS jobs_expired_by_account_campaign
+        ON jobs(account_id, campaign_id, state, lease_expires_at_ms);
+      CREATE INDEX IF NOT EXISTS jobs_outstanding_by_account_campaign
+        ON jobs(account_id, campaign_id, state, job_id);
       CREATE INDEX IF NOT EXISTS jobs_outstanding_global
-        ON jobs(state, run_id, job_id);
-      CREATE TABLE IF NOT EXISTS run_lifecycle (
-        run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
-        state TEXT NOT NULL CHECK (state IN ('created', 'active', 'paused', 'stopped', 'expired', 'completed')),
-        stop_condition TEXT NOT NULL CHECK (stop_condition IN ('manual', 'count', 'duration', 'deadline')),
-        duration_ms INTEGER,
-        deadline_at_ms INTEGER,
-        expires_at_ms INTEGER,
-        outstanding_units INTEGER NOT NULL DEFAULT 0,
-        outstanding_candidates TEXT NOT NULL DEFAULT '0'
-      );
+        ON jobs(state, account_id, job_id);
       CREATE INDEX IF NOT EXISTS jobs_expired_global
         ON jobs(state, lease_expires_at_ms, job_id);
       CREATE TABLE IF NOT EXISTS returned_jobs (
         job_id TEXT PRIMARY KEY REFERENCES jobs(job_id),
         returned_at_ms INTEGER NOT NULL,
-        reason TEXT NOT NULL CHECK (reason IN ('expired', 'stopped', 'run-expired'))
+        reason TEXT NOT NULL CHECK (reason = 'expired')
       );
       CREATE TABLE IF NOT EXISTS ready_intervals (
         ready_id TEXT PRIMARY KEY,
@@ -326,27 +273,24 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
         ON ready_intervals(campaign_id, created_at_ms, ready_id);
-      CREATE TABLE IF NOT EXISTS certified_suffix_ranges (
-        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
-        start_id TEXT NOT NULL,
-        end_id TEXT NOT NULL,
-        representative_id TEXT NOT NULL,
-        candidate_count TEXT NOT NULL,
-        proof_id TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        score TEXT NOT NULL,
-        recorded_at_ms INTEGER NOT NULL,
-        PRIMARY KEY (campaign_id, start_id)
-      );
       CREATE TABLE IF NOT EXISTS lease_requests (
-        run_id TEXT NOT NULL REFERENCES runs(run_id),
+        account_id TEXT NOT NULL,
         request_id TEXT NOT NULL,
         job_id TEXT NOT NULL REFERENCES jobs(job_id),
         generation TEXT NOT NULL,
         lease_token TEXT NOT NULL,
         lease_expires_at_ms INTEGER NOT NULL,
-        PRIMARY KEY (run_id, request_id)
+        PRIMARY KEY (account_id, request_id)
       );
+      CREATE TABLE IF NOT EXISTS lease_request_tombstones (
+        account_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        retry_until_ms INTEGER NOT NULL,
+        PRIMARY KEY (account_id, request_id)
+      );
+      CREATE INDEX IF NOT EXISTS lease_request_tombstones_by_expiry
+        ON lease_request_tombstones(retry_until_ms, account_id, request_id);
       CREATE TABLE IF NOT EXISTS submission_receipts (
         submission_id TEXT PRIMARY KEY,
         job_id TEXT NOT NULL UNIQUE REFERENCES jobs(job_id),
@@ -429,11 +373,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       ["dispatch_changed_at_ms", "INTEGER"], ["dispatch_changed_by", "TEXT"]]) {
       if (!campaignColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE campaigns ADD COLUMN ${name} ${definition}`);
     }
-    const jobColumns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
-    if (!jobColumns.some(column => column.name === "reservation_owner_id")) {
-      this.#db.exec("ALTER TABLE jobs ADD COLUMN reservation_owner_id TEXT");
-    }
-    this.#db.exec("CREATE INDEX IF NOT EXISTS jobs_outstanding_by_reservation_owner ON jobs(reservation_owner_id, state, job_id)");
     const replayColumns = this.#db.prepare("PRAGMA table_info(replay_jobs)").all() as Array<{ name: string }>;
     if (!replayColumns.some(column => column.name === "execution_lease_token")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN execution_lease_token TEXT");
@@ -466,61 +405,147 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare("UPDATE replay_schedule SET next_order = MAX(next_order, ?) WHERE singleton = 1").run(maxReadyOrder.value + 1);
     this.#db.exec("CREATE INDEX IF NOT EXISTS replay_jobs_fair_ready ON replay_jobs(state, next_attempt_at_ms, ready_order, replay_id)");
     this.#db.exec("CREATE INDEX IF NOT EXISTS outbox_ingestion_due ON outbox(kind, dispatched_at_ms, next_attempt_at_ms, created_at_ms)");
-    const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
-    let outstandingCountersAdded = false;
-    if (!lifecycleColumns.some(column => column.name === "outstanding_units")) {
-      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN outstanding_units INTEGER NOT NULL DEFAULT 0");
-      outstandingCountersAdded = true;
+    // Legacy certificate rows are redundant with the durable campaign cursor.
+    // Validate that every persisted skip is already behind that cursor before
+    // retiring the table, so a corrupt/incomplete legacy migration fails safe.
+    const hasCertifiedSuffixRanges = this.#db.prepare(`SELECT 1 FROM sqlite_master
+      WHERE type = 'table' AND name = 'certified_suffix_ranges'`).get();
+    if (hasCertifiedSuffixRanges) {
+      this.#db.transaction(() => {
+        const legacyCertificates = this.#db.prepare(`SELECT c.campaign_id, c.end_id, p.next_id
+          FROM certified_suffix_ranges c LEFT JOIN campaigns p ON p.campaign_id = c.campaign_id`).all() as
+          Array<{ campaign_id: string; end_id: string; next_id: string | null }>;
+        for (const certificate of legacyCertificates) {
+          if (certificate.next_id === null || BigInt(certificate.next_id) < BigInt(certificate.end_id)) {
+            throw new Error(`campaign ${certificate.campaign_id} cursor precedes a persisted certified suffix range`);
+          }
+        }
+        this.#db.exec("DROP TABLE certified_suffix_ranges");
+      }).immediate();
     }
-    if (!lifecycleColumns.some(column => column.name === "outstanding_candidates")) {
-      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN outstanding_candidates TEXT NOT NULL DEFAULT '0'");
-      outstandingCountersAdded = true;
-    }
-    if (!lifecycleColumns.some(column => column.name === "submitted_candidates")) {
-      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN submitted_candidates TEXT NOT NULL DEFAULT '0'");
-      const submittedRows = this.#db.prepare(`SELECT run_id, start_id, end_id FROM jobs WHERE state = 'submitted' ORDER BY run_id`).all() as
-        Array<{ run_id: string; start_id: string; end_id: string }>;
-      const totals = new Map<string, bigint>();
-      for (const row of submittedRows) totals.set(row.run_id, (totals.get(row.run_id) ?? 0n) + BigInt(row.end_id) - BigInt(row.start_id));
-      const setSubmitted = this.#db.prepare("UPDATE run_lifecycle SET submitted_candidates = ? WHERE run_id = ?");
-      for (const [runId, count] of totals) setSubmitted.run(count.toString(), runId);
-    }
-    if (outstandingCountersAdded) {
-      const activeLeases = this.#db.prepare(`SELECT j.run_id, j.start_id, j.end_id FROM jobs j
-        LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-        WHERE j.state = 'leased' AND r.job_id IS NULL ORDER BY j.run_id, j.rowid`).all() as
-        Array<{ run_id: string; start_id: string; end_id: string }>;
-      const counters = new Map<string, { units: number; candidates: bigint }>();
-      for (const lease of activeLeases) {
-        const current = counters.get(lease.run_id) ?? { units: 0, candidates: 0n };
-        current.units++;
-        current.candidates += BigInt(lease.end_id) - BigInt(lease.start_id);
-        counters.set(lease.run_id, current);
-      }
-      const updateCounters = this.#db.prepare(`UPDATE run_lifecycle SET outstanding_units = ?, outstanding_candidates = ?
-        WHERE run_id = ?`);
-      for (const [runId, counts] of counters) updateCounters.run(counts.units, counts.candidates.toString(), runId);
-    }
-    if (!lifecycleColumns.some(column => column.name === "expires_at_ms")) {
-      this.#db.exec("ALTER TABLE run_lifecycle ADD COLUMN expires_at_ms INTEGER");
-      this.#db.exec(`UPDATE run_lifecycle SET expires_at_ms = CASE
-        WHEN stop_condition = 'deadline' THEN deadline_at_ms
-        WHEN stop_condition = 'duration' THEN (SELECT created_at_ms + duration_ms FROM runs WHERE runs.run_id = run_lifecycle.run_id)
-        ELSE NULL END`);
-    }
-    this.#db.exec("CREATE INDEX IF NOT EXISTS run_lifecycle_by_expiry ON run_lifecycle(state, expires_at_ms, run_id)");
     const startupNow = this.#clock();
+    this.#db.transaction(() => this.#maintainLeaseRequestRecords(startupNow, 128)).immediate();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
-    this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle
-      (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms)
-      SELECT run_id, state, 'manual', NULL, NULL, NULL FROM runs`).run();
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
+    this.#leaderboardProducts = new SqliteLeaderboardProductStore(this.#db);
+  }
+
+  /** Pre-production policy: discard guest-owned work before retiring its principal. */
+  #removeLegacyGuestSchema(): void {
+    const tables = (this.#db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{name:string}>).map(row => row.name);
+    const hasLegacyRuns = tables.includes("runs") && (this.#db.pragma("table_info(runs)") as Array<{name:string}>).some(column => column.name === "guest_id");
+    if (!hasLegacyRuns && !tables.includes("guests") && !tables.includes("guest_sessions")) return;
+    const children = new Map<string, string[]>();
+    for (const table of tables) {
+      const refs = this.#db.pragma(`foreign_key_list("${table.replaceAll('"', '""')}")`) as Array<{table:string}>;
+      for (const ref of refs) children.set(ref.table, [...(children.get(ref.table) ?? []), table]);
+    }
+    const closure = new Set<string>(hasLegacyRuns ? ["runs"] : []);
+    for (const parent of closure) for (const child of children.get(parent) ?? []) closure.add(child);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const visit = (table: string) => { if (seen.has(table)) return; seen.add(table);
+      for (const child of children.get(table) ?? []) if (closure.has(child)) visit(child);
+      ordered.push(table);
+    };
+    for (const table of closure) visit(table);
+    this.#db.pragma("foreign_keys = OFF");
+    try {
+      this.#db.transaction(() => {
+        for (const table of ordered) this.#db.exec(`DROP TABLE IF EXISTS "${table.replaceAll('"', '""')}"`);
+        this.#db.exec("DROP TABLE IF EXISTS guest_sessions; DROP TABLE IF EXISTS guests;");
+      }).immediate();
+    } finally { this.#db.pragma("foreign_keys = ON"); }
+  }
+
+  /** Migrate account-owned jobs off their former run parent before starting the run-free schema. */
+  #removeLegacyRunSchema(): void {
+    const tables = new Set((this.#db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{name:string}>).map(row => row.name));
+    if (!tables.has("jobs")) return;
+    const columns = this.#db.pragma("table_info(jobs)") as Array<{ name: string }>;
+    if (columns.some(column => column.name === "account_id")) {
+      this.#db.pragma("foreign_keys = OFF");
+      try {
+        this.#db.transaction(() => {
+          const requestColumns = tables.has("lease_requests")
+            ? this.#db.pragma("table_info(lease_requests)") as Array<{ name: string }>
+            : [];
+          if (tables.has("lease_requests") && !requestColumns.some(column => column.name === "account_id")) {
+            this.#db.exec(`CREATE TABLE lease_requests_account_owned (
+              account_id TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(job_id),
+              generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL,
+              PRIMARY KEY (account_id, request_id)
+            )`);
+            this.#db.exec(`INSERT OR IGNORE INTO lease_requests_account_owned
+              (account_id, request_id, job_id, generation, lease_token, lease_expires_at_ms)
+              SELECT j.account_id, r.request_id, r.job_id, r.generation, r.lease_token, r.lease_expires_at_ms
+              FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id`);
+            this.#db.exec("DROP TABLE lease_requests; ALTER TABLE lease_requests_account_owned RENAME TO lease_requests;");
+          }
+          this.#db.exec("DROP TABLE IF EXISTS run_lifecycle; DROP TABLE IF EXISTS runs;");
+        }).immediate();
+      }
+      finally { this.#db.pragma("foreign_keys = ON"); }
+      return;
+    }
+    if (!tables.has("runs")) throw new Error("legacy jobs have no account-owned run records to migrate");
+    this.#db.pragma("foreign_keys = OFF");
+    try {
+      this.#db.transaction(() => {
+        this.#db.exec(`CREATE TABLE jobs_account_owned (
+          job_id TEXT PRIMARY KEY,
+          campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+          account_id TEXT NOT NULL,
+          length INTEGER NOT NULL, start_id TEXT NOT NULL, end_id TEXT NOT NULL,
+          generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('leased', 'submitted')),
+          semantics_revision TEXT NOT NULL, build_id TEXT NOT NULL,
+          CHECK (start_id <> end_id)
+        )`);
+        this.#db.exec(`INSERT INTO jobs_account_owned
+          (job_id, campaign_id, account_id, length, start_id, end_id, generation, lease_token,
+           lease_expires_at_ms, state, semantics_revision, build_id)
+          SELECT j.job_id, j.campaign_id, r.account_id, j.length, j.start_id, j.end_id, j.generation,
+           j.lease_token, j.lease_expires_at_ms, j.state, j.semantics_revision, j.build_id
+          FROM jobs j JOIN runs r ON r.run_id = j.run_id`);
+        this.#db.exec("DROP TABLE jobs; ALTER TABLE jobs_account_owned RENAME TO jobs;");
+        if (tables.has("lease_requests")) {
+          this.#db.exec(`CREATE TABLE lease_requests_account_owned (
+            account_id TEXT NOT NULL, request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(job_id),
+            generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (account_id, request_id)
+          )`);
+          this.#db.exec(`INSERT OR IGNORE INTO lease_requests_account_owned
+            (account_id, request_id, job_id, generation, lease_token, lease_expires_at_ms)
+            SELECT j.account_id, r.request_id, r.job_id, r.generation, r.lease_token, r.lease_expires_at_ms
+            FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id`);
+          this.#db.exec("DROP TABLE lease_requests; ALTER TABLE lease_requests_account_owned RENAME TO lease_requests;");
+        }
+        this.#db.exec("DROP TABLE IF EXISTS run_lifecycle; DROP TABLE runs;");
+      }).immediate();
+    } finally { this.#db.pragma("foreign_keys = ON"); }
   }
 
   close(): void {
     this.#candidateValidation.close();
+    this.#leaderboardProducts.close();
     this.#db.close();
+  }
+
+  /**
+   * Persist an upstream terminal range decision before deleting the jobs it
+   * accepted. This is deliberately not called by replay completion: replaying
+   * a claimed candidate validates that candidate, not range agreement.
+   */
+  commitAcceptedRangeProduct(input: {
+    decisionId: string;
+    campaignId: string;
+    semanticsRevision: string;
+    acceptedJobIds: string[];
+    programs: AcceptedLeaderboardProgram[];
+  }): "committed" | "already-committed" {
+    return this.#leaderboardProducts.commitAcceptedRange({ ...input, committedAtMs: this.#clock() });
   }
 
   ensureAccount(accountId: string, trusted = false) { return this.#candidateValidation.ensureAccount(accountId, trusted); }
@@ -535,6 +560,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
   adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
   cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
+  markIngestionComplete(rangeId: string) { return this.#candidateValidation.markIngestionComplete(rangeId); }
+  cleanupEligible(limit = 100) { return this.#candidateValidation.cleanupEligible(limit); }
   rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
   cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 
@@ -574,76 +601,58 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   /** Read campaign-scoped operational counters from durable local SQLite state. */
   campaignOperationalSummary(campaignIdValue: string): {
-    observedAt: string;
-    activeLeases: number;
-    expiredLeases: number;
-    pendingIngestion: number;
+    observedAt: string; activeLeases: number; expiredLeases: number; pendingIngestion: number;
     pendingValidation: { queued: number; running: number; total: number; oldestCreatedAt: string | null };
   } {
-    const campaignId = requireText(campaignIdValue, "campaignId");
-    const now = this.#clock();
+    const campaignId = requireText(campaignIdValue, "campaignId"), now = this.#clock();
     const campaign = this.#db.prepare("SELECT length, semantics_revision FROM campaigns WHERE campaign_id = ?").get(campaignId) as
       { length: number; semantics_revision: string } | undefined;
     if (!campaign) throw new RangeError("campaign does not exist");
-
-    const leases = this.#db.prepare(`SELECT
-        SUM(CASE WHEN j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS active,
+    const leases = this.#db.prepare(`SELECT SUM(CASE WHEN j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS active,
         SUM(CASE WHEN j.lease_expires_at_ms <= ? THEN 1 ELSE 0 END) AS expired
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL`)
-      .get(now, now, campaignId) as { active: number | null; expired: number | null };
+      WHERE j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL`).get(now, now, campaignId) as
+      { active: number | null; expired: number | null };
     const ingestion = this.#db.prepare(`SELECT COUNT(*) AS count FROM outbox o
       JOIN submission_receipts receipt ON json_extract(o.payload_json, '$.submissionId') = receipt.submission_id
       JOIN jobs j ON j.job_id = receipt.job_id
-      WHERE j.campaign_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
-      .get(campaignId) as { count: number };
+      WHERE j.campaign_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`).get(campaignId) as { count: number };
     const validation = this.#db.prepare(`SELECT
         COUNT(DISTINCT CASE WHEN replay.state = 'queued' THEN replay.replay_id END) AS queued,
         COUNT(DISTINCT CASE WHEN replay.state = 'running' THEN replay.replay_id END) AS running,
         MIN(CASE WHEN replay.state IN ('queued', 'running') THEN replay.created_at_ms END) AS oldest_created_at_ms
-      FROM submission_replay_claims claim
-      JOIN submission_receipts receipt ON receipt.submission_id = claim.submission_id
-      JOIN jobs j ON j.job_id = receipt.job_id
-      JOIN replay_jobs replay ON replay.replay_id = claim.replay_id
-      WHERE j.campaign_id = ? AND replay.semantics_revision = ?`)
-      .get(campaignId, campaign.semantics_revision) as { queued: number; running: number; oldest_created_at_ms: number | null };
-    const queued = validation.queued ?? 0;
-    const running = validation.running ?? 0;
-    return {
-      observedAt: isoTime(now),
-      activeLeases: leases.active ?? 0,
-      expiredLeases: leases.expired ?? 0,
-      pendingIngestion: ingestion.count,
-      pendingValidation: { queued, running, total: queued + running,
-        oldestCreatedAt: validation.oldest_created_at_ms === null ? null : isoTime(validation.oldest_created_at_ms) },
-    };
+      FROM submission_replay_claims claim JOIN submission_receipts receipt ON receipt.submission_id = claim.submission_id
+      JOIN jobs j ON j.job_id = receipt.job_id JOIN replay_jobs replay ON replay.replay_id = claim.replay_id
+      WHERE j.campaign_id = ? AND replay.semantics_revision = ?`).get(campaignId, campaign.semantics_revision) as
+      { queued: number; running: number; oldest_created_at_ms: number | null };
+    const queued = validation.queued ?? 0, running = validation.running ?? 0;
+    return { observedAt: isoTime(now), activeLeases: leases.active ?? 0, expiredLeases: leases.expired ?? 0,
+      pendingIngestion: ingestion.count, pendingValidation: { queued, running, total: queued + running,
+        oldestCreatedAt: validation.oldest_created_at_ms === null ? null : isoTime(validation.oldest_created_at_ms) } };
   }
 
   campaignDispatchState(campaignId: string): { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined {
     const row = this.#db.prepare(`SELECT dispatch_paused, dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by
-      FROM campaigns WHERE campaign_id = ?`).get(campaignId) as
-      { dispatch_paused: number; dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null } | undefined;
+      FROM campaigns WHERE campaign_id = ?`).get(campaignId) as Pick<CampaignRow, "dispatch_paused" | "dispatch_reason" | "dispatch_changed_at_ms" | "dispatch_changed_by"> | undefined;
     return row ? { paused: row.dispatch_paused === 1, reason: row.dispatch_reason,
       changedAt: row.dispatch_changed_at_ms === null ? null : isoTime(row.dispatch_changed_at_ms), changedBy: row.dispatch_changed_by } : undefined;
   }
 
   setCampaignDispatch(input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }): { campaignId: string; paused: boolean; reason: string | null; changedAt: string; changedBy: string } {
-    const campaignId = requireText(input.campaignId, "campaignId");
-    const actorAccountId = requireText(input.actorAccountId, "actorAccountId");
+    const campaignId = requireText(input.campaignId, "campaignId"), actorAccountId = requireText(input.actorAccountId, "actorAccountId");
     const reason = requireText(input.reason, "reason").trim();
     if (reason.length < 3 || reason.length > 500) throw new TypeError("reason must contain between 3 and 500 characters");
-    const now = this.#clock();
-    const changedAt = isoTime(now);
+    const now = this.#clock(), changedAt = isoTime(now);
     return this.#db.transaction(() => {
       const campaign = this.#db.prepare("SELECT campaign_id, dispatch_paused, dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by FROM campaigns WHERE campaign_id = ?").get(campaignId) as
-        { campaign_id: string; dispatch_paused: number; dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null } | undefined;
+        Pick<CampaignRow, "campaign_id" | "dispatch_paused" | "dispatch_reason" | "dispatch_changed_at_ms" | "dispatch_changed_by"> | undefined;
       if (!campaign) throw new RangeError("campaign does not exist");
       const desired = input.paused ? 1 : 0;
       if (campaign.dispatch_paused !== desired) {
-        this.#db.prepare(`UPDATE campaigns SET dispatch_paused = ?, dispatch_reason = ?, dispatch_changed_at_ms = ?, dispatch_changed_by = ?
-          WHERE campaign_id = ? AND dispatch_paused = ?`).run(desired, reason, now, actorAccountId, campaignId, campaign.dispatch_paused);
-        this.#db.prepare(`INSERT INTO campaign_admin_events (event_id, campaign_id, actor_account_id, action, reason, occurred_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?)`).run(this.#idFactory(), campaignId, actorAccountId, input.paused ? "paused" : "resumed", reason, now);
+        this.#db.prepare(`UPDATE campaigns SET dispatch_paused = ?, dispatch_reason = ?, dispatch_changed_at_ms = ?, dispatch_changed_by = ? WHERE campaign_id = ?`)
+          .run(desired, reason, now, actorAccountId, campaignId);
+        this.#db.prepare(`INSERT INTO campaign_admin_events (event_id, campaign_id, actor_account_id, action, reason, occurred_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(this.#idFactory(), campaignId, actorAccountId, input.paused ? "paused" : "resumed", reason, now);
       }
       const current = this.#db.prepare("SELECT dispatch_reason, dispatch_changed_at_ms, dispatch_changed_by FROM campaigns WHERE campaign_id = ?").get(campaignId) as
         { dispatch_reason: string | null; dispatch_changed_at_ms: number | null; dispatch_changed_by: string | null };
@@ -652,176 +661,47 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     }).immediate();
   }
 
-  createGuest(guestId = this.#idFactory()): GuestSession {
-    requireText(guestId, "guestId");
-    const createdAtMs = this.#clock();
-    const createdAt = isoTime(createdAtMs);
-    this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
-    return { guestId, createdAt };
-  }
-
-  /** Persist only a server-generated token hash, never the cookie token itself. */
-  createGuestSession(tokenHash: string, guestId = this.#idFactory()): GuestSession {
-    if (!/^[a-f0-9]{64}$/.test(tokenHash)) throw new TypeError("tokenHash must be lowercase SHA-256 hex");
-    requireText(guestId, "guestId");
-    const createdAtMs = this.#clock();
-    const createdAt = isoTime(createdAtMs);
-    this.#db.transaction(() => {
-      this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
-      this.#db.prepare("INSERT INTO guest_sessions (token_hash, guest_id, created_at_ms) VALUES (?, ?, ?)")
-        .run(tokenHash, guestId, createdAtMs);
-    }).immediate();
-    return { guestId, createdAt };
-  }
-
-  guestForTokenHash(tokenHash: string): string | undefined {
-    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return undefined;
-    const row = this.#db.prepare("SELECT guest_id FROM guest_sessions WHERE token_hash = ?").get(tokenHash) as { guest_id: string } | undefined;
-    return row?.guest_id;
-  }
-
-  /** Creating a run only records its allowance; no work is leased or started. */
-  createRun(input: CreateRunInput): Run {
-    const runId = requireText(input.runId, "runId");
-    const campaignId = requireText(input.campaignId, "campaignId");
-    const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
-    if (!campaign) throw new RangeError("campaign does not exist");
-    const createdAtMs = this.#clock();
-    const normalized = normalizeRunCreateInput(input, campaign.length, createdAtMs);
-    const guestId = normalized.guestId;
-    const allowance = BigInt(normalized.candidateAllowance);
-    const stopCondition = normalized.stopCondition;
-    const durationMs = stopCondition.kind === "duration" ? stopCondition.durationMs : null;
-    const deadlineAtMs = stopCondition.kind === "deadline" ? Date.parse(stopCondition.deadlineAt) : null;
-    this.#db.transaction(() => {
-      this.#db.prepare(`INSERT INTO runs
-        (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
-        VALUES (?, ?, ?, ?, '0', 'created', ?)`)
-        .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
-      const expiresAtMs = normalized.expiresAtMs ?? null;
-      this.#db.prepare(`INSERT INTO run_lifecycle
-        (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms) VALUES (?, 'created', ?, ?, ?, ?)`)
-        .run(runId, stopCondition.kind, durationMs, deadlineAtMs, expiresAtMs);
-    }).immediate();
-    return this.getRun(runId)!;
-  }
-
-  getRun(runId: string): Run | undefined {
-    const now = this.#clock();
-    return this.#db.transaction((): Run | undefined => {
-      this.#refreshRunLifecycle(runId, now);
-      const lifecycleState = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?")
-        .get(runId) as { state: Run["state"] } | undefined;
-      if (lifecycleState && ["stopped", "expired", "completed"].includes(lifecycleState.state)) {
-        this.#returnOutstanding(runId, now, lifecycleState.state === "stopped" ? "stopped" : "run-expired");
-      } else this.#returnExpiredLeases(now, 32, runId);
-      this.#refreshCompletion(runId);
-      const row = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
-      if (!row) return undefined;
-      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
-        .get(runId) as RunLifecycleRow | undefined;
-      if (!lifecycle) throw new Error("run lifecycle record is missing");
-      const expiresAtMs = lifecycle.stop_condition === "duration"
-        ? row.created_at_ms + lifecycle.duration_ms!
-        : lifecycle.stop_condition === "deadline" ? lifecycle.deadline_at_ms : null;
-      const stopCondition: RunStopCondition = lifecycle.stop_condition === "duration"
-        ? { kind: "duration", durationMs: lifecycle.duration_ms! }
-        : lifecycle.stop_condition === "deadline"
-          ? { kind: "deadline", deadlineAt: isoTime(lifecycle.deadline_at_ms!) }
-          : { kind: lifecycle.stop_condition };
-      return {
-        runId: row.run_id,
-        guestId: row.guest_id,
-        campaignId: row.campaign_id,
-        candidateAllowance: row.candidate_allowance,
-        allocatedCandidates: row.allocated_candidates,
-        state: lifecycle.state,
-        createdAt: isoTime(row.created_at_ms),
-        stopCondition,
-        expiresAt: expiresAtMs === null ? null : isoTime(expiresAtMs),
-      };
-    }).immediate();
-  }
-
-  runStatus(runId: string, options: RunStatusOptions = {}): RunStatus {
+  accountCampaignStatus(accountIdValue: string, campaignIdValue: string, options: AccountCampaignStatusOptions = {}): AccountCampaignStatus {
+    const accountId = requireText(accountIdValue, "accountId"), campaignId = requireText(campaignIdValue, "campaignId");
     const limit = statusPageLimit(options.limit);
-    const afterJobId = options.cursor === undefined ? undefined : decodeRunStatusCursor(runId, options.cursor);
-    const run = this.getRun(runId);
-    if (!run) throw new RangeError("run does not exist");
-    const counters = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates, submitted_candidates FROM run_lifecycle WHERE run_id = ?`)
-      .get(runId) as { outstanding_units: number; outstanding_candidates: string; submitted_candidates: string };
+    const cursorKey = `${accountId}:${campaignId}`;
+    const afterJobId = options.cursor === undefined ? undefined : decodeAccountCampaignCursor(cursorKey, options.cursor);
+    const now = this.#clock();
+    this.#db.transaction(() => {
+      this.#returnExpiredLeases(now, 128, accountId, campaignId);
+      this.#maintainLeaseRequestRecords(now, 128);
+    }).immediate();
+    const counters = this.#db.prepare(`SELECT
+      SUM(CASE WHEN j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS outstanding_units,
+      COALESCE((SELECT submitted_units FROM account_campaign_progress WHERE account_id=? AND campaign_id=?), 0) +
+        COALESCE(SUM(CASE WHEN j.state = 'submitted' THEN 1 ELSE 0 END), 0) AS submitted_units
+      FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE j.account_id = ? AND j.campaign_id = ?`).get(now, accountId, campaignId, accountId, campaignId) as
+      { outstanding_units: number | null; submitted_units: number | null };
     const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND (? IS NULL OR j.job_id > ?)
-      ORDER BY j.job_id LIMIT ?`).all(runId, afterJobId ?? null, afterJobId ?? null, limit + 1) as
+      WHERE j.account_id = ? AND j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL
+        AND j.lease_expires_at_ms > ? AND (? IS NULL OR j.job_id > ?)
+      ORDER BY j.job_id LIMIT ?`).all(accountId, campaignId, now, afterJobId ?? null, afterJobId ?? null, limit + 1) as
       Array<{ job_id: string; start_id: string; end_id: string; generation: string; lease_expires_at_ms: number }>;
-    const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit);
+    const hasMore = rows.length > limit, page = rows.slice(0, limit);
     return {
       outstandingLeases: page.map(row => ({ jobId: row.job_id, interval: { startId: row.start_id, endId: row.end_id },
         generation: row.generation, expiresAt: isoTime(row.lease_expires_at_ms) })),
-      nextCursor: hasMore ? encodeRunStatusCursor(runId, page.at(-1)!.job_id) : null,
-      outstandingCandidates: counters.outstanding_candidates,
-      outstandingUnits: counters.outstanding_units,
-      submittedCandidates: counters.submitted_candidates,
+      nextCursor: hasMore ? encodeAccountCampaignCursor(cursorKey, page.at(-1)!.job_id) : null,
+      outstandingCandidates: (BigInt(counters.outstanding_units ?? 0) * CANDIDATE_RANGE_SIZE).toString(),
+      outstandingUnits: counters.outstanding_units ?? 0,
+      submittedCandidates: (BigInt(counters.submitted_units ?? 0) * CANDIDATE_RANGE_SIZE).toString(),
     };
   }
 
-  pauseRun(runIdValue: string): Run {
-    const runId = requireText(runIdValue, "runId");
-    const now = this.#clock();
-    this.#db.transaction(() => {
-      this.#refreshRunLifecycle(runId, now);
-      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
-      if (!row) throw new RangeError("run does not exist");
-      if (row.state === "created" || row.state === "active") {
-        this.#db.prepare("UPDATE run_lifecycle SET state = 'paused' WHERE run_id = ?").run(runId);
-      } else if (row.state !== "paused") throw new RangeError(`cannot pause a ${row.state} run`);
-    }).immediate();
-    return this.getRun(runId)!;
-  }
-
-  resumeRun(runIdValue: string): Run {
-    const runId = requireText(runIdValue, "runId");
-    const now = this.#clock();
-    this.#db.transaction(() => {
-      this.#refreshRunLifecycle(runId, now);
-      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
-      if (!row) throw new RangeError("run does not exist");
-      if (row.state !== "paused") throw new RangeError(`cannot resume a ${row.state} run`);
-      this.#db.prepare("UPDATE run_lifecycle SET state = 'active' WHERE run_id = ?").run(runId);
-      this.#db.prepare("UPDATE runs SET state = 'active' WHERE run_id = ?").run(runId);
-      this.#returnExpiredLeases(now, 32, runId);
-    }).immediate();
-    return this.getRun(runId)!;
-  }
-
-  stopRun(runIdValue: string): Run {
-    const runId = requireText(runIdValue, "runId");
-    const now = this.#clock();
-    this.#db.transaction(() => {
-      this.#refreshRunLifecycle(runId, now);
-      const row = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as { state: Run["state"] } | undefined;
-      if (!row) throw new RangeError("run does not exist");
-      if (row.state !== "stopped" && row.state !== "expired" && row.state !== "completed") {
-        this.#db.prepare("UPDATE run_lifecycle SET state = 'stopped' WHERE run_id = ?").run(runId);
-        this.#returnOutstanding(runId, now, "stopped");
-      }
-    }).immediate();
-    return this.getRun(runId)!;
-  }
-
-  sweepExpiredRuns(limit = 32): number {
+  sweepExpiredLeases(limit = 32): number {
     if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("maintenance page size must be from 1 to 1024");
     const now = this.#clock();
     return this.#db.transaction(() => {
-      const dueRuns = this.#db.prepare(`SELECT run_id FROM run_lifecycle
-        WHERE state IN ('created', 'active', 'paused') AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?
-        ORDER BY expires_at_ms, run_id LIMIT ?`).all(now, limit) as Array<{ run_id: string }>;
-      for (const row of dueRuns) this.#refreshRunLifecycle(row.run_id, now);
-      const expiredLeases = this.#returnExpiredLeases(now, limit);
-      const stoppedLeases = this.#returnTerminalOutstanding(now, limit);
-      return dueRuns.length + expiredLeases + stoppedLeases;
+      const returned = this.#returnExpiredLeases(now, limit);
+      this.#maintainLeaseRequestRecords(now, limit);
+      return returned;
     }).immediate();
   }
 
@@ -855,17 +735,16 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   }
 
   #leaseOneOutcome(input: LeaseRequest): LeaseOutcome {
-    const runId = requireText(input.runId, "runId");
+    const accountId = requireText(input.accountId, "accountId");
+    const campaignId = requireText(input.campaignId, "campaignId");
     const requestId = requireText(input.requestId, "requestId");
     const requested = parseDecimalUint(input.requestedCandidates, "requestedCandidates", UINT64_EXCLUSIVE_END);
     if (requested === 0n) throw new RangeError("requestedCandidates must be positive");
-    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
+    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0)
       throw new RangeError("leaseDurationMs must be a positive safe integer");
-    }
     if (input.maxOutstandingUnits !== undefined &&
-        (!Number.isSafeInteger(input.maxOutstandingUnits) || input.maxOutstandingUnits <= 0)) {
+        (!Number.isSafeInteger(input.maxOutstandingUnits) || input.maxOutstandingUnits <= 0))
       throw new RangeError("maxOutstandingUnits must be a positive safe integer");
-    }
     const maxOutstandingCandidates = input.maxOutstandingCandidates === undefined ? undefined :
       parseDecimalUint(input.maxOutstandingCandidates, "maxOutstandingCandidates", UINT64_EXCLUSIVE_END);
     if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidates must be positive");
@@ -875,164 +754,106 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     isoTime(expiresAtMs);
 
     return this.#db.transaction((): LeaseOutcome => {
-      let run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
-      if (!run) throw new RangeError("run does not exist");
-      this.#refreshRunLifecycle(runId, now);
-      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
-        .get(runId) as RunLifecycleRow;
-      if (lifecycle.state === "paused" || lifecycle.state === "stopped" ||
-          lifecycle.state === "expired" || lifecycle.state === "completed") {
-        return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
-      }
-      this.#returnExpiredLeases(now, 32, runId);
-      // Expiry reclamation releases this run's allocated allowance. Reload the
-      // row inside the same transaction before deciding whether work remains.
-      run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow;
-      const reservationOwnerId = input.reservationOwnerId === undefined ? run.guest_id : requireText(input.reservationOwnerId, "reservationOwnerId");
-      const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
-        r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
-        JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
-      if (priorRequest) {
-        const request = priorRequest as LeaseRequestRow;
-        if (request.reservation_owner_id !== null && request.reservation_owner_id !== reservationOwnerId)
-          throw new RangeError("lease request belongs to a different reservation owner");
-        if (request.state !== "leased" || Number(request.request_expires_at_ms) <= now || request.generation !== request.request_generation ||
-            this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(request.job_id)) {
-          return { status: "waiting" };
-        }
-        if (request.reservation_owner_id === null) {
-          this.#db.prepare("UPDATE jobs SET reservation_owner_id = ? WHERE job_id = ? AND reservation_owner_id IS NULL")
-            .run(reservationOwnerId, request.job_id);
-        }
-      const assignment = this.#assignment({
-          ...request,
-          generation: request.request_generation,
-          lease_token: request.request_lease_token,
-          lease_expires_at_ms: request.request_expires_at_ms,
-        });
+      // Requeue expiry independently of request tombstones. A retry of the old
+      // ID returns waiting below; a new ID can lease this same range now.
+      this.#returnExpiredLeases(now, 32, accountId, campaignId);
+      this.#maintainLeaseRequestRecords(now, 32);
+      const prior = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
+        r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms
+        FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id
+        WHERE r.account_id = ? AND r.request_id = ?`).get(accountId, requestId) as JobRow & {
+          request_generation: string; request_lease_token: string; request_expires_at_ms: number;
+        } | undefined;
+      if (prior) {
+        if (prior.campaign_id !== campaignId) throw new RangeError("lease request belongs to another campaign");
+        if (prior.state !== "leased" || Number(prior.request_expires_at_ms) <= now ||
+            prior.generation !== prior.request_generation ||
+            this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(prior.job_id)) return { status: "waiting" };
+        const assignment = this.#assignment({ ...prior, generation: prior.request_generation,
+          lease_token: prior.request_lease_token, lease_expires_at_ms: prior.request_expires_at_ms });
         return { status: "leased", assignment, assignments: [assignment] };
       }
+      const tombstone = this.#db.prepare(`SELECT campaign_id, retry_until_ms FROM lease_request_tombstones
+        WHERE account_id = ? AND request_id = ?`).get(accountId, requestId) as
+        { campaign_id: string; retry_until_ms: number } | undefined;
+      if (tombstone && Number(tombstone.retry_until_ms) > now) {
+        if (tombstone.campaign_id !== campaignId) throw new RangeError("lease request belongs to another campaign");
+        return { status: "waiting" };
+      }
+      if (tombstone) this.#db.prepare(`DELETE FROM lease_request_tombstones WHERE account_id = ? AND request_id = ?`)
+        .run(accountId, requestId);
 
-      const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(run.campaign_id) as CampaignRow;
-      if (campaign.dispatch_paused) return { status: "paused" };
+      const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
+      if (!campaign) throw new RangeError("campaign does not exist");
+      if (campaign.dispatch_paused) return { status: "waiting" };
       const fixedRangeSize = CANDIDATE_RANGE_SIZE;
       if (campaign.length !== 16 || requested !== fixedRangeSize)
         throw new RangeError("clients must request exactly one full length-16 candidate range");
-      const allocated = BigInt(run.allocated_candidates);
-      const allowance = BigInt(run.candidate_allowance);
-      const remainingAllowance = allowance - allocated;
-      if (remainingAllowance <= 0n) {
-        const outstanding = this.#outstandingCount(runId);
-        if (outstanding === 0) this.#refreshCompletion(runId);
-        return { status: outstanding > 0 ? "waiting" : "exhausted" };
-      }
-
       const ready = this.#db.prepare(`SELECT * FROM ready_intervals WHERE campaign_id = ?
-        ORDER BY created_at_ms, ready_id LIMIT 1`).get(run.campaign_id) as {
+        ORDER BY created_at_ms, ready_id LIMIT 1`).get(campaignId) as {
           ready_id: string; start_id: string; end_id: string; generation: string;
         } | undefined;
       const campaignEnd = candidateSpaceSize(campaign.length);
       let campaignCursor = BigInt(campaign.next_id);
       let intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
-
-      // Walk past ranges covered by a checked generalisation before dispatching
-      // the next range. Unsupported shapes fall through to ordinary work.
       while (!ready && intervalStart < campaignEnd) {
         const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
         if (!certificate) break;
-        this.#db.prepare(`INSERT INTO certified_suffix_ranges
-          (campaign_id, start_id, end_id, representative_id, candidate_count, proof_id, outcome, score, recorded_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(campaign.campaign_id, certificate.rangeStart.toString(), certificate.rangeEnd.toString(),
-            certificate.representativeId.toString(), certificate.candidateCount.toString(), certificate.proofId,
-            certificate.outcome, certificate.score, now);
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
           .run(certificate.rangeEnd.toString(), campaign.campaign_id, campaignCursor.toString());
         campaignCursor = certificate.rangeEnd;
         intervalStart = campaignCursor;
       }
-
       const intervalEnd = ready ? BigInt(ready.end_id) : campaignEnd;
       const available = intervalEnd - intervalStart;
       if (available < 0n) throw new Error("ready interval inventory contains an empty or reversed range");
-      if (available === 0n) {
-        const outstanding = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j
-          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-          WHERE j.campaign_id = ? AND j.state = 'leased' AND r.job_id IS NULL`).get(run.campaign_id) as { count: number };
-        if (outstanding.count > 0) return { status: "waiting" };
-        this.#db.prepare("UPDATE run_lifecycle SET state = 'completed' WHERE run_id = ?").run(runId);
-        return { status: "exhausted" };
-      }
-      const reservation = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
-        .get(runId) as { outstanding_units: number; outstanding_candidates: string };
-      const accountReservations = this.#db.prepare(`SELECT
-        (SELECT COUNT(*) FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-          WHERE j.reservation_owner_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ?) AS unsubmitted,
-        (SELECT COUNT(*) FROM jobs j
-          WHERE j.reservation_owner_id = ? AND j.state = 'submitted'
-            AND (NOT EXISTS (SELECT 1 FROM reported_intervals ri WHERE ri.job_id = j.job_id)
-              OR EXISTS (SELECT 1 FROM reported_intervals ri
-                JOIN submission_replay_claims src ON src.submission_id = ri.submission_id
-                JOIN replay_jobs rj ON rj.replay_id = src.replay_id
-                WHERE ri.job_id = j.job_id AND rj.state IN ('queued', 'running')))) AS unverified`)
-        .get(reservationOwnerId, now, reservationOwnerId) as { unsubmitted: number; unverified: number };
-      if (accountReservations.unsubmitted >= 10 || accountReservations.unverified >= 20)
+      if (available === 0n) return { status: "exhausted" };
+
+      const activeRows = this.#db.prepare(`SELECT j.start_id, j.end_id FROM jobs j
+        LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+        WHERE j.account_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ?`)
+        .all(accountId, now) as Array<{ start_id: string; end_id: string }>;
+      const unverified = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j
+        WHERE j.account_id = ? AND j.state = 'submitted'
+          AND (NOT EXISTS (SELECT 1 FROM reported_intervals ri WHERE ri.job_id = j.job_id)
+            OR EXISTS (SELECT 1 FROM reported_intervals ri JOIN submission_replay_claims src ON src.submission_id = ri.submission_id
+              JOIN replay_jobs rj ON rj.replay_id = src.replay_id WHERE ri.job_id = j.job_id AND rj.state IN ('queued', 'running')))`)
+        .get(accountId) as { count: number };
+      if (activeRows.length >= 10 || unverified.count >= 20 ||
+          (input.maxOutstandingUnits !== undefined && activeRows.length >= input.maxOutstandingUnits))
         return { status: "waiting", reason: "reservation-limit" };
-      if (input.maxOutstandingUnits !== undefined && reservation.outstanding_units >= input.maxOutstandingUnits) {
-        return { status: "waiting", reason: "reservation-limit" };
-      }
-      let reservationCapacity = UINT64_EXCLUSIVE_END;
-      if (maxOutstandingCandidates !== undefined) {
-        reservationCapacity = maxOutstandingCandidates - BigInt(reservation.outstanding_candidates);
-        if (reservationCapacity <= 0n) return { status: "waiting", reason: "reservation-limit" };
-      }
+      const outstandingCandidates = activeRows.reduce((sum, row) => sum + BigInt(row.end_id) - BigInt(row.start_id), 0n);
+      const candidateCapacity = maxOutstandingCandidates === undefined ? UINT64_EXCLUSIVE_END :
+        maxOutstandingCandidates - outstandingCandidates;
+      if (candidateCapacity < fixedRangeSize) return { status: "waiting", reason: "reservation-limit" };
       const rangeRemaining = candidatePrefixRangeEnd(campaign.length, intervalStart) - intervalStart;
-      if (fixedRangeSize !== undefined && (intervalStart % fixedRangeSize !== 0n || rangeRemaining < fixedRangeSize)) {
+      if (intervalStart % fixedRangeSize !== 0n || rangeRemaining < fixedRangeSize)
         throw new Error("length-16 campaign cursor is not aligned to a complete nine-nibble candidate range");
-      }
-      if (fixedRangeSize !== undefined && (remainingAllowance < fixedRangeSize || available < fixedRangeSize || reservationCapacity < fixedRangeSize))
-        return { status: "waiting", reason: "reservation-limit" };
-      const amount = fixedRangeSize ?? [requested, remainingAllowance, available, reservationCapacity, rangeRemaining].reduce((a, b) => a < b ? a : b);
-      const end = intervalStart + amount;
+      if (available < fixedRangeSize) return { status: "waiting", reason: "reservation-limit" };
+      const end = intervalStart + fixedRangeSize;
       const job: JobRow = {
-        job_id: this.#idFactory(),
-        campaign_id: campaign.campaign_id,
-        run_id: run.run_id,
-        length: campaign.length,
-        start_id: intervalStart.toString(),
-        end_id: end.toString(),
+        job_id: this.#idFactory(), campaign_id: campaignId, account_id: accountId, length: campaign.length,
+        start_id: intervalStart.toString(), end_id: end.toString(),
         generation: ready ? (BigInt(ready.generation) + 1n).toString() : "1",
-        lease_token: this.#idFactory(),
-        lease_expires_at_ms: expiresAtMs,
-        state: "leased",
-        semantics_revision: campaign.semantics_revision,
-        build_id: campaign.build_id,
-        reservation_owner_id: reservationOwnerId,
+        lease_token: this.#idFactory(), lease_expires_at_ms: expiresAtMs, state: "leased",
+        semantics_revision: campaign.semantics_revision, build_id: campaign.build_id,
       };
       this.#db.prepare(`INSERT INTO jobs
-        (job_id, campaign_id, run_id, length, start_id, end_id, generation, lease_token,
-         lease_expires_at_ms, state, semantics_revision, build_id, reservation_owner_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?)`)
-        .run(job.job_id, job.campaign_id, job.run_id, job.length, job.start_id, job.end_id, job.generation,
-          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id, job.reservation_owner_id);
+        (job_id, campaign_id, account_id, length, start_id, end_id, generation, lease_token,
+         lease_expires_at_ms, state, semantics_revision, build_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?)`)
+        .run(job.job_id, job.campaign_id, job.account_id, job.length, job.start_id, job.end_id, job.generation,
+          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id);
       if (ready) {
-        if (end === BigInt(ready.end_id)) {
-          this.#db.prepare("DELETE FROM ready_intervals WHERE ready_id = ?").run(ready.ready_id);
-        } else {
-          this.#db.prepare("UPDATE ready_intervals SET start_id = ? WHERE ready_id = ?")
-            .run(end.toString(), ready.ready_id);
-        }
+        if (end === BigInt(ready.end_id)) this.#db.prepare("DELETE FROM ready_intervals WHERE ready_id = ?").run(ready.ready_id);
+        else this.#db.prepare("UPDATE ready_intervals SET start_id = ? WHERE ready_id = ?").run(end.toString(), ready.ready_id);
       } else {
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
           .run(end.toString(), campaign.campaign_id, campaignCursor.toString());
       }
-      this.#db.prepare("UPDATE runs SET allocated_candidates = ?, state = 'active' WHERE run_id = ?")
-        .run((allocated + amount).toString(), run.run_id);
-      this.#db.prepare("UPDATE run_lifecycle SET state = 'active' WHERE run_id = ? AND state = 'created'").run(runId);
       this.#db.prepare(`INSERT INTO lease_requests
-        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(runId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
-      this.#adjustOutstanding(runId, 1, amount);
+        (account_id, request_id, job_id, generation, lease_token, lease_expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(accountId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
       const assignment = this.#assignment(job);
       return { status: "leased", assignment, assignments: [assignment] };
     }).immediate();
@@ -1055,6 +876,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   }
 
   #submitReceipt(input: SubmitUnitResultInput & { ownerId?: string }): SubmissionReceipt {
+    const accountId = input.accountId ?? input.ownerId;
     const submissionId = requireText(input.submissionId, "submissionId");
     const assignment = parseAssignedInterval(input.assignment);
     const result = parseCanonicalUnitResult(input.result, assignment);
@@ -1070,30 +892,20 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         if (existing.content_hash !== contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
           throw new RangeError("submissionId already exists with conflicting content or identity");
         }
-        if (input.ownerId) {
-          const existingOwner = this.#db.prepare(`SELECT r.guest_id AS owner_id FROM jobs j JOIN runs r ON r.run_id = j.run_id
-            WHERE j.job_id = ?`).get(existing.job_id) as { owner_id: string } | undefined;
-          if (existingOwner?.owner_id !== input.ownerId) throw new RangeError("receipt belongs to another run owner");
+        if (accountId) {
+          const existingOwner = this.#db.prepare("SELECT account_id AS owner_id FROM jobs WHERE job_id = ?")
+            .get(existing.job_id) as { owner_id: string } | undefined;
+          if (existingOwner?.owner_id !== accountId) throw new RangeError("receipt belongs to another account");
         }
         return this.#receipt(existing);
       }
 
-      this.#refreshRunLifecycle(assignment.runId, now);
-      const lifecycle = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?")
-        .get(assignment.runId) as { state: Run["state"] } | undefined;
-      if (!lifecycle || lifecycle.state === "stopped" || lifecycle.state === "expired" || lifecycle.state === "completed") {
-        throw new RangeError(`run does not accept new results in ${lifecycle?.state ?? "missing"} state`);
-      }
-      if (input.ownerId) {
-        const owner = this.#db.prepare("SELECT guest_id AS owner_id FROM runs WHERE run_id = ?")
-          .get(assignment.runId) as { owner_id: string } | undefined;
-        if (owner?.owner_id !== input.ownerId) throw new RangeError("run belongs to another owner");
-      }
+      this.#returnExpiredLeases(now, 32, accountId, assignment.campaignId);
 
       const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
         c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
         WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
-      if (!job || job.campaign_id !== assignment.campaignId || job.run_id !== assignment.runId ||
+      if (!job || job.campaign_id !== assignment.campaignId || (accountId && job.account_id !== accountId) ||
           job.length !== assignment.length || job.start_id !== assignment.interval.startId || job.end_id !== assignment.interval.endId ||
           job.generation !== assignment.lease.generation || job.lease_token !== assignment.lease.token ||
           job.semantics_revision !== assignment.evaluator.semanticsRevision || job.build_id !== assignment.evaluator.buildId) {
@@ -1118,17 +930,12 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const changed = this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
         .run(job.job_id, job.generation).changes;
       if (changed !== 1) throw new RangeError("assignment is no longer an outstanding lease");
-      this.#adjustOutstanding(job.run_id, -1, -(BigInt(job.end_id) - BigInt(job.start_id)));
-      const lifecycleCounters = this.#db.prepare("SELECT submitted_candidates FROM run_lifecycle WHERE run_id = ?")
-        .get(job.run_id) as { submitted_candidates: string };
-      this.#db.prepare("UPDATE run_lifecycle SET submitted_candidates = ? WHERE run_id = ?")
-        .run((BigInt(lifecycleCounters.submitted_candidates) + BigInt(job.end_id) - BigInt(job.start_id)).toString(), job.run_id);
+      this.#archiveLeaseRequest(job.job_id, job.lease_expires_at_ms + LEASE_REQUEST_RETRY_GRACE_MS, now);
       const outboxId = `ingest:${submissionId}`;
       const payload = JSON.stringify({ submissionId, jobId: job.job_id });
       this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)
         VALUES (?, 'ingest-submission', ?, ?)`)
         .run(outboxId, payload, now);
-      this.#refreshCompletion(job.run_id);
       return this.#receipt(receiptRow, receivedAt);
     }).immediate();
   }
@@ -1212,17 +1019,17 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return this.#reportEvidence(requireText(submissionId, "submissionId"));
   }
 
-  listRunEvidence(runIdValue: string, options: RunListOptions = {}): RunEvidencePage {
-    const runId = requireText(runIdValue, "runId"), limit = runListLimit(options.limit);
-    const after = decodeRunListCursor(runId, "evidence", options.cursor);
-    const rows = this.#runReceiptRefs(runId, limit + 1, after);
-    const hasMore = rows.length > limit, page = rows.slice(0, limit);
-    const last = page.at(-1);
+  listAccountCampaignEvidence(accountIdValue: string, campaignIdValue: string, options: AccountCampaignListOptions = {}): AccountCampaignEvidencePage {
+    const accountId = requireText(accountIdValue, "accountId"), campaignId = requireText(campaignIdValue, "campaignId");
+    const scope = `${accountId}:${campaignId}`, limit = accountCampaignListLimit(options.limit);
+    const after = decodeAccountCampaignListCursor(scope, "evidence", options.cursor);
+    const rows = this.#accountCampaignReceiptRefs(accountId, campaignId, limit + 1, after);
+    const hasMore = rows.length > limit, page = rows.slice(0, limit), last = page.at(-1);
     return { items: page.map(row => this.#evidenceSummary(row.submission_id)),
-      nextCursor: hasMore && last ? encodeRunListCursor(runId, "evidence", last.received_at_ms, last.submission_id) : null };
+      nextCursor: hasMore && last ? encodeAccountCampaignListCursor(scope, "evidence", last.received_at_ms, last.submission_id) : null };
   }
 
-  #evidenceSummary(submissionId: string): RunEvidenceSummary {
+  #evidenceSummary(submissionId: string): AccountCampaignEvidenceSummary {
     const report = this.#db.prepare("SELECT winner_count FROM reported_intervals WHERE submission_id = ?")
       .get(submissionId) as { winner_count: number } | undefined;
     return { submissionId, intervalReported: report !== undefined, assurance: "unselected", winnerCount: report?.winner_count ?? 0 };
@@ -1231,26 +1038,21 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   #reportEvidence(submissionId: string): ReportEvidenceStatus {
     const report = this.#db.prepare(`SELECT winner_count FROM reported_intervals WHERE submission_id = ?`).get(submissionId) as { winner_count: number } | undefined;
     const winners = this.#evidenceWinnerPage(submissionId, { limit: 100 });
-    return {
-      submissionId,
-      intervalReported: report !== undefined,
-      assurance: "unselected",
-      winnerCount: report?.winner_count ?? 0,
-      winners: winners.items,
-      winnersNextCursor: winners.nextCursor,
-    };
+    return { submissionId, intervalReported: report !== undefined, assurance: "unselected", winnerCount: report?.winner_count ?? 0,
+      winners: winners.items, winnersNextCursor: winners.nextCursor };
   }
 
-  listEvidenceWinners(runId: string, submissionId: string, options: RunListOptions = {}): EvidenceWinnerPage {
-    const run = this.#db.prepare(`SELECT 1 FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
-      JOIN reported_intervals i ON i.submission_id = r.submission_id WHERE j.run_id = ? AND r.submission_id = ?`)
-      .get(requireText(runId, "runId"), requireText(submissionId, "submissionId"));
-    if (!run) throw new RangeError("submission evidence does not exist for this run");
-    return this.#evidenceWinnerPage(submissionId, options);
+  listEvidenceWinners(accountIdValue: string, campaignIdValue: string, submissionIdValue: string, options: AccountCampaignListOptions = {}): EvidenceWinnerPage {
+    const owner = this.#db.prepare(`SELECT 1 FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
+      JOIN reported_intervals i ON i.submission_id = r.submission_id
+      WHERE j.account_id = ? AND j.campaign_id = ? AND r.submission_id = ?`)
+      .get(requireText(accountIdValue, "accountId"), requireText(campaignIdValue, "campaignId"), requireText(submissionIdValue, "submissionId"));
+    if (!owner) throw new RangeError("submission evidence does not exist for this account/campaign");
+    return this.#evidenceWinnerPage(submissionIdValue, options);
   }
 
-  #evidenceWinnerPage(submissionId: string, options: RunListOptions): EvidenceWinnerPage {
-    const limit = runListLimit(options.limit), after = decodeEvidenceWinnersCursor(submissionId, options.cursor);
+  #evidenceWinnerPage(submissionId: string, options: AccountCampaignListOptions): EvidenceWinnerPage {
+    const limit = accountCampaignListLimit(options.limit), after = decodeEvidenceWinnersCursor(submissionId, options.cursor);
     const rows = this.#db.prepare(`SELECT c.candidate_id, c.claimed_score, r.state, r.actual_score
       FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id = c.replay_id
       WHERE c.submission_id = ? AND (? IS NULL OR length(c.candidate_id) > length(?) OR
@@ -1261,36 +1063,38 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const hasMore = rows.length > limit, page = rows.slice(0, limit), last = page.at(-1);
     return { items: page.map(winner => ({ candidateId: winner.candidate_id, claimedScore: winner.claimed_score,
       replayState: winner.state, actualScore: winner.actual_score })),
-    nextCursor: hasMore && last ? encodeEvidenceWinnersCursor(submissionId, last.candidate_id) : null };
+      nextCursor: hasMore && last ? encodeEvidenceWinnersCursor(submissionId, last.candidate_id) : null };
   }
 
-  listRunReceipts(runIdValue: string, options: RunListOptions = {}): RunReceiptPage {
-    const runId = requireText(runIdValue, "runId"), limit = runListLimit(options.limit);
-    const after = decodeRunListCursor(runId, "receipts", options.cursor);
+  listAccountCampaignReceipts(accountIdValue: string, campaignIdValue: string, options: AccountCampaignListOptions = {}): AccountCampaignReceiptPage {
+    const accountId = requireText(accountIdValue, "accountId"), campaignId = requireText(campaignIdValue, "campaignId");
+    const scope = `${accountId}:${campaignId}`, limit = accountCampaignListLimit(options.limit);
+    const after = decodeAccountCampaignListCursor(scope, "receipts", options.cursor);
     const rows = this.#db.prepare(`SELECT r.* FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
-      WHERE j.run_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
+      WHERE j.account_id = ? AND j.campaign_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
       ORDER BY r.received_at_ms, r.submission_id LIMIT ?`)
-      .all(runId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
+      .all(accountId, campaignId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
         after?.submissionId ?? null, limit + 1) as ReceiptRow[];
     const hasMore = rows.length > limit, page = rows.slice(0, limit), last = page.at(-1);
     return { items: page.map(row => this.#receipt(row)),
-      nextCursor: hasMore && last ? encodeRunListCursor(runId, "receipts", last.received_at_ms, last.submission_id) : null };
+      nextCursor: hasMore && last ? encodeAccountCampaignListCursor(scope, "receipts", last.received_at_ms, last.submission_id) : null };
   }
 
-  #runReceiptRefs(runId: string, limit: number, after?: { receivedAtMs: number; submissionId: string }): Array<{ submission_id: string; received_at_ms: number }> {
+  #accountCampaignReceiptRefs(accountId: string, campaignId: string, limit: number,
+    after?: { receivedAtMs: number; submissionId: string }): Array<{ submission_id: string; received_at_ms: number }> {
     return this.#db.prepare(`SELECT r.submission_id, r.received_at_ms FROM submission_receipts r JOIN jobs j ON j.job_id = r.job_id
-      WHERE j.run_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
+      WHERE j.account_id = ? AND j.campaign_id = ? AND (? IS NULL OR r.received_at_ms > ? OR (r.received_at_ms = ? AND r.submission_id > ?))
       ORDER BY r.received_at_ms, r.submission_id LIMIT ?`)
-      .all(runId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
+      .all(accountId, campaignId, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null, after?.receivedAtMs ?? null,
         after?.submissionId ?? null, limit) as Array<{ submission_id: string; received_at_ms: number }>;
   }
 
-  pendingIngestionCount(runId: string): number {
+  pendingAccountCampaignIngestionCount(accountId: string, campaignId: string): number {
     const row = this.#db.prepare(`SELECT COUNT(*) AS count FROM outbox o
       JOIN submission_receipts r ON json_extract(o.payload_json, '$.submissionId') = r.submission_id
       JOIN jobs j ON j.job_id = r.job_id
-      WHERE j.run_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
-      .get(runId) as { count: number };
+      WHERE j.account_id = ? AND j.campaign_id = ? AND o.kind = 'ingest-submission' AND o.dispatched_at_ms IS NULL`)
+      .get(requireText(accountId, "accountId"), requireText(campaignId, "campaignId")) as { count: number };
     return row.count;
   }
 
@@ -1488,53 +1292,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return row.next_order;
   }
 
-  #refreshRunLifecycle(runId: string, now: number): void {
-    const row = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?").get(runId) as RunLifecycleRow | undefined;
-    if (!row) return;
-    if (!(["created", "active", "paused"] as string[]).includes(row.state)) return;
-    const expiry = row.expires_at_ms;
-    if (expiry !== null && now >= expiry) {
-      this.#db.prepare("UPDATE run_lifecycle SET state = 'expired' WHERE run_id = ?").run(runId);
-    }
-  }
-
-  #returnOutstanding(runId: string, now: number, reason: "stopped" | "run-expired", limit = 128): number {
-    const rows = this.#db.prepare(`SELECT j.* FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL ORDER BY j.job_id LIMIT ?`).all(runId, limit) as JobRow[];
-    let count = 0n;
-    for (const job of rows) {
-      this.#returnJob(job, now, reason);
-      count += BigInt(job.end_id) - BigInt(job.start_id);
-    }
-    if (count > 0n) {
-      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(runId) as { allocated_candidates: string };
-      const allocated = BigInt(run.allocated_candidates);
-      if (allocated < count) throw new Error("returned run allowance would become negative");
-      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?")
-        .run((allocated - count).toString(), runId);
-    }
-    return rows.length;
-  }
-
-  #returnTerminalOutstanding(now: number, limit: number): number {
-    const rows = this.#db.prepare(`SELECT j.*, l.state AS lifecycle_state FROM jobs j
-      JOIN run_lifecycle l ON l.run_id = j.run_id
-      LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.state = 'leased' AND r.job_id IS NULL AND l.state IN ('stopped', 'expired', 'completed')
-      ORDER BY j.job_id LIMIT ?`).all(limit) as Array<JobRow & { lifecycle_state: Run["state"] }>;
-    for (const job of rows) this.#returnJob(job, now, job.lifecycle_state === "stopped" ? "stopped" : "run-expired");
-    const byRun = new Map<string, bigint>();
-    for (const job of rows) byRun.set(job.run_id, (byRun.get(job.run_id) ?? 0n) + BigInt(job.end_id) - BigInt(job.start_id));
-    for (const [runId, count] of byRun) {
-      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(runId) as { allocated_candidates: string };
-      const allocated = BigInt(run.allocated_candidates);
-      if (allocated < count) throw new Error("returned run allowance would become negative");
-      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?").run((allocated - count).toString(), runId);
-    }
-    return rows.length;
-  }
-
-  #returnJob(job: JobRow, now: number, reason: "expired" | "stopped" | "run-expired"): void {
+  #returnJob(job: JobRow, now: number): void {
     const generation = BigInt(job.generation) + 1n;
     if (generation > UINT64_MAX) throw new RangeError("lease generation exhausted uint64 space");
     const changed = this.#db.prepare(`UPDATE jobs SET generation = ?, lease_token = ?, lease_expires_at_ms = ?
@@ -1542,64 +1300,65 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         AND NOT EXISTS (SELECT 1 FROM returned_jobs WHERE job_id = jobs.job_id)`)
       .run(generation.toString(), this.#idFactory(), now, job.job_id, job.generation).changes;
     if (changed !== 1) return;
-    this.#db.prepare("INSERT INTO returned_jobs (job_id, returned_at_ms, reason) VALUES (?, ?, ?)")
-      .run(job.job_id, now, reason);
+    this.#db.prepare("INSERT INTO returned_jobs (job_id, returned_at_ms, reason) VALUES (?, ?, 'expired')")
+      .run(job.job_id, now);
+    this.#archiveLeaseRequest(job.job_id, job.lease_expires_at_ms + LEASE_REQUEST_RETRY_GRACE_MS, now);
     this.#db.prepare(`INSERT INTO ready_intervals
       (ready_id, campaign_id, start_id, end_id, generation, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
-    this.#adjustOutstanding(job.run_id, -1, -(BigInt(job.end_id) - BigInt(job.start_id)));
   }
 
-  #returnExpiredLeases(now: number, limit = 32, runId?: string): number {
-    const rows = (runId === undefined
-      ? this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
-          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-          WHERE j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
-            AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.job_id LIMIT ?`).all(now, limit)
-      : this.#db.prepare(`SELECT j.* FROM jobs j JOIN run_lifecycle l ON l.run_id = j.run_id
-          LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-          WHERE j.run_id = ? AND j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms <= ?
-            AND l.state IN ('created', 'active') ORDER BY j.lease_expires_at_ms, j.job_id LIMIT ?`).all(runId, now, limit)) as JobRow[];
-    for (const job of rows) {
-      this.#returnJob(job, now, "expired");
-      const run = this.#db.prepare("SELECT allocated_candidates FROM runs WHERE run_id = ?").get(job.run_id) as { allocated_candidates: string };
-      const count = BigInt(job.end_id) - BigInt(job.start_id);
-      const allocated = BigInt(run.allocated_candidates);
-      if (allocated < count) throw new Error("expired run allowance would become negative");
-      this.#db.prepare("UPDATE runs SET allocated_candidates = ? WHERE run_id = ?")
-        .run((allocated - count).toString(), job.run_id);
+  #archiveLeaseRequest(jobId: string, retryUntilMs: number, now: number): void {
+    const rows = this.#db.prepare(`SELECT r.account_id, r.request_id, j.campaign_id FROM lease_requests r
+      JOIN jobs j ON j.job_id = r.job_id WHERE r.job_id = ?`).all(jobId) as
+      Array<{ account_id: string; request_id: string; campaign_id: string }>;
+    for (const row of rows) {
+      if (retryUntilMs > now) {
+        this.#db.prepare(`INSERT INTO lease_request_tombstones (account_id, request_id, campaign_id, retry_until_ms)
+          VALUES (?, ?, ?, ?) ON CONFLICT(account_id, request_id) DO UPDATE SET
+          campaign_id = excluded.campaign_id, retry_until_ms = MAX(lease_request_tombstones.retry_until_ms, excluded.retry_until_ms)`)
+          .run(row.account_id, row.request_id, row.campaign_id, retryUntilMs);
+      }
+      this.#db.prepare("DELETE FROM lease_requests WHERE lease_requests.account_id = ? AND lease_requests.request_id = ?")
+        .run(row.account_id, row.request_id);
     }
+  }
+
+  /** Replace terminal request payloads with compact 24-hour tombstones, then prune expired tombstones in a bounded page. */
+  #maintainLeaseRequestRecords(now: number, limit: number): void {
+    const rows = this.#db.prepare(`SELECT r.account_id, r.request_id, j.campaign_id, j.lease_expires_at_ms
+      FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id
+      LEFT JOIN returned_jobs returned ON returned.job_id = j.job_id
+      WHERE j.state = 'submitted' OR returned.job_id IS NOT NULL OR j.lease_expires_at_ms <= ?
+      ORDER BY j.lease_expires_at_ms, r.account_id, r.request_id LIMIT ?`).all(now, limit) as
+      Array<{ account_id: string; request_id: string; campaign_id: string; lease_expires_at_ms: number }>;
+    for (const row of rows) {
+      const retryUntilMs = Number(row.lease_expires_at_ms) + LEASE_REQUEST_RETRY_GRACE_MS;
+      if (retryUntilMs > now) {
+        this.#db.prepare(`INSERT INTO lease_request_tombstones (account_id, request_id, campaign_id, retry_until_ms)
+          VALUES (?, ?, ?, ?) ON CONFLICT(account_id, request_id) DO UPDATE SET
+          campaign_id = excluded.campaign_id, retry_until_ms = MAX(lease_request_tombstones.retry_until_ms, excluded.retry_until_ms)`)
+          .run(row.account_id, row.request_id, row.campaign_id, retryUntilMs);
+      }
+      this.#db.prepare("DELETE FROM lease_requests WHERE account_id = ? AND request_id = ?")
+        .run(row.account_id, row.request_id);
+    }
+    this.#db.prepare(`DELETE FROM lease_request_tombstones WHERE rowid IN (
+      SELECT rowid FROM lease_request_tombstones WHERE retry_until_ms <= ?
+      ORDER BY retry_until_ms, account_id, request_id LIMIT ?)`)
+      .run(now, limit);
+  }
+
+  #returnExpiredLeases(now: number, limit = 32, accountId?: string, campaignId?: string): number {
+    const filters = ["j.state = 'leased'", "r.job_id IS NULL", "j.lease_expires_at_ms <= ?"];
+    const params: Array<string | number> = [now];
+    if (accountId !== undefined) { filters.push("j.account_id = ?"); params.push(accountId); }
+    if (campaignId !== undefined) { filters.push("j.campaign_id = ?"); params.push(campaignId); }
+    params.push(limit);
+    const rows = this.#db.prepare(`SELECT j.* FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
+      WHERE ${filters.join(" AND ")} ORDER BY j.lease_expires_at_ms, j.job_id LIMIT ?`).all(...params) as JobRow[];
+    for (const job of rows) this.#returnJob(job, now);
     return rows.length;
-  }
-
-  #outstandingCount(runId: string): number {
-    const row = this.#db.prepare("SELECT outstanding_units AS count FROM run_lifecycle WHERE run_id = ?")
-      .get(runId) as { count: number } | undefined;
-    return row?.count ?? 0;
-  }
-
-  #adjustOutstanding(runId: string, unitsDelta: number, candidatesDelta: bigint): void {
-    const row = this.#db.prepare(`SELECT outstanding_units, outstanding_candidates FROM run_lifecycle WHERE run_id = ?`)
-      .get(runId) as { outstanding_units: number; outstanding_candidates: string } | undefined;
-    if (!row) throw new Error("run lifecycle record is missing while updating reservation counters");
-    const units = row.outstanding_units + unitsDelta;
-    const candidates = BigInt(row.outstanding_candidates) + candidatesDelta;
-    if (!Number.isSafeInteger(units) || units < 0 || candidates < 0n || candidates > UINT64_EXCLUSIVE_END) {
-      throw new Error("outstanding reservation counters would leave their valid range");
-    }
-    this.#db.prepare(`UPDATE run_lifecycle SET outstanding_units = ?, outstanding_candidates = ? WHERE run_id = ?`)
-      .run(units, candidates.toString(), runId);
-  }
-
-  #refreshCompletion(runId: string): void {
-    const lifecycle = this.#db.prepare("SELECT state FROM run_lifecycle WHERE run_id = ?").get(runId) as
-      { state: Run["state"] } | undefined;
-    if (!lifecycle || !(lifecycle.state === "created" || lifecycle.state === "active" || lifecycle.state === "paused")) return;
-    const run = this.#db.prepare("SELECT candidate_allowance, allocated_candidates FROM runs WHERE run_id = ?").get(runId) as
-      { candidate_allowance: string; allocated_candidates: string };
-    if (BigInt(run.allocated_candidates) >= BigInt(run.candidate_allowance) && this.#outstandingCount(runId) === 0) {
-      this.#db.prepare("UPDATE run_lifecycle SET state = 'completed' WHERE run_id = ?").run(runId);
-    }
   }
 
   #assignment(job: JobRow): AssignedInterval {
@@ -1608,7 +1367,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       kind: "assigned-interval",
       jobId: job.job_id,
       campaignId: job.campaign_id,
-      runId: job.run_id,
       length: job.length,
       interval: { startId: job.start_id, endId: job.end_id },
       lease: {

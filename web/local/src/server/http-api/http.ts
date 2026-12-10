@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import type { Context } from "hono";
@@ -7,7 +6,6 @@ import { accountSessionTokenHash } from "../../../../../shared/account-login.ts"
 import type { LocalApiEnvironment } from "./types.ts";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export const SESSION_COOKIE = "p18_guest";
 export const CLIENT_APP_ROUTES = new Set(["account", "admin", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
 
 export class HttpError extends Error {
@@ -133,7 +131,7 @@ export function enforceSameOrigin(request: Request, listeningPort: number, publi
   }
 }
 
-export function cookieToken(request: Request, cookieName = SESSION_COOKIE): string | undefined {
+export function cookieToken(request: Request, cookieName = "p18_account"): string | undefined {
   const cookies = request.headers.get("cookie")?.split(";") ?? [];
   for (const cookie of cookies) {
     const separator = cookie.indexOf("=");
@@ -178,11 +176,6 @@ export async function serveStatic(directory: string, pathname: string): Promise<
     "Content-Type": contentTypes[extname(target)] ?? "application/octet-stream",
     "Content-Length": String(body.byteLength),
   } });
-}
-
-export async function guestForRequest(request: Request, service: ApplicationPort): Promise<string | undefined> {
-  const token = cookieToken(request);
-  return token ? service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
 }
 
 export async function accountForRequest(request: Request, options: {

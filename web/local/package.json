@@ -13,14 +13,14 @@
     "auth:magic-link:returning-volunteer": "npm run auth:magic-link -- --email returning-volunteer@example.test",
     "mailpit": "docker compose -f docker-compose.mailpit.yml up -d",
     "build:replay": "cmake -S ../../c-impl -B ../../build/native-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/native-proposal18 --target 4917-replay-worker -j4",
-    "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm -j4",
+    "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm i4917-wasm-node -j4",
     "build:manifest": "node --experimental-strip-types src/artifacts/write-evaluator-manifest.ts",
     "build:ui": "npm --prefix ../browser run build:ui",
     "build:runtime": "npm run build:replay && npm run build:wasm && npm run build:ui && npm run build:manifest",
     "backup": "node --experimental-strip-types src/backup/backup-cli.ts backup",
     "backup:verify": "node --experimental-strip-types src/backup/backup-cli.ts verify",
     "backup:restore": "node --experimental-strip-types src/backup/backup-cli.ts restore",
-    "test": "npm --prefix ../../shared run generate && npm run build:runtime && node --experimental-strip-types --test test/server/application-port.test.ts test/server/candidate-range-flow.test.ts test/server/candidate-range-validation.test.ts test/auth/account-store.test.ts test/auth/admin-authorization.test.ts test/auth/email-auth.test.ts test/server/admin-api.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
+    "test": "npm --prefix ../../shared run generate && npm run build:runtime && node --experimental-strip-types --test test/server/application-port.test.ts test/server/candidate-range-flow.test.ts test/server/candidate-range-validation.test.ts test/auth/account-store.test.ts test/auth/admin-authorization.test.ts test/auth/email-auth.test.ts test/server/admin-api.test.ts test/stores/contribution-store.test.ts test/stores/winner-read-store.test.ts test/server/local-service.test.ts test/server/http-api.test.ts test/replay/ingestion-replay.test.ts test/replay/wasm-replay-executor.test.ts test/stores/object-store.test.ts test/backup/backup.test.ts test/server/runtime.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

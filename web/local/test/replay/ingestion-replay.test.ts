@@ -28,15 +28,32 @@ async function fixture(context: test.TestContext, length = 16, allowance = CANDI
   const path = join(directory, "campaign.sqlite");
   let id = 0;
   let now = 1_800_000_000_000;
-  const makeService = () => new LocalDomainService(path, {
-    clock: () => now,
-    idFactory: () => `replay-id-${++id}`,
-    ...(objectStore ? { objectStore } : {}),
-  });
+  const sessions = new Map<string, { accountId: string; campaignId: string }>();
+  const makeService = () => {
+    const service = new LocalDomainService(path, { clock: () => now, idFactory: () => `replay-id-${++id}`,
+      ...(objectStore ? { objectStore } : {}) });
+    const target = service as any;
+    target.createRun = ({ runId, accountId, campaignId }: {runId:string;accountId:string;campaignId:string}) => {
+      sessions.set(runId, { accountId, campaignId }); return { runId, accountId, campaignId, state: "active" };
+    };
+    target.lease = ({ runId, requestId, requestedCandidates, leaseDurationMs }: any) => {
+      const owner = sessions.get(runId); if (!owner) throw new Error(`unknown local test session ${runId}`);
+      const outcome = service.leaseOutcome({ ...owner, requestId, requestedCandidates, leaseDurationMs });
+      return outcome.status === "leased" ? outcome.assignment : null;
+    };
+    target.listRunReceipts = (runId: string, options?: any) => {
+      const owner = sessions.get(runId)!; return service.listAccountCampaignReceipts(owner.accountId, owner.campaignId, options);
+    };
+    target.pendingIngestionCount = (runId: string) => {
+      const owner = sessions.get(runId)!; return service.pendingAccountCampaignIngestionCount(owner.accountId, owner.campaignId);
+    };
+    target.sweepExpiredRuns = (limit?: number) => service.sweepExpiredLeases(limit);
+    return service;
+  };
   let service = makeService();
   service.createCampaign({ campaignId: "campaign-1", length, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
-  const guest = service.createGuest("guest-1");
-  const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
+  const accountId = 'account-1';
+  const run = service.createRun({ runId: "run-1", accountId: accountId, campaignId: "campaign-1", candidateAllowance: allowance });
   const supervisors: ReplaySupervisor[] = [];
   const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number; maintenanceIntervalMs?: number; ingestionBurst?: number; onError?: (error: unknown) => void } = {}) => {
     const supervisor = new ReplaySupervisor(target, { executablePath: options.executablePath ?? replayExecutable,
@@ -71,7 +88,7 @@ async function candidateInFirstRange(f: Awaited<ReturnType<typeof fixture>>, cla
   const candidateId = assignment.interval.startId;
   const result = {
     protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
       bestScore: claimedScore, winners: [{ id: candidateId }],
@@ -137,8 +154,8 @@ test("semantic replay identity deduplicates the same claimed candidate across re
   const f = await fixture(context);
   const service = f.service();
   service.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
-  const guest2 = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const accountId2 = 'account-2';
+  service.createRun({ runId: "run-2", accountId: accountId2, campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   for (const runId of ["run-1", "run-2"]) {
     const assignment = service.lease({ runId, requestId: `lease-${runId}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
@@ -146,7 +163,7 @@ test("semantic replay identity deduplicates the same claimed candidate across re
     const candidateId = assignment.interval.startId;
     const result = {
       protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-      runId, leaseGeneration: assignment.lease.generation,
+      leaseGeneration: assignment.lease.generation,
       evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
       winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
         bestScore: "0", winners: [{ id: candidateId }],
@@ -173,7 +190,7 @@ test("an empty claimed winner set records the interval but leaves assurance unse
   assert.ok(assignment);
   const result = {
     protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" },
     winnersByLength: {},
   };
@@ -323,15 +340,15 @@ test("replay claims follow durable ready order and a failed job yields to later 
   const service = f.service();
   service.createCampaign({ campaignId: "campaign-second-evaluator", length: 16,
     evaluator: { semanticsRevision: "sem-v2", buildId: "native-v2" } });
-  const guest = service.createGuest("guest-second-evaluator");
-  service.createRun({ runId: "run-second-evaluator", guestId: guest.guestId,
+  const accountId = 'account-second-evaluator';
+  service.createRun({ runId: "run-second-evaluator", accountId: accountId,
     campaignId: "campaign-second-evaluator", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   const assignment = service.lease({ runId: "run-second-evaluator", requestId: "second-evaluator-range",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const result = { protocolVersion: 3 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId,
+    campaignId: assignment.campaignId,
     leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
     outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
@@ -355,15 +372,14 @@ test("ingestion bursts yield to ready replay work", async context => {
   await candidateInFirstRange(f);
   const service = f.service();
   for (let index = 0; index < 2; index++) {
-    const guestId = `empty-guest-${index}`;
+    const accountId = `empty-account-${index}`;
     const runId = `empty-run-${index}`;
-    const guest = service.createGuest(guestId);
-    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+    service.createRun({ runId, accountId: accountId, campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
     const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);
     const result = { protocolVersion: 3 as const, kind: "unit-result" as const, jobId: assignment.jobId,
-      campaignId: assignment.campaignId, runId,
+      campaignId: assignment.campaignId,
       leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
       outcomes: { halted: "0", cycled: "0", pruned: CANDIDATE_RANGE_SIZE.toString(), errors: "0" }, winnersByLength: {} };
     service.submit({ submissionId: `empty-submission-${index}`, assignment, result });
@@ -381,9 +397,9 @@ test("maintenance timer progresses while a native replay child is awaiting outpu
   await candidateInFirstRange(f);
   assert.equal(await f.supervisor.runOne(), "ingested");
   const service = f.service();
-  const originalSweep = service.sweepExpiredRuns.bind(service);
+  const originalSweep = service.sweepExpiredLeases.bind(service);
   let sweeps = 0;
-  service.sweepExpiredRuns = limit => { sweeps++; return originalSweep(limit); };
+  service.sweepExpiredLeases = limit => { sweeps++; return originalSweep(limit); };
   const directory = await mkdtemp(join(tmpdir(), "proposal18-maintenance-worker-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const markerPath = join(directory, "child-started");

@@ -2,30 +2,14 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins";
 import Database from "better-sqlite3";
 import nodemailer from "nodemailer";
-import { ADMIN_CAPABILITIES, type AccountService } from "../../../../shared/account.ts";
-import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
+import type { AccountService } from "../../../../shared/account.ts";
 
 export interface LocalEmailAuthOptions {
   databasePath: string;
   accounts: AccountService;
-  guests: Pick<ApplicationPort, "guestForTokenHash">;
   env?: Record<string, string | undefined>;
   captureEmail?: (message: { to: string; subject: string; url: string }) => void | Promise<void>;
   devMagicLinksEnabled?: boolean;
-}
-
-function guestToken(headers: Headers): string | undefined {
-  const value = headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("p18_guest="));
-  return value?.slice("p18_guest=".length) || undefined;
-}
-
-async function accountAndClaim(userId: string, headers: Headers | undefined, options: LocalEmailAuthOptions): Promise<void> {
-  const accountId = await options.accounts.ensureBetterAuthAccount(userId);
-  const token = headers && guestToken(headers);
-  if (!token) return;
-  const { createHash } = await import("node:crypto");
-  const guestId = await options.guests.guestForTokenHash(createHash("sha256").update(token).digest("hex"));
-  if (guestId) await options.accounts.claimCurrentGuest(guestId, accountId);
 }
 
 export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
@@ -72,7 +56,7 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       after: async context => {
         if (context.path === "/magic-link/verify") {
           const session = context.context.newSession;
-          if (session?.user.emailVerified) await accountAndClaim(session.user.id, context.request?.headers, options);
+          if (session?.user.emailVerified) await options.accounts.ensureBetterAuthAccount(session.user.id);
         }
         return {};
       },
@@ -105,7 +89,9 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     requestDevelopmentMagicLink: async (email: string, callbackURL: string, headers: Headers) => {
       if (!options.devMagicLinksEnabled) throw new Error("development sign-in links are disabled");
       const normalizedEmail = email.trim().toLowerCase();
-      if (!["new-volunteer@example.test", "returning-volunteer@example.test", "admin@example.test"].includes(normalizedEmail))
+      if (!["new-volunteer@example.test", "returning-volunteer@example.test"].includes(normalizedEmail)
+        && normalizedEmail !== "admin@example.test"
+        && !/^new-volunteer-[0-9]+-[0-9]+@example\.test$/.test(normalizedEmail))
         throw new TypeError("Choose one of the seeded development accounts.");
       devLinks.delete(normalizedEmail);
       captureDevelopmentLinkFor = normalizedEmail;

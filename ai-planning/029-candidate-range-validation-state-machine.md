@@ -22,6 +22,11 @@
   separately.
 - **Q9 — A:** Apply a fixed, versioned Reliability decrease once per
   individually invalid job.
+- **Reliability reward timing:** Individual validation is provisional. Grant
+  the +1 Reliability point only after the terminal range decision accepts the
+  result. In a two-of-three decision, also grant the previously accepted +1
+  agreement bonus to both matching accounts. A three-way outlier gets no
+  positive point and loses 10 Reliability points.
 
 ## Decision rationale
 
@@ -230,10 +235,10 @@ Define durable queue-job, assignment-lease, and candidate-range states separatel
 | `assigned` | A worker account has the current lease for the range. The expiry deadline applies only until the server receives a submission. Store the lease generation, expiry, and a snapshot of whether the account was trusted when assigned, plus the trust-policy version. | `submitted`, `cancelled`, or `queued` if expiry occurs first |
 | `submitted` | A result arrived before expiry and is immutable for validation. The assignment lease is closed; expiry no longer applies. | `validating` |
 | `validating` | The server checks format, ownership, lease generation, evaluator version, range accounting, and result constraints. Validation may take any amount of time and is not subject to the assignment expiry. | `passed`, `failed` |
-| `passed` | This job's result passed its own validation. It is a valid vote, but not yet accepted or credited. On transition to this state, add 1 Reliability point to the submitting account exactly once. | `accepted`, `rejected`, `cleanup_eligible` after adjudication |
+| `passed` | This job's result passed its own individual validation. It is eligible to be compared, but is not yet accepted, credited, or awarded positive Reliability. | `accepted`, `rejected`, `cleanup_eligible` after adjudication |
 | `failed` | The submitted result failed an individual validation check. It cannot receive credit and causes one idempotent decrease to the submitting account's Reliability, regardless of trust status. A trusted failure also requires critical investigation. | `rejected`, `cleanup_eligible` after range adjudication |
-| `accepted` | The range decision selected this passing job as part of the agreed result. Its contribution is applied once. | `cleanup_eligible` |
-| `rejected` | The job failed validation, was an outlier, or was not selected by the terminal range decision. It receives no credit. | `cleanup_eligible` |
+| `accepted` | The final range decision selected this passing job's result. If it is not identified as the three-way outlier, apply its contribution credit and +1 Reliability once. The two-of-three agreement bonus is applied separately to both matching accounts. | `cleanup_eligible` |
+| `rejected` | The job failed validation, was an outlier, or was not selected by the terminal range decision. It receives no credit or positive Reliability. Apply any applicable invalid-result or outlier penalty. | `cleanup_eligible` |
 | `cancelled` | The assignment was withdrawn before a valid result could be submitted, for example because the campaign was stopped. | `cleanup_eligible` when no late submission can be accepted |
 | `cleanup_eligible` | No pending validation, range decision, credit write, review, or other dependent operation needs its raw operational data. | `cleaned` |
 | `cleaned` | Bulky operational payloads are removed; compact state and required provenance remain. | Terminal |
@@ -263,17 +268,17 @@ The exact persisted status names are a schema choice; these names describe the i
 
 ### Account Reliability score
 
-Reliability is an account-level integer score, separate from contribution credit, administrator role, and trusted-contributor status. Apply score changes idempotently so a retried validation or adjudication cannot award or subtract points twice.
+Reliability is an account-level integer score, separate from contribution credit, administrator role, and trusted-contributor status. Apply score changes idempotently so a retried validation or adjudication cannot award or subtract points twice. Individual validation alone is provisional: no positive Reliability is granted until the final range decision confirms which result is accepted.
 
 - Initialize every account with **5 Reliability points** when this field is introduced; new accounts also start at 5.
-- Each job that passes individual result validation adds **1 point** to its submitting account, whether the account was trusted or untrusted. A result can earn this point even if later pair adjudication finds it inconsistent.
-- When exactly two of three individually valid results agree, add **1 additional Reliability point to each of the two agreeing accounts** when the three-way decision is recorded. This agreement bonus is separate from each account's individual-validation point and applies regardless of trust status.
-- When a three-way check finds two matching, individually valid results and one individually valid outlier, immediately subtract **10 points** from the outlier account, whether or not that account was trusted. This score penalty is separate from the trusted-result rule that selects the accepted answer. Apply it once when the three-way decision is recorded. If no two results agree, there is no identified outlier and this penalty does not apply.
+- Each job selected by the final accepted range decision adds **1 point** to its submitting account, whether the account was trusted or untrusted, unless the same three-way decision identifies it as the inconsistent outlier. Passing individual result validation alone does not add this point. An outlier receives no positive Reliability even if the trusted-result rule selects its answer; its -10 penalty reflects the inconsistency.
+- When exactly two of three individually valid results agree, add **1 additional Reliability point to each of the two agreeing accounts** when the three-way decision is recorded. This agreement bonus is separate from the +1 point for each accepted job and applies regardless of trust status.
+- When a three-way check finds two matching, individually valid results and one individually valid outlier, immediately subtract **10 points** from the outlier account, whether or not that account was trusted. The outlier receives no positive +1 Reliability point, even if the trusted-result rule selects its answer. This score penalty is separate from answer selection. Apply it once when the three-way decision is recorded. If no two results agree, there is no identified outlier and this penalty does not apply.
 - Any individually invalid result decreases the submitting account's Reliability regardless of trust status; Q9 accepts a fixed, versioned, idempotent decrease, with its numeric value to be set in implementation. Do not change Reliability for a transient server or evaluator failure.
 - Do not grant new candidate-range assignments to an account whose Reliability is below zero. An account at exactly zero remains eligible. This gate applies to new assignments; it does not cancel jobs already assigned to that account.
 - A Reliability change does not by itself grant or revoke trusted-contributor status or an administrator role. Trusted invalid results still trigger the critical investigation path.
 
-**Example:** A new account starts at 5. A result that passes individual validation raises it to 6. If it is one of the two matching results in a three-way check, the agreement bonus raises it to 7. If instead a three-way check identifies it as the outlier, subtract 10 from its post-validation score of 6, leaving the account at -4; it can keep any assignments already in progress but will receive no new candidate-range assignments.
+**Example:** A new account starts at 5. A result that passes individual validation remains at 5 while the range is undecided. If it is accepted as one of the two matching results in a three-way check, its job reward raises it to 6 and the agreement bonus raises it to 7. If instead a three-way check identifies it as the outlier, it receives no positive point and loses 10, leaving the account at -5; this also applies if the trusted-result rule selects its answer. The account can keep assignments already in progress but will receive no new candidate-range assignments.
 
 ## Flowcharts
 
@@ -333,19 +338,21 @@ flowchart TB
     E -- Yes --> F[Raise critical investigation alert]
     F --> T[Set range to needs_review<br/>reason: trusted_result_invalid]
     E -- No --> R[Recover or escalate under Q2/Q3]
-    C -- Yes --> V[Increase account Reliability by 1]
-    V --> K{Was this the trusted<br/>primary path?}
-    K -- Yes --> H[Accept under trusted policy<br/>do not create routine replay]
-    H --> I[Let an already-active verifier finish<br/>and apply Q7 without reopening range]
+    C -- Yes --> K{Is this the trusted<br/>primary path?}
+    K -- Yes --> H[Accept trusted result after required checks<br/>credit once and add 1 Reliability]
+    H --> I[Let an already-active verifier finish<br/>without reopening the accepted range]
+    I --> I1{Does a valid verifier result<br/>match the trusted result?}
+    I1 -- Yes --> I2[Accept as corroboration;<br/>credit verifier and add 1 Reliability]
+    I1 -- No --> I3[Keep trusted result;<br/>no verifier credit or positive Reliability;<br/>apply Q7 negative outcome if discrepant]
     K -- No --> J{Other independent result<br/>is valid and available?}
     J -- No --> U[Wait on the other job's<br/>shared assignment-lease loop above]
     U --> L[Compare when its valid result arrives]
     J -- Yes --> M{Both valid results<br/>match canonically?}
     L --> M
-    M -- Yes --> N[Accept range<br/>credit accepted results once]
+    M -- Yes --> N[Accept both results<br/>credit each once; add 1 Reliability<br/>to each accepted account]
     M -- No --> O{Exactly one result<br/>is from a trusted worker?}
-    O -- Yes --> P[Accept trusted worker's<br/>submitted result verbatim]
-    P --> Q[Reject and negatively rate<br/>the untrusted result; no tie-break]
+    O -- Yes --> P[Accept trusted result verbatim;<br/>credit and add 1 Reliability to it]
+    P --> Q[Reject untrusted result;<br/>no credit or positive Reliability;<br/>apply negative rating; no tie-break]
     O -- No --> S[Continue to tie-break flow<br/>both results passed but disagree]
 ```
 
@@ -361,11 +368,13 @@ flowchart TB
     W --> I
     V -- Yes --> G{Two of three completed<br/>valid results agree?}
     G -- Yes --> H[Apply the trusted-result rule<br/>and accept the selected result]
-    H --> R[Add 1 Reliability to each agreeing account<br/>subtract 10 from the unique outlier]
-    G -- No --> I[Range needs review<br/>no credit until resolved]
+    H --> R[Credit accepted non-outlier jobs;<br/>add 1 Reliability to each accepted<br/>non-outlier job; add 1 agreement bonus<br/>to both matching accounts; subtract 10<br/>from outlier, with no positive point<br/>even if trusted rule selects its answer]
+    G -- No --> T{Does Q5 select a trusted<br/>result despite the disagreement?}
+    T -- Yes --> U[Accept trusted result under Q5;<br/>credit and add 1 Reliability if it is<br/>not a three-way outlier; negatively<br/>rate discrepant untrusted jobs]
+    T -- No --> I[Range needs review<br/>no credit until resolved]
     I --> K[Admin review screen<br/>show all three jobs, results,<br/>and individual validation outcomes]
     K --> N{Which review outcome is selected?}
-    N -- Select a passing result --> O[Accept selected result<br/>apply credit under Q4]
+    N -- Select a passing result --> O[Accept selected result<br/>apply credit and +1 Reliability under Q4]
     N -- Reject all three --> L[Reject all three attempts<br/>no credit]
     L --> P[Queue the same candidate range<br/>for a fresh primary assignment;<br/>retain evidence until dependencies finish]
     P --> J
@@ -376,7 +385,7 @@ flowchart TB
 
 ## Web sequence diagram: immediate parallel replay
 
-The first worker is untrusted, so the server makes a replay job available as soon as it creates the primary assignment. A distinct second worker starts before the primary worker submits. Each on-time submission closes its own assignment lease when received; validation then continues asynchronously without an expiry deadline. The first passing result waits for the other active job, and the second passing result causes the pair comparison. When both pass but disagree, exactly one trusted assignment makes that worker's submitted result authoritative and produces a negative rating for the untrusted worker; no tie-break is assigned.
+The first worker is untrusted, so the server makes a replay job available as soon as it creates the primary assignment. A distinct second worker starts before the primary worker submits. Each on-time submission closes its own assignment lease when received; validation then continues asynchronously without an expiry deadline. The first individually passing result waits for the other active job and receives no Reliability increase yet. When both results pass and match, the pair decision accepts both, then grants each +1 Reliability and its credit. If they disagree and exactly one assignment was trusted, the decision accepts the trusted result, grants that job +1 Reliability and credit, and gives no positive Reliability or credit to the discrepant untrusted result.
 
 ```mermaid
 sequenceDiagram
@@ -401,15 +410,15 @@ sequenceDiagram
 
     par Primary submits first
         PrimaryTab->>API: Submit J1 (API receipt before T1)
-        API->>DB: Validate J1 and record passing result
+        API->>DB: Validate J1 and record individual pass only
         DB-->>API: J1 passed, J2 is still active
         API-->>PrimaryTab: Result accepted for validation, awaiting replay
     and Replay submits second
         RetryTab->>API: Submit J2 (API receipt before T2)
-        API->>DB: Validate J2 and record passing result
+        API->>DB: Validate J2 and record individual pass only
         DB-->>API: J1 and J2 are both valid
         API->>DB: Compare canonical results and accept matching jobs
-        API->>DB: Apply each contribution once
+        API->>DB: Apply each accepted job's credit and +1 Reliability
         API-->>RetryTab: Range accepted
         API-->>PrimaryTab: Range accepted
     end
@@ -454,7 +463,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 
 ### 4. Decide the pair
 
-- If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply credit in one idempotent transaction.
+- If both jobs individually pass and their canonical results match, set the range to `accepted`, mark both jobs `accepted`, and apply each job's credit and +1 Reliability in one idempotent transaction. Do not award either point when the first individual pass is recorded.
 - If both jobs pass and their canonical results disagree, first compare their assignment-time trust snapshots. If exactly one worker was trusted, accept that worker's submitted result verbatim, mark the untrusted job rejected, and record one negative rating for that account; do not assign a tie-break. If both workers have the same trust status (both trusted or both untrusted), use the tie-break path.
 - If either original job fails individual validation, reject its response and decrease its account's Reliability once, regardless of whether that worker was trusted. A trusted failure also issues a critical investigation alert and moves the range to `needs_review` with reason `trusted_result_invalid`; do not use its result or automatically choose the other worker's result. An untrusted failure contributes no vote or credit and recovery or review follows Q2/Q3. In either case, do not assign a tie-break; a tie-break requires two individually passing, discrepant original results and no trusted-result override. Apply the trusted-result override only to two individually passing, discrepant results.
 - Either result may arrive first. Compare only after both required independent results pass validation. A lease with no submission received before expiry is replaced before comparison and is never treated as a disagreeing or failed result; an on-time submission remains eligible for validation afterward. A trusted primary assignment does not create routine replay, though Q7 covers a replay already active from an earlier untrusted assignment.
@@ -464,8 +473,8 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - Assign a tie-break only after two original results have both passed individual validation, disagree, and have no trusted-result override. Assign it to an account distinct from the first two accounts. Each tie-break lease expiry counts toward the range cycle; for expiries 1–49, return the same tie-break queue job to `queued` and assign it with a fresh expiry. At expiry 50, pause new assignments and escalate under Q2; expiry never counts as a vote.
 - Individually validate the tie-break submission before adjudicating three results. If it fails, reject it, decrease that account's Reliability once, and do not treat it as a vote or apply three-way agreement/outlier scoring. A trusted tie-break failure also raises a critical investigation alert and sends the range to `needs_review`. Do not assign another tie-break for an invalid result; it is not a valid disagreement or vote.
 - Compare up to three completed validation results. A result only counts if it passed individual validation under the same evaluator version.
-- If an exactly one trusted passing result conflicts with one or more passing untrusted results, accept the trusted result verbatim, reject and negatively rate each discrepant untrusted job, and do not use a majority of untrusted results to overrule it.
-- If a three-way check finds exactly two matching passing results, add 1 additional Reliability point to each agreeing account and immediately subtract 10 points from the unique outlier account when recording the decision, regardless of trust status or which result is selected under the trusted-result rule. The agreement bonus and outlier penalty are separate from answer selection. Each passing result already earned its +1 for individual validation; the outlier's earlier +1 is not reversed, and the -10 is applied in addition.
+- If exactly one trusted passing result conflicts with one or more passing untrusted results, accept the trusted result verbatim, reject and negatively rate each discrepant untrusted job, and do not use a majority of untrusted results to overrule it. Only accepted job(s) receive their +1 Reliability and credit; discrepant jobs receive no positive Reliability.
+- If a three-way check finds exactly two matching passing results, add 1 agreement Reliability point to each agreeing account and immediately subtract 10 points from the unique outlier account when recording the decision, regardless of trust status or which result is selected under the trusted-result rule. The agreement bonus and outlier penalty are separate from answer selection. An accepted non-outlier job also receives its +1 Reliability once the final decision selects it. The outlier receives no positive point even if the trusted-result rule selects its answer; do not first reward it for individual validity.
 - Otherwise, with two matching passing results, accept those matching jobs, reject the outlier if one exists, and credit each accepted job once. If no two agree and no trusted override applied, set the range to `needs_review` and apply no credit. The admin screen shows the three jobs, their accounts, submitted results, and individual validation outcomes. An administrator may select one passing result as the winner, applying credit under Q4, or reject all three attempts, apply no credit, and queue the same candidate range for a fresh primary assignment in a new validation cycle. Keep rejected attempts available while review or dependent ingestion remains open; after resolution, apply Q5 cleanup. Two trusted results that disagree have no single trusted answer and continue through this tie-break/review policy. If no two of the three agree, there is no identified outlier, no agreement bonus, and no -10 penalty.
 - Do not automatically run an unbounded number of validations. Q3 sends three completed results without two-result agreement to human review; Q2 pauses new assignments after 50 expired leases in one cycle.
 - Majority agreement tolerates one incorrect result. It does not protect against collusion between two accounts; this remains a trust limitation of this policy.
@@ -493,7 +502,7 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 - A trusted assignment's result must pass all individual validation before it can be accepted or used as an override. If it fails, reject it and raise a critical investigation alert; the range enters `needs_review` with no credit until investigated.
 - Every individually invalid on-time result decreases the submitting account's Reliability once, whether that assignment was trusted or untrusted. Infrastructure/evaluator failures do not count against the account; the decrease is idempotent per job.
 - In a three-result adjudication, passing untrusted results cannot outvote a passing trusted result that disagrees with them; each discrepant untrusted job receives one idempotent negative rating.
-- Reliability starts at 5; each individually passing result adds 1 point, each account in an agreeing pair gets 1 additional point in a three-way decision, and the unique three-way outlier loses 10 points when that decision is recorded, regardless of trust status. If no two results agree, there is no agreement bonus or outlier penalty. These adjustments do not change the trusted-result answer-selection rule and are idempotent per job/decision.
+- Reliability starts at 5. A result passing its individual checks alone does not change Reliability. Each selected non-outlier job adds 1 point; each account in a two-of-three matching pair receives an additional +1 agreement bonus; and the unique three-way outlier loses 10 points when that decision is recorded, without first receiving a positive point, even if selected under the trusted-result rule. If no two results agree, there is no agreement bonus or outlier penalty. Invalid results still incur the Q9 decrease. These adjustments do not change the trusted-result answer-selection rule and are idempotent per job/decision.
 - An indecisive three-way result enters `needs_review` with no credit. Admins can inspect all three jobs and their validation outcomes, select one passing result as the winner, or reject all attempts and restart the same range from a fresh primary assignment. A rejected cycle cannot award credit; retain its evidence under Q5.
 - Accounts below 0 Reliability receive no new candidate-range assignments; accounts at 0 remain eligible. Existing assignments are not canceled by crossing below 0.
 - The assignment expiry applies only until the server receives a submission. An on-time submission closes the lease; later validation or adjudication time cannot expire or requeue that submitted job.
@@ -514,9 +523,9 @@ If the primary assignee is trusted, the server does not create J2 for routine re
 2. Implement explicit job-state and candidate-range-state transitions with guarded, idempotent database updates.
 3. Implement lease expiry by returning the persistent queue job to `queued` for expiries 1–49, issuing a fresh expiry on reassignment, rejecting stale generations, enforcing replay account distinctness, and pausing/escalating all range work at expiry 50 in a validation cycle.
 4. At primary assignment, create the replay queue job immediately only for an untrusted assignee. Make submission acceptance transactionally inspect both role states, compare results as they become available, and avoid duplicate work.
-5. Implement pair comparison, trusted-result override and negative rating, individual-validation Reliability gains, the three-way agreement bonus and outlier penalty, the below-zero assignment gate, tie-break, admin review and restart, credit application, and public assurance provenance.
+5. Implement pair comparison, trusted-result override and negative rating, Reliability gains only after terminal acceptance, the three-way agreement bonus and outlier penalty, the below-zero assignment gate, tie-break, admin review and restart, credit application, and public assurance provenance.
 6. Implement cleanup eligibility and remove raw receipts as soon as adjudication and ingestion finish, only after all state readers use compact summaries and any admin review is resolved.
-7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, individually invalid trusted and untrusted results, +1 validation gains, +1 agreement bonuses for both matching accounts, the -10 three-way outlier penalty, below-zero assignment blocking, idempotent Reliability updates, concurrent submissions, pair mismatch, tie-break, admin selection of a passing result, reject-all restart of the same range, no-majority credit withholding, credit retries, and interrupted cleanup.
+7. Add tests and stories for every state and transition, including expiry, stale submissions, an on-time submission whose validation finishes after its former expiry, individually invalid trusted and untrusted results, no positive Reliability while adjudication is pending, +1 Reliability only for each accepted job, +1 agreement bonuses for both matching accounts, the -10 three-way outlier penalty without an earlier positive point, below-zero assignment blocking, idempotent Reliability updates, concurrent submissions, pair mismatch, tie-break, admin selection of a passing result, reject-all restart of the same range, no-majority credit withholding, credit retries, and interrupted cleanup.
 
 ## Status
 

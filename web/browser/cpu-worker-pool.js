@@ -50,7 +50,6 @@ export function mergeUnitResults(assignment, partials) {
   for (const partial of sorted) {
     const result = partial?.result;
     if (!result || result.jobId !== assignment.jobId || result.campaignId !== assignment.campaignId ||
-      result.runId !== assignment.runId ||
       result.leaseGeneration !== assignment.lease.generation ||
       result.evaluator?.semanticsRevision !== assignment.evaluator?.semanticsRevision ||
       result.evaluator?.buildId !== assignment.evaluator?.buildId || BigInt(partial.chunkInterval.startId) !== cursor)
@@ -102,7 +101,6 @@ export function mergeUnitResults(assignment, partials) {
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
-    runId: assignment.runId,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value.toString()])),

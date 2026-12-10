@@ -128,6 +128,7 @@ export class NativeReplayExecutor implements WinnerReplayExecutor {
 
 export interface ReplaySupervisorOptions {
   executablePath: string;
+  executor?: WinnerReplayExecutor;
   pollIntervalMs?: number;
   maintenanceIntervalMs?: number;
   maintenancePageSize?: number;
@@ -143,7 +144,8 @@ export interface ReplaySupervisorOptions {
 /** Durable replay scheduler. Multiple instances coordinate through expiring SQLite claims. */
 export class ReplaySupervisor {
   readonly #service: ReplayPort;
-  readonly #options: Required<ReplaySupervisorOptions>;
+  readonly #options: Required<Omit<ReplaySupervisorOptions, "executor">>;
+  readonly #executor: WinnerReplayExecutor | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
   #activeChild: ChildProcessWithoutNullStreams | undefined;
@@ -155,6 +157,7 @@ export class ReplaySupervisor {
 
   constructor(service: ReplayPort, options: ReplaySupervisorOptions) {
     this.#service = service;
+    this.#executor = options.executor;
     this.#options = {
       executablePath: options.executablePath,
       pollIntervalMs: options.pollIntervalMs ?? 250,
@@ -207,11 +210,20 @@ export class ReplaySupervisor {
     this.#ingestionsSinceReplay = 0;
     try {
       const executableWork = { ...work, checkpoint: await this.#service.readReplayCheckpoint(work) };
-      const slice = await invoke(this.#options.executablePath, executableWork, {
-        timeoutMs: this.#options.timeoutMs, killGraceMs: this.#options.killGraceMs,
-        instructionBudget: this.#options.instructionBudget,
-        onChild: child => { this.#activeChild = child; },
-      });
+      let slice;
+      if (this.#executor) {
+        const executed = await this.#executor.runSlice({ replayId: work.replayId, semanticsRevision: work.semanticsRevision,
+          sourceEvaluatorBuildId: "local-source", length: work.length, candidateId: work.candidateId,
+          claimedScore: work.claimedScore, generation: String(work.generation), checkpoint: executableWork.checkpoint });
+        slice = { status: executed.status, steps: executed.steps, actualScore: executed.actualScore,
+          ...(executed.checkpoint ? { checkpoint: Buffer.from(executed.checkpoint) } : {}) };
+      } else {
+        slice = await invoke(this.#options.executablePath, executableWork, {
+          timeoutMs: this.#options.timeoutMs, killGraceMs: this.#options.killGraceMs,
+          instructionBudget: this.#options.instructionBudget,
+          onChild: child => { this.#activeChild = child; },
+        });
+      }
       return await this.#service.recordReplaySliceDurable(work, slice);
     } catch (error) {
       this.#service.retryReplay(work);
@@ -253,7 +265,7 @@ export class ReplaySupervisor {
   }
 
   async #runMaintenancePage(): Promise<void> {
-    this.#service.sweepExpiredRuns(this.#options.maintenancePageSize);
+    this.#service.sweepExpiredLeases(this.#options.maintenancePageSize);
     this.#service.recoverInterruptedReplays(this.#options.recoveryPageSize);
   }
 

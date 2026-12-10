@@ -26,13 +26,13 @@ test("campaign list round trips generated evaluator metadata", () => {
     evaluator: { semanticsRevision: "sem-v1", buildId: "build-a" } }]);
 });
 
-test("run lease transport uses requested ranges and prefix-only assignments", () => {
-  const request = new Runs.LeaseCandidateRangesRequest().setRequestedRanges(10);
+test("account campaign lease transport uses account-scoped request IDs and prefix-only assignments", () => {
+  const request = new Runs.LeaseCandidateRangesRequest().setRequestedRanges(10).setRequestId("request-a");
   const decodedRequest = Runs.LeaseCandidateRangesRequest.deserializeBinary(request.serializeBinary()).toObject();
-  assert.deepEqual(decodedRequest, { requestedRanges: 10 });
+  assert.deepEqual(decodedRequest, { requestedRanges: 10, requestId: "request-a" });
 
   const assignment = new Runs.AssignedCandidateRange().setJobId("job-id").setCampaignId("campaign-a")
-    .setRunId("run-id").setPrefix("000000a")
+    .setPrefix("000000a")
     .setLease(new Runs.LeaseMetadata().setGeneration("18446744073709551615").setToken("opaque")
       .setExpiresAtMs("1900000000000"));
   const decodedAssignment = Runs.AssignedCandidateRange.deserializeBinary(assignment.serializeBinary()).toObject();
