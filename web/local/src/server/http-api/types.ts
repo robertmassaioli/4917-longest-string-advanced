@@ -68,4 +68,5 @@ export interface AccountCampaignRouteOptions {
 
 export type AccountCampaignRouteService = LocalApiService & {
   getReceipt?(submissionId: string): SubmissionReceipt | undefined | Promise<SubmissionReceipt | undefined>;
+  hasAcceptedSubmission?(submissionId: string): boolean | Promise<boolean>;
 };

@@ -308,6 +308,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS submission_receipts_by_job_received
         ON submission_receipts(job_id, received_at_ms, submission_id);
+      CREATE TABLE IF NOT EXISTS accepted_submission_tombstones (
+        submission_id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        generation TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        received_at_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS outbox (
         outbox_id TEXT PRIMARY KEY,
         kind TEXT NOT NULL,
@@ -948,6 +957,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         return this.#receipt(existing);
       }
 
+      const accepted = this.#db.prepare(`SELECT * FROM accepted_submission_tombstones WHERE submission_id=?`)
+        .get(submissionId) as { submission_id:string; job_id:string; generation:string; content_hash:string;
+          account_id:string; received_at_ms:number } | undefined;
+      if (accepted) {
+        if (accepted.content_hash !== contentHash || accepted.job_id !== assignment.jobId ||
+            accepted.generation !== assignment.lease.generation) {
+          throw new RangeError("submissionId already exists with conflicting content or identity");
+        }
+        if (accountId && accepted.account_id !== accountId) throw new RangeError("receipt belongs to another account");
+        return { submissionId, jobId: accepted.job_id, state: "received", validation: "pending",
+          receivedAt: isoTime(accepted.received_at_ms), result };
+      }
+
       this.#returnExpiredLeases(now, 32, accountId, assignment.campaignId);
 
       const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
@@ -997,6 +1019,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const row = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
       .get(submissionId) as ReceiptRow | undefined;
     return row ? this.#receipt(row) : undefined;
+  }
+
+  hasAcceptedSubmission(submissionIdValue: string): boolean {
+    const submissionId = requireText(submissionIdValue, "submissionId");
+    return Boolean(this.#db.prepare(`SELECT 1 FROM accepted_submission_tombstones WHERE submission_id=?`).get(submissionId));
   }
 
   /** Expand one immutable received receipt into a report row and deduplicated replay jobs. */

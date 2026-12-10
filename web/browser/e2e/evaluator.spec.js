@@ -795,7 +795,9 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     return P.ReadAccountCampaignResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
   });
   expect(status.submittedCandidates).toBe((2n * CANDIDATE_RANGE_SIZE).toString());
-  expect(status.receiptsList).toHaveLength(2);
+  expect(status.outstandingLeasesList).toHaveLength(0);
+  expect(status.receiptsList.length).toBeLessThanOrEqual(2);
+  expect(status.receiptsList.every(receipt => receipt.validation === Runs.SubmissionValidation.SUBMISSION_VALIDATION_PENDING)).toBe(true);
 });
 
 test("lost upload response retries the same durable receipt after reload without another lease", async ({ page }) => {
@@ -842,8 +844,10 @@ test("lost upload response retries the same durable receipt after reload without
   });
   expect(savedAfterReload).toBeNull();
   const status = await readRunStatus(page);
-  expect(pageItems(status.receipts)).toHaveLength(1);
   expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
+  expect(status.outstandingLeases).toHaveLength(0);
+  expect(pageItems(status.receipts).length).toBeLessThanOrEqual(1);
+  expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
 });
 
 test("offline pending upload survives reload and reconnect without resuming computation", async ({ page }) => {

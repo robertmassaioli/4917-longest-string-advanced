@@ -206,9 +206,16 @@ export class SqliteLeaderboardProductStore {
         .run(submission.account_id, submission.campaign_id);
     }
     for (const jobId of cleanupJobIds) {
-      const submission = this.#db.prepare(`SELECT submission_id FROM submission_receipts WHERE job_id=?`).get(jobId) as {submission_id:string}|undefined;
+      const submission = this.#db.prepare(`SELECT r.submission_id,r.generation,r.content_hash,r.received_at_ms,
+        j.account_id,j.campaign_id FROM submission_receipts r JOIN jobs j ON j.job_id=r.job_id WHERE r.job_id=?`).get(jobId) as
+        {submission_id:string;generation:string;content_hash:string;received_at_ms:number;account_id:string;campaign_id:string}|undefined;
       this.#db.prepare("DELETE FROM reported_intervals WHERE job_id=?").run(jobId);
       if (submission) {
+        this.#db.prepare(`INSERT INTO accepted_submission_tombstones
+          (submission_id,job_id,generation,content_hash,account_id,campaign_id,received_at_ms)
+          VALUES (?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO NOTHING`)
+          .run(submission.submission_id,jobId,submission.generation,submission.content_hash,submission.account_id,
+            submission.campaign_id,submission.received_at_ms);
         this.#db.prepare("DELETE FROM submission_replay_claims WHERE submission_id=?").run(submission.submission_id);
         this.#db.prepare("DELETE FROM submission_receipts WHERE submission_id=?").run(submission.submission_id);
       }
