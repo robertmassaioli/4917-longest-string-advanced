@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { CANDIDATE_RANGE_SIZE, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, effectiveProgramLength, UINT64_EXCLUSIVE_END, type AssignedInterval } from "../../../../shared/domain.ts";
 import { LocalDomainService } from "../../src/server/local-service.ts";
 
 const RANGE = CANDIDATE_RANGE_SIZE;
@@ -173,6 +173,87 @@ test("accepted product commit deletes terminal operational rows and preserves ca
   const db = new Database(h.databasePath);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE job_id=?").get(assignment.jobId)?.count, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM submission_receipts WHERE submission_id='accepted-submission'").get()?.count, 0);
+  db.close();
+});
+
+test("live full-range submissions go through independent validation, credit, product commit, and cleanup", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const primary = service.requestCandidateRanges({ accountId: "primary-account", campaignId: "campaign-1", requestId: "live-primary", requestedRanges: 1 });
+  assert.equal(primary.status, "leased");
+  if (primary.status !== "leased") return;
+  const sameAccountNextRange = service.requestCandidateRanges({ accountId: "primary-account", campaignId: "campaign-1", requestId: "same-account-replay", requestedRanges: 1 });
+  assert.equal(sameAccountNextRange.status, "leased");
+  if (sameAccountNextRange.status === "leased") assert.notDeepEqual(sameAccountNextRange.assignment.interval, primary.assignment.interval,
+    "the same account may receive new work, but cannot be assigned its own replay");
+  const replay = service.requestCandidateRanges({ accountId: "replay-account", campaignId: "campaign-1", requestId: "live-replay", requestedRanges: 1 });
+  assert.equal(replay.status, "leased");
+  if (replay.status !== "leased") return;
+  assert.deepEqual(replay.assignment.interval, primary.assignment.interval);
+  assert.notEqual(replay.assignment.jobId, primary.assignment.jobId);
+  const rangeId = service.job(primary.assignment.jobId).rangeId;
+  assert.deepEqual(service.jobs(rangeId).map(job => job.role), ["primary", "replay"]);
+
+  service.submit({ accountId: "primary-account", submissionId: "live-primary-result", assignment: primary.assignment, result: reportFor(primary.assignment) });
+  const primaryIngestion = service.nextPendingIngestion();
+  assert.ok(primaryIngestion);
+  service.ingestOne(primaryIngestion.submissionId);
+  assert.equal(service.range(rangeId).state, "awaiting_replay");
+  assert.equal(service.account("primary-account").credit, 0, "primary gets no credit before range agreement");
+
+  service.submit({ accountId: "replay-account", submissionId: "live-replay-result", assignment: replay.assignment, result: reportFor(replay.assignment) });
+  const replayIngestion = service.nextPendingIngestion();
+  assert.ok(replayIngestion);
+  service.ingestOne(replayIngestion.submissionId);
+
+  const primaryAccount = service.account("primary-account");
+  const replayAccount = service.account("replay-account");
+  assert.deepEqual([primaryAccount.credit, primaryAccount.searchCredit, primaryAccount.validationCredit, primaryAccount.reliability], [1, 1, 0, 6]);
+  assert.deepEqual([replayAccount.credit, replayAccount.searchCredit, replayAccount.validationCredit, replayAccount.reliability], [1, 0, 1, 6]);
+  assert.deepEqual(service.jobs(rangeId).map(job => job.state), ["accepted", "accepted"]);
+  const db = new Database(h.databasePath);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE validation_range_id=?").get(rangeId) as {count:number}).count, 0);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM accepted_product_decisions").get() as {count:number}).count, 1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM submission_receipts").get() as {count:number}).count, 0);
+  db.close();
+});
+
+test("one account can request multiple ranges while leaving independent replay work for other accounts", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const outcome = service.requestCandidateRanges({ accountId: "fast-account", campaignId: "campaign-1", requestId: "two-ranges", requestedRanges: 2 });
+  assert.equal(outcome.status, "leased");
+  if (outcome.status !== "leased") return;
+  assert.equal(outcome.assignments?.length, 2);
+  assert.notDeepEqual(outcome.assignments?.[0]?.interval, outcome.assignments?.[1]?.interval);
+  const other = service.requestCandidateRanges({ accountId: "independent-account", campaignId: "campaign-1", requestId: "first-replay", requestedRanges: 1 });
+  assert.equal(other.status, "leased");
+  if (other.status === "leased") assert.deepEqual(other.assignment.interval, outcome.assignments?.[0]?.interval);
+});
+
+test("winner replay completion commits retained program attribution with range acceptance", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const primary = service.requestCandidateRanges({ accountId: "winner-primary", campaignId: "campaign-1", requestId: "winner-primary", requestedRanges: 1 });
+  const replay = service.requestCandidateRanges({ accountId: "winner-replay", campaignId: "campaign-1", requestId: "winner-replay", requestedRanges: 1 });
+  assert.equal(primary.status, "leased"); assert.equal(replay.status, "leased");
+  if (primary.status !== "leased" || replay.status !== "leased") return;
+  const candidateId = primary.assignment.interval.startId;
+  const length = effectiveProgramLength(BigInt(candidateId), 16);
+  const resultFor = (assignment: AssignedInterval) => {
+    const width = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+    return { protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+      leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+      outcomes: { halted: "1", cycled: (width - 1n).toString(), pruned: "0", errors: "0" },
+      winnersByLength: { [length]: { bestScore: "1", winners: [{ id: candidateId }] } } };
+  };
+  service.submit({ accountId: "winner-primary", submissionId: "winner-primary-result", assignment: primary.assignment, result: resultFor(primary.assignment) });
+  service.submit({ accountId: "winner-replay", submissionId: "winner-replay-result", assignment: replay.assignment, result: resultFor(replay.assignment) });
+  for (const submissionId of ["winner-primary-result", "winner-replay-result"]) service.ingestOne(submissionId);
+  const winnerReplay = service.claimReplayOne();
+  assert.ok(winnerReplay);
+  assert.equal(service.recordReplaySlice(winnerReplay, { status: "halted", actualScore: "1", steps: "1" }), "replayed");
+  const db = new Database(h.databasePath);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM leaderboard_programs WHERE candidate_id=?").get(candidateId) as {count:number}).count, 1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM leaderboard_program_contributors WHERE candidate_id=?").get(candidateId) as {count:number}).count, 2);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM jobs").get() as {count:number}).count, 0);
   db.close();
 });
 

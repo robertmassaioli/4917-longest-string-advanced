@@ -498,10 +498,16 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
 
   #mergeValidationOwnership(survivor: string, loser: string): void {
     if (this.#tableExists("validation_accounts")) {
-      const a = this.#db.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id=?").get(survivor) as {reliability:number;trusted:number;credit:number}|undefined;
-      const b = this.#db.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id=?").get(loser) as {reliability:number;trusted:number;credit:number}|undefined;
+      const columns=this.#db.pragma("table_info(validation_accounts)") as Array<{name:string}>;
+      const hasCategories=columns.some(column=>column.name==="search_credit")&&columns.some(column=>column.name==="validation_credit");
+      const selection=hasCategories?"reliability,trusted,credit,search_credit,validation_credit":"reliability,trusted,credit";
+      const a = this.#db.prepare(`SELECT ${selection} FROM validation_accounts WHERE account_id=?`).get(survivor) as {reliability:number;trusted:number;credit:number;search_credit?:number;validation_credit?:number}|undefined;
+      const b = this.#db.prepare(`SELECT ${selection} FROM validation_accounts WHERE account_id=?`).get(loser) as {reliability:number;trusted:number;credit:number;search_credit?:number;validation_credit?:number}|undefined;
       if (a && b) {
-        this.#db.prepare("UPDATE validation_accounts SET reliability=?,trusted=?,credit=? WHERE account_id=?")
+        if(hasCategories) this.#db.prepare("UPDATE validation_accounts SET reliability=?,trusted=?,credit=?,search_credit=?,validation_credit=? WHERE account_id=?")
+          .run(a.reliability + b.reliability - 5, a.trusted || b.trusted ? 1 : 0, a.credit + b.credit,
+            (a.search_credit??0)+(b.search_credit??0),(a.validation_credit??0)+(b.validation_credit??0),survivor);
+        else this.#db.prepare("UPDATE validation_accounts SET reliability=?,trusted=?,credit=? WHERE account_id=?")
           .run(a.reliability + b.reliability - 5, a.trusted || b.trusted ? 1 : 0, a.credit + b.credit, survivor);
         this.#db.prepare("DELETE FROM validation_accounts WHERE account_id=?").run(loser);
       } else if (b) this.#db.prepare("UPDATE validation_accounts SET account_id=? WHERE account_id=?").run(survivor, loser);

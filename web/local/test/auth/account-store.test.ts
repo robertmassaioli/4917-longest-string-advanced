@@ -34,7 +34,7 @@ test("provider linking is explicit and account merge combines owned records whil
   const sessionHash=createHash("sha256").update("merge-session").digest("hex");
   await accounts.createSession(sessionHash,"new-2",60_000);
   const db=new Database(path);
-  db.exec(`INSERT INTO validation_accounts VALUES('new-1',6,0,2),('new-2',8,1,3);
+  db.exec(`INSERT INTO validation_accounts(account_id,reliability,trusted,credit,search_credit,validation_credit) VALUES('new-1',6,0,2,1,1),('new-2',8,1,3,2,1);
     INSERT INTO validation_ranges(range_id,state) VALUES('range-a','accepted'),('range-b','accepted');
     INSERT INTO validation_jobs(job_id,range_id,role,cycle,state,account_id) VALUES('worker-a','range-a','primary',1,'accepted','new-1'),('worker-b','range-b','primary',1,'accepted','new-2');
     INSERT INTO validation_job_history VALUES('worker-a',1,'new-1',0,1),('worker-b',1,'new-2',1,1);
@@ -52,6 +52,7 @@ test("provider linking is explicit and account merge combines owned records whil
   try {
     assert.equal((read.prepare("SELECT count(*) AS n FROM account_identities WHERE account_id='new-1'").get() as any).n,3);
     assert.deepEqual(read.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id='new-1'").get(),{reliability:9,trusted:1,credit:5});
+    assert.deepEqual(read.prepare("SELECT search_credit,validation_credit FROM validation_accounts WHERE account_id='new-1'").get(),{search_credit:3,validation_credit:2});
     assert.equal((read.prepare("SELECT count(*) AS n FROM validation_jobs WHERE account_id='new-1'").get() as any).n,2);
     assert.equal((read.prepare("SELECT count(DISTINCT account_id) AS n FROM validation_job_history").get() as any).n,1);
     assert.equal((read.prepare("SELECT count(*) AS n FROM account_merge_validation_evidence WHERE original_account_id='new-2' AND surviving_account_id='new-1'").get() as any).n,1);

@@ -14,7 +14,7 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
     this.#clock = options.clock ?? Date.now; this.#id = options.idFactory ?? (() => crypto.randomUUID());
     this.#ownsDb = typeof path === "string"; this.#db = typeof path === "string" ? new Database(path) : path; this.#db.pragma("foreign_keys=ON");
     this.#db.exec(`
-      CREATE TABLE IF NOT EXISTS validation_accounts(account_id TEXT PRIMARY KEY, reliability INTEGER NOT NULL DEFAULT 5, trusted INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS validation_accounts(account_id TEXT PRIMARY KEY, reliability INTEGER NOT NULL DEFAULT 5, trusted INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0, search_credit INTEGER NOT NULL DEFAULT 0, validation_credit INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS validation_ranges(range_id TEXT PRIMARY KEY, state TEXT NOT NULL, cycle INTEGER NOT NULL DEFAULT 1, expiries INTEGER NOT NULL DEFAULT 0, reason TEXT, ingestion_complete INTEGER NOT NULL DEFAULT 0, cleanup_eligible_at INTEGER);
       CREATE TABLE IF NOT EXISTS validation_jobs(job_id TEXT PRIMARY KEY, range_id TEXT NOT NULL REFERENCES validation_ranges(range_id), role TEXT NOT NULL, cycle INTEGER NOT NULL, account_id TEXT, trusted INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, state TEXT NOT NULL, finding TEXT, valid INTEGER, raw_present INTEGER NOT NULL DEFAULT 0, credited INTEGER NOT NULL DEFAULT 0, negative_recorded INTEGER NOT NULL DEFAULT 0, UNIQUE(range_id,role,cycle));
       CREATE TABLE IF NOT EXISTS validation_job_history(job_id TEXT NOT NULL, generation INTEGER NOT NULL, account_id TEXT NOT NULL, trusted INTEGER NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(job_id,generation));
@@ -22,6 +22,9 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
       CREATE TABLE IF NOT EXISTS validation_events(event_key TEXT PRIMARY KEY, account_id TEXT NOT NULL, delta INTEGER NOT NULL, reason TEXT NOT NULL, policy_version TEXT NOT NULL);
     `);
     const rangeColumns = this.#db.prepare("PRAGMA table_info(validation_ranges)").all() as Array<{ name: string }>;
+    const accountColumns = this.#db.prepare("PRAGMA table_info(validation_accounts)").all() as Array<{name:string}>;
+    if (!accountColumns.some(column => column.name === "search_credit")) this.#db.exec("ALTER TABLE validation_accounts ADD COLUMN search_credit INTEGER NOT NULL DEFAULT 0");
+    if (!accountColumns.some(column => column.name === "validation_credit")) this.#db.exec("ALTER TABLE validation_accounts ADD COLUMN validation_credit INTEGER NOT NULL DEFAULT 0");
     if (!rangeColumns.some(column => column.name === "ingestion_complete")) this.#db.exec("ALTER TABLE validation_ranges ADD COLUMN ingestion_complete INTEGER NOT NULL DEFAULT 0");
     if (!rangeColumns.some(column => column.name === "cleanup_eligible_at")) this.#db.exec("ALTER TABLE validation_ranges ADD COLUMN cleanup_eligible_at INTEGER");
     this.#db.exec("CREATE INDEX IF NOT EXISTS validation_ranges_cleanup ON validation_ranges(state, ingestion_complete, cleanup_eligible_at, range_id)");
@@ -30,13 +33,17 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
   ensureAccount(accountId: string, trusted = false): void {
     this.#db.prepare("INSERT INTO validation_accounts(account_id,reliability,trusted) VALUES(?,5,?) ON CONFLICT(account_id) DO UPDATE SET trusted=excluded.trusted").run(accountId, +trusted);
   }
-  account(accountId: string): { reliability: number; trusted: boolean; credit: number } {
-    const r = this.#db.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id=?").get(accountId) as any;
-    if (!r) throw new RangeError("account does not exist"); return { reliability: r.reliability, trusted: !!r.trusted, credit: r.credit };
+  /** Create a default account for a live lease without changing administrator trust settings. */
+  ensureAccountIfMissing(accountId: string): void {
+    this.#db.prepare("INSERT OR IGNORE INTO validation_accounts(account_id,reliability,trusted) VALUES(?,5,0)").run(accountId);
   }
-  createRange(rangeId: string): void {
+  account(accountId: string): { reliability: number; trusted: boolean; credit: number; searchCredit:number; validationCredit:number } {
+    const r = this.#db.prepare("SELECT reliability,trusted,credit,search_credit,validation_credit FROM validation_accounts WHERE account_id=?").get(accountId) as any;
+    if (!r) throw new RangeError("account does not exist"); return { reliability: r.reliability, trusted: !!r.trusted, credit: r.credit, searchCredit:r.search_credit, validationCredit:r.validation_credit };
+  }
+  createRange(rangeId: string, primaryJobId?: string): void {
     this.#db.prepare("INSERT INTO validation_ranges(range_id,state) VALUES(?,'primary_available')").run(rangeId);
-    this.#queue(rangeId, "primary");
+    this.#queue(rangeId, "primary", primaryJobId);
   }
   range(rangeId: string): ValidationRange {
     const r = this.#db.prepare("SELECT range_id,state,cycle,expiries,reason FROM validation_ranges WHERE range_id=?").get(rangeId) as any;
@@ -47,9 +54,14 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
     if (!r) throw new RangeError("job does not exist"); return this.#job(r);
   }
   jobs(rangeId: string): ValidationJob[] { return (this.#db.prepare("SELECT * FROM validation_jobs WHERE range_id=? ORDER BY rowid").all(rangeId) as any[]).map(r=>this.#job(r)); }
-  #job(r: any): ValidationJob { return { jobId:r.job_id,rangeId:r.range_id,role:r.role,accountId:r.account_id,trusted:!!r.trusted,generation:r.generation,expiresAt:r.expires_at,state:r.state,finding:r.finding??undefined,valid:r.valid===null?undefined:!!r.valid }; }
-  #queue(range: string, role: ValidationRole): string { const id=this.#id(); const cycle=this.range(range).cycle; this.#db.prepare("INSERT INTO validation_jobs(job_id,range_id,role,cycle,state) VALUES(?,?,?, ?,'queued')").run(id,range,role,cycle); return id; }
-  assign(rangeId: string, role: ValidationRole, accountId: string, leaseMs: number): ValidationJob {
+  #job(r: any): ValidationJob { return { jobId:r.job_id,rangeId:r.range_id,role:r.role,accountId:r.account_id,trusted:!!r.trusted,cycle:r.cycle,generation:r.generation,expiresAt:r.expires_at,state:r.state,finding:r.finding??undefined,valid:r.valid===null?undefined:!!r.valid,credited:!!r.credited }; }
+  #queue(range: string, role: ValidationRole, requestedJobId?: string): string {
+    const cycle=this.range(range).cycle;
+    const base=requestedJobId??this.#id(); let jobId=base, suffix=1;
+    while(this.#db.prepare("SELECT 1 FROM validation_jobs WHERE job_id=?").get(jobId)) jobId=`${base}:${suffix++}`;
+    this.#db.prepare("INSERT INTO validation_jobs(job_id,range_id,role,cycle,state) VALUES(?,?,?, ?,'queued')").run(jobId,range,role,cycle); return jobId;
+  }
+  assign(rangeId: string, role: ValidationRole, accountId: string, leaseMs: number, jobId?: string): ValidationJob {
     if (!Number.isSafeInteger(leaseMs)||leaseMs<=0) throw new RangeError("lease duration must be positive");
     const now=this.#clock(); return this.#db.transaction(()=>{
       const a=this.account(accountId), range=this.range(rangeId);
@@ -57,6 +69,7 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
       if(range.state==="needs_review"||["accepted","rejected"].includes(range.state)) throw new RangeError("range does not accept assignments");
       let row=this.#db.prepare("SELECT * FROM validation_jobs WHERE range_id=? AND role=? AND state='queued' ORDER BY rowid LIMIT 1").get(rangeId,role) as any;
       if(!row) throw new RangeError("no queued job for role");
+      if(jobId && row.job_id!==jobId) throw new RangeError("queued validation job does not match the operational job");
       if(role!=="primary" && this.#db.prepare("SELECT 1 FROM validation_job_history WHERE job_id IN (SELECT job_id FROM validation_jobs WHERE range_id=?) AND account_id=? LIMIT 1").get(rangeId,accountId)) throw new RangeError("account must be distinct for validation roles");
       const generation=row.generation+1, expires=now+leaseMs;
       this.#db.prepare("UPDATE validation_jobs SET state='assigned',account_id=?,trusted=?,generation=?,expires_at=? WHERE job_id=?").run(accountId,+a.trusted,generation,expires,row.job_id);
@@ -77,7 +90,7 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
       return r;
     }).immediate();
   }
-  submitValidation(jobId: string,generation: number,finding: string,valid: boolean): ValidationJob {
+  submitValidation(jobId: string,generation: number,finding: string,valid: boolean,receivedAtMs?: number): ValidationJob {
     const now=this.#clock(); return this.#db.transaction(()=>{
       const j=this.job(jobId);
       if(j.generation!==generation) throw new RangeError("expired or stale assignment");
@@ -90,7 +103,12 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
         this.#adjudicate(j.rangeId);
         return this.job(jobId);
       }
-      if(j.expiresAt<=now) throw new RangeError("expired or stale assignment");
+      // A timely receipt ends the lease. Server-side winner replay may finish
+      // after the lease deadline, so validate against receipt time, not the
+      // later time at which dependent evidence becomes available.
+      const effectiveSubmissionTime=receivedAtMs??now;
+      if(!Number.isSafeInteger(effectiveSubmissionTime)||effectiveSubmissionTime<0||effectiveSubmissionTime>j.expiresAt)
+        throw new RangeError("expired or stale assignment");
       this.#db.prepare("UPDATE validation_jobs SET state='submitted',finding=?,valid=?,raw_present=1,expires_at=NULL WHERE job_id=?").run(finding,+valid,jobId);
       if(valid){this.#db.prepare("UPDATE validation_jobs SET state='passed' WHERE job_id=?").run(jobId);}
       else {this.#db.prepare("UPDATE validation_jobs SET state='failed' WHERE job_id=?").run(jobId);this.#event(`invalid:${jobId}`,j.accountId,-CandidateRangeValidationService.INVALID_PENALTY,"individually_invalid");if(j.trusted)this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='trusted_result_invalid' WHERE range_id=?").run(j.rangeId);}
@@ -131,7 +149,7 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
     this.#accept(range,pair);
   }
   #negative(job:ValidationJob):void {const changed=this.#db.prepare("UPDATE validation_jobs SET negative_recorded=1,state='rejected' WHERE job_id=? AND negative_recorded=0").run(job.jobId);if(changed.changes)this.#db.prepare("INSERT OR IGNORE INTO validation_events VALUES(?,?,?,?,?)").run(`negative:${job.jobId}`,job.accountId,0,"trusted_override_discrepancy","negative-outcome-v1");}
-  #accept(range:string,jobs:ValidationJob[]):void {this.#db.prepare("UPDATE validation_ranges SET state='accepted',reason=NULL WHERE range_id=? AND state!='accepted'").run(range);for(const j of jobs){const c=this.#db.prepare("UPDATE validation_jobs SET state='accepted',credited=1 WHERE job_id=? AND credited=0").run(j.jobId);if(c.changes){this.#db.prepare("UPDATE validation_accounts SET credit=credit+1 WHERE account_id=?").run(j.accountId);this.#event(`accepted:${j.jobId}`,j.accountId,1,"fully_validated_job");}} }
+  #accept(range:string,jobs:ValidationJob[]):void {this.#db.prepare("UPDATE validation_ranges SET state='accepted',reason=NULL WHERE range_id=? AND state!='accepted'").run(range);for(const j of jobs){const c=this.#db.prepare("UPDATE validation_jobs SET state='accepted',credited=1 WHERE job_id=? AND credited=0").run(j.jobId);if(c.changes){const category=j.role==="primary"?"search_credit":"validation_credit";this.#db.prepare(`UPDATE validation_accounts SET credit=credit+1,${category}=${category}+1 WHERE account_id=?`).run(j.accountId);this.#event(`accepted:${j.jobId}`,j.accountId,1,"fully_validated_job");}} }
   adminSelect(rangeId:string,jobId:string):void {this.#db.transaction(()=>{const j=this.job(jobId);if(j.rangeId!==rangeId||j.valid!==true)throw new RangeError("review selection must be a passing result for this range");const r=this.range(rangeId);if(r.state==="accepted"&&j.state==="accepted")return;if(r.state!=="needs_review")throw new RangeError("range is not under review");this.#accept(rangeId,[j]);}).immediate();}
   adminRejectAllAndRestart(rangeId:string):void {this.#db.transaction(()=>{const r=this.range(rangeId);if(r.state!=="needs_review")throw new RangeError("range is not under review");this.#db.prepare("INSERT INTO validation_cycles VALUES(?,?,?,'rejected_all_restart')").run(rangeId,r.cycle,r.expiries);this.#db.prepare("UPDATE validation_jobs SET state='rejected' WHERE range_id=? AND cycle=? AND state NOT IN ('failed','rejected')").run(rangeId,r.cycle);this.#db.prepare("UPDATE validation_ranges SET cycle=cycle+1,expiries=0,state='primary_available',reason=NULL,ingestion_complete=0,cleanup_eligible_at=NULL WHERE range_id=?").run(rangeId);this.#queue(rangeId,"primary");}).immediate();}
   #cleanupRange(rangeId:string):number {return this.#db.transaction(()=>{

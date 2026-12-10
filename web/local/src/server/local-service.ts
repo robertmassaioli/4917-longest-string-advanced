@@ -12,6 +12,7 @@ import {
   parseAssignedInterval,
   parseCanonicalUnitResult,
   parseDecimalUint,
+  canonicalRangeFindingBytes,
   UINT64_EXCLUSIVE_END,
   UINT64_MAX,
   type AssignedInterval,
@@ -81,6 +82,9 @@ interface JobRow {
   state: "leased" | "submitted";
   semantics_revision: string;
   build_id: string;
+  validation_range_id?: string | null;
+  validation_job_id?: string | null;
+  validation_role?: "primary" | "replay" | "tie_break" | null;
 }
 
 interface LeaseRequestRow extends JobRow {
@@ -248,6 +252,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         state TEXT NOT NULL CHECK (state IN ('leased', 'submitted')),
         semantics_revision TEXT NOT NULL,
         build_id TEXT NOT NULL,
+        validation_range_id TEXT,
+        validation_job_id TEXT,
+        validation_role TEXT CHECK (validation_role IS NULL OR validation_role IN ('primary','replay','tie_break')),
         CHECK (start_id <> end_id)
       );
       CREATE INDEX IF NOT EXISTS jobs_expired_by_account_campaign
@@ -373,6 +380,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       ["dispatch_changed_at_ms", "INTEGER"], ["dispatch_changed_by", "TEXT"]]) {
       if (!campaignColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE campaigns ADD COLUMN ${name} ${definition}`);
     }
+    const jobColumns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
+    if (!jobColumns.some(column => column.name === "validation_range_id")) this.#db.exec("ALTER TABLE jobs ADD COLUMN validation_range_id TEXT");
+    if (!jobColumns.some(column => column.name === "validation_job_id")) this.#db.exec("ALTER TABLE jobs ADD COLUMN validation_job_id TEXT");
+    if (!jobColumns.some(column => column.name === "validation_role")) this.#db.exec("ALTER TABLE jobs ADD COLUMN validation_role TEXT");
+    this.#db.exec("CREATE INDEX IF NOT EXISTS jobs_by_validation_range ON jobs(validation_range_id, validation_role, job_id)");
     const replayColumns = this.#db.prepare("PRAGMA table_info(replay_jobs)").all() as Array<{ name: string }>;
     if (!replayColumns.some(column => column.name === "execution_lease_token")) {
       this.#db.exec("ALTER TABLE replay_jobs ADD COLUMN execution_lease_token TEXT");
@@ -550,14 +562,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   ensureAccount(accountId: string, trusted = false) { return this.#candidateValidation.ensureAccount(accountId, trusted); }
   account(accountId: string) { return this.#candidateValidation.account(accountId); }
-  createRange(rangeId: string) { return this.#candidateValidation.createRange(rangeId); }
+  createRange(rangeId: string, primaryJobId?: string) { return this.#candidateValidation.createRange(rangeId, primaryJobId); }
   range(rangeId: string) { return this.#candidateValidation.range(rangeId); }
   job(jobId: string) { return this.#candidateValidation.job(jobId); }
   jobs(rangeId: string) { return this.#candidateValidation.jobs(rangeId); }
-  assign(rangeId: string, role: "primary" | "replay" | "tie_break", accountId: string, leaseMs: number) { return this.#candidateValidation.assign(rangeId, role, accountId, leaseMs); }
+  assign(rangeId: string, role: "primary" | "replay" | "tie_break", accountId: string, leaseMs: number, jobId?: string) { return this.#candidateValidation.assign(rangeId, role, accountId, leaseMs, jobId); }
   expire(jobId: string, generation: number) { return this.#candidateValidation.expire(jobId, generation); }
-  submitValidation(jobId: string, generation: number, finding: string, valid: boolean) { return this.#candidateValidation.submitValidation(jobId, generation, finding, valid); }
-  adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
+  submitValidation(jobId: string, generation: number, finding: string, valid: boolean, receivedAtMs?: number) { return this.#candidateValidation.submitValidation(jobId, generation, finding, valid, receivedAtMs); }
+  adminSelect(rangeId: string, jobId: string) {
+    return this.#db.transaction(() => {
+      this.#candidateValidation.adminSelect(rangeId, jobId);
+      this.#commitAcceptedRangeIfReady(rangeId);
+    }).immediate();
+  }
   adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
   cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
   markIngestionComplete(rangeId: string) { return this.#candidateValidation.markIngestionComplete(rangeId); }
@@ -753,7 +770,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const expiresAtMs = now + input.leaseDurationMs;
     isoTime(expiresAtMs);
 
-    return this.#db.transaction((): LeaseOutcome => {
+    try { return this.#db.transaction((): LeaseOutcome => {
       // Requeue expiry independently of request tombstones. A retry of the old
       // ID returns waiting below; a new ID can lease this same range now.
       this.#returnExpiredLeases(now, 32, accountId, campaignId);
@@ -789,14 +806,24 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const fixedRangeSize = CANDIDATE_RANGE_SIZE;
       if (campaign.length !== 16 || requested !== fixedRangeSize)
         throw new RangeError("clients must request exactly one full length-16 candidate range");
-      const ready = this.#db.prepare(`SELECT * FROM ready_intervals WHERE campaign_id = ?
+      const queuedValidation = this.#db.prepare(`SELECT v.range_id, v.job_id AS validation_job_id, v.role,
+          j.start_id, j.end_id FROM validation_jobs v
+        JOIN validation_ranges vr ON vr.range_id=v.range_id
+        JOIN jobs j ON j.validation_range_id=v.range_id
+        WHERE j.campaign_id=? AND v.state='queued' AND vr.state NOT IN ('accepted','rejected')
+          AND (v.role='primary' OR NOT EXISTS (SELECT 1 FROM validation_job_history h
+            JOIN validation_jobs prior ON prior.job_id=h.job_id WHERE prior.range_id=v.range_id AND h.account_id=?))
+        ORDER BY v.rowid LIMIT 1`).get(campaignId, accountId) as {
+          range_id: string; validation_job_id: string; role: "primary" | "replay" | "tie_break"; start_id: string; end_id: string;
+        } | undefined;
+      const ready = queuedValidation ? undefined : this.#db.prepare(`SELECT * FROM ready_intervals WHERE campaign_id = ?
         ORDER BY created_at_ms, ready_id LIMIT 1`).get(campaignId) as {
           ready_id: string; start_id: string; end_id: string; generation: string;
         } | undefined;
       const campaignEnd = candidateSpaceSize(campaign.length);
       let campaignCursor = BigInt(campaign.next_id);
-      let intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
-      while (!ready && intervalStart < campaignEnd) {
+      let intervalStart = queuedValidation ? BigInt(queuedValidation.start_id) : ready ? BigInt(ready.start_id) : campaignCursor;
+      while (!queuedValidation && !ready && intervalStart < campaignEnd) {
         const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
         if (!certificate) break;
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
@@ -804,10 +831,14 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         campaignCursor = certificate.rangeEnd;
         intervalStart = campaignCursor;
       }
-      const intervalEnd = ready ? BigInt(ready.end_id) : campaignEnd;
+      const intervalEnd = queuedValidation ? BigInt(queuedValidation.end_id) : ready ? BigInt(ready.end_id) : campaignEnd;
       const available = intervalEnd - intervalStart;
       if (available < 0n) throw new Error("ready interval inventory contains an empty or reversed range");
-      if (available === 0n) return { status: "exhausted" };
+      if (available === 0n) {
+        const pendingValidation = this.#db.prepare(`SELECT 1 FROM validation_jobs v JOIN jobs j ON j.validation_range_id=v.range_id
+          WHERE j.campaign_id=? AND v.state='queued' LIMIT 1`).get(campaignId);
+        return pendingValidation ? { status: "waiting" } : { status: "exhausted" };
+      }
 
       const activeRows = this.#db.prepare(`SELECT j.start_id, j.end_id FROM jobs j
         LEFT JOIN returned_jobs r ON r.job_id = j.job_id
@@ -831,20 +862,33 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         throw new Error("length-16 campaign cursor is not aligned to a complete nine-nibble candidate range");
       if (available < fixedRangeSize) return { status: "waiting", reason: "reservation-limit" };
       const end = intervalStart + fixedRangeSize;
+      const validationRangeId = queuedValidation?.range_id ?? `${campaignId}:${intervalStart}:${end}`;
+      const validationJobId = queuedValidation?.validation_job_id;
+      const validationRole = queuedValidation?.role ?? "primary";
       const job: JobRow = {
         job_id: this.#idFactory(), campaign_id: campaignId, account_id: accountId, length: campaign.length,
         start_id: intervalStart.toString(), end_id: end.toString(),
         generation: ready ? (BigInt(ready.generation) + 1n).toString() : "1",
         lease_token: this.#idFactory(), lease_expires_at_ms: expiresAtMs, state: "leased",
         semantics_revision: campaign.semantics_revision, build_id: campaign.build_id,
+        validation_range_id: validationRangeId, validation_job_id: validationJobId ?? undefined, validation_role: validationRole,
       };
+      if (!queuedValidation) this.#candidateValidation.createRange(validationRangeId, job.job_id);
+      this.#candidateValidation.ensureAccountIfMissing(accountId);
+      const validationJob = this.#candidateValidation.assign(validationRangeId, validationRole, accountId,
+        input.leaseDurationMs, validationJobId ?? job.job_id);
+      job.validation_job_id = validationJob.jobId;
+      job.generation = String(validationJob.generation);
       this.#db.prepare(`INSERT INTO jobs
         (job_id, campaign_id, account_id, length, start_id, end_id, generation, lease_token,
-         lease_expires_at_ms, state, semantics_revision, build_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?)`)
+         lease_expires_at_ms, state, semantics_revision, build_id, validation_range_id, validation_job_id, validation_role)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'leased', ?, ?, ?, ?, ?)`)
         .run(job.job_id, job.campaign_id, job.account_id, job.length, job.start_id, job.end_id, job.generation,
-          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id);
-      if (ready) {
+          job.lease_token, job.lease_expires_at_ms, job.semantics_revision, job.build_id, validationRangeId,
+          validationJob.jobId, validationRole);
+      if (queuedValidation) {
+        // The queued role is backed by the original persisted interval.
+      } else if (ready) {
         if (end === BigInt(ready.end_id)) this.#db.prepare("DELETE FROM ready_intervals WHERE ready_id = ?").run(ready.ready_id);
         else this.#db.prepare("UPDATE ready_intervals SET start_id = ? WHERE ready_id = ?").run(end.toString(), ready.ready_id);
       } else {
@@ -856,7 +900,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         .run(accountId, requestId, job.job_id, job.generation, job.lease_token, job.lease_expires_at_ms);
       const assignment = this.#assignment(job);
       return { status: "leased", assignment, assignments: [assignment] };
-    }).immediate();
+    }).immediate(); } catch (error) {
+      if (error instanceof RangeError && (error.message === "account must be distinct for validation roles" ||
+          error.message === "account Reliability is below zero")) return { status: "waiting", reason: "reservation-limit" };
+      throw error;
+    }
   }
 
   submit(input: SubmitUnitResultInput): SubmissionReceipt {
@@ -910,6 +958,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           job.generation !== assignment.lease.generation || job.lease_token !== assignment.lease.token ||
           job.semantics_revision !== assignment.evaluator.semanticsRevision || job.build_id !== assignment.evaluator.buildId) {
         throw new RangeError("assignment is stale or does not match the leased job");
+      }
+      if (job.validation_job_id) {
+        const validationJob = this.#candidateValidation.job(job.validation_job_id);
+        if (validationJob.state !== "assigned" || String(validationJob.generation) !== job.generation)
+          throw new RangeError("candidate-range validation assignment is no longer active");
       }
       if (job.lease_expires_at_ms <= now) throw new RangeError("assignment lease has expired");
       if (job.state !== "leased") throw new RangeError("job already has a submission receipt");
@@ -1011,8 +1064,96 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       this.#db.prepare(`UPDATE outbox SET dispatched_at_ms = ?
         WHERE outbox_id = ? AND kind = 'ingest-submission' AND dispatched_at_ms IS NULL`)
         .run(recordedAt, `ingest:${submissionId}`);
-      return this.#reportEvidence(submissionId);
+      const evidence = this.#reportEvidence(submissionId);
+      if (job.validation_range_id) this.#advanceValidatedRange(job.validation_range_id);
+      return evidence;
     }).immediate();
+  }
+
+  /** Move submitted range jobs into adjudication only after every claimed winner replay is terminal. */
+  #advanceValidatedRange(rangeId: string): void {
+    const candidates = this.#db.prepare(`SELECT v.job_id AS validation_job_id, v.generation AS validation_generation,
+        v.state AS validation_state, j.*, r.received_at_ms, r.result_json, r.submission_id, i.submission_id AS reported_submission
+      FROM validation_jobs v JOIN jobs j ON j.validation_job_id=v.job_id
+      LEFT JOIN submission_receipts r ON r.job_id=j.job_id
+      LEFT JOIN reported_intervals i ON i.job_id=j.job_id
+      WHERE v.range_id=? AND v.state='assigned' AND j.state='submitted'`)
+      .all(rangeId) as Array<JobRow & { validation_job_id: string; validation_generation: number; validation_state: string;
+        received_at_ms: number | null; result_json: string | null; submission_id: string | null; reported_submission: string | null }>;
+    for (const row of candidates) {
+      if (!row.result_json || !row.submission_id || row.reported_submission !== row.submission_id) continue;
+      const pending = this.#db.prepare(`SELECT 1 FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id=c.replay_id
+        WHERE c.submission_id=? AND r.state IN ('queued','running') LIMIT 1`).get(row.submission_id);
+      if (pending) continue;
+      const rejected = this.#db.prepare(`SELECT 1 FROM submission_replay_claims c JOIN replay_jobs r ON r.replay_id=c.replay_id
+        WHERE c.submission_id=? AND r.state='rejected' LIMIT 1`).get(row.submission_id);
+      const assignment = this.#assignment(row);
+      const result = JSON.parse(row.result_json) as CanonicalUnitResult;
+      const { validation: _validation, ...workerResult } = result;
+      const finding = canonicalRangeFindingBytes(workerResult, assignment);
+      this.#candidateValidation.submitValidation(row.validation_job_id, row.validation_generation, finding,
+        rejected === undefined, row.received_at_ms ?? undefined);
+    }
+    this.#commitAcceptedRangeIfReady(rangeId);
+  }
+
+  #advanceRangesForReplay(replayId: string): void {
+    const ranges = this.#db.prepare(`SELECT DISTINCT j.validation_range_id FROM submission_replay_claims c
+      JOIN submission_receipts r ON r.submission_id=c.submission_id JOIN jobs j ON j.job_id=r.job_id
+      WHERE c.replay_id=? AND j.validation_range_id IS NOT NULL`).all(replayId) as Array<{validation_range_id:string}>;
+    for (const row of ranges) this.#advanceValidatedRange(row.validation_range_id);
+  }
+
+  /** Credit, retained product projection, and operational cleanup share the outer SQLite transaction. */
+  #commitAcceptedRangeIfReady(rangeId: string): void {
+    const range = this.#candidateValidation.range(rangeId);
+    if (range.state !== "accepted") return;
+    if (!this.#db.prepare("SELECT 1 FROM jobs WHERE validation_range_id=? LIMIT 1").get(rangeId)) return;
+    const currentJobs = this.#candidateValidation.jobs(rangeId).filter(job => job.cycle === range.cycle);
+    if (currentJobs.some(job => ["queued", "assigned", "submitted"].includes(job.state))) return;
+    const selected = currentJobs.filter(job => job.state === "accepted");
+    if (selected.length === 0) return;
+    const accepted = selected.filter(job => job.credited);
+    const operationalFor = (job: (typeof selected)[number]) => {
+      const row = this.#db.prepare(`SELECT j.* FROM jobs j JOIN submission_receipts r ON r.job_id=j.job_id
+        JOIN reported_intervals i ON i.job_id=j.job_id WHERE j.validation_job_id=? AND j.state='submitted'
+        ORDER BY CAST(j.generation AS INTEGER) DESC LIMIT 1`).get(job.jobId) as JobRow | undefined;
+      if (!row) throw new RangeError(`accepted validation job ${job.jobId} has no ingested operational receipt`);
+      return { validation: job, operational: row };
+    };
+    const acceptedOperational = accepted.map(operationalFor);
+    const source = operationalFor(accepted[0] ?? selected[0]!);
+    const first = acceptedOperational[0] ?? source;
+    const resultRow = this.#db.prepare("SELECT result_json FROM submission_receipts WHERE job_id=?").get(source.operational.job_id) as {result_json:string};
+    const stored = JSON.parse(resultRow.result_json) as CanonicalUnitResult;
+    const programs: AcceptedLeaderboardProgram[] = [];
+    for (const [lengthText, bucket] of Object.entries(stored.winnersByLength)) {
+      const programLength = Number(lengthText);
+      for (const winner of bucket.winners) {
+        const candidateId = winner.id;
+        programs.push({ programLength, outputLength: bucket.bestScore, candidateId,
+          candidateRange: { startId: first.operational.start_id, endId: first.operational.end_id },
+          contributors: acceptedOperational.map(({ validation }) => ({ accountId: validation.accountId,
+            role: validation.role === "tie_break" ? "tie-break" as const : validation.role,
+            assuranceLabel: validation.trusted ? "trusted" as const : "untrusted" as const })) });
+      }
+    }
+    const cleanupJobIds = this.#db.prepare("SELECT job_id FROM jobs WHERE validation_range_id=? ORDER BY job_id")
+      .all(rangeId).map((row: any) => row.job_id as string);
+    const acceptedJobIds = acceptedOperational.map(({ operational }) => operational.job_id);
+    const campaignId = source.operational.campaign_id;
+    const semanticsRevision = source.operational.semantics_revision;
+    this.#leaderboardProducts.commitAcceptedRange({
+      decisionId: `${rangeId}:cycle:${range.cycle}`,
+      campaignId,
+      semanticsRevision,
+      acceptedJobIds,
+      cleanupJobIds,
+      programs,
+      committedAtMs: this.#clock(),
+    });
+    this.#candidateValidation.markIngestionComplete(rangeId);
+    this.#candidateValidation.cleanupEligible();
   }
 
   reportEvidence(submissionId: string): ReportEvidenceStatus {
@@ -1255,8 +1396,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
               score = excluded.score, replay_id = excluded.replay_id, updated_at_ms = excluded.updated_at_ms`)
             .run(work.semanticsRevision, work.length, work.candidateId, actualScore, work.replayId, now);
         }
+        this.#advanceRangesForReplay(work.replayId);
         return "replayed";
       }
+      this.#advanceRangesForReplay(work.replayId);
       return "rejected";
     }).immediate();
   }
@@ -1293,6 +1436,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   }
 
   #returnJob(job: JobRow, now: number): void {
+    if (job.validation_job_id) this.#candidateValidation.expire(job.validation_job_id, Number(job.generation));
     const generation = BigInt(job.generation) + 1n;
     if (generation > UINT64_MAX) throw new RangeError("lease generation exhausted uint64 space");
     const changed = this.#db.prepare(`UPDATE jobs SET generation = ?, lease_token = ?, lease_expires_at_ms = ?
@@ -1303,7 +1447,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare("INSERT INTO returned_jobs (job_id, returned_at_ms, reason) VALUES (?, ?, 'expired')")
       .run(job.job_id, now);
     this.#archiveLeaseRequest(job.job_id, job.lease_expires_at_ms + LEASE_REQUEST_RETRY_GRACE_MS, now);
-    this.#db.prepare(`INSERT INTO ready_intervals
+    if (!job.validation_range_id) this.#db.prepare(`INSERT INTO ready_intervals
       (ready_id, campaign_id, start_id, end_id, generation, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
   }
