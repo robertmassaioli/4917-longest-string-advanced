@@ -1,7 +1,7 @@
 # Contribution ledger integration contract
 
 The contribution adapter is independent of HTTP routing. The coordinator can wire
-the following public read endpoint without adding provider, guest, or account IDs
+the following public read endpoint without exposing provider, guest, or account IDs
 to its response:
 
 `GET /api/leaderboard/contributions?limit=100`
@@ -25,8 +25,8 @@ Read from `ContributionService.readSnapshot(limit)`. Return the snapshot as JSON
 Credit amounts are exact integer decimal strings. The endpoint is public and does
 not require login. It reads only completed bounded snapshots; before the first
 completed refresh the handler should return an empty not-ready response. Pending
-work is deliberately absent from public rankings. A guest's pending or accepted
-history remains available through the authenticated history path.
+work is deliberately absent from public rankings. Account history remains
+available through authenticated account reads.
 
 Account alias writes are authenticated and opt-in. `setAlias(accountId, alias,
 optedIn)` invalidates the public snapshot immediately; a later periodic refresh
@@ -46,8 +46,7 @@ Retries and split child jobs must inherit the same ID; independently awardable
 work must receive distinct IDs. The ledger atomically reserves each credit unit
 once, even when a split produces new job, execution, or delivery IDs.
 
-Guest linking must atomically persist `guest:<guestId> -> accountId` in the
-contribution identity projection as part of the account claim transaction. The
-SQLite account adapter does this in the same database transaction. The DynamoDB
-account adapter accepts `contributionIdentityLinks` and adds that Put item to
-the guest claim TransactWriteItems request.
+Contribution evidence uses the canonical account identity directly. New work is
+attributed to `account:<accountId>` at dispatch, and access checks use that same
+account ID. Legacy guest contribution rows and identity links are deleted during
+the pre-production cleanup; they are not migrated to accounts.

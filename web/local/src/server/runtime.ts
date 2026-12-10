@@ -254,7 +254,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
       const devMagicLinksEnabled = process.env.P18_PROFILE === "local" &&
         process.env.P18_DEV_MAGIC_LINKS_ENABLED !== "false" && !process.env.AWS_LAMBDA_FUNCTION_NAME &&
         !process.env.AWS_EXECUTION_ENV && process.env.NODE_ENV !== "production";
-      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, guests: service, devMagicLinksEnabled });
+      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, devMagicLinksEnabled });
     }
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,

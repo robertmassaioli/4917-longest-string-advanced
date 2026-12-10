@@ -3,11 +3,6 @@ import type { AssignedInterval, CanonicalUnitResult, DecimalUint } from "../../s
 /** Values returned by a coordinator port may be local or remote-backed. */
 export type Awaitable<T> = T | Promise<T>;
 
-export interface GuestSession {
-  guestId: string;
-  createdAt: string;
-}
-
 export interface Campaign {
   campaignId: string;
   length: number;
@@ -22,7 +17,7 @@ export type RunStopCondition =
 
 export interface Run {
   runId: string;
-  guestId: string;
+  accountId: string;
   campaignId: string;
   candidateAllowance: DecimalUint;
   allocatedCandidates: DecimalUint;
@@ -34,7 +29,7 @@ export interface Run {
 
 export interface CreateRunInput {
   runId: string;
-  guestId: string;
+  accountId: string;
   campaignId: string;
   candidateAllowance?: DecimalUint;
   stopCondition?: RunStopCondition;

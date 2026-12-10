@@ -333,13 +333,13 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 5 — Remove guest identities and make accounts the direct owners
 
-**Implementation status:** Proposed; not implemented. The runtime still creates and reads `guests` and `guest_sessions`, and guest ownership/membership tables remain ([`local-service.ts`](../web/local/src/server/local-service.ts#L237), [`account-store.ts`](../web/local/src/auth/account-store.ts#L35)).
+**Implementation status:** Implemented. New runs and contributions use account IDs directly; guest principals, sessions, API paths, memberships, claims, and identity links are removed. Startup deletes legacy guest-owned run trees and contribution rows without migration under Q6, while preserving Better Auth users/sessions and independent OAuth state/PKCE/nonce/replay protections.
 
-**Problem today:** The database creates a `guests` row and browser `guest_sessions` before authentication. Runs refer to a `guest_id`, and guest membership/claim tables later connect that identity to an account. OAuth login attempts may also retain a guest ID and guest-session token hash so the pre-login browser identity can be associated with the resulting account. This structure supports guest-owned activity before sign-in, but the product requires an account before a candidate range can be reserved. The OAuth binding permits the guest fields to be null, so they are not intrinsically required to authenticate. See [`guests` and related tables](notes/database-structure.md#L80) and [`http-api.ts`](../web/local/src/server/http-api.ts#L364).
+**Problem today:** The previous schema created a `guests` row and browser `guest_sessions` before authentication. Runs, contribution identities, and membership tables referred to those guest IDs, and OAuth attempts carried optional guest bindings. The product requires an account before user-specific work begins, so these guest structures were unnecessary. OAuth attempts now retain only the independent state, provider, origin, PKCE verifier, nonce, expiry, and consumed state needed for secure sign-in.
 
 **Goal:** Require authentication before any user-specific work begins and use the canonical account ID directly wherever the database currently uses a guest identity. Do not create a separate persistent guest principal or guest session cookie.
 
-**Proposed behavior:**
+**Implemented behavior:**
 
 - Complete account sign-in or creation first. Only after authentication succeeds may a client reserve a candidate range or create account-owned work.
 - Store `account_id` as the direct owner on runs and any other user-owned work records. Use the account identity directly for contribution aggregation and access checks.
@@ -347,15 +347,15 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Do not create guest membership/claim rows to connect a temporary identity to an account. Account linking between providers remains governed by Improvement 1.
 - Delete guest-owned records under Q6 before retiring guest tables. Do not migrate guest ownership or contribution history to accounts.
 
-**Storage outline:** Delete guest-owned rows and remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows without migrating their data. For future account-owned work, use direct account references where ownership is needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
+**Storage changes:** Delete guest-owned rows and remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows without migrating their data. For future account-owned work, use direct account references where ownership is needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
 
-**Removal outline (no guest-data migration):**
+**Startup removal (no guest-data migration):**
 
 1. Inventory guest references, including run ownership, contribution identities, pending work, OAuth attempts, memberships, and foreign keys.
 2. Delete guest identities and all dependent guest-owned rows; do not infer or backfill account ownership.
 3. Remove guest tables, guest-only columns and foreign keys, API methods, and cookie handling. Preserve independent OAuth login-attempt state required for secure sign-in.
 4. Ensure new work requires authentication and stores its account owner directly.
-5. Verify sign-in and OAuth callback security work with no guest cookie, and that users cannot reserve work until authenticated.
+5. Verify sign-in and OAuth callback security work without guest cookies, and that users cannot reserve work until authenticated.
 
 **Acceptance criteria:**
 

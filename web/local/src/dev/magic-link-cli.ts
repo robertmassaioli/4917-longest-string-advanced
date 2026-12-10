@@ -31,7 +31,7 @@ const store = new SqliteAccountStore(databasePath);
 const accounts = new AccountService(store);
 const messages: Array<{ to: string; url: string }> = [];
 const origin = process.env.BETTER_AUTH_BASE_URL?.trim() || process.env.P18_PUBLIC_ORIGIN?.trim() || "http://127.0.0.1:8000";
-const emailAuth = await createLocalEmailAuth({ databasePath, accounts, guests: { guestForTokenHash: () => undefined },
+const emailAuth = await createLocalEmailAuth({ databasePath, accounts,
   env: { ...process.env, BETTER_AUTH_BASE_URL: origin }, captureEmail: message => { messages.push(message); } });
 try {
   await emailAuth.auth.api.signInMagicLink({ body: { email, callbackURL: `${origin}/` }, headers: new Headers({ origin }) });

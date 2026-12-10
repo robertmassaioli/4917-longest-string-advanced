@@ -1,10 +1,10 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAdaptorServer } from "@hono/node-server";
 import { Hono, type MiddlewareHandler } from "hono";
 import { parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
-import { accountForRequest, enforceSameOrigin, guestForRequest, HttpError, privateHeaders, requestHostUrl, serveStatic } from "./http-api/http.ts";
+import { accountForRequest, enforceSameOrigin, HttpError, privateHeaders, requestHostUrl, serveStatic } from "./http-api/http.ts";
 import { registerAuthRoutes } from "./http-api/routes/auth.ts";
 import { registerPublicRoutes } from "./http-api/routes/public.ts";
 import { registerRunRoutes } from "./http-api/routes/runs.ts";
@@ -23,7 +23,6 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
   if (!Number.isSafeInteger(maxOutstandingUnits) || maxOutstandingUnits <= 0) throw new RangeError("maxOutstandingUnitsPerRun must be a positive safe integer");
   if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidatesPerRun must be positive");
   const idFactory = options.idFactory ?? randomUUID;
-  const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
 
   const app = new Hono<LocalApiEnvironment>();
   app.use("*", async (context, next) => {
@@ -63,7 +62,7 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
     return options.emailAuth.handler(context.req.raw);
   });
 
-  registerAuthRoutes(app, service, options, maxRequestBytes, idFactory, tokenFactory);
+  registerAuthRoutes(app, options, maxRequestBytes);
   registerPublicRoutes(app, service, options, maxOutstandingUnits, maxOutstandingCandidates);
   registerRunRoutes(app, service, {
     maxRequestBytes, maxOutstandingUnits, maxOutstandingCandidates,
@@ -111,11 +110,6 @@ export function listenLocalApi(server: ReturnType<typeof createLocalApiServer>, 
 }
 
 async function requireApiIdentity(request: Request, service: LocalApiService, options: LocalApiOptions): Promise<void> {
-  const guestId = await guestForRequest(request, service);
-  if (!guestId) throw new HttpError(401, "guest session required");
-  if (!options.accountAuth) return;
   const accountId = await accountForRequest(request, options);
   if (!accountId) throw new HttpError(401, "account sign-in required");
-  if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId }, guestId))
-    throw new HttpError(403, "guest session is not linked to the signed-in account");
 }

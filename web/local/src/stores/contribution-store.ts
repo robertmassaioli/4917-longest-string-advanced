@@ -11,21 +11,18 @@ export class SqliteContributionStore implements ContributionStore {
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS contribution_pending (
         event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, execution_id TEXT NOT NULL, identity_key TEXT NOT NULL,
-        identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')), category TEXT NOT NULL CHECK(category IN ('search','validation')),
+        identity_kind TEXT NOT NULL CHECK(identity_kind = 'account'), category TEXT NOT NULL CHECK(category IN ('search','validation')),
         occurred_at_ms INTEGER NOT NULL, weight_version TEXT, assigned_amount TEXT, policy_version TEXT, evidence_refs_json TEXT NOT NULL, credit_unit_id TEXT
       );
       CREATE TABLE IF NOT EXISTS contribution_ledger (
         ledger_event_id TEXT PRIMARY KEY, source_event_id TEXT NOT NULL UNIQUE, adjustment_of TEXT,
-        identity_key TEXT NOT NULL, identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')),
+        identity_key TEXT NOT NULL, identity_kind TEXT NOT NULL CHECK(identity_kind = 'account'),
         category TEXT NOT NULL CHECK(category IN ('search','validation')), amount TEXT NOT NULL, job_id TEXT, execution_id TEXT,
         occurred_at_ms INTEGER NOT NULL, weight_version TEXT, policy_version TEXT NOT NULL, evidence_refs_json TEXT NOT NULL, credit_unit_id TEXT
       );
       CREATE INDEX IF NOT EXISTS contribution_ledger_by_time ON contribution_ledger(occurred_at_ms);
       CREATE TABLE IF NOT EXISTS contribution_aliases (
         account_id TEXT PRIMARY KEY, alias TEXT, alias_key TEXT, opted_in INTEGER NOT NULL CHECK(opted_in IN (0,1)), deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))
-      );
-      CREATE TABLE IF NOT EXISTS contribution_identity_links (
-        identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL, account_id TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS contribution_suppressed (
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL
@@ -51,6 +48,11 @@ export class SqliteContributionStore implements ContributionStore {
       );
       INSERT OR IGNORE INTO contribution_snapshot_meta(meta_key,revision) VALUES('public',0);
     `);
+    for (const table of ["contribution_pending", "contribution_ledger", "contribution_suppressed", "contribution_snapshot_build_totals"])
+      if (this.#tableExists(table) && this.#columnExists(table, "identity_kind"))
+        this.#db.prepare(`DELETE FROM ${table} WHERE identity_kind='guest'`).run();
+    this.#removeGuestContributionSchema();
+    this.#db.exec("DROP TABLE IF EXISTS contribution_identity_links");
     this.#migrateAliasKeys();
     this.#migrateLeaderboardAvatars();
     const snapshotColumns = new Set((this.#db.pragma("table_info(contribution_snapshots)") as Array<{name:string}>).map(column => column.name));
@@ -70,6 +72,29 @@ export class SqliteContributionStore implements ContributionStore {
     if (!pendingColumns.has("credit_unit_id")) this.#db.exec("ALTER TABLE contribution_pending ADD COLUMN credit_unit_id TEXT");
     this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS contribution_ledger_credit_unit ON contribution_ledger(credit_unit_id) WHERE adjustment_of IS NULL AND credit_unit_id IS NOT NULL");
   }
+  #tableExists(table: string): boolean {
+    return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
+  }
+  #columnExists(table: string, column: string): boolean {
+    return (this.#db.pragma(`table_info("${table.replaceAll('"','""')}")`) as Array<{name:string}>).some(row => row.name === column);
+  }
+  #removeGuestContributionSchema(): void {
+    for (const table of ["contribution_pending", "contribution_ledger", "contribution_suppressed", "contribution_snapshot_build_totals"]) {
+      const definition = this.#db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table) as {sql:string} | undefined;
+      if (!definition?.sql || !definition.sql.includes("guest")) continue;
+      const rebuilt = definition.sql.replace(/CHECK\s*\(\s*identity_kind\s+IN\s*\([^)]*\)\s*\)/gi, "CHECK(identity_kind = 'account')");
+      if (rebuilt === definition.sql) continue;
+      const oldTable = `${table}_with_guest_schema`;
+      const columns = (this.#db.pragma(`table_info("${table}")`) as Array<{name:string}>).map(row => row.name);
+      this.#db.transaction(() => {
+        this.#db.exec(`ALTER TABLE "${table}" RENAME TO "${oldTable}"`);
+        this.#db.exec(rebuilt);
+        this.#db.exec(`INSERT INTO "${table}" (${columns.map(name => `"${name}"`).join(",")}) SELECT ${columns.map(name => `"${name}"`).join(",")} FROM "${oldTable}"`);
+        this.#db.exec(`DROP TABLE "${oldTable}"`);
+      }).immediate();
+    }
+  }
+
   close(): void { this.#db.close(); }
 
   async recordPending(e: ContributionEvidence): Promise<"recorded" | "already-recorded"> {
@@ -137,16 +162,6 @@ export class SqliteContributionStore implements ContributionStore {
     }).immediate();
   }
 
-  /** Call transactionally with account guest claiming; projection resolves linked guest events without copying ledger rows. */
-  async linkGuestToAccount(guestId: string, accountId: string): Promise<void> {
-    const key = identityKey({ kind: "guest", guestId });
-    this.#db.transaction(() => {
-      const prior = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key = ?").get(key) as { account_id: string } | undefined;
-      if (prior && prior.account_id !== accountId) throw new RangeError("guest contribution identity is already linked");
-      this.#db.prepare("INSERT OR IGNORE INTO contribution_identity_links VALUES (?, 'guest', ?)").run(key, accountId);
-      this.#invalidateSnapshot();
-    }).immediate();
-  }
   async setAlias(accountId: string, alias: string | null, optedIn: boolean): Promise<void> {
     this.#db.transaction(() => {
       const prior = this.#db.prepare("SELECT deleted FROM contribution_aliases WHERE account_id=?").get(accountId) as {deleted:number}|undefined;
@@ -204,9 +219,7 @@ export class SqliteContributionStore implements ContributionStore {
         const save = this.#db.transaction(() => {
           for (const source of rows) {
             if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(source.identity_key)) continue;
-            const link = this.#db.prepare("SELECT account_id FROM contribution_identity_links WHERE identity_key=?").get(source.identity_key) as {account_id:string}|undefined;
-            const owner = link?.account_id ?? (source.identity_kind === "account" ? source.identity_key.slice("account:".length) : undefined);
-            if (!owner) continue;
+            const owner = source.identity_key.slice("account:".length);
             if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${owner}`)) continue;
             const account = this.#db.prepare("SELECT robohash_id FROM accounts WHERE account_id=?").get(owner) as {robohash_id:string}|undefined;
             if (!account?.robohash_id) continue;
@@ -337,7 +350,7 @@ export class SqliteContributionStore implements ContributionStore {
 function normalizedAliasKey(alias: string): string { return alias.trim().normalize("NFKC").toLowerCase(); }
 function values(search: bigint, validation: bigint) { const s = search.toString(), v = validation.toString(); return { search: s, validation: v, total: (search + validation).toString() }; }
 function compareTotals(a:any,b:any):number { const aa=BigInt(a.search)+BigInt(a.validation),bb=BigInt(b.search)+BigInt(b.validation); return aa>bb?-1:aa<bb?1:a.alias.localeCompare(b.alias,"en",{sensitivity:"base"}) || String(a.robohash_id??"").localeCompare(String(b.robohash_id??"")); }
-function identityKey(i: ContributionIdentity): string { return `${i.kind}:${i.kind === "guest" ? i.guestId : i.accountId}`; }
+function identityKey(i: ContributionIdentity): string { return `account:${i.accountId}`; }
 function samePending(row: any, e: ContributionEvidence, key: string): boolean {
   return row.credit_unit_id === e.creditUnitId && row.job_id === e.jobId && row.execution_id === e.executionId && row.identity_key === key && row.category === e.category &&
     row.occurred_at_ms === e.occurredAtMs && row.weight_version === e.assignedWeightVersion && row.assigned_amount === e.assignedAmount &&

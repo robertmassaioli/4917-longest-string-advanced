@@ -29,10 +29,9 @@ export interface AccountLoginOptions {
   /** Test seam for the OAuth protocol helpers. */
   openidClient?: () => Promise<typeof import("openid-client")>;
 }
-export interface GuestLoginBinding { guestId: string | null; guestSessionTokenHash: string | null; }
-export interface AccountLoginResult { accountId: string; sessionToken: string; guestClaim: "none" | "claimed" | "already-linked"; }
+export interface AccountLoginResult { accountId: string; sessionToken: string; }
 
-/** OAuth begin/callback coordinator. Attempts are short-lived, single-use, and bound to one browser guest session. */
+/** OAuth begin/callback coordinator. Attempts are short-lived, single-use, and bound to the expected origin. */
 export class AccountLoginService {
   readonly #store: AccountStore;
   readonly #accounts: AccountService;
@@ -58,17 +57,16 @@ export class AccountLoginService {
   providerEnabled(provider: AccountProvider): boolean { return !!this.#providerConfig(provider); }
 
   /** Creates and persists a fresh attempt before returning the provider redirect URL. */
-  async begin(provider: AccountProvider, binding: GuestLoginBinding): Promise<URL> {
+  async begin(provider: AccountProvider): Promise<URL> {
     const client = this.#providerConfig(provider);
     if (!client) throw new Error(`${provider} sign-in is not configured`);
-    validateBinding(binding);
     const oidc = await this.#openidClient();
     const state = this.#randomValue(32), codeVerifier = oidc.randomPKCECodeVerifier();
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(state)) throw new Error("random state generator returned an invalid value");
     const nonce = provider === "google" ? oidc.randomNonce() : null;
     const stateHash = sha256(state), now = checkedNow(this.#clock());
     const attempt: OAuthLoginAttempt = { stateHash, provider, expectedOrigin: this.#config.publicOrigin,
-      guestId: binding.guestId, guestSessionTokenHash: binding.guestSessionTokenHash, codeVerifier, nonce,
+      codeVerifier, nonce,
       expiresAtMs: now + ATTEMPT_LIFETIME_MS, consumedAtMs: null };
     const redirectUri = callbackUri(this.#config.publicOrigin, provider);
     const challenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
@@ -87,14 +85,13 @@ export class AccountLoginService {
   }
 
   /** Validates and consumes state before contacting a provider, then returns a local session token. */
-  async callback(provider: AccountProvider, callbackUrl: URL, binding: GuestLoginBinding): Promise<AccountLoginResult> {
-    validateBinding(binding);
+  async callback(provider: AccountProvider, callbackUrl: URL): Promise<AccountLoginResult> {
     if (callbackUrl.origin !== this.#config.publicOrigin || callbackUrl.pathname !== `/api/account/callback/${provider}`)
       throw new TypeError("OAuth callback origin or path is invalid");
     const state = callbackUrl.searchParams.get("state");
     if (!state || state.length > 256) throw new TypeError("OAuth state is missing or invalid");
     const attempt = await this.#store.consumeOAuthLoginAttempt({ stateHash: sha256(state), provider, expectedOrigin: this.#config.publicOrigin,
-      guestId: binding.guestId, guestSessionTokenHash: binding.guestSessionTokenHash, nowMs: checkedNow(this.#clock()) });
+      nowMs: checkedNow(this.#clock()) });
     if (!attempt || attempt.provider !== provider) throw new TypeError("OAuth login attempt is invalid, expired, or already used");
     const denial = callbackUrl.searchParams.get("error");
     if (denial) throw new TypeError(denial === "access_denied" ? "sign-in was cancelled" : "provider denied sign-in");
@@ -102,12 +99,10 @@ export class AccountLoginService {
     if (!code || code.length > 4096) throw new TypeError("OAuth authorization code is missing or invalid");
     const identity = provider === "google" ? await this.#googleIdentity(callbackUrl, attempt) : await this.#githubIdentity(code, attempt);
     const account = await this.#accounts.signIn(identity);
-    let guestClaim: AccountLoginResult["guestClaim"] = "none";
-    if (attempt.guestId !== null) guestClaim = await this.#accounts.claimCurrentGuest(attempt.guestId, account.accountId);
     const sessionToken = this.#tokenFactory();
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(sessionToken)) throw new Error("session token generator returned an invalid value");
     await this.#accounts.createSession(sha256(sessionToken), account.accountId, ACCOUNT_SESSION_LIFETIME_MS);
-    return { accountId: account.accountId, sessionToken, guestClaim };
+    return { accountId: account.accountId, sessionToken };
   }
 
   async #googleIdentity(callbackUrl: URL, attempt: OAuthLoginAttempt): Promise<ProviderIdentity> {
@@ -187,9 +182,4 @@ function validateOrigin(value: string): void {
   try { parsed = new URL(value); } catch { throw new TypeError("account public origin must be an absolute origin"); }
   if (parsed.origin !== value || !["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password)
     throw new TypeError("account public origin must be a canonical HTTP origin");
-}
-function validateBinding(binding: GuestLoginBinding): void {
-  if ((binding.guestId === null) !== (binding.guestSessionTokenHash === null)) throw new TypeError("guest login binding is incomplete");
-  if (binding.guestId !== null && (!binding.guestId || binding.guestId.length > 2048)) throw new TypeError("guestId is invalid");
-  if (binding.guestSessionTokenHash !== null && !/^[a-f0-9]{64}$/.test(binding.guestSessionTokenHash)) throw new TypeError("guest session binding is invalid");
 }

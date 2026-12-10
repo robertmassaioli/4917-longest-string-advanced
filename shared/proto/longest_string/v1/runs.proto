@@ -30,9 +30,8 @@ message DeadlineStopCondition {
 message Run {
   // Canonical UUID string.
   string run_id = 1;
-  // Canonical UUID string identifying the guest owner; authorization remains
-  // based on the authenticated request and is not established by this field.
-  string guest_id = 2;
+  // Canonical UUID string identifying the account owner.
+  string account_id = 2;
   // Campaign identifier as defined by the campaign catalog.
   string campaign_id = 3;
   uint64 candidate_allowance = 4 [jstype = JS_STRING];

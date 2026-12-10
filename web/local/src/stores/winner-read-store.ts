@@ -12,7 +12,7 @@ export interface ValidatedWinner {
 export interface PublicValidatedWinner extends ValidatedWinner { alias: string; aliasSelected: boolean; robohashId: string; contributionRank: number; }
 
 type WinnerSource = {
-  account_id: string; guest_id: string; rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
+  account_id: string; rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
   start_id: string; end_id: string;
 };
 
@@ -56,23 +56,20 @@ export class SqliteWinnerReadStore {
   }
 
   #readAccount(accountId: string, rank: number): ValidatedWinner[] {
-    const source = this.#db.prepare(`SELECT ? AS account_id, r.guest_id, ? AS rank,
+    const source = this.#db.prepare(`SELECT r.account_id AS account_id, ? AS rank,
         j.length, c.candidate_id, p.actual_score AS score, j.semantics_revision, j.start_id, j.end_id
-      FROM contribution_identity_links l
-      JOIN runs r ON l.identity_key='guest:'||r.guest_id AND l.account_id=?
+      FROM runs r
       JOIN jobs j ON j.run_id=r.run_id
       JOIN submission_receipts receipt ON receipt.job_id=j.job_id
       JOIN submission_replay_claims c ON c.submission_id=receipt.submission_id
       JOIN replay_jobs p ON p.replay_id=c.replay_id
-      LEFT JOIN contribution_aliases a ON a.account_id=l.account_id
-      WHERE l.identity_kind='guest'
+      WHERE r.account_id=?
         AND p.state='replayed' AND p.termination='halted' AND p.actual_score=p.claimed_score
         AND c.claimed_score=p.claimed_score AND c.candidate_id=p.candidate_id
         AND p.semantics_revision=j.semantics_revision AND p.length=j.length
-        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||l.account_id)
-        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='guest:'||r.guest_id)
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||r.account_id)
       ORDER BY j.length, j.start_id, j.end_id`)
-      .all(accountId, rank, accountId) as WinnerSource[];
+      .all(rank, accountId) as WinnerSource[];
     return source.map(row => {
       const id = BigInt(row.candidate_id), start = BigInt(row.start_id), end = BigInt(row.end_id);
       if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << BigInt(4 * row.length))) return undefined;

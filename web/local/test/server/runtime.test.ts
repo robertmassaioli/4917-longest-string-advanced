@@ -112,15 +112,8 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   const body = Protobuf.CampaignListResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
   assert.deepEqual(body.itemsList.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
   assert.ok(body.itemsList.every(item => item.evaluator?.semanticsRevision === "canonical-4917-v1" && item.evaluator?.buildId === "browser-wasm-length16-v1"));
-  const guestResponse = await fetch(`${origin}/api/v1/guest-session`, {
-    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Protobuf.GuestSessionRequest().serializeBinary(),
-  });
-  assert.equal(guestResponse.status, 201);
-  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
-  assert.ok(cookie);
   const unsupportedRun = await fetch(`${origin}/api/v1/runs`, {
-    method: "POST", headers: { Origin: origin, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
     body: new RunsProtobuf.CreateRunRequest().setCampaignId("stale-unclaimed-length-7").setCandidateAllowance("1").serializeBinary(),
   });
   assert.equal(unsupportedRun.status, 401);
@@ -283,7 +276,7 @@ async function stopTwice(child: ReturnType<typeof spawn>): Promise<number> {
   return code ?? -1;
 }
 
-test("repeated SIGTERM shuts down cleanly and guest session remains non-participating after runtime restart", async context => {
+test("repeated SIGTERM shuts down cleanly and unauthenticated work remains unavailable after restart", async context => {
   const f = await fixture(context);
   const db = join(f.directory, "persistent.sqlite");
   const env = {
@@ -293,19 +286,12 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
     P18_REPLAY_EXECUTABLE: NATIVE,
   };
   const first = await launchRuntime(env);
-  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/v1/guest-session`, {
-    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Protobuf.GuestSessionRequest().serializeBinary(),
-  });
-  assert.equal(guestResponse.status, 201);
-  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
-  assert.ok(cookie);
   assert.equal(await stopTwice(first.child), 0);
 
   const second = await launchRuntime(env);
   const create = await fetch(`http://127.0.0.1:${second.port}/api/v1/runs`, {
     method: "POST",
-    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    headers: { Origin: `http://127.0.0.1:${second.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
     body: new RunsProtobuf.CreateRunRequest().setCampaignId("longest-program-search-v1")
       .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString()).serializeBinary(),
   });
@@ -328,7 +314,7 @@ test("shutdown deadline bounds an active incomplete HTTP request", async context
   socket.on("error", () => {}); // The shutdown deadline closes active sockets, which may surface as ECONNRESET.
   context.after(() => socket.destroy());
   await once(socket, "connect");
-  socket.write(`POST /api/guest-session HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{`);
+  socket.write(`POST /api/v1/dev/magic-link HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nAccept: application/protobuf\r\nContent-Type: application/protobuf\r\nContent-Length: 20\r\n\r\n{`);
   const started = Date.now();
   runtime.child.kill("SIGTERM");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -347,8 +333,8 @@ test("SIGTERM stops an active replay child before closing durable state", async 
   const service = new LocalDomainService(db);
   service.createCampaign({ campaignId: "longest-program-search-v1", length: 16,
     evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-length16-v1" } });
-  const guest = service.createGuest("runtime-replay-guest");
-  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "longest-program-search-v1",
+  const accountId = 'runtime-replay-account';
+  service.createRun({ runId: "runtime-replay-run", accountId: accountId, campaignId: "longest-program-search-v1",
     candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-first-range",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 120_000 });

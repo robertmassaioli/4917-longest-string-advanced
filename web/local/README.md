@@ -90,8 +90,7 @@ The helper is restricted to the local profile and database. Its output is a
 bearer link; open it in the browser using the same origin configured for the
 runtime. On the login page, the **Get a development link (no email)** button
 generates and displays a link directly for either seeded fixture, without
-Mailpit or inbox access. Open it in that same browser so its guest session is
-linked to the account. This button and endpoint are available only in the local
+Mailpit or inbox access. Open it in that browser to sign in; user-specific work requires the authenticated account. This button and endpoint are available only in the local
 profile and only for the two seeded test accounts; set
 `P18_DEV_MAGIC_LINKS_ENABLED=false` to turn them off. Anyone with access to your
 development tunnel can sign in as these test users, so do not use real accounts
@@ -105,7 +104,7 @@ worst-case replay memory fits within 512 MiB.
 
 Install the browser workspace dependencies with `npm --prefix web/browser ci`,
 then run `npm --prefix web/browser run storybook`. Open
-<http://localhost:6006> to inspect the guest, account, capability check, run,
+<http://localhost:6006> to inspect the account, capability check, run,
 setup, history, and leaderboard stories. Stories use sample presentation data
 and do not start workers or contact the local service. Build the static Storybook
 with `npm --prefix web/browser run build:storybook`.
@@ -117,7 +116,7 @@ npm --prefix web/browser run test:app
 ```
 
 They build the React bundle, launch a static preview server, mock service
-responses, and verify campaign loading, leaderboard rendering, guest fallback,
+responses, and verify campaign loading, leaderboard rendering, signed-in account access,
 and that compute remains idle until explicitly started.
 
 ## Optional account sign-in
@@ -125,7 +124,7 @@ and that compute remains idle until explicitly started.
 Google and GitHub sign-in are optional. Set `GOOGLE_CLIENT_ID` together with
 `GOOGLE_CLIENT_SECRET`, and/or `GITHUB_CLIENT_ID` with `GITHUB_CLIENT_SECRET`,
 before starting the runtime. An incomplete pair disables only that provider;
-the guest API continues to work without either provider configured. Register
+user-specific APIs require authentication; provider sign-in remains unavailable until configured. Register
 the exact callback URI for the local origin and port, for example
 `http://127.0.0.1:8000/api/account/callback/google` or
 `http://127.0.0.1:8000/api/account/callback/github`.
@@ -133,9 +132,7 @@ the exact callback URI for the local origin and port, for example
 The browser starts login with a same-origin empty form POST to
 `/api/account/{google|github}/start` and logs out with
 `POST /api/v1/account/logout`. The provider callback is a GET.
-Successful login sets the opaque `p18_account` HttpOnly cookie; the guest cookie
-uses SameSite=Lax so the provider's top-level callback can carry the initiating
-guest session. `GET /api/v1/account/session` returns an
+Successful login sets the opaque `p18_account` HttpOnly cookie. OAuth state, origin validation, PKCE, nonce, expiry, and replay protection are independent of browser identity. `GET /api/v1/account/session` returns an
 `AccountSessionResponse` Protobuf message (200 or 401).
 Provider access tokens and email/profile claims are not retained. Better Auth's
 own `/api/auth/*` endpoints remain a named protocol exception: their sign-in
@@ -169,16 +166,7 @@ migration, epoch fencing, retention policy, or proof that replay fits within a
 runtime state when creating a backup.
 # Optional account persistence boundary
 
-`SqliteAccountStore` shares the campaign database and guest table. It keys
-provider accounts by `(provider, issuer, subject)`, persists only SHA-256
-session-token hashes, and atomically links each existing guest to at most one
-account. Accounts can accumulate guest memberships across devices; history
-membership pages use a bounded cursor. The guest and run rows keep their
-original IDs, and the first one-to-one schema is additively backfilled on
-startup. `AccountService` exposes `canReadGuestHistory` for account-backed
-history reads while guest principals remain limited to their own guest ID.
-Provider OAuth callbacks and UI are a separate slice; this store does not
-match email addresses or usernames.
+`SqliteAccountStore` shares the campaign database and stores provider identities, canonical accounts, and opaque account-session hashes. Runs and contribution records use account IDs directly. Startup deletes legacy guest-owned work and guest contribution data without migration, removes guest schema and membership links, and preserves Better Auth users/sessions plus independent OAuth login-attempt state. Provider OAuth callbacks and UI remain a separate slice; this store does not match email addresses or usernames.
 
 ### Protobuf API generation
 

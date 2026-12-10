@@ -1,25 +1,10 @@
-import { createHash } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
 import { HttpError, cookieToken, publicRequestOrigin, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
-import type { ApplicationPort } from "../../../../../../coordinator/core/application-port.ts";
 import Protobuf from "../../../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
 import { protobufResponse, decodeProtobufRequest } from "../../../../../../shared/protobuf.ts";
 
-export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, options: LocalApiOptions, maxRequestBytes: number,
-  idFactory: () => string, tokenFactory: () => string): void {
-  app.post("/api/v1/guest-session", async context => {
-    await decodeProtobufRequest(context.req.raw, maxRequestBytes, Protobuf.GuestSessionRequest);
-    const token = tokenFactory();
-    if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) throw new Error("tokenFactory must return a base64url token of at least 32 characters");
-    const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
-    const guest = await service.createGuestSession(tokenHash, idFactory());
-    const response = protobufResponse(new Protobuf.GuestSessionResponse()
-      .setCreatedAtMs(String(Date.parse(guest.createdAt))), 201);
-    response.headers.append("Set-Cookie", `p18_guest=${token}; HttpOnly; SameSite=Lax; Path=/`);
-    return response;
-  });
-
+export function registerAuthRoutes(app: LocalApiApp, options: LocalApiOptions, maxRequestBytes: number): void {
   app.post("/api/v1/dev/magic-link", async context => {
     if (!options.emailAuth?.devMagicLinksEnabled || !options.emailAuth.requestDevelopmentMagicLink)
       throw new HttpError(404, "development sign-in links are not available");
@@ -44,9 +29,8 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
       const contentType = context.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (contentType === "application/x-www-form-urlencoded") await requireEmptyForm(context.req.raw, maxRequestBytes);
       else throw new HttpError(415, "Content-Type must be application/x-www-form-urlencoded");
-      const guest = await guestBinding(context.req.raw, service);
       const authorizationUrl = await options.accountAuth.loginForOrigin(context.get("requestOrigin").origin)
-        .begin(provider, guest);
+        .begin(provider);
       context.header("Location", authorizationUrl.toString());
       return context.body(null, 303);
     } catch (error) {
@@ -60,9 +44,8 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     if (provider !== "google" && provider !== "github") throw new HttpError(404, "route not found");
     if (!options.accountAuth) throw new HttpError(503, "account sign-in is not configured");
     const callbackUrl = new URL(context.req.url);
-    const guest = await guestBinding(context.req.raw, service);
     try {
-      const result = await options.accountAuth.loginForOrigin(callbackUrl.origin).callback(provider, callbackUrl, guest);
+      const result = await options.accountAuth.loginForOrigin(callbackUrl.origin).callback(provider, callbackUrl);
       const tokenHash = accountSessionTokenHash(result.sessionToken);
       if (await options.accountAuth.accounts.accountForSession(tokenHash) !== result.accountId) throw new Error("new account session did not persist");
       context.header("Location", "/");
@@ -104,12 +87,4 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     if (user) response.setUser(new Protobuf.SessionUser().setName(user.name).setEmail(user.email));
     return protobufResponse(response, authenticated ? 200 : 401);
   });
-}
-
-async function guestBinding(request: Request, service: ApplicationPort): Promise<{ guestId: string | null; guestSessionTokenHash: string | null }> {
-  const token = cookieToken(request);
-  if (!token) return { guestId: null, guestSessionTokenHash: null };
-  const guestSessionTokenHash = createHash("sha256").update(token, "utf8").digest("hex");
-  const guestId = await service.guestForTokenHash(guestSessionTokenHash);
-  return guestId ? { guestId, guestSessionTokenHash } : { guestId: null, guestSessionTokenHash: null };
 }

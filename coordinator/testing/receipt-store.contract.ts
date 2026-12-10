@@ -1,5 +1,5 @@
-import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, parseCanonicalUnitResult, type AssignedInterval, type CanonicalUnitResult } from "../../shared/domain.ts";
 import type { ApplicationPort } from "../core/application-port.ts";
@@ -37,25 +37,24 @@ export function registerReceiptStoreContract(name: string, factory: ReceiptStore
     it("records a canonical receipt once and preserves owner-scoped idempotency after stop", async () => {
       const fixture = await factory();
       try {
-        const guest = await fixture.application.createGuestSession("a".repeat(64), "receipt-store-guest");
         const campaign = { campaignId: "receipt-store-campaign", length: 16,
           evaluator: { semanticsRevision: "receipt-store-v1", buildId: "receipt-store-test" } };
         await fixture.ensureCampaign(campaign);
-        await fixture.application.createRun({ runId: "receipt-store-run", guestId: guest.guestId,
+        await fixture.application.createRun({ runId: "receipt-store-run", accountId: "receipt-store-account",
           campaignId: campaign.campaignId, candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
         const lease = await fixture.application.leaseOutcome({ runId: "receipt-store-run", requestId: "receipt-store-lease",
           requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 10_000 });
         assert.equal(lease.status, "leased");
         if (lease.status !== "leased") return;
         const result = report(lease.assignment);
-        const command = prepareReceiptCommand({ submissionId: "receipt-store-submission", ownerId: guest.guestId,
+        const command = prepareReceiptCommand({ submissionId: "receipt-store-submission", ownerId: "receipt-store-account",
           assignment: lease.assignment, result }, digest);
         const first = await fixture.receipts.receive(command);
         assert.equal(first.state, "received");
         assert.equal(first.validation, "pending");
         await fixture.application.stopRun("receipt-store-run");
         assert.deepEqual(await fixture.receipts.receive(command), first);
-        await assert.rejects(async () => await fixture.receipts.receive({ ...command, ownerId: "foreign-guest" }), /owner/i);
+        await assert.rejects(async () => await fixture.receipts.receive({ ...command, ownerId: "foreign-account" }), /owner/i);
         await assert.rejects(async () => await fixture.receipts.receive({ ...command, contentHash: "0".repeat(64) }), /hash|content/i);
       } finally {
         await fixture.close();

@@ -10,22 +10,19 @@ import { LocalDomainService } from "../web/local/src/server/local-service.ts";
 import { SqliteAccountStore } from "../web/local/src/auth/account-store.ts";
 
 const origin = "https://example.test";
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function setup(t: test.TestContext, provider: "google" | "github" = "google", fetch?: typeof globalThis.fetch) {
   const directory = mkdtempSync(join(tmpdir(), "account-login-"));
   const path = join(directory, "campaign.sqlite");
   const domain = new LocalDomainService(path);
   domain.ensureCampaign({ campaignId: "campaign", length: 1, evaluator: { semanticsRevision: "sem-v1", buildId: "build-v1" } });
-  domain.createGuest("guest-login");
-  const beforeRun = domain.createRun({ runId: "run-login", guestId: "guest-login", campaignId: "campaign" });
   let now = 1_800_000_000_000;
   const store = new SqliteAccountStore(path, { clock: () => now });
   const accounts = new AccountService(store, { clock: () => now, idFactory: () => "account-login" });
   const login = new AccountLoginService({ store, accounts, clock: () => now, fetch, tokenFactory: () => "t".repeat(43),
     randomValue: () => "s".repeat(43), config: { publicOrigin: origin, [provider]: { clientId: "test-client", clientSecret: "test-secret" } } });
   t.after(() => { store.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { domain, store, accounts, login, advance(ms: number) { now += ms; }, beforeRun };
+  return { domain, store, accounts, login, advance(ms: number) { now += ms; } };
 }
 
 function jwt(privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"], claims: Record<string, unknown>) {
@@ -65,21 +62,19 @@ async function googleCallback(login: AccountLoginService, authUrl: URL, code = "
   const callback = new URL(callbackUri(origin, "google"));
   callback.searchParams.set("code", code); callback.searchParams.set("state", authUrl.searchParams.get("state")!);
   for (const [key, value] of Object.entries(patch)) callback.searchParams.set(key, value);
-  return login.callback("google", callback, { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") });
+  return login.callback("google", callback);
 }
 
-test("Google authorization uses openid-only scope, verified ID token, opaque session and claims guest without changing the run", async t => {
+test("Google authorization uses openid-only scope, verified ID token and opaque session", async t => {
   const fixture = googleFetch();
   const context = setup(t, "google", fixture.fetch);
-  const authUrl = await context.login.begin("google", { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") });
+  const authUrl = await context.login.begin("google");
   fixture.nonce = authUrl.searchParams.get("nonce")!;
   assert.equal(authUrl.searchParams.get("scope"), "openid");
   const result = await googleCallback(context.login, authUrl);
   assert.equal(result.accountId, "account-login");
-  assert.equal(result.guestClaim, "claimed");
   assert.equal(await context.accounts.accountForSession(accountSessionTokenHash(result.sessionToken)), "account-login");
   assert.equal(await context.accounts.accountForSession(result.sessionToken), undefined, "raw token is not the session lookup key");
-  assert.deepEqual(context.domain.getRun("run-login"), context.beforeRun, "linking identity does not change active run ownership or state");
 });
 
 test("Google library rejects expired, wrong issuer, nonce, audience and azp claims before account creation", async t => {
@@ -90,7 +85,7 @@ test("Google library rejects expired, wrong issuer, nonce, audience and azp clai
   for (const [label, claims] of cases) {
     await t.test(label, async nested => {
       const fixture = googleFetch({ "code-ok": claims }); const context = setup(nested, "google", fixture.fetch);
-      const authUrl = await context.login.begin("google", { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") });
+      const authUrl = await context.login.begin("google");
       fixture.nonce = authUrl.searchParams.get("nonce")!;
       await assert.rejects(googleCallback(context.login, authUrl));
       assert.equal(await context.store.accountForProvider({ provider: "google", issuer: "https://accounts.google.com", subject: "immutable-google-subject" }), undefined);
@@ -98,32 +93,26 @@ test("Google library rejects expired, wrong issuer, nonce, audience and azp clai
   }
 });
 
-test("OAuth callback rejects wrong state/provider, guest cookie, denial and replay", async t => {
+test("OAuth callback rejects wrong state/provider, denial and replay", async t => {
   const fixture = googleFetch(); const context = setup(t, "google", fixture.fetch);
-  const authUrl = await context.login.begin("google", { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") });
+  const authUrl = await context.login.begin("google");
   fixture.nonce = authUrl.searchParams.get("nonce")!;
   const badState = new URL(callbackUri(origin, "google")); badState.searchParams.set("state", "invalid"); badState.searchParams.set("code", "code-ok");
-  await assert.rejects(context.login.callback("google", badState, { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") }), /attempt/);
-  await assert.rejects(context.login.callback("github", new URL(callbackUri(origin, "github") + `?state=${authUrl.searchParams.get("state")}&code=code-ok`),
-    { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") }), /attempt/);
-  const wrongGuest = { guestId: "guest-login", guestSessionTokenHash: hash("other-browser") };
-  const wrongCookieUrl = new URL(callbackUri(origin, "google"));
-  wrongCookieUrl.searchParams.set("state", authUrl.searchParams.get("state")!); wrongCookieUrl.searchParams.set("code", "code-ok");
-  await assert.rejects(context.login.callback("google", wrongCookieUrl, wrongGuest), /attempt/);
+  await assert.rejects(context.login.callback("google", badState), /attempt/);
+  await assert.rejects(context.login.callback("github", new URL(callbackUri(origin, "github") + `?state=${authUrl.searchParams.get("state")}&code=code-ok`)), /attempt/);
   const denial = new URL(callbackUri(origin, "google")); denial.searchParams.set("state", authUrl.searchParams.get("state")!); denial.searchParams.set("error", "access_denied");
-  await assert.rejects(context.login.callback("google", denial, { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") }), /cancelled/);
-  await assert.rejects(context.login.callback("google", wrongCookieUrl, { guestId: "guest-login", guestSessionTokenHash: hash("guest-token") }), /attempt/);
+  await assert.rejects(context.login.callback("google", denial), /cancelled/);
+  await assert.rejects(context.login.callback("google", badState), /attempt/);
 });
 
 test("Google provider timeout remains isolated to login and missing credentials disable only that provider", async t => {
   const context = setup(t, "google", googleFetch({}, { timeout: true }).fetch);
   assert.equal(context.login.providerEnabled("github"), false);
-  await assert.rejects(context.login.begin("github", { guestId: null, guestSessionTokenHash: null }), /not configured/);
-  const authUrl = await context.login.begin("google", { guestId: null, guestSessionTokenHash: null });
+  await assert.rejects(context.login.begin("github"), /not configured/);
+  const authUrl = await context.login.begin("google");
   const callback = new URL(callbackUri(origin, "google")); callback.searchParams.set("state", authUrl.searchParams.get("state")!); callback.searchParams.set("code", "code-ok");
-  await assert.rejects(context.login.callback("google", callback, { guestId: null, guestSessionTokenHash: null }));
-  assert.deepEqual(context.domain.getRun("run-login"), context.beforeRun);
-});
+  await assert.rejects(context.login.callback("google", callback));
+  });
 
 test("GitHub accepts authenticated immutable numeric ID only and does not retain provider token or username", async t => {
   let gitHubAuthorization: URL | undefined;
@@ -141,12 +130,11 @@ test("GitHub accepts authenticated immutable numeric ID only and does not retain
     throw new Error(`unexpected GitHub request ${url}`);
   };
   const context = setup(t, "github", fetch);
-  const authUrl = await context.login.begin("github", { guestId: null, guestSessionTokenHash: null });
+  const authUrl = await context.login.begin("github");
   assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
   const callback = new URL(callbackUri(origin, "github")); callback.searchParams.set("state", authUrl.searchParams.get("state")!); callback.searchParams.set("code", "code-ok");
-  const result = await context.login.callback("github", callback, { guestId: null, guestSessionTokenHash: null });
-  assert.equal(result.guestClaim, "none");
-  assert.equal((await context.store.accountForProvider({ provider: "github", issuer: "https://github.com", subject: "123456789" }))?.accountId, result.accountId);
+  const result = await context.login.callback("github", callback);
+    assert.equal((await context.store.accountForProvider({ provider: "github", issuer: "https://github.com", subject: "123456789" }))?.accountId, result.accountId);
   assert.equal(await context.store.accountForProvider({ provider: "github", issuer: "https://github.com", subject: "mutable-login" }), undefined);
   assert.equal(gitHubAuthorization, undefined, "redirect is constructed locally without contacting provider during begin");
 });
