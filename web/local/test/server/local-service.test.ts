@@ -93,6 +93,47 @@ test("account limits span campaigns and expiry immediately requeues the same ran
     "only the fresh assignment counts as active work");
 });
 
+test("expired lease payloads become one-day tombstones and are pruned after the retry window", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const original = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "original",
+    requestedRanges: 1 });
+  assert.equal(original.status, "leased");
+  if (original.status !== "leased") return;
+  const originalExpiry = Date.parse(original.assignment.lease.expiresAt);
+
+  h.now.value = originalExpiry + 1;
+  const retry = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "fresh",
+    requestedRanges: 1 });
+  assert.equal(retry.status, "leased", "expiry immediately returns the same range for a fresh request ID");
+  if (retry.status !== "leased") return;
+  assert.deepEqual(retry.assignment.interval, original.assignment.interval);
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM lease_requests WHERE request_id='original:0'").get()?.count, 0,
+    "expired full request payload is removed immediately");
+  assert.equal(db.prepare("SELECT retry_until_ms FROM lease_request_tombstones WHERE account_id='account-a' AND request_id='original:0'").get()?.retry_until_ms,
+    originalExpiry + 24 * 60 * 60 * 1000);
+  assert.equal(service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "original",
+    requestedRanges: 1 }).status, "waiting", "same ID cannot allocate again during the 24-hour grace period");
+
+  const cutoff = originalExpiry + 24 * 60 * 60 * 1000;
+  h.now.value = cutoff + 1;
+  service.sweepExpiredLeases();
+  assert.equal(db.prepare("SELECT 1 FROM lease_request_tombstones WHERE account_id='account-a' AND request_id='original:0'").get(), undefined,
+    "expired tombstone is deleted after the retry window");
+  db.close();
+});
+
+test("lease-request tombstone cleanup is bounded per maintenance pass", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const db = new Database(h.databasePath);
+  const insert = db.prepare(`INSERT INTO lease_request_tombstones (account_id, request_id, campaign_id, retry_until_ms)
+    VALUES (?, ?, ?, ?)`);
+  for (let i = 0; i < 5; i++) insert.run(`account-${i}`, `expired-${i}`, "campaign-1", h.now.value - 1);
+  assert.equal(service.sweepExpiredLeases(2), 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM lease_request_tombstones").get()?.count, 3);
+  db.close();
+});
+
 test("submission attribution and campaign progress are directly account-owned", async context => {
   const h = await harness(context), service = h.makeService(); setup(service);
   const result = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "submit",
@@ -103,6 +144,14 @@ test("submission attribution and campaign progress are directly account-owned", 
     result: reportFor(result.assignment) };
   const receipt = service.submit(payload);
   assert.equal(service.submit(payload).submissionId, receipt.submissionId);
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM lease_requests WHERE request_id='submit:0'").get()?.count, 0,
+    "successful submission drops the full request payload");
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM lease_request_tombstones WHERE request_id='submit:0'").get()?.count, 1,
+    "successful submission preserves request idempotency for the grace period");
+  db.close();
+  assert.equal(service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "submit",
+    requestedRanges: 1 }).status, "waiting", "retry after submission cannot allocate another job during the grace period");
   assert.equal(service.accountCampaignStatus("account-a", "campaign-1").submittedCandidates, ranges(1));
   assert.throws(() => service.submit({ ...payload, accountId: "account-b" }), /another account/);
 });

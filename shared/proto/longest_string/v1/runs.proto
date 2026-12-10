@@ -73,7 +73,8 @@ message AssignedCandidateRange {
 
 message LeaseCandidateRangesRequest {
   uint32 requested_ranges = 1;
-  // Stable across retries of one logical request, unique per account.
+  // Stable across retries of one logical request, unique per account. After
+  // the lease expires, clients must use a new ID after the 24-hour retry window.
   string request_id = 2;
 }
 message LeaseCandidateRangesResponse {

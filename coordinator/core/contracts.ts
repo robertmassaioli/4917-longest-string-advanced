@@ -32,6 +32,7 @@ export interface LeaseRequest {
 export interface RequestCandidateRangesInput {
   accountId: string;
   campaignId: string;
+  /** Stable across retries of one logical request; use a new ID after a 24-hour expiry grace window. */
   requestId: string;
   /** Number of sequential full candidate ranges requested (1–10). */
   requestedRanges: number;

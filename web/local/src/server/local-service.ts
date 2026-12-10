@@ -38,6 +38,8 @@ import { CandidateRangeValidationService } from "./candidate-range-validation.ts
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
 
+const LEASE_REQUEST_RETRY_GRACE_MS = 24 * 60 * 60 * 1000;
+
 export type {
   Campaign,
   LeaseOutcome,
@@ -262,6 +264,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         lease_expires_at_ms INTEGER NOT NULL,
         PRIMARY KEY (account_id, request_id)
       );
+      CREATE TABLE IF NOT EXISTS lease_request_tombstones (
+        account_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        campaign_id TEXT NOT NULL,
+        retry_until_ms INTEGER NOT NULL,
+        PRIMARY KEY (account_id, request_id)
+      );
+      CREATE INDEX IF NOT EXISTS lease_request_tombstones_by_expiry
+        ON lease_request_tombstones(retry_until_ms, account_id, request_id);
       CREATE TABLE IF NOT EXISTS submission_receipts (
         submission_id TEXT PRIMARY KEY,
         job_id TEXT NOT NULL UNIQUE REFERENCES jobs(job_id),
@@ -390,6 +401,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }).immediate();
     }
     const startupNow = this.#clock();
+    this.#db.transaction(() => this.#maintainLeaseRequestRecords(startupNow, 128)).immediate();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
@@ -553,7 +565,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const cursorKey = `${accountId}:${campaignId}`;
     const afterJobId = options.cursor === undefined ? undefined : decodeAccountCampaignCursor(cursorKey, options.cursor);
     const now = this.#clock();
-    this.#db.transaction(() => this.#returnExpiredLeases(now, 128, accountId, campaignId)).immediate();
+    this.#db.transaction(() => {
+      this.#returnExpiredLeases(now, 128, accountId, campaignId);
+      this.#maintainLeaseRequestRecords(now, 128);
+    }).immediate();
     const counters = this.#db.prepare(`SELECT
       SUM(CASE WHEN j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS outstanding_units,
       SUM(CASE WHEN j.state = 'submitted' THEN 1 ELSE 0 END) AS submitted_units
@@ -580,7 +595,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   sweepExpiredLeases(limit = 32): number {
     if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("maintenance page size must be from 1 to 1024");
     const now = this.#clock();
-    return this.#db.transaction(() => this.#returnExpiredLeases(now, limit)).immediate();
+    return this.#db.transaction(() => {
+      const returned = this.#returnExpiredLeases(now, limit);
+      this.#maintainLeaseRequestRecords(now, limit);
+      return returned;
+    }).immediate();
   }
 
   lease(input: LeaseRequest): AssignedInterval | null {
@@ -635,6 +654,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       // Requeue expiry independently of request tombstones. A retry of the old
       // ID returns waiting below; a new ID can lease this same range now.
       this.#returnExpiredLeases(now, 32, accountId, campaignId);
+      this.#maintainLeaseRequestRecords(now, 32);
       const prior = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms
         FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id
@@ -650,6 +670,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           lease_token: prior.request_lease_token, lease_expires_at_ms: prior.request_expires_at_ms });
         return { status: "leased", assignment, assignments: [assignment] };
       }
+      const tombstone = this.#db.prepare(`SELECT campaign_id, retry_until_ms FROM lease_request_tombstones
+        WHERE account_id = ? AND request_id = ?`).get(accountId, requestId) as
+        { campaign_id: string; retry_until_ms: number } | undefined;
+      if (tombstone && Number(tombstone.retry_until_ms) > now) {
+        if (tombstone.campaign_id !== campaignId) throw new RangeError("lease request belongs to another campaign");
+        return { status: "waiting" };
+      }
+      if (tombstone) this.#db.prepare(`DELETE FROM lease_request_tombstones WHERE account_id = ? AND request_id = ?`)
+        .run(accountId, requestId);
 
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
       if (!campaign) throw new RangeError("campaign does not exist");
@@ -797,6 +826,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const changed = this.#db.prepare("UPDATE jobs SET state = 'submitted' WHERE job_id = ? AND generation = ? AND state = 'leased'")
         .run(job.job_id, job.generation).changes;
       if (changed !== 1) throw new RangeError("assignment is no longer an outstanding lease");
+      this.#archiveLeaseRequest(job.job_id, job.lease_expires_at_ms + LEASE_REQUEST_RETRY_GRACE_MS, now);
       const outboxId = `ingest:${submissionId}`;
       const payload = JSON.stringify({ submissionId, jobId: job.job_id });
       this.#db.prepare(`INSERT INTO outbox (outbox_id, kind, payload_json, created_at_ms)
@@ -1168,9 +1198,51 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     if (changed !== 1) return;
     this.#db.prepare("INSERT INTO returned_jobs (job_id, returned_at_ms, reason) VALUES (?, ?, 'expired')")
       .run(job.job_id, now);
+    this.#archiveLeaseRequest(job.job_id, job.lease_expires_at_ms + LEASE_REQUEST_RETRY_GRACE_MS, now);
     this.#db.prepare(`INSERT INTO ready_intervals
       (ready_id, campaign_id, start_id, end_id, generation, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(this.#idFactory(), job.campaign_id, job.start_id, job.end_id, generation.toString(), now);
+  }
+
+  #archiveLeaseRequest(jobId: string, retryUntilMs: number, now: number): void {
+    const rows = this.#db.prepare(`SELECT r.account_id, r.request_id, j.campaign_id FROM lease_requests r
+      JOIN jobs j ON j.job_id = r.job_id WHERE r.job_id = ?`).all(jobId) as
+      Array<{ account_id: string; request_id: string; campaign_id: string }>;
+    for (const row of rows) {
+      if (retryUntilMs > now) {
+        this.#db.prepare(`INSERT INTO lease_request_tombstones (account_id, request_id, campaign_id, retry_until_ms)
+          VALUES (?, ?, ?, ?) ON CONFLICT(account_id, request_id) DO UPDATE SET
+          campaign_id = excluded.campaign_id, retry_until_ms = MAX(lease_request_tombstones.retry_until_ms, excluded.retry_until_ms)`)
+          .run(row.account_id, row.request_id, row.campaign_id, retryUntilMs);
+      }
+      this.#db.prepare("DELETE FROM lease_requests WHERE lease_requests.account_id = ? AND lease_requests.request_id = ?")
+        .run(row.account_id, row.request_id);
+    }
+  }
+
+  /** Replace terminal request payloads with compact 24-hour tombstones, then prune expired tombstones in a bounded page. */
+  #maintainLeaseRequestRecords(now: number, limit: number): void {
+    const rows = this.#db.prepare(`SELECT r.account_id, r.request_id, j.campaign_id, j.lease_expires_at_ms
+      FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id
+      LEFT JOIN returned_jobs returned ON returned.job_id = j.job_id
+      WHERE j.state = 'submitted' OR returned.job_id IS NOT NULL OR j.lease_expires_at_ms <= ?
+      ORDER BY j.lease_expires_at_ms, r.account_id, r.request_id LIMIT ?`).all(now, limit) as
+      Array<{ account_id: string; request_id: string; campaign_id: string; lease_expires_at_ms: number }>;
+    for (const row of rows) {
+      const retryUntilMs = Number(row.lease_expires_at_ms) + LEASE_REQUEST_RETRY_GRACE_MS;
+      if (retryUntilMs > now) {
+        this.#db.prepare(`INSERT INTO lease_request_tombstones (account_id, request_id, campaign_id, retry_until_ms)
+          VALUES (?, ?, ?, ?) ON CONFLICT(account_id, request_id) DO UPDATE SET
+          campaign_id = excluded.campaign_id, retry_until_ms = MAX(lease_request_tombstones.retry_until_ms, excluded.retry_until_ms)`)
+          .run(row.account_id, row.request_id, row.campaign_id, retryUntilMs);
+      }
+      this.#db.prepare("DELETE FROM lease_requests WHERE account_id = ? AND request_id = ?")
+        .run(row.account_id, row.request_id);
+    }
+    this.#db.prepare(`DELETE FROM lease_request_tombstones WHERE rowid IN (
+      SELECT rowid FROM lease_request_tombstones WHERE retry_until_ms <= ?
+      ORDER BY retry_until_ms, account_id, request_id LIMIT ?)`)
+      .run(now, limit);
   }
 
   #returnExpiredLeases(now: number, limit = 32, accountId?: string, campaignId?: string): number {
