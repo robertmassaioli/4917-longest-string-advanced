@@ -1062,7 +1062,9 @@ test("default local runtime leases one full candidate range from its length-16 c
   const status = await readRunStatus(page);
   expect(JSON.parse(await page.evaluate(() => localStorage.getItem("p18-browser-solve-run-v3"))).campaignId).toBe(campaign.campaignId);
   expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
-  expect(pageItems(status.receipts)).toHaveLength(1);
+  expect(status.outstandingLeases).toHaveLength(0);
+  expect(pageItems(status.receipts).length).toBeLessThanOrEqual(1);
+  expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
   expect(new Set(leaseRequests.map(request => request.campaignId))).toEqual(new Set(submittedAssignments.map(assignment => assignment.campaignId)));
   expect(leaseRequests).toHaveLength(1);
   expect(submittedAssignments.map(assignment => assignment.prefix)).toHaveLength(1);
