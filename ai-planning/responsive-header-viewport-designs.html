@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>4917 · Responsive header viewport designs</title>
+  <style>
+    :root{color-scheme:dark;--bg:#071c22;--panel:#0c252b;--panel2:#103139;--line:#24444a;--ink:#f2f6f4;--muted:#a6b8b5;--dim:#718b89;--lime:#b7f34a;--aqua:#71e5d3;--sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 72% -10%,#194045 0,transparent 40%),var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}button{font:inherit;color:inherit;cursor:pointer}a{color:inherit;text-decoration:none}.shell{width:min(1220px,calc(100% - 36px));margin:auto;padding:30px 0 48px}.eyebrow{margin:0 0 10px;color:var(--aqua);font:10px var(--mono);letter-spacing:.16em;text-transform:uppercase}h1{margin:0;font-size:clamp(30px,4vw,48px);letter-spacing:-.055em;line-height:1.04}.intro{max-width:780px;margin:14px 0 22px;color:var(--muted);font-size:14px}.toolbar{display:flex;justify-content:space-between;align-items:end;gap:14px;flex-wrap:wrap}.view-label{margin:0 0 7px;color:var(--dim);font:9px var(--mono);letter-spacing:.13em;text-transform:uppercase}.presets{display:flex;gap:6px;flex-wrap:wrap}.preset{border:1px solid var(--line);border-radius:8px;background:#091e23;padding:8px 10px;text-align:left}.preset:hover,.preset[aria-pressed=true]{border-color:#5a9d90;background:#12343a}.preset strong{display:block;font-size:10px}.preset small{display:block;color:var(--dim);font:9px var(--mono)}.layout-note{max-width:280px;margin:0 0 5px;color:var(--muted);font-size:11px}.stage{height:min(78vh,810px);min-height:480px;margin-top:15px;display:flex;justify-content:center;align-items:flex-start;overflow:auto;padding:14px;border:1px solid var(--line);border-radius:15px;background:linear-gradient(135deg,#0a2127,#06171c);box-shadow:0 22px 65px #0004;scrollbar-width:thin;scrollbar-color:#345b60 transparent}.viewport{--vw:390px;--vh:844px;position:relative;width:var(--vw);height:var(--vh);flex:none;overflow:hidden;border:1px solid #456168;border-radius:12px;background:#071c22;box-shadow:0 10px 36px #0008;transform:scale(var(--scale,1));transform-origin:top center}.browserbar{height:27px;display:flex;align-items:center;gap:8px;padding:0 9px;border-bottom:1px solid #283c40;background:#18252a;color:#91a6a4;font:9px var(--mono)}.traffic{display:flex;gap:4px}.traffic i{width:6px;height:6px;border-radius:50%;background:#f17e68}.traffic i:nth-child(2){background:#eaba50}.traffic i:nth-child(3){background:#72c87b}.address{margin-left:8px;padding:2px 8px;border-radius:8px;background:#0b171b;flex:1}.site-screen{position:relative;height:calc(100% - 27px);overflow:hidden;background:radial-gradient(ellipse at 75% 2%,rgba(23,77,77,.4),transparent 42%),#071c22}.site-header{position:relative;z-index:2;min-height:70px;padding:0 26px;border-bottom:1px solid rgba(184,219,210,.12);background:rgba(7,28,34,.94)}.brand{display:flex;align-items:center;gap:10px;min-width:max-content;font-size:12px;font-weight:800;letter-spacing:.025em}.brand-mark{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--lime);color:#16251b;font:800 11px var(--mono)}.nav{display:flex;align-items:center;justify-content:center;gap:clamp(3px,1.05vw,15px);min-width:0}.nav a{padding:9px 7px;border-radius:7px;color:#c6d7d3;font-size:11px;line-height:1.15;white-space:nowrap}.nav a.current{background:#b7f34a18;color:var(--lime)}.account-action{display:flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border:1px solid #34555b;border-radius:11px;background:#0a2026;font-size:11px;font-weight:700;white-space:nowrap}.account-action:hover{border-color:var(--aqua)}.account-short{display:none}.brand-copy{max-width:115px}.menu-trigger{display:none;align-items:center;gap:8px;min-height:40px;padding:0 12px;border:1px solid #34555b;border-radius:10px;background:#0a2026;font-size:11px;font-weight:700}.menu-glyph{font-size:16px;line-height:1}.hero{padding:46px 30px 80px}.hero-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(230px,.8fr);gap:35px;align-items:center}.status{display:flex;align-items:center;gap:8px;color:var(--aqua);font:9px var(--mono);letter-spacing:.16em;text-transform:uppercase}.dot{width:7px;height:7px;border-radius:50%;background:var(--lime);box-shadow:0 0 14px #b7f34a80}.hero h2{max-width:560px;margin:18px 0 15px;font-size:clamp(30px,4.2vw,57px);line-height:1.03;letter-spacing:-.065em}.hero h2 span{color:var(--lime)}.hero p{max-width:510px;color:#b3c7c3;font-size:13px;line-height:1.65}.hero-cta{display:inline-flex;margin-top:11px;padding:11px 14px;border-radius:9px;background:var(--lime);color:#14231a;font-weight:800;font-size:11px}.hero-card{padding:19px;border:1px solid #285158;border-radius:15px;background:linear-gradient(145deg,#12373c,#0a252b)}.card-kicker{color:#a3c0b9;font:9px var(--mono);letter-spacing:.12em}.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:22px 0}.tiles i{display:grid;place-items:center;aspect-ratio:1;border:1px solid #34736f;border-radius:7px;background:#0d3337;color:var(--lime);font:700 14px var(--mono);font-style:normal}.card-caption{padding-top:12px;border-top:1px solid #25454a;color:var(--dim);font-size:10px}.mobile-dock{display:none}.layout-description{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(230px,.8fr);gap:18px;margin-top:14px}.note-card{padding:15px 17px;border:1px solid var(--line);border-radius:10px;background:#0a2026}.note-card strong{display:block;margin-bottom:4px;color:var(--aqua);font-size:11px}.note-card p{margin:0;color:var(--muted);font-size:11px}.breakpoints{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:18px}.breakpoint{padding:12px;border-left:2px solid #4c9d8d;background:#0a2026}.breakpoint b{display:block;color:var(--ink);font-size:11px}.breakpoint span{display:block;margin-top:3px;color:var(--dim);font:9px var(--mono)}
+    /* Desktop: one clean row, with enough room for every destination. */
+    .viewport[data-layout="desktop"] .site-header{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    .viewport[data-layout="desktop"] .nav{flex:1}
+    /* Tablet: the brand and account stay together; navigation gets its own row. */
+    .viewport[data-layout="tablet"] .site-header{display:grid;grid-template-columns:1fr auto;grid-template-rows:56px 42px;gap:0;padding:0 20px 6px}
+    .viewport[data-layout="tablet"] .nav{grid-column:1/-1;grid-row:2;justify-content:flex-start;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#345b60 transparent}
+    .viewport[data-layout="tablet"] .nav a{font-size:10px;padding:8px 9px}
+    .viewport[data-layout="tablet"] .account-action{min-height:36px}
+    .viewport[data-layout="tablet"] .hero{padding-top:36px}
+    .viewport[data-layout="tablet"] .hero-grid{grid-template-columns:minmax(0,1.1fr) minmax(205px,.9fr);gap:22px}
+    /* Mobile: one calm top row and the existing four-destination bottom dock. */
+    .viewport[data-layout="mobile"] .site-header{display:flex;align-items:center;justify-content:space-between;min-height:60px;padding:0 14px}
+    .viewport[data-layout="mobile"] .brand{font-size:11px;gap:8px}
+    .viewport[data-layout="mobile"] .brand-mark{width:31px;height:31px}
+    .viewport[data-layout="mobile"] .nav{display:none}
+    .viewport[data-layout="mobile"] .account-action{min-height:36px;padding:0 11px;font-size:10px}
+    .viewport[data-layout="mobile"] .hero{padding:32px 18px 91px}
+    .viewport[data-layout="mobile"] .hero-grid{grid-template-columns:1fr;gap:21px}
+    .viewport[data-layout="mobile"] .hero h2{font-size:clamp(34px,9vw,45px);margin-top:13px}
+    .viewport[data-layout="mobile"] .hero p{font-size:13px}
+    .viewport[data-layout="mobile"] .hero-card{max-width:360px}
+    .viewport[data-layout="mobile"] .mobile-dock{position:absolute;z-index:4;right:0;bottom:0;left:0;display:grid;grid-template-columns:repeat(4,1fr);min-height:66px;padding:7px 5px max(7px,env(safe-area-inset-bottom));border-top:1px solid #29494d;background:rgba(6,25,30,.97);backdrop-filter:blur(12px)}
+    .dock-link{display:grid;place-items:center;align-content:center;gap:2px;color:#89a09d;font-size:9px}
+    .dock-link i{font-size:17px;line-height:1;font-style:normal}
+    .dock-link.active{color:var(--lime)}
+    .more-menu{position:absolute;right:8px;bottom:74px;display:grid;gap:3px;width:172px;padding:7px;border:1px solid #31545a;border-radius:11px;background:#0b252b;box-shadow:0 12px 34px #0009}
+    .more-menu[hidden]{display:none}
+    .more-menu a{padding:7px 9px;border-radius:6px;color:#d4e3df;font-size:10px}.more-menu a:hover{background:#16383c;color:var(--lime)}
+    @media(max-width:760px){.layout-description{grid-template-columns:1fr}.breakpoints{grid-template-columns:1fr}.shell{width:calc(100% - 24px);padding-top:22px}.stage{height:min(74vh,760px);min-height:440px}}
+    @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <p class="eyebrow">Responsive header study</p>
+    <h1>One header that fits every screen</h1>
+    <p class="intro">The current header crosses into its desktop layout too early, so long navigation labels wrap and leave a large empty strip. This prototype keeps desktop navigation on one row, gives tablets a dedicated non-wrapping navigation row, and keeps the mobile dock on phones.</p>
+
+    <div class="toolbar">
+      <div>
+        <p class="view-label">Choose a standard viewport</p>
+        <div class="presets" role="group" aria-label="Viewport presets">
+          <button class="preset" data-width="320" data-height="568" data-device="Small phone"><strong>Small phone</strong><small>320 × 568</small></button>
+          <button class="preset" data-width="375" data-height="667" data-device="Phone"><strong>Phone</strong><small>375 × 667</small></button>
+          <button class="preset" data-width="390" data-height="844" data-device="Phone XL"><strong>Phone XL</strong><small>390 × 844</small></button>
+          <button class="preset" data-width="430" data-height="932" data-device="Large phone"><strong>Large phone</strong><small>430 × 932</small></button>
+          <button class="preset" data-width="768" data-height="1024" data-device="Tablet portrait"><strong>Tablet portrait</strong><small>768 × 1024</small></button>
+          <button class="preset" data-width="820" data-height="1180" data-device="Tablet / comment size"><strong>Tablet / comment size</strong><small>820 × 1180</small></button>
+          <button class="preset" data-width="1024" data-height="768" data-device="Compact laptop"><strong>Compact laptop</strong><small>1024 × 768</small></button>
+          <button class="preset" data-width="1280" data-height="800" data-device="Laptop"><strong>Laptop</strong><small>1280 × 800</small></button>
+          <button class="preset" data-width="1440" data-height="900" data-device="Desktop"><strong>Desktop</strong><small>1440 × 900</small></button>
+        </div>
+      </div>
+      <p class="layout-note" id="layout-note">Loading viewport…</p>
+    </div>
+
+    <div class="stage" id="stage" aria-label="Responsive page preview">
+      <div class="viewport" id="viewport" data-layout="mobile">
+        <div class="browserbar"><span class="traffic"><i></i><i></i><i></i></span><span class="address" id="address">4917 · Search volunteers</span></div>
+        <div class="site-screen">
+          <header class="site-header">
+            <a class="brand" href="#"><span class="brand-mark">49</span><span class="brand-copy">Search<br>volunteers</span></a>
+            <nav class="nav" aria-label="Main navigation">
+              <a class="current" href="#">Campaign</a><a href="#">Run setup</a><a href="#">Device &amp; speed</a><a href="#">Leaderboard</a><a href="#">Program emulator</a><a href="#">Generalize</a><a href="#">Admin</a>
+            </nav>
+            <button class="account-action"><span class="account-full">Sign in / create account</span><span class="account-short">Sign in</span></button>
+          </header>
+          <section class="hero">
+            <div class="hero-grid">
+              <div>
+                <div class="status"><i class="dot"></i> Open compute campaign</div>
+                <h2>Help search for the <span>longest-running</span> program.</h2>
+                <p>There is one shared search campaign. The server chooses a seven-nibble prefix and assigns your browser a range across the remaining nine nibbles to search.</p>
+                <a class="hero-cta" href="#">Create an account to volunteer ↗</a>
+              </div>
+              <aside class="hero-card"><div class="card-kicker">SEARCH STATUS <span style="float:right;color:var(--lime)">● LIVE</span></div><div class="tiles"><i>8</i><i>F</i><i>3</i><i>B</i><i>1</i><i>7</i><i>C</i><i>2</i><i>9</i><i>A</i><i>4</i><i>E</i></div><div class="card-caption">1 shared campaign &nbsp; · &nbsp; 7 + 9 nibble search</div></aside>
+            </div>
+          </section>
+          <nav class="mobile-dock" aria-label="Mobile navigation">
+            <a class="dock-link active" href="#"><i>⌂</i><span>Campaign</span></a>
+            <a class="dock-link" href="#"><i>☷</i><span>Run</span></a>
+            <a class="dock-link" href="#"><i>∿</i><span>Live</span></a>
+            <a class="dock-link" href="#" id="more-button"><i>•••</i><span>More</span></a>
+            <div class="more-menu" id="more-menu" hidden><a href="#">Device &amp; speed</a><a href="#">Leaderboard</a><a href="#">Program emulator</a><a href="#">Generalize</a><a href="#">Admin</a></div>
+          </nav>
+        </div>
+      </div>
+    </div>
+
+    <div class="layout-description">
+      <div class="note-card"><strong id="active-heading">Phone layout</strong><p id="active-description">A compact brand and sign-in row stays at the top. Campaign, Run, Live, and More stay in a thumb-friendly bottom dock. Secondary pages live under More.</p></div>
+      <div class="note-card"><strong>Why this fixes the screenshot</strong><p>At 820 px wide, the header switches to two deliberate rows. Every label stays on one line; the header takes only the space it needs and has no empty third row.</p></div>
+    </div>
+    <div class="breakpoints" aria-label="Responsive breakpoint summary">
+      <div class="breakpoint"><b>Phone · up to 767 px</b><span>Brand + account above · four-item bottom dock</span></div>
+      <div class="breakpoint"><b>Tablet · 768–1119 px</b><span>Brand/account row · single-line, scrollable nav below</span></div>
+      <div class="breakpoint"><b>Desktop · 1120 px and wider</b><span>Brand · complete one-row nav · account action</span></div>
+    </div>
+  </main>
+  <script>
+    const viewport = document.querySelector("#viewport");
+    const stage = document.querySelector("#stage");
+    const presets = [...document.querySelectorAll(".preset")];
+    const layoutNote = document.querySelector("#layout-note");
+    const activeHeading = document.querySelector("#active-heading");
+    const activeDescription = document.querySelector("#active-description");
+    const descriptions = {
+      mobile: ["Phone layout", "A compact brand and sign-in row stays at the top. Campaign, Run, Live, and More stay in a thumb-friendly bottom dock. Secondary pages live under More."],
+      tablet: ["Tablet layout", "The first row holds the brand and account action; the second row holds every destination without wrapping. If a narrow tablet cannot fit the labels, the nav scrolls horizontally."],
+      desktop: ["Desktop layout", "All destinations stay visible in one row, with the account action at the far right. The larger page width gives the long labels room."],
+    };
+    function fitPreview() {
+      const width = Number(viewport.dataset.width);
+      const height = Number(viewport.dataset.height);
+      const scale = Math.min(1, (stage.clientWidth - 28) / width);
+      viewport.style.setProperty("--scale", String(scale));
+    }
+    function selectPreset(button) {
+      const width = Number(button.dataset.width);
+      const height = Number(button.dataset.height);
+      const layout = width <= 767 ? "mobile" : width < 1120 ? "tablet" : "desktop";
+      viewport.dataset.width = width;
+      viewport.dataset.height = height;
+      viewport.dataset.layout = layout;
+      viewport.style.setProperty("--vw", `${width}px`);
+      viewport.style.setProperty("--vh", `${height}px`);
+      document.querySelector("#address").textContent = `${button.dataset.device} · ${width} × ${height}`;
+      presets.forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+      layoutNote.textContent = `${button.dataset.device}: ${width} × ${height} · ${layout} header`;
+      activeHeading.textContent = descriptions[layout][0];
+      activeDescription.textContent = descriptions[layout][1];
+      document.querySelector("#more-menu").hidden = true;
+      fitPreview();
+    }
+    presets.forEach(button => button.addEventListener("click", () => selectPreset(button)));
+    document.querySelector("#more-button").addEventListener("click", event => {
+      event.preventDefault();
+      const menu = document.querySelector("#more-menu");
+      menu.hidden = !menu.hidden;
+    });
+    new ResizeObserver(fitPreview).observe(stage);
+    selectPreset(presets[5]);
+  </script>
+</body>
+</html>
