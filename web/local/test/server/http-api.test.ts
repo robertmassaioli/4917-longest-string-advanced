@@ -228,10 +228,6 @@ function encodeApiRequest(path: string, raw: any): Uint8Array {
   if (path.endsWith("/lease")) return new R.LeaseCandidateRangesRequest().setRequestedRanges(raw.requestedRanges).serializeBinary();
   if (path.endsWith("/results:batch")) return new R.SubmitCandidateRangeBatchRequest()
     .setSubmissionsList(raw.submissions.map((item: any) => candidateSubmissionMessage(item))).serializeBinary();
-  if (path.endsWith("/results")) {
-    if (!raw.assignment || !raw.result) return new R.SubmitCandidateRangeRequest().serializeBinary();
-    return candidateSubmissionMessage(raw).serializeBinary();
-  }
   if (path.endsWith("/pause")) return new R.PauseRunRequest().serializeBinary();
   if (path.endsWith("/resume")) return new R.ResumeRunRequest().serializeBinary();
   if (path.endsWith("/stop")) return new R.StopRunRequest().serializeBinary();
@@ -344,15 +340,19 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   assert.equal(Date.parse(assignment.lease.expiresAt) - h.now.value, 86_400_000);
   const result = cycleReport(assignment);
-  const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
-    submissionId: "http-submission-1", assignment, result,
+  const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results:batch`, {
+    submissions: [{ submissionId: "http-submission-1", assignment, result }],
   }, guest.cookie);
-  assert.equal(submitted.status, 202);
-  const { receipt } = await protobufObject(submitted, RunsProtobuf.SubmitCandidateRangeResponse);
+  assert.equal(submitted.status, 200);
+  const { outcomesList } = await protobufObject(submitted, RunsProtobuf.SubmitCandidateRangeBatchResponse);
+  const receipt = outcomesList[0]!.receipt!;
   assert.equal(receipt.state, RunsProtobuf.SubmissionState.SUBMISSION_STATE_RECEIVED);
   assert.equal(receipt.validation, RunsProtobuf.SubmissionValidation.SUBMISSION_VALIDATION_PENDING);
   assert.equal(service.pendingOutbox().length, 1);
   assert.match(submitted.headers.get("cache-control") ?? "", /no-store/);
+  const legacySingleRoute = await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results`,
+    new RunsProtobuf.SubmitCandidateRangeRequest().serializeBinary(), { cookie: guest.cookie });
+  assert.equal(legacySingleRoute.status, 404, "only the batch result endpoint is available");
 
   const statusResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
   assert.equal(statusResponse.status, 200);
@@ -423,7 +423,8 @@ test("missing cookies and foreign run owners cannot read or write run state", as
   assert.equal((await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: stranger.cookie, Accept: "application/protobuf" } })).status, 404);
   assert.equal((await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}/evidence/hidden/winners`, { headers: { Cookie: stranger.cookie, Accept: "application/protobuf" } })).status, 404);
   assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, stranger.cookie, undefined, "foreign")).status, 404);
-  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/results`, {}, stranger.cookie)).status, 404);
+  assert.equal((await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results`, new Uint8Array(),
+    { cookie: stranger.cookie })).status, 404);
   const ignoredUnknownField = await post(api.baseUrl, "/api/v1/runs", {
     campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), guestId: "owner-controlled-id",
   }, stranger.cookie);
@@ -493,10 +494,10 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
   const { assignmentsList } = await protobufObject(lease, RunsProtobuf.LeaseCandidateRangesResponse);
   const assignment = expandProtobufAssignment(assignmentsList[0]!);
   const result = cycleReport(assignment);
-  const response = await post(api.baseUrl, `/api/runs/${run.runId}/results`, {
-    submissionId: "durable-http-result", assignment, result,
+  const response = await post(api.baseUrl, `/api/runs/${run.runId}/results:batch`, {
+    submissions: [{ submissionId: "durable-http-result", assignment, result }],
   }, guest.cookie);
-  assert.equal(response.status, 202);
+  assert.equal(response.status, 200);
   assert.equal(service.getReceipt("durable-http-result")?.validation, "pending");
   assert.deepEqual(service.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
   await api.close();
@@ -600,11 +601,13 @@ test("server applies fixed one-day leases, caps reservations, and rejects expire
     "the HTTP adapter does not expose a renewal action");
 
   h.now.value += 86_400_001;
-  const late = await post(api.baseUrl, `/api/runs/${run.run.runId}/results`, {
-    submissionId: "expired-generation-result", assignment: first.assignment,
-    result: cycleReport(first.assignment),
+  const late = await post(api.baseUrl, `/api/runs/${run.run.runId}/results:batch`, {
+    submissions: [{ submissionId: "expired-generation-result", assignment: first.assignment,
+      result: cycleReport(first.assignment) }],
   }, guest.cookie);
-  assert.equal(late.status, 400);
+  assert.equal(late.status, 200);
+  const lateOutcome = (await protobufObject(late, RunsProtobuf.SubmitCandidateRangeBatchResponse)).outcomesList[0]!;
+  assert.equal(lateOutcome.status, RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED);
   const replacement = await protobufObject(await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request,
     guest.cookie, undefined, "replacement-after-expiry"), RunsProtobuf.LeaseCandidateRangesResponse);
   const replacementAssignment = expandAssignment(replacement.assignmentsList[0]!);

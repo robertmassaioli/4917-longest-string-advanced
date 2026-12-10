@@ -170,12 +170,14 @@ test("run type and schedule settings save locally and stay separate from the cam
   await expect(page.locator("#solve-cpu-workers")).toHaveValue("auto");
   await page.locator("#solve-backend").selectOption("cpu");
   await page.locator("#solve-cpu-workers").selectOption("3");
+  await page.locator("#solve-immediate-results").check();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({
-    backend: "cpu", cpuWorkers: "3",
+    backend: "cpu", cpuWorkers: "3", sendResultsImmediately: true,
   });
   await page.reload();
   await expect(page.locator("#solve-backend")).toHaveValue("cpu");
   await expect(page.locator("#solve-cpu-workers")).toHaveValue("3");
+  await expect(page.locator("#solve-immediate-results")).toBeChecked();
   await page.locator('input[name="run-type"][value="schedule"]').check();
   await page.locator("#solve-schedule-start").fill("07:30");
   await page.locator("#solve-schedule-end").fill("11:45");
@@ -288,14 +290,18 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     leased = true;
     return fulfillProto(route, leaseResponse(true, "run-multicore"));
   });
-  await page.route("**/api/v1/runs/run-multicore/results", async route => {
-    const payload = runsProtobuf.SubmitCandidateRangeRequest.deserializeBinary(route.request().postDataBuffer()).toObject();
+  await page.route("**/api/v1/runs/run-multicore/results:batch", async route => {
+    const batch = runsProtobuf.SubmitCandidateRangeBatchRequest.deserializeBinary(route.request().postDataBuffer());
+    const payload = batch.getSubmissionsList()[0].toObject();
     submitted = payload;
-    const response = new runsProtobuf.SubmitCandidateRangeResponse().setReceipt(new runsProtobuf.SubmissionReceipt()
+    const receipt = new runsProtobuf.SubmissionReceipt()
       .setState(runsProtobuf.SubmissionState.SUBMISSION_STATE_RECEIVED)
       .setValidation(runsProtobuf.SubmissionValidation.SUBMISSION_VALIDATION_PENDING)
       .setSubmissionId(payload.submissionId).setJobId(payload.assignment.jobId)
-      .setReceivedAtMs("0").setResult(runsProtobuf.SubmitCandidateRangeRequest.deserializeBinary(route.request().postDataBuffer()).getResult()));
+      .setReceivedAtMs("0").setResult(batch.getSubmissionsList()[0].getResult());
+    const outcome = new runsProtobuf.CandidateRangeSubmissionOutcome().setSubmissionId(payload.submissionId)
+      .setStatus(runsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED).setReceipt(receipt);
+    const response = new runsProtobuf.SubmitCandidateRangeBatchResponse().setOutcomesList([outcome]);
     return fulfillProto(route, response, 202);
   });
 

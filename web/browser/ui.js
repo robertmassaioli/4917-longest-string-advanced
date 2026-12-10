@@ -24,6 +24,7 @@ const solveMode = document.querySelector("#solve-mode");
 const solveLength = document.querySelector("#solve-length");
 const solveCount = document.querySelector("#solve-count");
 const solveRequestedRanges = document.querySelector("#solve-requested-ranges");
+const solveImmediateResults = document.querySelector("#solve-immediate-results");
 const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
 const FIXED_CANDIDATE_RANGE_SIZE = 68_719_476_736n;
@@ -219,6 +220,7 @@ function restoreRunConfiguration() {
   if (["manual", "schedule", "count", "duration", "deadline"].includes(saved.mode)) solveMode.value = saved.mode;
   if (typeof saved.count === "string") solveCount.value = saved.count;
   if (Number.isInteger(saved.requestedRanges) && saved.requestedRanges >= 1 && saved.requestedRanges <= 10) solveRequestedRanges.value = String(saved.requestedRanges);
+  if (typeof saved.sendResultsImmediately === "boolean") solveImmediateResults.checked = saved.sendResultsImmediately;
   if (typeof saved.allowance === "string") solveAllowance.value = saved.allowance;
   if (typeof saved.durationValue === "string") solveDuration.value = saved.durationValue;
   else if (typeof saved.durationMinutes === "string") solveDuration.value = saved.durationMinutes;
@@ -246,6 +248,7 @@ function persistRunConfiguration() {
     mode: solveMode.value,
     count: solveCount.value,
     requestedRanges: Number(solveRequestedRanges.value),
+    sendResultsImmediately: solveImmediateResults.checked,
     allowance: solveAllowance.value,
     durationValue: solveDuration.value,
     durationUnit: solveDurationUnit.value,
@@ -292,15 +295,13 @@ async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
 function runRequestMessage(path, body) {
   if (!path.startsWith("/api/v1/runs")) return null;
   const P = runsProtobuf;
-  const action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results(?::batch)?)$/)?.[1];
+  const action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results:batch)$/)?.[1];
   if (path === "/api/v1/runs") {
     const message = new P.CreateRunRequest().setCampaignId(body.campaignId).setCandidateAllowance(String(body.candidateAllowance));
     message.setStopCondition(stopConditionMessage(body.stopCondition));
     return message;
   }
   if (action === "lease") return new P.LeaseCandidateRangesRequest().setRequestedRanges(body.requestedRanges);
-  if (action === "results") return new P.SubmitCandidateRangeRequest().setSubmissionId(body.submissionId)
-    .setAssignment(assignmentMessage(body.assignment)).setResult(candidateResultMessage(body.result));
   if (action === "results:batch") return new P.SubmitCandidateRangeBatchRequest().setSubmissionsList(body.submissions.map(item =>
     new P.SubmitCandidateRangeRequest().setSubmissionId(item.submissionId)
       .setAssignment(assignmentMessage(item.assignment)).setResult(candidateResultMessage(item.result))));
@@ -344,11 +345,10 @@ function candidateResultMessage(value) {
 }
 
 function decodeRunResponse(path, bytes) {
-  const P = runsProtobuf, action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results(?::batch)?)$/)?.[1];
+  const P = runsProtobuf, action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results:batch)$/)?.[1];
   const Type = path === "/api/v1/runs" ? P.CreateRunResponse
     : action === "lease" ? P.LeaseCandidateRangesResponse
       : action === "results:batch" ? P.SubmitCandidateRangeBatchResponse
-      : action === "results" ? P.SubmitCandidateRangeResponse
         : action === "pause" ? P.PauseRunResponse : action === "resume" ? P.ResumeRunResponse
           : action === "stop" ? P.StopRunResponse : P.ReadRunResponse;
   const value = Type.deserializeBinary(bytes).toObject();
@@ -356,7 +356,6 @@ function decodeRunResponse(path, bytes) {
   if (action === "pause" || action === "resume" || action === "stop") return { run: runObject(value.run) };
   if (action === "lease") return { status: leaseOutcomeName(value.outcome), reason: value.waitingReason === P.LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT ? "reservation-limit" : undefined,
     assignments: value.assignmentsList.map(assignmentObject) };
-  if (action === "results") return { receipt: receiptObject(value.receipt) };
   if (action === "results:batch") return { outcomes: value.outcomesList.map(item => ({
     submissionId: item.submissionId, status: Object.entries(P.BatchSubmissionStatus)
       .find(([, number]) => number === item.status)?.[0]?.replace("BATCH_SUBMISSION_STATUS_", "").toLowerCase(),
@@ -417,7 +416,8 @@ async function deliverPendingUploadOnce() {
   let records;
   try {
     await migrateLegacyPendingUpload();
-    records = await getPendingUploads();
+    const pending = await getPendingUploads();
+    records = readSavedRunConfiguration()?.sendResultsImmediately ? pending?.slice(0, 1) : pending;
     if (!records?.length) {
       showUploadQueueMessage("No pending candidate-range upload.");
       return true;
@@ -428,18 +428,11 @@ async function deliverPendingUploadOnce() {
       return false;
     }
     if (records.some(record => record.runId !== runId)) throw new Error("Saved results from different runs cannot share a batch");
-    const singleFastPath = records.length === 1;
-    showUploadQueueMessage(singleFastPath
-      ? `Uploading saved complete candidate range ${records[0].submissionId}…`
-      : `Uploading ${records.length} saved candidate-range result${records.length === 1 ? "" : "s"} in one request…`);
-    const outcomes = singleFastPath
-      ? await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results`, {
-        ...records[0].payload, assignment: assignmentToWire(records[0].payload.assignment),
-      }).then(value => [{ submissionId: records[0].submissionId, status: "accepted", receipt: value.receipt }])
-      : (await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results:batch`, {
-        submissions: records.map(record => ({ ...record.payload,
-          assignment: assignmentToWire(record.payload.assignment) })),
-      })).outcomes;
+    showUploadQueueMessage(`Uploading ${records.length} saved candidate-range result${records.length === 1 ? "" : "s"} in one batch request…`);
+    const outcomes = (await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results:batch`, {
+      submissions: records.map(record => ({ ...record.payload,
+        assignment: assignmentToWire(record.payload.assignment) })),
+    })).outcomes;
     if (!Array.isArray(outcomes) || outcomes.length !== records.length)
       throw new Error("Server acknowledgement did not include every saved result; evidence remains queued");
     const byId = new Map(outcomes.map(outcome => [outcome.submissionId, outcome]));
@@ -593,7 +586,7 @@ for (const input of [solveDeadlineDate, solveDeadlineTime, solveTimeZone, solveO
   input.addEventListener("change", () => { updateDeadlinePreview(); persistRunConfiguration(); });
   input.addEventListener("input", () => { updateDeadlinePreview(); persistRunConfiguration(); });
 }
-for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveRequestedRanges, solveAllowance, solveDuration, solveDurationUnit, solveUnitSize, solveBackend, solveCpuWorkers, solveIntensity])
+for (const input of [solveScheduleStart, solveScheduleEnd, solveCount, solveRequestedRanges, solveImmediateResults, solveAllowance, solveDuration, solveDurationUnit, solveUnitSize, solveBackend, solveCpuWorkers, solveIntensity])
   for (const eventName of ["change", "input"]) input.addEventListener(eventName, persistRunConfiguration);
 for (const day of document.querySelectorAll('input[name="schedule-day"]')) day.addEventListener("change", persistRunConfiguration);
 scheduleTimeZoneLabel.textContent = readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "your local time";
@@ -1120,7 +1113,8 @@ async function solveLoop(config) {
       .some(assignment => assignment && Date.parse(assignment.lease.expiresAt) > Date.now());
     const canResumeSavedBatch = status?.run.state === "active" && savedUploads?.length && hasLiveSavedAssignment &&
       solveRunInfo.activeBatchUploadEligible === true && solveRunInfo.activeBatchStartedAt &&
-      Date.now() - solveRunInfo.activeBatchStartedAt < DEFAULT_BATCH_PROCESSING_WINDOW_MS;
+      Date.now() - solveRunInfo.activeBatchStartedAt < DEFAULT_BATCH_PROCESSING_WINDOW_MS &&
+      !readSavedRunConfiguration()?.sendResultsImmediately;
     if (!canResumeSavedBatch && !await deliverPendingUpload()) return;
     if (status?.run.state === "paused") throw new Error("This run is paused. Choose Resume to continue it.");
     if (["stopped", "expired", "completed"].includes(status?.run.state)) throw new Error(`This run is ${status.run.state}. Choose New run to create another.`);
@@ -1252,6 +1246,7 @@ async function solveLoop(config) {
       const batchWindowElapsed = solveRunInfo.activeBatchStartedAt &&
         Date.now() - solveRunInfo.activeBatchStartedAt >= DEFAULT_BATCH_PROCESSING_WINDOW_MS;
       if (queued?.length && hasMoreAssigned && solveRunInfo.activeBatchUploadEligible && !batchWindowElapsed &&
+          !readSavedRunConfiguration()?.sendResultsImmediately &&
           !solvePauseRequested && !solveStopRequested) {
         showUploadQueueMessage(`${queued.length} complete result${queued.length === 1 ? "" : "s"} safely saved; processing the remaining assigned ranges for one batch upload.`);
         continue;

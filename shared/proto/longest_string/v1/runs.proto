@@ -206,8 +206,6 @@ enum SubmissionValidation {
   SUBMISSION_VALIDATION_UNSPECIFIED = 0;
   SUBMISSION_VALIDATION_PENDING = 1;
 }
-message SubmitCandidateRangeResponse { SubmissionReceipt receipt = 1; }
-
 message SubmitCandidateRangeBatchRequest {
   // Each item is a normal, independently authorized candidate-range result.
   repeated SubmitCandidateRangeRequest submissions = 1;

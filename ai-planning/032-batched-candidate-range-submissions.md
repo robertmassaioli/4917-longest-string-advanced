@@ -38,11 +38,12 @@ Batching does not change the result, lease, account, or adjudication rules.
 
 ## Endpoint and payload
 
-Add a versioned batch operation alongside the existing single-item submission
-operation, for example `POST /api/v1/candidate-range-submissions:batch`.
+Add a versioned batch operation at
+`POST /api/v1/runs/{runId}/results:batch`. It accepts one through five items;
+the old single-result HTTP route is removed.
 The request and any non-empty response use `application/protobuf` under 031.
-The route is a transport wrapper; each repeated item contains the same
-`CandidateRangeSubmission` message used by the single-item operation.
+The route is a transport wrapper; each repeated item contains the ordinary
+individual-submission message.
 
 Illustrative Protobuf shape (field numbers are not frozen):
 
@@ -199,13 +200,13 @@ that item.
   time fits within 30 minutes. It also honors the configured maximum, remaining
   run allowance and time, and the existing half-expiry safety rule. If one
   range alone is estimated to exceed 30 minutes, the browser requests one
-  range and uploads that result promptly with the single-item operation.
+  range and uploads that result promptly as a one-item batch.
 - A fast browser processes the assignments from one lease response
   sequentially, stores each complete result locally, then sends them together
   once all those assignments finish within 30 minutes. If observed processing
   crosses that window, it uploads completed results and continues with the
-  still-active assignments. A one-item upload uses the single-item operation
-  because batching cannot reduce request count.
+  still-active assignments. Every upload, including one item, uses the batch
+  operation.
 - Flush when the client pauses or stops, or when it must resolve saved uploads
   before leasing new work. Batching must not delay a result beyond its existing
   lease submission deadline.
@@ -231,8 +232,10 @@ another item's lease is expired or stale.
 
 ## Implemented local behavior
 
-The browser uses `POST /api/v1/runs/{runId}/results:batch` for two through five
-completed items. The route validates each item independently and returns an
+The browser uses only `POST /api/v1/runs/{runId}/results:batch` to submit
+results. The request accepts one through five completed items; a single result
+is sent as a one-item batch. The former single-result HTTP route is removed.
+The route validates each item independently and returns an
 ordered per-item outcome with a durable receipt for accepted or already-recorded
 items. Expected item errors do not roll back successful siblings. The browser
 retries saved items with their original submission IDs, and only removes items
@@ -241,6 +244,13 @@ whose receipts match the saved payloads.
 The Protobuf source is `shared/proto/longest_string/v1/runs.proto`. Generated
 JavaScript remains a build artifact; run `npm --prefix shared run generate`
 before building or testing code that imports generated messages.
+
+The run configuration includes a saved, off-by-default “Send results
+immediately” option for testing. When enabled, each finished range is sent as
+its own one-item batch while the client continues processing any other ranges
+already assigned. This setting changes upload timing only; it does not change
+the batch endpoint or assignment limits. When disabled, the client may batch
+assigned results when the speed plan predicts completion within 30 minutes.
 
 Batching does not extend, renew, or reserve leases, and the client should not
 wait for a full batch if doing so risks expiry. A stale, cancelled, superseded,
@@ -254,7 +264,7 @@ does not change that policy.
 Proposal 029 remains authoritative for individual validation, trusted-worker
 handling, replay/tie-break creation, canonical comparison, credit, cleanup,
 and review. Each accepted batch item enters exactly the same per-job receipt
-and adjudication path as the single-item endpoint. Do not compare results
+and adjudication path as an individual submission. Do not compare results
 across different items merely because they share an HTTP request. When 029
 requires independent validation for the same range, those submissions remain
 separate jobs and separately authorized submissions.
@@ -262,15 +272,13 @@ separate jobs and separately authorized submissions.
 Proposal 031 remains authoritative for Protobuf binary transport, versioned
 API paths, `ApiError`, generated schema practices, decode/body limits, and
 semantic normalization. Add a batch request and response message to the same
-versioned schema tree. The repeated items reuse the single-submit domain
+versioned schema tree. The repeated items reuse the individual-submission
 message, and Protobuf repeated ordering is used only to preserve request and
 response correlation; it is not used for result equality, authorization, or
 idempotency. Reject unsupported versions/media types as 031 specifies.
 
-The existing single-item route remains available and has the same behavior.
-It may share implementation with the batch processor by invoking it with one
-item, but the externally visible single-item status and response contract must
-remain compatible.
+There is no single-item result route. The batch route handles one-item requests
+through the same per-item validation and receipt path as larger batches.
 
 ## Open questions
 
@@ -313,7 +321,7 @@ regardless of those measurements.
 - Account range limits, sequential execution behavior, lease expiry, stale
   generation fencing, and 029 adjudication remain unchanged.
 - The request and response follow 031 Protobuf transport and size/field
-  validation rules; the single-item endpoint retains its existing behavior.
+  validation rules. Only the batch endpoint is available for result submission.
 
 ## Out of scope
 

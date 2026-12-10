@@ -41,7 +41,7 @@ function accountSessionFixture(authenticated) {
 const fulfillAccountSession = (route, authenticated) => route.fulfill(accountSessionFixture(authenticated));
 
 function decodeSubmission(request) {
-  const value = Runs.SubmitCandidateRangeRequest.deserializeBinary(request.postDataBuffer()).toObject();
+  const value = Runs.SubmitCandidateRangeBatchRequest.deserializeBinary(request.postDataBuffer()).toObject().submissionsList[0];
   return { ...value, assignment: value.assignment };
 }
 
@@ -528,7 +528,7 @@ test("explicit GPU failure offers same-run CPU retry without a new assignment", 
   const submissions = [];
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leases.push(leases.length);
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(decodeSubmission(request));
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) submissions.push(decodeSubmission(request));
   });
   await mockAssignedSolveWorker(page, { gpuFailure: true });
   await signInDevelopmentAccount(page);
@@ -621,8 +621,31 @@ test("client with a range estimate over thirty minutes uploads each completed re
   await page.goto("/");
   await startRun(page);
   await expect(page.locator("#solve-output")).toContainText(`Received: ${CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
-  expect(singleSubmissions).toBe(1);
-  expect(batchSubmissions).toBe(0);
+  expect(singleSubmissions).toBe(0);
+  expect(batchSubmissions).toBe(1);
+});
+
+test("immediate-result setting sends one-item batches while assigned ranges remain", async ({ page }) => {
+  await mockAssignedSolveWorker(page);
+  await signInDevelopmentAccount(page);
+  const batches = [];
+  page.on("request", request => {
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url()))
+      batches.push(decodeBatchSubmission(request));
+  });
+  await page.goto("/run-configuration");
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await page.locator("#solve-count").fill("3");
+  await page.locator("#solve-requested-ranges").fill("3");
+  await page.locator("#solve-immediate-results").check();
+  await page.locator("#solve-cpu-workers").selectOption("1");
+  await page.locator("#solve-backend").selectOption("cpu");
+  await installSavedSpeedTest(page, "cpu");
+  await page.goto("/");
+  await startRun(page);
+  await expect(page.locator("#solve-output")).toContainText(`Received: ${3n * CANDIDATE_RANGE_SIZE}`, { timeout: 30_000 });
+  expect(batches).toHaveLength(3);
+  expect(batches.map(batch => batch.length)).toEqual([1, 1, 1]);
 });
 
 test("count mode allocates full candidate ranges and reuses the same guest and run after reload", async ({ page }) => {
@@ -632,8 +655,8 @@ test("count mode allocates full candidate ranges and reuses the same guest and r
   let guestSessions = 1;
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith("/api/v1/guest-session")) guestSessions++;
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url()))
-      assignments.push(decodeSubmission(request).assignment);
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url()))
+      assignments.push(...decodeBatchSubmission(request).map(item => item.assignment));
   });
   await page.goto("/");
   await setRangeCount(page, "100", { backend: "auto", intensity: "high" });
@@ -709,7 +732,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
     }
     await route.continue();
   });
-  await page.route("**/api/v1/runs/*/results", async route => {
+  await page.route("**/api/v1/runs/*/results:batch", async route => {
     const response = await route.fetch();
     if (events.filter(event => event === "lease").length === 1) {
       firstResponseReached();
@@ -721,7 +744,7 @@ test("a matching durable acknowledgement clears the one-item queue before the ne
   await setRangeCount(page, "2");
   await startRun(page);
   await firstResponseReady;
-  await expect(page.locator("#solve-upload-status")).toContainText("Uploading saved complete candidate range");
+  await expect(page.locator("#solve-upload-status")).toContainText("Uploading 1 saved candidate-range result in one batch request");
   expect(events.filter(event => event === "lease")).toHaveLength(1);
   const queuedBeforeAck = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -775,9 +798,9 @@ test("lost upload response retries the same durable receipt after reload without
   let firstAttempt = true;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) submissions.push(decodeSubmission(request));
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) submissions.push(decodeSubmission(request));
   });
-  await page.route("**/api/v1/runs/*/results", async route => {
+  await page.route("**/api/v1/runs/*/results:batch", async route => {
     if (firstAttempt) {
       firstAttempt = false;
       await route.fetch(); // The server commits receipt+outbox, then the browser loses the response.
@@ -822,9 +845,9 @@ test("offline pending upload survives reload and reconnect without resuming comp
   let resultAttempts = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultAttempts++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) resultAttempts++;
   });
-  await page.route("**/api/v1/runs/*/results", route => route.abort());
+  await page.route("**/api/v1/runs/*/results:batch", route => route.abort());
   await page.goto("/");
   await setRangeCount(page, "2");
   await startRun(page);
@@ -834,7 +857,7 @@ test("offline pending upload survives reload and reconnect without resuming comp
   await page.reload();
   await expect(page.locator("#solve-upload-status")).toContainText("Upload remains queued locally");
   expect(leaseCount).toBe(1);
-  await page.unroute("**/api/v1/runs/*/results");
+  await page.unroute("**/api/v1/runs/*/results:batch");
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(page.locator("#solve-upload-status")).toContainText("durable server receipt", { timeout: 10_000 });
   expect(resultAttempts).toBeGreaterThanOrEqual(2);
@@ -848,7 +871,7 @@ test("upload from a stopped and reassigned lease remains visible and uncredited"
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
   });
-  await page.route("**/api/v1/runs/*/results", route => route.abort());
+  await page.route("**/api/v1/runs/*/results:batch", route => route.abort());
   await page.goto("/");
   await setRangeCount(page, "1");
   await startRun(page);
@@ -860,9 +883,9 @@ test("upload from a stopped and reassigned lease remains visible and uncredited"
   expect(queued).not.toBeNull();
   await page.locator("#stop-solve").click();
   await expect(page.locator("#solve-output")).toContainText("stopped", { timeout: 10_000 });
-  await page.unroute("**/api/v1/runs/*/results");
+  await page.unroute("**/api/v1/runs/*/results:batch");
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(page.locator("#solve-upload-status")).toContainText("stale or rejected", { timeout: 10_000 });
+  await expect(page.locator("#solve-upload-status")).toContainText("was rejected", { timeout: 10_000 });
   expect(leaseCount).toBe(1);
   const retained = await page.evaluate(async () => {
     const { getPendingUpload } = await import("/upload-queue.js");
@@ -906,7 +929,7 @@ test("stop cancels at an evaluator slice boundary, keeps full receipts, and bloc
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseRequests.push(leaseRequests.length);
   });
-  await page.route("**/api/v1/runs/*/results", async route => {
+  await page.route("**/api/v1/runs/*/results:batch", async route => {
     const response = await route.fetch();
     resultSeenResolve();
     await new Promise(resolve => { releaseResult = resolve; });
@@ -960,7 +983,7 @@ test("duration expiry resolves the worker and dispatches no later lease", async 
   let resultCount = 0;
   page.on("request", request => {
     if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/lease$/.test(request.url())) leaseCount++;
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultCount++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) resultCount++;
   });
   await page.route("**/evaluator-worker.js", route => route.fulfill({
     contentType: "text/javascript",
@@ -1015,8 +1038,8 @@ test("default local runtime leases one full candidate range from its length-16 c
     if (request.method() === "POST" && leaseRoute) {
       leaseRequests.push({ runId: decodeURIComponent(leaseRoute[1]) });
     }
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) {
-      submittedAssignments.push(decodeSubmission(request).assignment);
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) {
+      submittedAssignments.push(...decodeBatchSubmission(request).map(item => item.assignment));
     }
   });
   await page.goto("/");
@@ -1158,7 +1181,7 @@ test("stopping before the worker finishes never submits a partial candidate rang
   await signInDevelopmentAccount(page);
   let resultSubmissions = 0;
   page.on("request", request => {
-    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results$/.test(request.url())) resultSubmissions++;
+    if (request.method() === "POST" && /\/api\/v1\/runs\/[^/]+\/results:batch$/.test(request.url())) resultSubmissions++;
   });
   await page.goto("/");
   await setRangeCount(page, "1");

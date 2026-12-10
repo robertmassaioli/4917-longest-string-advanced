@@ -11,7 +11,7 @@ const { CreateRunRequest, CreateRunResponse, Run: RunMessage, RunStopCondition: 
   ReadRunRequest, ReadRunResponse, OutstandingLease, LeaseCandidateRangesRequest,
   LeaseCandidateRangesResponse, AssignedCandidateRange, LeaseMetadata, EvaluatorIdentity,
   CandidateRangeResult, OutcomeCounts, LengthResult, WinningCandidate, ResultValidation,
-  SubmitCandidateRangeRequest, SubmitCandidateRangeResponse, SubmissionReceipt: ReceiptMessage,
+  SubmissionReceipt: ReceiptMessage,
   SubmitCandidateRangeBatchRequest, SubmitCandidateRangeBatchResponse, CandidateRangeSubmissionOutcome,
   BatchSubmissionStatus,
   PauseRunRequest, PauseRunResponse, ResumeRunRequest, ResumeRunResponse, StopRunRequest,
@@ -161,16 +161,6 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
         response.setWaitingReason(LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT);
       }
       return protobufResponse(response);
-    }
-    if (action === "results") {
-      const body = (await decodeProtobufRequest(context.req.raw, options.maxRequestBytes, SubmitCandidateRangeRequest)).toObject();
-      if (!body.submissionId) throw new HttpError(400, "submissionId is required");
-      const assignment = parseAssignedInterval(assignmentDomain(body.assignment));
-      if (assignment.runId !== runId) throw new HttpError(409, "submission does not belong to this run");
-      const canonical = parseCanonicalUnitResult(resultDomain(body.result), assignment);
-      const { validation: _validation, ...workerResult } = canonical;
-      const receipt = await service.submit({ submissionId: body.submissionId, assignment, result: workerResult });
-      return protobufResponse(new SubmitCandidateRangeResponse().setReceipt(receiptMessage(receipt)), 202);
     }
     throw new HttpError(404, "route not found");
   });
