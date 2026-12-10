@@ -75,7 +75,18 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
   }
   submitValidation(jobId: string,generation: number,finding: string,valid: boolean): ValidationJob {
     const now=this.#clock(); return this.#db.transaction(()=>{
-      const j=this.job(jobId); if(j.state!=="assigned"||j.generation!==generation||j.expiresAt<=now) throw new RangeError("expired or stale assignment");
+      const j=this.job(jobId);
+      if(j.generation!==generation) throw new RangeError("expired or stale assignment");
+      if(j.state!=="assigned") {
+        if(j.finding===undefined&&j.state==="queued") throw new RangeError("expired or stale assignment");
+        if(j.finding!==finding||j.valid!==valid||!["submitted","passed","failed","accepted","rejected"].includes(j.state))
+          throw new RangeError("assignment already has a different submission or is not assigned");
+        // A retry for the same job generation and content re-runs the
+        // idempotent adjudication so lost acknowledgements cannot strand work.
+        this.#adjudicate(j.rangeId);
+        return this.job(jobId);
+      }
+      if(j.expiresAt<=now) throw new RangeError("expired or stale assignment");
       this.#db.prepare("UPDATE validation_jobs SET state='submitted',finding=?,valid=?,raw_present=1,expires_at=NULL WHERE job_id=?").run(finding,+valid,jobId);
       if(valid){this.#db.prepare("UPDATE validation_jobs SET state='passed' WHERE job_id=?").run(jobId);this.#event(`pass:${jobId}`,j.accountId,1,"individual_validation");}
       else {this.#db.prepare("UPDATE validation_jobs SET state='failed' WHERE job_id=?").run(jobId);this.#event(`invalid:${jobId}`,j.accountId,-CandidateRangeValidationService.INVALID_PENALTY,"individually_invalid");if(j.trusted)this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='trusted_result_invalid' WHERE range_id=?").run(j.rangeId);}

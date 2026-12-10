@@ -1,6 +1,7 @@
 const DATABASE_NAME = "proposal18-browser-uploads-v1";
 const STORE_NAME = "complete-units";
 const QUEUE_KEY = "pending";
+export const MAX_PENDING_UPLOADS = 5;
 export const MAX_UPLOAD_RECORD_BYTES = 1_048_576;
 
 function canonicalReceiptResult(result) {
@@ -53,10 +54,21 @@ function openDatabase() {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable; the complete result was not uploaded"));
   if (openDatabasePromise) return openDatabasePromise;
   openDatabasePromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, 1);
-    request.onupgradeneeded = () => {
+    const request = indexedDB.open(DATABASE_NAME, 2);
+    request.onupgradeneeded = event => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME, { keyPath: "key" });
+      const store = db.objectStoreNames.contains(STORE_NAME)
+        ? request.transaction.objectStore(STORE_NAME) : db.createObjectStore(STORE_NAME, { keyPath: "key" });
+      if (event.oldVersion < 2) {
+        const legacy = store.get(QUEUE_KEY);
+        legacy.onsuccess = () => {
+          const record = legacy.result;
+          if (record?.payloadText) store.put({ key: QUEUE_KEY, items: [{
+            submissionId: record.submissionId, runId: record.runId, payloadText: record.payloadText,
+            byteLength: record.byteLength, storedAt: record.storedAt,
+          }] });
+        };
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open the upload queue"));
@@ -99,48 +111,89 @@ function validatePayload(payload) {
   }
 }
 
-/** Persist one immutable whole-unit receipt payload before any network request. */
-export async function putPendingUpload(payload) {
-  validatePayload(payload);
-  const payloadText = JSON.stringify(payload);
-  const bytes = new TextEncoder().encode(payloadText).byteLength;
-  if (bytes > MAX_UPLOAD_RECORD_BYTES) throw new RangeError(`Upload queue record exceeds ${MAX_UPLOAD_RECORD_BYTES} bytes`);
+/** Persist immutable complete results before any network request. */
+export async function putPendingUploads(payloads) {
+  if (!Array.isArray(payloads) || payloads.length < 1 || payloads.length > MAX_PENDING_UPLOADS)
+    throw new RangeError(`Upload batch must contain between 1 and ${MAX_PENDING_UPLOADS} results`);
+  const newItems = payloads.map(payload => {
+    validatePayload(payload);
+    const payloadText = JSON.stringify(payload);
+    const byteLength = new TextEncoder().encode(payloadText).byteLength;
+    if (byteLength > MAX_UPLOAD_RECORD_BYTES) throw new RangeError(`Upload queue record exceeds ${MAX_UPLOAD_RECORD_BYTES} bytes`);
+    return { submissionId: payload.submissionId, runId: payload.assignment.runId, payloadText, byteLength,
+      storedAt: new Date().toISOString() };
+  });
+  if (new Set(newItems.map(item => item.submissionId)).size !== newItems.length)
+    throw new RangeError("Upload batch contains duplicate submission IDs");
+  if (new Set(newItems.map(item => item.runId)).size !== 1)
+    throw new RangeError("Upload batch results must belong to the same run");
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
   const existing = await requestResult(store.get(QUEUE_KEY));
-  if (existing && (existing.submissionId !== payload.submissionId || existing.payloadText !== payloadText)) {
+  const items = Array.isArray(existing?.items) ? existing.items : [];
+  for (const item of newItems) {
+    const sameId = items.find(saved => saved.submissionId === item.submissionId);
+    if (sameId && sameId.payloadText !== item.payloadText) {
+      await transactionResult(transaction);
+      throw new RangeError("Submission ID already has different saved evidence");
+    }
+  }
+  const additions = newItems.filter(item => !items.some(saved => saved.submissionId === item.submissionId));
+  if (items.length + additions.length > MAX_PENDING_UPLOADS) {
     await transactionResult(transaction);
-    throw new RangeError("Upload queue is full; resolve its saved result before evaluating another unit");
+    throw new RangeError("Upload queue is full; resolve the saved batch before evaluating another unit");
   }
-  if (!existing) {
-    store.put({ key: QUEUE_KEY, submissionId: payload.submissionId,
-      runId: payload.assignment.runId, payloadText, byteLength: bytes, storedAt: new Date().toISOString() });
+  if (items.some(saved => saved.runId !== newItems[0].runId)) {
+    await transactionResult(transaction);
+    throw new RangeError("Saved upload batch belongs to another run");
   }
+  if (additions.length) store.put({ key: QUEUE_KEY, items: [...items, ...additions] });
   await transactionResult(transaction);
-  return { submissionId: payload.submissionId, byteLength: bytes };
+  return newItems.map(({ submissionId, byteLength }) => ({ submissionId, byteLength }));
 }
 
-export async function getPendingUpload() {
+export async function putPendingUpload(payload) {
+  return (await putPendingUploads([payload]))[0];
+}
+
+export async function getPendingUploads() {
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readonly");
   const record = await requestResult(transaction.objectStore(STORE_NAME).get(QUEUE_KEY));
   await transactionResult(transaction);
   if (!record) return null;
-  if (typeof record.payloadText !== "string" || new TextEncoder().encode(record.payloadText).byteLength > MAX_UPLOAD_RECORD_BYTES)
-    throw new Error("Saved upload queue record is malformed or too large; its evidence remains stored");
-  let payload;
-  try { payload = JSON.parse(record.payloadText); }
-  catch { throw new Error("Saved upload queue record is malformed; its evidence remains stored"); }
-  validatePayload(payload);
-  return { ...record, payload };
+  const items = Array.isArray(record.items) ? record.items : (record.payloadText ? [record] : []);
+  return items.map(item => {
+    if (typeof item.payloadText !== "string" || new TextEncoder().encode(item.payloadText).byteLength > MAX_UPLOAD_RECORD_BYTES)
+      throw new Error("Saved upload queue record is malformed or too large; its evidence remains stored");
+    let payload;
+    try { payload = JSON.parse(item.payloadText); }
+    catch { throw new Error("Saved upload queue record is malformed; its evidence remains stored"); }
+    validatePayload(payload);
+    return { ...item, payload };
+  });
 }
 
-export async function deletePendingUpload(submissionId) {
+export async function getPendingUpload() {
+  return (await getPendingUploads())?.[0] ?? null;
+}
+
+export async function deletePendingUploads(submissionIds) {
+  const remove = new Set(submissionIds);
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
   const record = await requestResult(store.get(QUEUE_KEY));
-  if (record && record.submissionId === submissionId) store.delete(QUEUE_KEY);
+  if (record) {
+    const items = Array.isArray(record.items) ? record.items : (record.payloadText ? [record] : []);
+    const remaining = items.filter(item => !remove.has(item.submissionId));
+    if (remaining.length === 0) store.delete(QUEUE_KEY);
+    else if (remaining.length !== items.length || !Array.isArray(record.items)) store.put({ key: QUEUE_KEY, items: remaining });
+  }
   await transactionResult(transaction);
+}
+
+export async function deletePendingUpload(submissionId) {
+  return deletePendingUploads([submissionId]);
 }

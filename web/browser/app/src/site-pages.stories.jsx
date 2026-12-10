@@ -25,13 +25,15 @@ export const Login = { render: () => <AppShell account={{ state: "guest" }}><Log
 export const Leaderboard = { render: () => <AppShell account={{ state: "guest" }}><LeaderboardPageView leaderboard={leaderboard} /></AppShell> };
 export const RunConfiguration = { render: () => <AppShell account={signedInAccount}><RunConfigurationView accountState="signed-in" campaignState="ready" /></AppShell> };
 export const DeviceCheckAndSpeed = { render: () => <AppShell account={signedInAccount}><DevicePerformancePageView device={{ state: "idle" }} /></AppShell> };
-const quickSpeedResult = { cpu: { rate: 250_000 }, cpuMulticore: { rate: 1_000_000 }, cpuWorkers: 4, gpu: { rate: 4_000_000 }, recommendedBackend: "gpu" };
+const quickSpeedResult = { cpu: { rate: 250_000 }, cpuMulticore: { rate: 1_000_000 }, cpuWorkers: 4, gpu: { rate: 1_000_000_000 }, recommendedBackend: "gpu" };
 const leaseBoundPlan = planCandidateBatch({ speedTest: quickSpeedResult, configuredMaximum: 10 });
 const runBoundPlan = planCandidateBatch({ speedTest: { ...quickSpeedResult, gpu: { rate: 100_000_000 } }, configuredMaximum: 10, remainingRanges: 2, remainingTimeMs: 3 * 60 * 60 * 1000 });
+const promptUploadPlan = planCandidateBatch({ speedTest: { cpu: { rate: 25_000_000 } }, configuredMaximum: 5 });
 const slowPlan = planCandidateBatch({ speedTest: { cpu: { rate: 1 }, cpuWorkers: 1 }, configuredMaximum: 10 });
 export const RunPreflightTesting = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="testing" progress={{ backend: "cpu-multicore", rate: 1_240_000 }} /></AppShell> };
 export const RunPreflightFastestAndLeaseLimit = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={leaseBoundPlan} /></AppShell> };
 export const RunPreflightUsingSavedSpeedTest = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={leaseBoundPlan} reusedSavedSpeedTest /></AppShell> };
+export const RunPreflightBatchWithinThirtyMinutes = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={promptUploadPlan} /></AppShell> };
 export const RunPreflightRemainingTimeAndAllowance = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={runBoundPlan} /></AppShell> };
 export const RunPreflightTooSlow = { render: () => <AppShell account={signedInAccount}><RunPreflightView state="ready" plan={slowPlan} /></AppShell> };
 export const LiveRun = { render: () => <AppShell account={signedInAccount} liveRun={{ available: true, state: "running" }}><LiveRunPageView state="running" message="WebGPU is evaluating the assigned candidate range." /></AppShell> };

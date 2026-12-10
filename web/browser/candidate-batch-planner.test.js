@@ -6,19 +6,36 @@ const speedTest = (rate, backend = "cpu") => backend === "gpu"
   ? { cpu: { rate: Math.floor(rate / 2) }, cpuWorkers: 4, gpu: { rate } }
   : { cpu: { rate }, cpuWorkers: 4 };
 
-test("selects the fastest measured evaluator and caps the batch at half the lease", () => {
-  const rate = Math.ceil(CANDIDATE_RANGE_SIZE * 1000 / (60 * 60 * 1000));
+test("selects the fastest evaluator and batches all five ranges when they fit within thirty minutes", () => {
+  const rate = Math.ceil(CANDIDATE_RANGE_SIZE * 1000 / (4 * 60 * 1000));
   const plan = planCandidateBatch({ speedTest: speedTest(rate, "gpu"), configuredMaximum: 10 });
   assert.equal(plan.fastest.backend, "gpu");
-  assert.equal(plan.batchSize, 10);
-  assert.ok(plan.estimatedBatchTimeMs <= 12 * 60 * 60 * 1000);
+  assert.equal(plan.batchSize, 5);
+  assert.equal(plan.batchUploadEligible, true);
+  assert.ok(plan.estimatedBatchTimeMs <= 30 * 60 * 1000);
 });
 
 test("returns only the number of ranges that fit into the half-expiry window", () => {
   const rate = Math.floor(CANDIDATE_RANGE_SIZE * 1000 / (5 * 60 * 60 * 1000));
   const plan = planCandidateBatch({ speedTest: speedTest(rate), configuredMaximum: 10 });
-  assert.equal(plan.batchSize, 2);
+  assert.equal(plan.batchSize, 1);
+  assert.equal(plan.batchUploadEligible, false);
   assert.ok(plan.estimatedBatchTimeMs <= plan.leaseSafetyWindowMs);
+});
+
+test("limits a lease to the largest batch estimated to finish within thirty minutes", () => {
+  const rate = Math.ceil(CANDIDATE_RANGE_SIZE * 1000 / (8 * 60 * 1000));
+  const plan = planCandidateBatch({ speedTest: speedTest(rate), configuredMaximum: 10 });
+  assert.equal(plan.batchSize, 3);
+  assert.equal(plan.batchUploadEligible, true);
+  assert.ok(plan.estimatedBatchTimeMs <= plan.batchProcessingWindowMs);
+});
+
+test("does not enable delayed batching when one range alone exceeds thirty minutes", () => {
+  const rate = Math.floor(CANDIDATE_RANGE_SIZE * 1000 / (45 * 60 * 1000));
+  const plan = planCandidateBatch({ speedTest: speedTest(rate), configuredMaximum: 5 });
+  assert.equal(plan.batchSize, 1);
+  assert.equal(plan.batchUploadEligible, false);
 });
 
 test("caps batches to the configured request and remaining run range count", () => {
@@ -31,7 +48,7 @@ test("caps batches to the configured request and remaining run range count", () 
 test("caps batches to the time left in the run", () => {
   const rate = Math.ceil(CANDIDATE_RANGE_SIZE * 1000 / (60 * 60 * 1000));
   const plan = planCandidateBatch({ speedTest: speedTest(rate), remainingTimeMs: 2 * 60 * 60 * 1000 });
-  assert.equal(plan.batchSize, 2);
+  assert.equal(plan.batchSize, 1);
   assert.ok(plan.estimatedBatchTimeMs <= plan.remainingTimeMs);
 });
 

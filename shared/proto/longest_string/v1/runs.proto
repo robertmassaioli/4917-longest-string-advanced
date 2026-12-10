@@ -206,7 +206,26 @@ enum SubmissionValidation {
   SUBMISSION_VALIDATION_UNSPECIFIED = 0;
   SUBMISSION_VALIDATION_PENDING = 1;
 }
-message SubmitCandidateRangeResponse { SubmissionReceipt receipt = 1; }
+message SubmitCandidateRangeBatchRequest {
+  // Each item is a normal, independently authorized candidate-range result.
+  repeated SubmitCandidateRangeRequest submissions = 1;
+}
+enum BatchSubmissionStatus {
+  BATCH_SUBMISSION_STATUS_UNSPECIFIED = 0;
+  BATCH_SUBMISSION_STATUS_ACCEPTED = 1;
+  BATCH_SUBMISSION_STATUS_ALREADY_RECORDED = 2;
+  BATCH_SUBMISSION_STATUS_REJECTED = 3;
+}
+message CandidateRangeSubmissionOutcome {
+  string submission_id = 1;
+  BatchSubmissionStatus status = 2;
+  string error_code = 3;
+  SubmissionReceipt receipt = 4;
+}
+message SubmitCandidateRangeBatchResponse {
+  // Outcomes preserve request order and are correlated by submission_id.
+  repeated CandidateRangeSubmissionOutcome outcomes = 1;
+}
 
 message PauseRunRequest { string run_id = 1; }
 message PauseRunResponse { Run run = 1; }
