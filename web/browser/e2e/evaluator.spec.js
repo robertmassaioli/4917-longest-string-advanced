@@ -67,7 +67,7 @@ async function readRunStatus(page) {
     const saved = JSON.parse(localStorage.getItem("p18-browser-solve-run-v3"));
     const response = await fetch(`/api/v1/campaigns/${encodeURIComponent(saved.campaignId)}?receiptLimit=100&evidenceLimit=100`, { headers: { Accept: "application/protobuf" } });
     const value = P.ReadAccountCampaignResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
-    return { ...value, evidence: { items: value.evidenceList }, receipts: value.receiptsList.map(receipt => ({
+    return { ...value, outstandingLeases: value.outstandingLeasesList, evidence: { items: value.evidenceList }, receipts: value.receiptsList.map(receipt => ({
       ...receipt,
       state: receipt.state === P.SubmissionState.SUBMISSION_STATE_RECEIVED ? "received" : "",
       validation: receipt.validation === P.SubmissionValidation.SUBMISSION_VALIDATION_PENDING ? "pending" : "",
@@ -637,11 +637,18 @@ test("count mode allocates full candidate ranges and resumes the same local conf
   await mockAssignedSolveWorker(page);
   await signInDevelopmentAccount(page);
   const assignments = [];
+  const acknowledgements = [];
   let guestSessions = 0;
   page.on("request", request => {
     if (request.method() === "POST" && request.url().endsWith("/api/v1/guest-session")) guestSessions++;
     if (request.method() === "POST" && /\/api\/v1\/campaigns\/[^/]+\/results:batch$/.test(request.url()))
       assignments.push(...decodeBatchSubmission(request).map(item => item.assignment));
+  });
+  await page.route("**/api/v1/campaigns/*/results:batch", async route => {
+    const response = await route.fetch();
+    const decoded = Runs.SubmitCandidateRangeBatchResponse.deserializeBinary(new Uint8Array(await response.body())).toObject();
+    acknowledgements.push(...decoded.outcomesList);
+    await route.fulfill({ response });
   });
   await page.goto("/");
   await setRangeCount(page, "100", { backend: "auto", intensity: "high" });
@@ -669,9 +676,21 @@ test("count mode allocates full candidate ranges and resumes the same local conf
   expect(guestSessions).toBe(0);
   const status = await readRunStatus(page);
   expect(status.submittedCandidates).toBe((100n * CANDIDATE_RANGE_SIZE).toString());
-  expect(pageItems(status.receipts)).toHaveLength(100);
-  expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
+  expect(status.outstandingCandidates).toBe("0");
+  expect(status.outstandingUnits).toBe(0);
+  expect(status.outstandingLeases).toHaveLength(0);
+  expect(status.pendingIngestionCount).toBe(0);
+  const retainedReceipts = pageItems(status.receipts);
+  expect(retainedReceipts.length).toBeLessThanOrEqual(100);
+  expect(retainedReceipts.every(receipt => receipt.validation === "pending")).toBe(true);
+  expect(pageItems(status.evidence).length).toBeLessThanOrEqual(retainedReceipts.length);
   expect(pageItems(status.evidence).every(evidence => evidence.assurance === "unselected")).toBe(true);
+  expect(acknowledgements).toHaveLength(100);
+  expect(acknowledgements.every(outcome => [
+    Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED,
+    Runs.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED,
+  ].includes(outcome.status) && outcome.receipt?.state === Runs.SubmissionState.SUBMISSION_STATE_RECEIVED &&
+    outcome.receipt.validation === Runs.SubmissionValidation.SUBMISSION_VALIDATION_PENDING)).toBe(true);
 });
 
 test("an active assigned range completes within its lease without extra lease requests", async ({ page }) => {
@@ -692,7 +711,12 @@ test("an active assigned range completes within its lease without extra lease re
   const runId = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).runId);
   const status = await readRunStatus(page);
   expect(status.submittedCandidates).toBe(CANDIDATE_RANGE_SIZE.toString());
-  expect(pageItems(status.receipts)).toHaveLength(1);
+  expect(status.outstandingCandidates).toBe("0");
+  expect(status.outstandingUnits).toBe(0);
+  expect(status.outstandingLeases).toHaveLength(0);
+  expect(status.pendingIngestionCount).toBe(0);
+  expect(pageItems(status.receipts).length).toBeLessThanOrEqual(1);
+  expect(pageItems(status.receipts).every(receipt => receipt.validation === "pending")).toBe(true);
 });
 
 test("a matching durable acknowledgement clears the one-item queue before the next lease", async ({ page }) => {
