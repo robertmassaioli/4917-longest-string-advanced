@@ -52,10 +52,25 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   };
   const loadAccount = async () => {
     try {
-      const { response, body } = await requestProtobuf("/api/v1/account/session", AccountSessionResponse);
+      const response = await fetchImpl("/api/v1/account/session", { credentials: "same-origin", cache: "no-store",
+        headers: { Accept: "application/protobuf" } });
+      const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
+      if (contentType !== "application/protobuf") throw new Error("Server returned an invalid Protobuf response");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      // The unauthenticated session response is HTTP 401 but still carries an
+      // AccountSessionResponse with email-auth and dev-login capability flags.
+      // Decode it before interpreting the status so the login page can show
+      // the appropriate sign-in options for this runtime.
+      const body = AccountSessionResponse.deserializeBinary(bytes).toObject();
       if (response.status === 401 || body?.authenticated === false) return { state: "guest", emailAuthEnabled: body?.emailAuthEnabled === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true };
-      if (!response.ok) throw new Error(`Server returned ${response.status}`);
+      if (!response.ok) {
+        let message = `Server returned ${response.status}`;
+        try { message = ApiError.deserializeBinary(bytes).getMessage() || message; } catch {}
+        const error = new Error(message);
+        error.status = response.status;
+        throw error;
+      }
       if (body?.authenticated !== true) return { state: "unavailable", error: "Unexpected account status." };
       const stats = {};
       if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
