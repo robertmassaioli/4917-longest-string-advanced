@@ -149,15 +149,17 @@
 
 **Recommendation: A — Remove persistent runs.** Treat a run as a client-side processing session, not a database entity. The server should authorize and account for each candidate-range assignment directly against the signed-in account, while enforcing safety limits from account-level job state and assignment-level lease state. Do not persist run-level candidate allowances, allocated/submitted counters, stop conditions, or lifecycle state. Lease-request idempotency is keyed by `(account_id, request_id)` so retries from another session cannot allocate duplicate work. Expired leases return their exact range to the queue immediately and are excluded from active-work computations; a request tombstone cannot delay or prevent reassignment.
 
+**Resolution: Accepted and implemented — Recommendation A.** Persistent run tables and run-scoped APIs are removed. Candidate-range jobs and request idempotency are account-owned, account-wide limits apply across sessions and campaigns, campaign progress is derived from jobs and receipts, and client-side processing preferences and stop state remain local. An expired lease immediately requeues the same range, which is excluded from active-work counts; stale request metadata does not block a fresh request from receiving it. Q8's separate retention policy for stale request metadata remains open.
+
 ## Status and metadata
 
-**Status:** In progress — 4 recommendations implemented, 1 partially implemented, 3 not implemented<br>
+**Status:** In progress — 5 recommendations implemented, 2 partially implemented, 1 not implemented<br>
 **Created:** 2026-12-08<br>
 **Current improvement count:** 8
 
 ## Summary
 
-This proposal is a running register of database-structure improvements and their implementation status. Improvements 1, 2, 3, and 5 are implemented: authenticated account identity linking and confirmed merging, globally unique aliases, cursor-derived certified suffix skips, and direct account ownership with guest identity removal. Improvement 6 is partially implemented: cleanup eligibility and bounded raw-evidence cleanup exist, but no periodic worker is installed because the worker decision remains open in Proposal 033. Improvements 4, 7, and 8 remain unimplemented: account contribution aggregates, bounded lease-request idempotency tombstones, and removal of persistent runs. Q6 is decided: guest-owned data is deleted without migration because the service has not launched in production. Q5's validation/credit policy and Q7's evidence-retention policy are resolved by Proposal 029.
+This proposal is a running register of database-structure improvements and their implementation status. Improvements 1, 2, 3, 5, and 8 are implemented: authenticated account identity linking and confirmed merging, globally unique aliases, cursor-derived certified suffix skips, direct account ownership with guest identity removal, and removal of persistent runs. Improvements 6 and 7 are partially implemented: cleanup eligibility and bounded raw-evidence cleanup exist for finished jobs, but no periodic worker is installed while the worker decision remains open in Proposal 033; account-scoped request idempotency is implemented, but bounded tombstone cleanup awaits Q8. Improvement 4 remains proposed: account contribution aggregates require a separately decided runtime crediting integration. Q6 is decided: guest-owned data is deleted without migration because the service has not launched in production. Q5's validation/credit policy and Q7's evidence-retention policy are resolved by Proposal 029.
 
 The current database inventory is documented in [`notes/database-structure.md`](notes/database-structure.md). Each improvement below records whether its recommendation is implemented, partially implemented, or still proposed; a status only changes to implemented when its acceptance criteria are met.
 
