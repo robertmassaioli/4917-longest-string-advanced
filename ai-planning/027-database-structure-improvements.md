@@ -375,7 +375,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
 
-**Implementation status:** Partially implemented. Candidate validation now persists ingestion completion and terminal cleanup eligibility, then clears raw findings through an atomic, retry-safe operation that can process a bounded batch after restart. Compact job outcomes, credit attribution, and range decisions remain stored. A periodic service worker and deployment configuration are not implemented; those choices remain in [Proposal 033](033-validation-evidence-cleanup.md) and are not accepted by this change.
+**Implementation status:** Partially implemented. Candidate validation persists ingestion completion and terminal cleanup eligibility, then clears raw findings through an atomic, retry-safe operation that can process a bounded batch after restart. It does not yet delete completed operational job rows, receipts, or dependent payload rows. [Proposal 033](033-validation-evidence-cleanup.md) now specifies preserving a compact range-level decision and required account/credit provenance, deleting those completed operational rows, and running the cleanup automatically. The worker and row-deletion path remain unimplemented.
 
 **Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, account/campaign range history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
 
@@ -387,7 +387,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - Keep active and expired-but-reassignable leases in the operational tables until they are submitted or returned and cannot accept a valid result under the current lease generation. Retain submitted jobs and their receipts while Q5 pair validation, a replacement replay, a tie-break, or review is pending. An expired job's lease data may be cleaned according to policy, but its range must remain pending.
 - Track a cleanup-eligible timestamp or equivalent terminal state only after all dependent processing is complete. Cleanup must be idempotent and safe to resume after interruption.
-- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with the campaign/account owner, range bounds, verification-group job identities, each job's terminal outcome and current credit state, result counts and scores, evaluator/semantics version, and assurance evidence references needed by product history, Q5 adjudication, and audit.
+- Before deleting a job, receipt, lease request, and per-range report payload, preserve a compact validated-range summary with campaign/range identity, accepted account attribution and credit amounts, terminal range decision, result counts and scores, evaluator/semantics version, and only the assurance provenance needed by product history and audit. Do not retain full operational job rows as the history store.
 - Preserve candidate-level replay decisions and the minimum provenance required by validated-winner and contribution views. Decouple those records from foreign keys to raw job/receipt rows before purging those rows.
 - Retain aggregate account contribution totals and required bounded daily totals independently of job retention. Cleanup must not decrement or duplicate credits; retained source-work credit state must still support Q5's idempotent accounting and any permitted correction.
 - Keep failed-pair and rejected-job evidence for a defined bounded period if needed for tie-break, review, or abuse investigation, then expire it under the same explicit policy; never purge while it can affect a credit or winner decision.
@@ -405,10 +405,10 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - All jobs and required receipts remain available while Q5 pair validation, ingestion, third-job tie-break, or review is pending.
 - Cleanup eligibility follows Q5's job and credit states; a job is not considered finished merely because it was submitted or passed preliminary validation.
-- After all dependent work is terminal and ingestion is durably complete, raw job payloads are cleared by the cleanup operation. Scheduling that operation remains outstanding.
+- After all dependent work is terminal and ingestion is durably complete, the cleanup operation preserves the compact range summary and deletes completed job, receipt, and dependent operational payload rows. Scheduling that operation remains outstanding.
 - Compact pair/tie-break outcomes, current credited state, account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
-- Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
+- Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects. Completed operational job rows are removed; compact range history remains.
 - Database usage from completed job payloads is bounded once a caller runs the cleanup operation; periodic cleanup and its latency remain to be decided under Proposal 033.
 
 ### Improvement 7 — Expire lease-request idempotency records
