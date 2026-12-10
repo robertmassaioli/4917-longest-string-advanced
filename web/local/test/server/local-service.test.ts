@@ -102,6 +102,52 @@ test("run creation is inert and one lease always covers a complete nine-nibble r
   assert.equal(service.leaseOutcome(leaseInput("run-1", "lease-3")).status, "waiting");
 });
 
+test("certified suffixes are derived from the cursor and leave no per-range rows", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service);
+
+  // The entry-HALT proof skips the first 1/16 of the space; the silent-opcode
+  // proof then skips the 0x10.. byte family. The next unsupported family runs.
+  const assignment = service.lease(leaseInput("run-1", "after-certified-skips"));
+  assert.ok(assignment);
+  const firstOrdinaryRange = 17n << 56n;
+  assert.equal(BigInt(assignment.interval.startId), firstOrdinaryRange);
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), RANGE);
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'
+    AND name = 'certified_suffix_ranges'`).get(), undefined);
+  db.close();
+});
+
+test("startup retires legacy certificate rows only after cursor validation", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service);
+  service.close();
+
+  const legacy = new Database(h.databasePath);
+  legacy.exec(`CREATE TABLE certified_suffix_ranges (
+    campaign_id TEXT NOT NULL, start_id TEXT NOT NULL, end_id TEXT NOT NULL,
+    representative_id TEXT NOT NULL, candidate_count TEXT NOT NULL, proof_id TEXT NOT NULL,
+    outcome TEXT NOT NULL, score TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (campaign_id, start_id)
+  )`);
+  legacy.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ?").run("1152921504606846976", "campaign-1");
+  legacy.prepare(`INSERT INTO certified_suffix_ranges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run("campaign-1", "0", "1152921504606846976", "0", "1152921504606846976",
+      "entry-halt-pattern-sound-v1", "halted", "0", 1);
+  legacy.close();
+
+  const migrated = h.makeService();
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'
+    AND name = 'certified_suffix_ranges'`).get(), undefined);
+  db.close();
+  assert.equal(migrated.getRun("run-1")?.allocatedCandidates, "0");
+});
+
 test("stable request IDs return the same lease across connections and new requests do not overlap", async context => {
   const h = await harness(context);
   const first = h.makeService();
