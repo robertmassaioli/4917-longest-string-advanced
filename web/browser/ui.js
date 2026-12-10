@@ -69,6 +69,39 @@ let scheduledRunActive = false;
 let scheduledRunConfig;
 let scheduledRunTimer;
 let schedulePausePending = false;
+let lastRangeProgressPublishedAt = 0;
+let pendingRangeProgress = null;
+let rangeProgressTimer = null;
+
+function publishRangeProgress(assignment, completed, total, backend, phase = "searching", force = false) {
+  const rangeKey = `${assignment.runId ?? solveRunInfo?.runId ?? "run"}:${assignment.jobId ?? "range"}:${assignment.lease?.generation ?? assignment.lease?.leaseId ?? "0"}`;
+  pendingRangeProgress = {
+    rangeKey,
+    completed: String(completed ?? "0"),
+    total: String(total ?? "0"),
+    backend: String(backend ?? "unknown"),
+    phase,
+    updatedAt: Date.now(),
+  };
+  const publish = () => {
+    if (!pendingRangeProgress) return;
+    const detail = pendingRangeProgress;
+    pendingRangeProgress = null;
+    lastRangeProgressPublishedAt = Date.now();
+    window.dispatchEvent(new CustomEvent("p18:range-progress", { detail }));
+  };
+  const wait = 1000 - (Date.now() - lastRangeProgressPublishedAt);
+  if (force || wait <= 0) {
+    if (rangeProgressTimer !== null) window.clearTimeout(rangeProgressTimer);
+    rangeProgressTimer = null;
+    publish();
+  } else if (rangeProgressTimer === null) {
+    rangeProgressTimer = window.setTimeout(() => {
+      rangeProgressTimer = null;
+      publish();
+    }, wait);
+  }
+}
 
 function assignmentFromWire(value) {
   if (!value || typeof value !== "object" || typeof value.prefix !== "string") return value;
@@ -893,11 +926,14 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
   const updateProgress = () => {
     const completed = resultCount();
     let inFlight = 0n;
+    const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
     for (const [current, chunkIndex] of active) {
       const progress = current.__progress;
       if (progress) inFlight += BigInt(progress.completed ?? "0");
     }
-    solveOutput.textContent = `CPU WASM · ${workers.size} workers · ${completed + inFlight} / ${BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)} IDs evaluated locally (not yet submitted)…\n${solveRunInfo.state}`;
+    const evaluated = completed + inFlight;
+    solveOutput.textContent = `CPU WASM · ${workers.size} workers · ${evaluated} / ${total} IDs evaluated locally (not yet submitted)…\n${solveRunInfo.state}`;
+    publishRangeProgress(assignment, evaluated, total, "cpu", evaluated >= total ? "complete" : "searching", evaluated >= total);
   };
   const dispatch = current => {
     if (settled || stopRequested()) { maybeFinish(); return; }
@@ -991,7 +1027,10 @@ async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, ba
     current.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
         solveOutput.textContent = `Evaluating ${data.completed} / ${data.total} IDs in the assigned candidate range…\n${solveRunInfo.state}`;
+        publishRangeProgress(assignment, data.completed, data.total, data.backend ?? backend);
       } else if (data.type === "solve-result") {
+        const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+        publishRangeProgress(assignment, total, total, data.backend ?? backend, "complete", true);
         solveWorker = undefined;
         current.terminate();
         resolve(data);
@@ -1150,6 +1189,8 @@ async function solveLoop(config) {
       const from = BigInt(assignment.interval.startId);
       const to = BigInt(assignment.interval.endId);
       solveOutput.textContent = `Assigned ${to - from} IDs (${from}–${to - 1n}); evaluating…`;
+      publishRangeProgress(assignment, 0n, to - from,
+        resolveConfiguredBackend(solveRunInfo.backend ?? solveBackend.value), "received", true);
       const remaining = remainingTimeBudgetMs();
       if (solvePauseRequested || solveStopRequested) break;
       const leaseDeadlineEpochMs = Date.parse(assignment.lease.expiresAt);

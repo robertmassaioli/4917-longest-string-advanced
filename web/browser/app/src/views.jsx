@@ -588,15 +588,63 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
   </div>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload." }) {
+function candidateCount(value) {
+  try { return BigInt(value ?? "0").toLocaleString(); } catch { return "0"; }
+}
+
+function estimatedDuration(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return hours ? `${hours} hr${hours === 1 ? "" : "s"}${remainder ? ` ${remainder} min` : ""}` : `${minutes} min`;
+}
+
+function LiveRangeProgress({ state, progress }) {
+  const history = progress?.history ?? [];
+  const completed = BigInt(progress?.completed ?? "0");
+  const total = BigInt(progress?.total ?? "0");
+  const percentage = total > 0n ? Math.min(100, Number(completed * 10_000n / total) / 100) : 0;
+  const latest = history.at(-1);
+  const recent = history.filter(sample => latest && latest.updatedAt >= sample.updatedAt && latest.updatedAt - sample.updatedAt <= 30_000);
+  const first = recent[0];
+  const elapsedSeconds = first && latest ? (latest.updatedAt - first.updatedAt) / 1000 : 0;
+  const delta = first && latest ? BigInt(latest.completed) - BigInt(first.completed) : 0n;
+  const candidatesPerSecond = elapsedSeconds >= 2 && delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  const canEstimate = candidatesPerSecond > 0 && total > completed && state === "running";
+  const remainingSeconds = canEstimate ? Number(total - completed) / candidatesPerSecond : 0;
+  const expectedAt = canEstimate ? new Date(Date.now() + remainingSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+  const points = recent.length > 1 ? recent : history.slice(-2);
+  const maxValue = Math.max(Number(completed), 1);
+  const path = points.map((point, index) => {
+    const x = points.length === 1 ? 550 : 30 + 520 * index / (points.length - 1);
+    const y = 128 - Number(BigInt(point.completed)) / maxValue * 105;
+    return `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(" ");
+  const lastY = latest ? 128 - Number(BigInt(latest.completed)) / maxValue * 105 : 128;
+  const waiting = total === 0n || (completed === 0n && progress?.phase === "received");
+  const label = state === "paused" ? "Paused" : state === "uploading" ? "Sending result" : state === "scheduled" ? "Scheduled" : waiting ? "Work received" : completed >= total ? "Range complete" : "Searching";
+  return <section className="live-progress-card" aria-label="Current candidate range progress">
+    <div className="live-progress-top"><div><p className="eyebrow">CURRENT CANDIDATE RANGE</p><h3>{waiting ? "Your browser received work" : "Your browser is searching"}</h3><p>{waiting ? "Waiting for the first progress update from your browser." : "This range covers the nine-nibble suffix for one campaign prefix."}</p></div><span className={`live-progress-badge ${state === "paused" ? "paused" : state === "uploading" ? "sending" : waiting ? "waiting" : ""}`}><i/>{label}</span></div>
+    <div className="live-range-count"><strong>{percentage.toFixed(1)}%</strong><span>{waiting ? "Waiting for range details" : `${candidateCount(completed)} of ${candidateCount(total)} candidates checked`}</span></div>
+    <div className="live-range-meter" role="progressbar" aria-label="Candidate range progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}><i style={{ width: `${percentage}%` }}/></div>
+    <div className="live-estimate-grid"><div className="live-estimate"><span className="eyebrow">ESTIMATED RANGE COMPLETION</span><strong>{expectedAt}</strong><small>{canEstimate ? `About ${estimatedDuration(remainingSeconds)} left · updates as new progress arrives` : state === "paused" ? "Resume to refresh the estimate" : state === "uploading" ? "Range complete · waiting for the server receipt" : "Estimate appears after enough progress reports"}</small></div><div className="live-rate"><span className="eyebrow">RECENT SEARCH SPEED</span><strong>{candidatesPerSecond > 0 ? `${Math.round(candidatesPerSecond).toLocaleString()} / sec` : "Measuring…"}</strong><small>{candidatesPerSecond > 0 ? "Calculated from recent browser updates" : "Waiting for consecutive progress updates"}</small></div></div>
+    <div className="live-graph-heading"><div><h4>Progress over time</h4><p>Candidate checks reported by your browser</p></div><span>{latest ? `Updated ${Math.max(0, Math.round((Date.now() - latest.updatedAt) / 1000))} sec ago` : "No progress update yet"}</span></div>
+    <div className="live-progress-graph" role="img" aria-label="Candidate progress over time"><svg viewBox="0 0 580 145" preserveAspectRatio="none"><path className="graph-grid" d="M30 23H565M30 58H565M30 93H565M30 128H565"/><path className="graph-line" d={path || "M30 128"}/>{latest && <circle className="graph-point" cx="550" cy={lastY} r="4"/>}</svg>{history.length < 2 && <span className="graph-empty">{waiting ? "Waiting for the first progress report." : "Collecting progress updates to draw the graph…"}</span>}</div>
+    <div className="live-graph-axis"><span>{history.length > 1 ? "Earlier update" : "Range start"}</span><span>Now</span></div>
+    <div className="live-progress-foot"><span>Estimate uses the recent search speed. It may move as your device’s speed changes.</span><span>Last browser update: {latest ? new Date(latest.updatedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" }) : "Not received"}</span></div>
+  </section>;
+}
+
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload.", progress = null }) {
   const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
       <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button><button id="new-solve-run" type="button" hidden>New run</button></div>
       <p id="solve-backend-status" className="run-message" aria-live="polite">{message}</p>
+      {(state === "running" || state === "active" || state === "paused" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
       <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{uploadMessage}</p>
-      <pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre>
+      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre></details>
     </div>
   </section>;
 }
@@ -639,15 +687,17 @@ export function CampaignPageView({ account = { state: "guest" }, campaignState =
   </div>;
 }
 
-export function LiveRunPageView({ state = "idle", message, uploadMessage }) {
+export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null }) {
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
       ? "The schedule is active. This page will start work during its configured window."
-      : "Your browser is processing the assigned candidate range. You can navigate elsewhere in this site while it continues.");
+      : state === "running" || state === "active"
+        ? "Your browser received work. Progress and the completion estimate update as your browser reports results."
+        : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
-    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage}/>
+    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage} progress={progress}/>
   </div>;
 }
 

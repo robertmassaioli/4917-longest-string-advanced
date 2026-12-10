@@ -19,12 +19,26 @@ function RoutedApp() {
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
   const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
+  const [liveProgress, setLiveProgress] = useState(null);
   const [adminOverview, setAdminOverview] = useState(null);
   const [runPreflight, setRunPreflight] = useState({ state: "idle" });
   const preflightDecision = useRef(null);
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
+    const onRangeProgress = event => {
+      const update = event.detail;
+      if (!update || typeof update.rangeKey !== "string") return;
+      setLiveProgress(previous => {
+        const sameRange = previous?.rangeKey === update.rangeKey;
+        const history = sameRange ? [...(previous.history ?? [])] : [];
+        const last = history.at(-1);
+        if (!last || last.completed !== update.completed || last.updatedAt !== update.updatedAt) {
+          history.push({ completed: update.completed, updatedAt: update.updatedAt });
+        }
+        return { ...update, history: history.slice(-60) };
+      });
+    };
     const onNavigateLiveRun = () => navigateRef.current("/live-run");
     const onRunPreflight = async event => {
       const request = { resolve: event.detail.resolve, reject: event.detail.reject };
@@ -63,6 +77,7 @@ function RoutedApp() {
       setRunPreflight({ state: "idle" });
     };
     window.addEventListener("p18:live-run-state", onLiveRunState);
+    window.addEventListener("p18:range-progress", onRangeProgress);
     window.addEventListener("p18:navigate-live-run", onNavigateLiveRun);
     window.addEventListener("p18:run-preflight", onRunPreflight);
     window.addEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
@@ -75,6 +90,7 @@ function RoutedApp() {
     void import(/* @vite-ignore */ legacyUiModuleUrl).then(() => window.dispatchEvent(new Event("p18:request-live-run-state")));
     return () => {
       window.removeEventListener("p18:live-run-state", onLiveRunState);
+      window.removeEventListener("p18:range-progress", onRangeProgress);
       window.removeEventListener("p18:navigate-live-run", onNavigateLiveRun);
       window.removeEventListener("p18:run-preflight", onRunPreflight);
       window.removeEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
@@ -120,7 +136,7 @@ function RoutedApp() {
       />
     </div>
     <div hidden={location.pathname !== "/live-run"}>
-      <LiveRunPageView state={liveRun.state} />
+      <LiveRunPageView state={liveRun.state} progress={liveProgress} />
     </div>
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
