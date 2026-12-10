@@ -16,7 +16,7 @@ interface Fixture {
   now: { value: number };
 }
 
-async function fixture(context: TestContext, allowance = rangeCount(2)): Promise<Fixture> {
+async function fixture(context: TestContext, _unusedAllowance = rangeCount(2)): Promise<Fixture> {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-range-flow-"));
   const now = { value: 1_800_000_000_000 };
   let sequence = 0;
@@ -33,14 +33,14 @@ async function fixture(context: TestContext, allowance = rangeCount(2)): Promise
     length: 16,
     evaluator: { semanticsRevision: "flow-v1", buildId: "flow-test" },
   });
-  await service.createRun({ runId: "run-flow", accountId: "account-flow", campaignId: "campaign-flow", candidateAllowance: allowance });
   return { app: service, service, now };
 }
 
 async function lease(app: ApplicationPort, requestId: string, leaseDurationMs?: number): Promise<AssignedInterval> {
   const outcome = leaseDurationMs === undefined
-    ? await app.requestCandidateRanges({ runId: "run-flow", requestId, requestedRanges: 1 })
-    : await app.leaseOutcome({ runId: "run-flow", requestId, requestedCandidates: RANGE.toString(), requestedRanges: 1, leaseDurationMs });
+    ? await app.requestCandidateRanges({ accountId: "account-flow", campaignId: "campaign-flow", requestId, requestedRanges: 1 })
+    : await app.leaseOutcome({ accountId: "account-flow", campaignId: "campaign-flow", requestId,
+      requestedCandidates: RANGE.toString(), requestedRanges: 1, leaseDurationMs });
   assert.equal(outcome.status, "leased");
   if (outcome.status !== "leased") throw new Error(`expected lease, got ${outcome.status}`);
   return outcome.assignment;
@@ -53,7 +53,6 @@ function resultFor(assignment: AssignedInterval) {
     kind: "unit-result",
     jobId: assignment.jobId,
     campaignId: assignment.campaignId,
-    runId: assignment.runId,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: "0", cycled: width.toString(), pruned: "0", errors: "0" },
@@ -75,7 +74,7 @@ test("the application port assigns exactly one complete candidate range", async 
   assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), RANGE);
   assert.equal(BigInt(assignment.interval.startId) % RANGE, 0n);
   assert.equal(Date.parse(assignment.lease.expiresAt), now.value + 86_400_000);
-  assert.equal((await app.runStatus("run-flow")).outstandingLeases.length, 1);
+  assert.equal((await app.accountCampaignStatus("account-flow", "campaign-flow")).outstandingLeases.length, 1);
 });
 
 test("an invalid individual result leaves its assignment available for a corrected submission", async context => {
@@ -84,11 +83,11 @@ test("an invalid individual result leaves its assignment available for a correct
   const invalidResult = { ...resultFor(assignment), outcomes: { halted: "0", cycled: "0", pruned: "0", errors: "1" } };
 
   await rejects(() => app.submit({ submissionId: "invalid-result", assignment, result: invalidResult }), /exactly cover|errors block/);
-  assert.equal((await app.runStatus("run-flow")).outstandingLeases.length, 1);
-  assert.equal((await app.listRunReceipts("run-flow")).items.length, 0);
+  assert.equal((await app.accountCampaignStatus("account-flow", "campaign-flow")).outstandingLeases.length, 1);
+  assert.equal((await app.listAccountCampaignReceipts("account-flow", "campaign-flow")).items.length, 0);
 
   const validResult = resultFor(assignment);
-  const receipt = await app.submit({ submissionId: "corrected-result", assignment, result: validResult });
+  const receipt = await app.submit({ accountId: "account-flow", submissionId: "corrected-result", assignment, result: validResult });
   assert.equal(receipt.state, "received");
 });
 
@@ -96,11 +95,11 @@ test("an on-time submission closes the lease and persists a receipt", async cont
   const { app } = await fixture(context);
   const assignment = await lease(app, "on-time");
   const result = resultFor(assignment);
-  const receipt = await app.submit({ submissionId: "on-time-result", assignment, result });
+  const receipt = await app.submit({ accountId: "account-flow", submissionId: "on-time-result", assignment, result });
 
   assert.equal(receipt.validation, "pending");
-  assert.equal((await app.runStatus("run-flow")).outstandingLeases.length, 0);
-  assert.deepEqual((await app.listRunReceipts("run-flow")).items.map(item => item.submissionId), ["on-time-result"]);
+  assert.equal((await app.accountCampaignStatus("account-flow", "campaign-flow")).outstandingLeases.length, 0);
+  assert.deepEqual((await app.listAccountCampaignReceipts("account-flow", "campaign-flow")).items.map(item => item.submissionId), ["on-time-result"]);
 });
 
 test("expiry permits a new generation and rejects the expired generation as no submission", async context => {
@@ -109,8 +108,8 @@ test("expiry permits a new generation and rejects the expired generation as no s
   const staleResult = resultFor(expired);
   now.value += 6;
 
-  await rejects(() => app.submit({ submissionId: "late-result", assignment: expired, result: staleResult }), /expired|stale/);
-  assert.equal((await app.listRunReceipts("run-flow")).items.length, 0);
+  await rejects(() => app.submit({ accountId: "account-flow", submissionId: "late-result", assignment: expired, result: staleResult }), /expired|stale/);
+  assert.equal((await app.listAccountCampaignReceipts("account-flow", "campaign-flow")).items.length, 0);
 
   const reassigned = await lease(app, "fresh-generation");
   assert.equal(reassigned.interval.startId, expired.interval.startId);
@@ -122,12 +121,12 @@ test("a timely receipt does not expire while later ingestion waits", async conte
   const { app, service, now } = await fixture(context);
   const assignment = await lease(app, "received-before-expiry", 5);
   const result = resultFor(assignment);
-  await app.submit({ submissionId: "received-before-expiry-result", assignment, result });
+  await app.submit({ accountId: "account-flow", submissionId: "received-before-expiry-result", assignment, result });
   now.value += 6;
 
   const nextAssignment = await lease(app, "next-range");
   assert.notEqual(nextAssignment.interval.startId, assignment.interval.startId);
-  assert.equal((await app.listRunReceipts("run-flow")).items.length, 1);
+  assert.equal((await app.listAccountCampaignReceipts("account-flow", "campaign-flow")).items.length, 1);
   assert.equal(service.ingestOne("received-before-expiry-result").intervalReported, true);
-  assert.equal((await app.listRunReceipts("run-flow")).items.length, 1);
+  assert.equal((await app.listAccountCampaignReceipts("account-flow", "campaign-flow")).items.length, 1);
 });

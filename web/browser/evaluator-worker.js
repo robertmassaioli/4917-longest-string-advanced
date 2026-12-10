@@ -420,7 +420,7 @@ async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason 
     .map(key => [key, { bestScore: totals.winnersByLength[key].bestScore.toString(), winners: totals.winnersByLength[key].winners }]));
   const result = {
     protocolVersion: assignment.protocolVersion, kind: "unit-result",
-    jobId: assignment.jobId, campaignId: assignment.campaignId, runId: assignment.runId,
+    jobId: assignment.jobId, campaignId: assignment.campaignId,
     leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator,
     outcomes: { halted: totals.halted.toString(), cycled: totals.cycled.toString(), pruned: totals.pruned.toString(), errors: totals.errors.toString() },

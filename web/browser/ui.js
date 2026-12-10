@@ -282,7 +282,7 @@ async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
     ...(requestMessage ? { body: requestMessage.serializeBinary() } : {}),
   });
   const value = response.status === 204 ? null : response.ok
-    ? decodeRunResponse(path, new Uint8Array(await response.arrayBuffer()))
+    ? decodeCampaignResponse(path, new Uint8Array(await response.arrayBuffer()))
     : await protobufHttpError(response);
   if (!response.ok) {
     const error = value;
@@ -293,31 +293,14 @@ async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
 }
 
 function runRequestMessage(path, body) {
-  if (!path.startsWith("/api/v1/runs")) return null;
+  if (!path.startsWith("/api/v1/campaigns/")) return null;
   const P = runsProtobuf;
-  const action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results:batch)$/)?.[1];
-  if (path === "/api/v1/runs") {
-    const message = new P.CreateRunRequest().setCampaignId(body.campaignId).setCandidateAllowance(String(body.candidateAllowance));
-    message.setStopCondition(stopConditionMessage(body.stopCondition));
-    return message;
-  }
-  if (action === "lease") return new P.LeaseCandidateRangesRequest().setRequestedRanges(body.requestedRanges);
-  if (action === "results:batch") return new P.SubmitCandidateRangeBatchRequest().setSubmissionsList(body.submissions.map(item =>
+  if (path.endsWith("/leases")) return new P.LeaseCandidateRangesRequest()
+    .setRequestedRanges(body.requestedRanges).setRequestId(body.requestId);
+  if (path.endsWith("/results:batch")) return new P.SubmitCandidateRangeBatchRequest().setSubmissionsList(body.submissions.map(item =>
     new P.SubmitCandidateRangeRequest().setSubmissionId(item.submissionId)
       .setAssignment(assignmentMessage(item.assignment)).setResult(candidateResultMessage(item.result))));
-  if (action) {
-    const Type = action === "pause" ? P.PauseRunRequest : action === "resume" ? P.ResumeRunRequest : P.StopRunRequest;
-    return new Type().setRunId(decodeURIComponent(path.split("/")[4]));
-  }
   return null;
-}
-
-function stopConditionMessage(value) {
-  const P = runsProtobuf, condition = new P.RunStopCondition();
-  if (value.kind === "manual") return condition.setManual(new P.ManualStopCondition());
-  if (value.kind === "count") return condition.setCount(new P.CountStopCondition());
-  if (value.kind === "duration") return condition.setDuration(new P.DurationStopCondition().setDurationMs(String(value.durationMs)));
-  return condition.setDeadline(new P.DeadlineStopCondition().setDeadlineAtMs(String(Date.parse(value.deadlineAt))));
 }
 
 function assignmentMessage(value) {
@@ -325,7 +308,7 @@ function assignmentMessage(value) {
   const prefix = value.prefix ?? (value.length === 16
     ? (BigInt(value.interval.startId) >> 36n).toString(16).padStart(7, "0") : "");
   if (!/^[0-9a-f]{7}$/.test(prefix)) throw new Error("Only complete seven-nibble candidate ranges can be submitted by this client.");
-  return new P.AssignedCandidateRange().setJobId(value.jobId).setCampaignId(value.campaignId).setRunId(value.runId)
+  return new P.AssignedCandidateRange().setJobId(value.jobId).setCampaignId(value.campaignId)
     .setPrefix(prefix).setLease(new P.LeaseMetadata().setGeneration(value.lease.generation).setToken(value.lease.token)
       .setExpiresAtMs(String(Date.parse(value.lease.expiresAt))))
     .setEvaluator(new P.EvaluatorIdentity().setSemanticsRevision(value.evaluator.semanticsRevision).setBuildId(value.evaluator.buildId));
@@ -338,45 +321,32 @@ function candidateResultMessage(value) {
   const winners = Object.entries(value.winnersByLength).map(([length, bucket]) => new P.LengthResult()
     .setEffectiveProgramLength(Number(length)).setBestScore(bucket.bestScore)
     .setWinnersList(bucket.winners.map(winner => new P.WinningCandidate().setId(winner.id))));
-  return new P.CandidateRangeResult().setJobId(value.jobId).setCampaignId(value.campaignId).setRunId(value.runId)
+  return new P.CandidateRangeResult().setJobId(value.jobId).setCampaignId(value.campaignId)
     .setLeaseGeneration(value.leaseGeneration)
     .setEvaluator(new P.EvaluatorIdentity().setSemanticsRevision(value.evaluator.semanticsRevision).setBuildId(value.evaluator.buildId))
     .setOutcomes(outcomes).setWinnersByLengthList(winners);
 }
 
-function decodeRunResponse(path, bytes) {
-  const P = runsProtobuf, action = path.match(/\/api\/v1\/runs\/[^/]+\/(pause|resume|stop|lease|results:batch)$/)?.[1];
-  const Type = path === "/api/v1/runs" ? P.CreateRunResponse
-    : action === "lease" ? P.LeaseCandidateRangesResponse
-      : action === "results:batch" ? P.SubmitCandidateRangeBatchResponse
-        : action === "pause" ? P.PauseRunResponse : action === "resume" ? P.ResumeRunResponse
-          : action === "stop" ? P.StopRunResponse : P.ReadRunResponse;
+function decodeCampaignResponse(path, bytes) {
+  const P = runsProtobuf;
+  const Type = path.endsWith("/leases") ? P.LeaseCandidateRangesResponse
+    : path.endsWith("/results:batch") ? P.SubmitCandidateRangeBatchResponse : P.ReadAccountCampaignResponse;
   const value = Type.deserializeBinary(bytes).toObject();
-  if (path === "/api/v1/runs") return { run: runObject(value.run) };
-  if (action === "pause" || action === "resume" || action === "stop") return { run: runObject(value.run) };
-  if (action === "lease") return { status: leaseOutcomeName(value.outcome), reason: value.waitingReason === P.LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT ? "reservation-limit" : undefined,
+  if (path.endsWith("/leases")) return { status: leaseOutcomeName(value.outcome),
+    reason: value.waitingReason === P.LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT ? "reservation-limit" : undefined,
     assignments: value.assignmentsList.map(assignmentObject) };
-  if (action === "results:batch") return { outcomes: value.outcomesList.map(item => ({
+  if (path.endsWith("/results:batch")) return { outcomes: value.outcomesList.map(item => ({
     submissionId: item.submissionId, status: Object.entries(P.BatchSubmissionStatus)
       .find(([, number]) => number === item.status)?.[0]?.replace("BATCH_SUBMISSION_STATUS_", "").toLowerCase(),
     errorCode: item.errorCode, receipt: receiptObject(item.receipt),
   })) };
-  return { run: runObject(value.run), outstandingLeases: value.outstandingLeasesList.map(x => x),
+  return { outstandingLeases: value.outstandingLeasesList.map(x => x),
     outstandingCandidates: value.outstandingCandidates, outstandingUnits: value.outstandingUnits,
     submittedCandidates: value.submittedCandidates, receipts: value.receiptsList.map(receiptObject),
     evidence: value.evidenceList, pendingIngestionCount: value.pendingIngestionCount,
     statusNextCursor: value.statusNextCursor, receiptNextCursor: value.receiptNextCursor, evidenceNextCursor: value.evidenceNextCursor };
 }
 
-function runObject(value) {
-  if (!value) return value;
-  const P = runsProtobuf, state = Object.entries(P.RunState).find(([, number]) => number === value.state)?.[0]?.replace("RUN_STATE_", "").toLowerCase();
-  const stopCondition = value.stopCondition?.manual ? { kind: "manual" } : value.stopCondition?.count ? { kind: "count" }
-    : value.stopCondition?.duration ? { kind: "duration", durationMs: Number(value.stopCondition.duration.durationMs) }
-      : value.stopCondition?.deadline ? { kind: "deadline", deadlineAt: new Date(Number(value.stopCondition.deadline.deadlineAtMs)).toISOString() } : undefined;
-  return { ...value, state, stopCondition, createdAt: new Date(Number(value.createdAtMs)).toISOString(),
-    expiresAt: value.expiresAtMs ? new Date(Number(value.expiresAtMs)).toISOString() : null };
-}
 function assignmentObject(value) {
   const assignment = { ...value, lease: { ...value.lease, expiresAt: new Date(Number(value.lease?.expiresAtMs)).toISOString() } };
   return assignmentFromWire(assignment);
@@ -396,7 +366,7 @@ function receiptObject(value) {
 function resultObject(value) {
   const winnersByLength = Object.fromEntries(value.winnersByLengthList.map(entry => [String(entry.effectiveProgramLength),
     { bestScore: entry.bestScore, winners: entry.winnersList.map(winner => ({ id: winner.id })) }]));
-  return { protocolVersion: 3, kind: "unit-result", jobId: value.jobId, campaignId: value.campaignId, runId: value.runId,
+  return { protocolVersion: 3, kind: "unit-result", jobId: value.jobId, campaignId: value.campaignId,
     leaseGeneration: value.leaseGeneration, evaluator: value.evaluator, outcomes: value.outcomes, winnersByLength };
 }
 
@@ -422,14 +392,14 @@ async function deliverPendingUploadOnce() {
       showUploadQueueMessage("No pending candidate-range upload.");
       return true;
     }
-    const runId = records[0].runId;
+    const campaignId = records[0].payload.assignment.campaignId;
     if (!navigator.onLine) {
       showUploadQueueMessage(`${records.length} complete candidate range${records.length === 1 ? " is" : "s are"} safely queued; waiting for a connection.`);
       return false;
     }
-    if (records.some(record => record.runId !== runId)) throw new Error("Saved results from different runs cannot share a batch");
+    if (records.some(record => record.payload.assignment.campaignId !== campaignId)) throw new Error("Saved results from different campaigns cannot share a batch");
     showUploadQueueMessage(`Uploading ${records.length} saved candidate-range result${records.length === 1 ? "" : "s"} in one batch request…`);
-    const outcomes = (await solveRequest(`/api/v1/runs/${encodeURIComponent(runId)}/results:batch`, {
+    const outcomes = (await solveRequest(`/api/v1/campaigns/${encodeURIComponent(campaignId)}/results:batch`, {
       submissions: records.map(record => ({ ...record.payload,
         assignment: assignmentToWire(record.payload.assignment) })),
     })).outcomes;
@@ -449,7 +419,7 @@ async function deliverPendingUploadOnce() {
       }
     }
     if (acceptedIds.length) await deletePendingUploads(acceptedIds);
-    if (solveRunInfo?.runId === runId) {
+    if (solveRunInfo?.campaignId === campaignId) {
       const acceptedJobs = new Set(records.filter(record => acceptedIds.includes(record.submissionId))
         .map(record => record.payload.assignment.jobId));
       if (acceptedJobs.has(solveRunInfo.activeAssignment?.jobId)) delete solveRunInfo.activeAssignment;
@@ -475,19 +445,7 @@ function deliverPendingUpload() {
   return uploadDeliveryPromise;
 }
 
-async function ensureSolveGuest() {
-  if (localStorage.getItem(solveGuestStorageKey) === "ready" ||
-      legacySolveGuestStorageKeys.some(key => localStorage.getItem(key) === "ready")) {
-    localStorage.setItem(solveGuestStorageKey, "ready");
-    return;
-  }
-  const response = await fetch("/api/v1/guest-session", { method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new GuestSessionRequest().serializeBinary() });
-  if (!response.ok) throw await protobufHttpError(response);
-  GuestSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer()));
-  localStorage.setItem(solveGuestStorageKey, "ready");
-}
+async function ensureSolveGuest() { /* No guest identity is created; lease calls require the signed-in account. */ }
 
 document.addEventListener("submit", async event => {
   const form = event.target instanceof HTMLFormElement && event.target.matches("#account-sign-in form") ? event.target : null;
@@ -658,10 +616,6 @@ function remainingTimeBudgetMs(runInfo = solveRunInfo) {
 async function pauseForLocalExpiry() {
   solvePauseRequested = true;
   if (solveWorker) solveWorker.postMessage({ type: "cancel" });
-  if (solveRunInfo) {
-    try { await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {}); }
-    catch { /* The server may already have expired the run; refresh status in the controller finalizer. */ }
-  }
   solveOutput.textContent = "Time limit reached. No further IDs will be evaluated; any incomplete candidate range remains unsubmitted.";
 }
 
@@ -695,8 +649,8 @@ window.addEventListener("p18:request-live-run-state", () => publishLiveRunState(
 
 async function refreshSolveStatus() {
   if (!solveRunInfo) return null;
-  const status = await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}`, undefined, "GET");
-  solveRunInfo.state = status.run.state;
+  const status = await solveRequest(`/api/v1/campaigns/${encodeURIComponent(solveRunInfo.campaignId)}`, undefined, "GET");
+
   const receiptPage = status.receipts ?? [];
   const evidencePage = status.evidence ?? [];
   const receipts = Array.isArray(receiptPage) ? receiptPage : Array.isArray(receiptPage.items) ? receiptPage.items : [];
@@ -712,16 +666,15 @@ async function refreshSolveStatus() {
   const receiptPageHasMore = !Array.isArray(receiptPage) && Boolean(receiptPage.nextCursor);
   const evidencePageHasMore = !Array.isArray(evidencePage) && Boolean(evidencePage.nextCursor);
   solveOutput.textContent = [
-    `Run ${status.run.runId} — ${status.run.state}`,
-    status.run.expiresAt ? `Server expiry (UTC): ${status.run.expiresAt}` : null,
-    `Assigned: ${status.run.allocatedCandidates} / ${status.run.candidateAllowance} candidates`,
+    `Campaign ${solveRunInfo.campaignId} — ${solveRunInfo.state ?? "active"}`,
+    solveRunInfo.expiresAt ? `Client stop time (UTC): ${solveRunInfo.expiresAt}` : null,
     `Completed locally: ${solveCompletedLocal}`, `Received: ${received}`,
     `Pending validation in loaded receipts: ${pendingValidation}${receiptPageHasMore ? " (more receipts available)" : ""}`,
     `Reported in loaded evidence: ${reported} candidates (${evidence.length} submissions shown${evidencePageHasMore ? "; more evidence available" : ""})`,
     `Outstanding leases: ${status.outstandingCandidates}`,
     `Receipts shown: ${receipts.length}${receiptPageHasMore ? " (more available)" : ""}`,
   ].join("\n");
-  setSolveControls(status.run.state);
+  setSolveControls(solveRunInfo.state ?? "active");
   return status;
 }
 
@@ -729,7 +682,7 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
   const saved = readSavedSolveRun();
   if (!saved?.runId) return null;
   try {
-    const status = await solveRequest(`/api/v1/runs/${encodeURIComponent(saved.runId)}`, undefined, "GET");
+    const status = await solveRequest(`/api/v1/campaigns/${encodeURIComponent(saved.campaignId)}`, undefined, "GET");
     solveRunInfo = saved;
     if (saved.campaignId && solveCampaigns.some(campaign => campaign.campaignId === saved.campaignId))
       solveLength.value = saved.campaignId;
@@ -759,7 +712,7 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
     solveCompletedLocal = BigInt(saved.completedLocal ?? "0");
     setLocalDeadlineFromExpiry(saved);
     await refreshSolveStatus();
-    if (!quiet && status.run.state !== "completed") {
+    if (!quiet) {
       solveOutput.textContent += "\nSaved run restored. No work starts on reload; choose Start / Continue or Resume to retry outstanding work.";
     }
     return status;
@@ -775,15 +728,11 @@ async function createSolveRun(config) {
     const remaining = Math.floor(config.localDeadlineMono - performance.now());
     if (remaining <= 0) throw new RangeError("Time limit elapsed before the run could be created");
   }
-  const allowance = BigInt(config.allowance) * (1n << (4n * BigInt(Math.min(9, config.length))));
-  const stopCondition = buildRunStopCondition(config.mode === "schedule" ? "manual" : config.mode, config);
-  const { run } = await solveRequest("/api/v1/runs", {
-    campaignId: config.campaignId, candidateAllowance: allowance.toString(),
-    stopCondition,
-  });
+  const run = { runId: crypto.randomUUID(), accountId: undefined, campaignId: config.campaignId,
+    state: "active", expiresAt: config.expiresAt ?? config.clientDeadlineAt ?? null };
   solveRunInfo = { runId: run.runId, ...config, backend: config.backend ?? solveBackend.value,
     cpuWorkers: config.cpuWorkers ?? solveCpuWorkers.value,
-    intensity: config.intensity ?? solveIntensity.value, expiresAt: run.expiresAt, completedLocal: "0" };
+    intensity: config.intensity ?? solveIntensity.value, expiresAt: run.expiresAt, completedLocal: "0", state: "active" };
   delete solveRunInfo.localDeadlineMono;
   localTimeDeadlineMono = config.localDeadlineMono ?? null;
   solveMode.value = config.mode;
@@ -825,7 +774,6 @@ async function prepareRunForConfiguration(config) {
     return;
   }
   if (runSettingsMatch(solveRunInfo, config)) return;
-  await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/stop`, {});
   solveRunInfo = undefined;
   localStorage.removeItem(solveRunStorageKey);
   solveOutput.textContent = "Previous run stopped. Starting with the saved configuration.";
@@ -1096,6 +1044,10 @@ async function solveLoop(config) {
   solveRunning = true;
   solvePauseRequested = false;
   solveStopRequested = false;
+  if (solveRunInfo) {
+    solveRunInfo.state = "active";
+    localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
+  }
   solveButton.textContent = "Working…";
   setSolveControls(solveRunInfo?.state ?? "created");
   try {
@@ -1111,16 +1063,11 @@ async function solveLoop(config) {
     const savedUploads = await getPendingUploads();
     const hasLiveSavedAssignment = [solveRunInfo.activeAssignment, ...(solveRunInfo.pendingAssignments ?? [])]
       .some(assignment => assignment && Date.parse(assignment.lease.expiresAt) > Date.now());
-    const canResumeSavedBatch = status?.run.state === "active" && savedUploads?.length && hasLiveSavedAssignment &&
+    const canResumeSavedBatch = solveRunInfo?.state === "active" && savedUploads?.length && hasLiveSavedAssignment &&
       solveRunInfo.activeBatchUploadEligible === true && solveRunInfo.activeBatchStartedAt &&
       Date.now() - solveRunInfo.activeBatchStartedAt < DEFAULT_BATCH_PROCESSING_WINDOW_MS &&
       !readSavedRunConfiguration()?.sendResultsImmediately;
     if (!canResumeSavedBatch && !await deliverPendingUpload()) return;
-    if (status?.run.state === "paused") throw new Error("This run is paused. Choose Resume to continue it.");
-    if (["stopped", "expired", "completed"].includes(status?.run.state)) throw new Error(`This run is ${status.run.state}. Choose New run to create another.`);
-    if (solvePauseRequested && solveRunInfo) {
-      await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
-    }
     if (!await checkLocalDeadline()) return;
 
     while (!solvePauseRequested && !solveStopRequested) {
@@ -1147,13 +1094,13 @@ async function solveLoop(config) {
         solveRunInfo.activeRequestedRanges = requestPayload.requestedRanges;
         solveRunInfo.activeBatchUploadEligible = requestPayload.batchUploadEligible;
         localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
-        const lease = await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/lease`, requestPayload);
+        const lease = await solveRequest(`/api/v1/campaigns/${encodeURIComponent(solveRunInfo.campaignId)}/leases`, { ...requestPayload, requestId });
         if (solvePauseRequested || solveStopRequested) break;
         if (lease.status === "leased") {
           if (!Array.isArray(lease.assignments)) throw new Error("Server returned a leased response without an assignments array.");
           delete solveRunInfo.activeRequestId;
           delete solveRunInfo.activeRequestedRanges;
-          solveRunInfo.pendingAssignments = lease.assignments.map(assignmentFromWire);
+          solveRunInfo.pendingAssignments = lease.assignments.map(value => ({ ...assignmentFromWire(value), runId: solveRunInfo.runId }));
           solveRunInfo.activeBatchUploadEligible = requestPayload.batchUploadEligible === true;
           solveRunInfo.activeBatchStartedAt = Date.now();
           assignment = solveRunInfo.pendingAssignments.shift();
@@ -1172,7 +1119,6 @@ async function solveLoop(config) {
           }
           continue;
         }
-        if (lease.status === "paused") break;
         if (lease.status === "exhausted") {
           await refreshSolveStatus();
           if (["manual", "schedule"].includes(solveRunInfo.mode) && !solvePauseRequested && !solveStopRequested) {
@@ -1269,18 +1215,18 @@ async function solveLoop(config) {
     solveWorker?.terminate(); solveWorker = undefined;
     solveRunning = false;
     solveButton.textContent = "Start / Continue";
-    if (solveStopRequested && solveRunInfo) {
-      try { await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/stop`, {}); }
-      catch (error) { solveOutput.textContent += `\nStop request failed: ${error.message}`; }
+    if (solveRunInfo && (solvePauseRequested || solveStopRequested)) {
+      solveRunInfo.state = solvePauseRequested ? "paused" : "stopped";
+      localStorage.setItem(solveRunStorageKey, JSON.stringify(solveRunInfo));
     }
     const finalStatus = await refreshSolveStatus().catch(() => null);
-    if (solvePauseRequested && finalStatus?.run.state === "paused") {
-      solveOutput.textContent += solveRunInfo.activeRequestId && finalStatus.outstandingCandidates !== "0"
+    if (solvePauseRequested) {
+      solveOutput.textContent += solveRunInfo.activeRequestId && finalStatus?.outstandingCandidates !== "0"
         ? "\nPaused. The incomplete lease is retained and Resume will re-evaluate the full candidate range from its beginning."
         : "\nPaused. No additional candidate ranges will be requested until Resume.";
       if (remainingTimeBudgetMs() <= 0) solveOutput.textContent += "\nTime limit reached. No further IDs will be evaluated.";
     }
-    if (solveStopRequested && finalStatus?.run.state === "stopped")
+    if (solveStopRequested)
       solveOutput.textContent += "\nStopped. Any incomplete lease was returned; acknowledged receipts remain recorded.";
     solvePauseRequested = false;
     solveStopRequested = false;
@@ -1303,7 +1249,6 @@ async function pauseScheduledRun() {
   schedulePausePending = true;
   solvePauseRequested = true;
   try {
-    await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     solveWorker?.postMessage({ type: "cancel" });
     if (!solveRunning) await refreshSolveStatus();
     solveOutput.textContent = "Outside the scheduled window. This run is paused until the next selected time window.";
@@ -1325,8 +1270,7 @@ async function scheduledRunTick() {
   } else if (!solveRunning) {
     try {
       await prepareRunForConfiguration(scheduledRunConfig);
-      if (solveRunInfo?.state === "paused") await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
-      else if (solveRunInfo && ["completed", "stopped", "expired"].includes(solveRunInfo.state)) {
+      if (!solveRunInfo || ["completed", "stopped", "expired"].includes(solveRunInfo.state)) {
         await runStartPreflight(scheduledRunConfig);
         await createSolveRun(scheduledRunConfig);
       }
@@ -1389,7 +1333,6 @@ solveButton.addEventListener("click", () => {
       }
       if (solveRunInfo && remainingTimeBudgetMs() <= 0) throw new RangeError("Run time limit has elapsed; no more work will be dispatched");
       if (solveRunInfo?.state === "paused") {
-        await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
         void solveLoop();
       } else void solveLoop(config);
     })().catch(error => { solveOutput.textContent = `Cannot start run: ${error.message}`; });
@@ -1402,7 +1345,6 @@ pauseSolveButton.addEventListener("click", async () => {
   solvePauseRequested = true;
   pauseSolveButton.disabled = true;
   try {
-    await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {});
     if (solveWorker) solveWorker.postMessage({ type: "cancel" });
     if (!solveRunning) await refreshSolveStatus();
     else solveOutput.textContent = "Pausing at the next evaluator slice. The incomplete candidate range stays assigned for explicit retry…";
@@ -1418,7 +1360,6 @@ resumeSolveButton.addEventListener("click", async () => {
   if (!solveRunInfo || solveRunning) return;
   try {
     if (!await checkLocalDeadline()) { await refreshSolveStatus(); return; }
-    await solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/resume`, {});
     await solveLoop();
   } catch (error) { solveOutput.textContent = `Resume failed: ${error.message}`; }
 });
@@ -1431,10 +1372,6 @@ stopSolveButton.addEventListener("click", () => {
   if (solveWorker) {
     solveOutput.textContent = "Stopping at the next evaluator slice; the incomplete candidate range will not be submitted…";
     solveWorker.postMessage({ type: "cancel" });
-  } else if (!solveRunning) {
-    void solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/stop`, {})
-      .then(() => refreshSolveStatus())
-      .catch(error => { solveOutput.textContent = `Stop failed: ${error.message}`; });
   }
 });
 
@@ -1458,14 +1395,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden" && solveRunning && !solvePauseRequested) {
     solvePauseRequested = true;
     pauseSolveButton.disabled = true;
-    if (solveRunInfo) {
-      void solveRequest(`/api/v1/runs/${encodeURIComponent(solveRunInfo.runId)}/pause`, {})
-        .then(() => {
-          if (solveWorker) solveWorker.postMessage({ type: "cancel" });
-          if (!solveRunning) return refreshSolveStatus();
-        })
-        .catch(error => { solveOutput.textContent = `Automatic hidden-tab pause failed: ${error.message}`; });
-    }
+    if (solveWorker) solveWorker.postMessage({ type: "cancel" });
   } else if (document.visibilityState === "visible" && solveRunInfo?.state === "paused") {
     if (scheduledRunActive) { void scheduledRunTick(); return; }
     void (async () => {

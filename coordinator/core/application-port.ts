@@ -1,15 +1,13 @@
 import type { CandidateRangeValidationPort } from "./candidate-range-validation-port.ts";
 import type {
-  CreateRunInput,
+  AccountCampaignEvidencePage,
+  AccountCampaignListOptions,
+  AccountCampaignReceiptPage,
+  AccountCampaignStatus,
+  AccountCampaignStatusOptions,
   EvidenceWinnerPage,
   LeaseOutcome,
   LeaseRequest,
-  Run,
-  RunEvidencePage,
-  RunListOptions,
-  RunReceiptPage,
-  RunStatus,
-  RunStatusOptions,
   RequestCandidateRangesInput,
   SubmissionReceipt,
   SubmitUnitResultInput,
@@ -22,17 +20,12 @@ import type { Awaitable } from "./contracts.ts";
  * on Hono, a Node HTTP server, or SQLite implementation details.
  */
 export interface ApplicationPort extends CandidateRangeValidationPort {
-  createRun(input: CreateRunInput): Awaitable<Run>;
-  getRun(runId: string): Awaitable<Run | undefined>;
-  runStatus(runId: string, options?: RunStatusOptions): Awaitable<RunStatus>;
-  pauseRun(runId: string): Awaitable<Run>;
-  resumeRun(runId: string): Awaitable<Run>;
-  stopRun(runId: string): Awaitable<Run>;
+  accountCampaignStatus(accountId: string, campaignId: string, options?: AccountCampaignStatusOptions): Awaitable<AccountCampaignStatus>;
   leaseOutcome(input: LeaseRequest): Awaitable<LeaseOutcome>;
   requestCandidateRanges(input: RequestCandidateRangesInput): Awaitable<LeaseOutcome>;
   submit(input: SubmitUnitResultInput): Awaitable<SubmissionReceipt>;
-  listRunReceipts(runId: string, options?: RunListOptions): Awaitable<RunReceiptPage>;
-  listRunEvidence(runId: string, options?: RunListOptions): Awaitable<RunEvidencePage>;
-  listEvidenceWinners(runId: string, submissionId: string, options?: RunListOptions): Awaitable<EvidenceWinnerPage>;
-  pendingIngestionCount(runId: string): Awaitable<number>;
+  listAccountCampaignReceipts(accountId: string, campaignId: string, options?: AccountCampaignListOptions): Awaitable<AccountCampaignReceiptPage>;
+  listAccountCampaignEvidence(accountId: string, campaignId: string, options?: AccountCampaignListOptions): Awaitable<AccountCampaignEvidencePage>;
+  listEvidenceWinners(accountId: string, campaignId: string, submissionId: string, options?: AccountCampaignListOptions): Awaitable<EvidenceWinnerPage>;
+  pendingAccountCampaignIngestionCount(accountId: string, campaignId: string): Awaitable<number>;
 }

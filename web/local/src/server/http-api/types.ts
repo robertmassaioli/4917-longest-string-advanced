@@ -9,8 +9,8 @@ import type { SqliteWinnerReadStore } from "../../stores/winner-read-store.ts";
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
-  maxOutstandingUnitsPerRun?: number;
-  maxOutstandingCandidatesPerRun?: string;
+  maxOutstandingUnitsPerAccount?: number;
+  maxOutstandingCandidatesPerAccount?: string;
   idFactory?: () => string;
   staticDirectory?: string;
   /** Exact HTTPS origin exposed by a trusted local tunnel such as ngrok. */
@@ -43,7 +43,7 @@ export type LocalApiEnvironment = {
 
 export type LocalApiApp = Hono<LocalApiEnvironment>;
 
-export interface RunRouteOptions {
+export interface AccountCampaignRouteOptions {
   maxRequestBytes: number;
   maxOutstandingUnits: number;
   maxOutstandingCandidates: bigint;
@@ -53,6 +53,6 @@ export interface RunRouteOptions {
   emailAuth?: LocalApiOptions["emailAuth"];
 }
 
-export type RunRouteService = LocalApiService & {
+export type AccountCampaignRouteService = LocalApiService & {
   getReceipt?(submissionId: string): SubmissionReceipt | undefined | Promise<SubmissionReceipt | undefined>;
 };

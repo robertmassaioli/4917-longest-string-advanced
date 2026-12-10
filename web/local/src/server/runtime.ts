@@ -65,8 +65,8 @@ export interface LocalRuntimeOptions {
   port?: number;
   shutdownDeadlineMs?: number;
   contributionSnapshotRefreshIntervalMs?: number;
-  apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerRun" |
-    "maxOutstandingCandidatesPerRun">;
+  apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerAccount" |
+    "maxOutstandingCandidatesPerAccount">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
   emailAuthEnabled?: boolean;
   publicOrigin?: string;
@@ -273,8 +273,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
       staticDirectory: paths.staticDirectory,
-      maxOutstandingUnitsPerRun: 10,
-      maxOutstandingCandidatesPerRun: "687194767360",
+      maxOutstandingUnitsPerAccount: 10,
+      maxOutstandingCandidatesPerAccount: "687194767360",
       ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
@@ -389,8 +389,8 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     ...(process.env.P18_PUBLIC_ORIGIN ? { publicOrigin: process.env.P18_PUBLIC_ORIGIN } : {}),
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
     apiOptions: {
-      ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerRun: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
-      ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerRun: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
+      ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerAccount: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
+      ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerAccount: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
     },
     installSignalHandlers: true,
     ...(google || github ? { accountOAuth: { ...(google ? { google } : {}), ...(github ? { github } : {}) } } : {}),

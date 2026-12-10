@@ -9,63 +9,35 @@ export interface Campaign {
   evaluator: { semanticsRevision: string; buildId: string };
 }
 
-export type RunStopCondition =
-  | { kind: "manual" }
-  | { kind: "count" }
-  | { kind: "duration"; durationMs: number }
-  | { kind: "deadline"; deadlineAt: string };
-
-export interface Run {
-  runId: string;
-  accountId: string;
-  campaignId: string;
-  candidateAllowance: DecimalUint;
-  allocatedCandidates: DecimalUint;
-  state: "created" | "active" | "paused" | "stopped" | "expired" | "completed";
-  createdAt: string;
-  stopCondition: RunStopCondition;
-  expiresAt: string | null;
-}
-
-export interface CreateRunInput {
-  runId: string;
-  accountId: string;
-  campaignId: string;
-  candidateAllowance?: DecimalUint;
-  stopCondition?: RunStopCondition;
-}
-
 export type LeaseOutcome =
   | { status: "leased"; assignment: AssignedInterval; assignments?: AssignedInterval[] }
   | { status: "waiting"; reason?: "reservation-limit" }
-  | { status: "exhausted" | "paused" | "stopped" | "expired" };
+  | { status: "exhausted" };
 
 export interface LeaseRequest {
-  runId: string;
+  accountId: string;
+  campaignId: string;
   requestId: string;
   requestedCandidates: DecimalUint;
   /** Number of sequential full candidate ranges requested (1–10). */
   requestedRanges?: number;
   leaseDurationMs: number;
-  /** Stable account identity used to enforce account-wide concurrent range limits. */
-  reservationOwnerId?: string;
-  /** Adapter-enforced per-run cap for newly issued concurrent units. */
+  /** Maximum concurrent leased ranges for this account across all sessions. */
   maxOutstandingUnits?: number;
-  /** Adapter-enforced per-run cap for newly issued concurrent candidate IDs. */
+  /** Maximum concurrent candidate IDs for this account across all sessions. */
   maxOutstandingCandidates?: DecimalUint;
 }
 
 /** User-facing request for candidate work; the application fixes range size and lease duration. */
 export interface RequestCandidateRangesInput {
-  runId: string;
+  accountId: string;
+  campaignId: string;
   requestId: string;
   /** Number of sequential full candidate ranges requested (1–10). */
   requestedRanges: number;
-  /** Stable account identity used to enforce account-wide concurrent range limits. */
-  reservationOwnerId?: string;
-  /** Adapter-enforced per-run cap for newly issued concurrent units. */
+  /** Maximum concurrent leased ranges for this account across all sessions. */
   maxOutstandingUnits?: number;
-  /** Adapter-enforced per-run cap for newly issued concurrent candidate IDs. */
+  /** Maximum concurrent candidate IDs for this account across all sessions. */
   maxOutstandingCandidates?: DecimalUint;
 }
 
@@ -74,7 +46,7 @@ export interface ReservationLimits {
   maxOutstandingCandidates: DecimalUint;
 }
 
-export interface RunStatus {
+export interface AccountCampaignStatus {
   outstandingLeases: Array<{
     jobId: string;
     interval: { startId: string; endId: string };
@@ -84,11 +56,11 @@ export interface RunStatus {
   outstandingCandidates: string;
   outstandingUnits: number;
   submittedCandidates: string;
-  /** Opaque run-bound keyset cursor. Pages are current views, not snapshots. */
+  /** Opaque account-and-campaign-bound keyset cursor. Pages are current views, not snapshots. */
   nextCursor: string | null;
 }
 
-export interface RunStatusOptions {
+export interface AccountCampaignStatusOptions {
   limit?: number;
   cursor?: string;
 }
@@ -103,6 +75,8 @@ export interface SubmissionReceipt {
 }
 
 export interface SubmitUnitResultInput {
+  /** Authenticated account identity supplied by the API adapter. */
+  accountId?: string;
   submissionId: string;
   assignment: unknown;
   result: unknown;
@@ -122,7 +96,7 @@ export interface ReportEvidenceStatus {
   winnersNextCursor: string | null;
 }
 /** Bounded run-list representation; winner details are available through the winner page endpoint. */
-export interface RunEvidenceSummary {
+export interface AccountCampaignEvidenceSummary {
   submissionId: string;
   intervalReported: boolean;
   assurance: "unselected";
@@ -130,6 +104,6 @@ export interface RunEvidenceSummary {
 }
 export interface EvidenceWinnerPage { items: ReportEvidenceStatus["winners"]; nextCursor: string | null; }
 
-export interface RunListOptions { limit?: number; cursor?: string; }
-export interface RunReceiptPage { items: SubmissionReceipt[]; nextCursor: string | null; }
-export interface RunEvidencePage { items: RunEvidenceSummary[]; nextCursor: string | null; }
+export interface AccountCampaignListOptions { limit?: number; cursor?: string; }
+export interface AccountCampaignReceiptPage { items: SubmissionReceipt[]; nextCursor: string | null; }
+export interface AccountCampaignEvidencePage { items: AccountCampaignEvidenceSummary[]; nextCursor: string | null; }

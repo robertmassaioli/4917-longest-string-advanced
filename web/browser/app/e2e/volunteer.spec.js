@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { AccountSessionResponse, ApiError, Campaign, CampaignListResponse, ConfigurationResponse, ContributionLeaderboardResponse,
-  ContributionRow, ContributionTotals, GuestSessionResponse, runsProtobuf } from "../../protobuf-api.js";
+  ContributionRow, ContributionTotals, runsProtobuf } from "../../protobuf-api.js";
 
 const bytes = message => Buffer.from(message.serializeBinary());
 const fulfillProto = (route, message, status = 200, headers = {}) => route.fulfill({ status,
@@ -11,7 +11,6 @@ const campaigns = items => {
   return message;
 };
 const accountSession = authenticated => new AccountSessionResponse().setAuthenticated(authenticated);
-const guestSession = () => new GuestSessionResponse().setCreatedAtMs("0");
 const config = maxLeaseDurationMs => new ConfigurationResponse().setMaxLeaseDurationMs(String(maxLeaseDurationMs))
   .setMaxOutstandingUnits(10).setMaxOutstandingCandidates("1000000");
 const contributionTotals = value => new ContributionTotals().setSearch(value.search ?? "0")
@@ -23,17 +22,11 @@ const contributionSnapshot = (refreshedAtMs, rows) => {
     .setLifetime(contributionTotals(row.lifetime)).setLast30Days(contributionTotals(row.last30Days))));
   return message;
 };
-const runMessage = (runId, state, allowance = "10", allocated = "0") => new runsProtobuf.Run()
-  .setRunId(runId).setState(runsProtobuf.RunState[`RUN_STATE_${state.toUpperCase()}`])
-  .setCandidateAllowance(allowance).setAllocatedCandidates(allocated).setCreatedAtMs("0")
-  .setStopCondition(new runsProtobuf.RunStopCondition().setCount(new runsProtobuf.CountStopCondition()));
-const createRunResponse = runId => new runsProtobuf.CreateRunResponse().setRun(runMessage(runId, "created"));
-const readRunResponse = runId => new runsProtobuf.ReadRunResponse().setRun(runMessage(runId, "active", "10", "2"));
-const leaseResponse = (leased, runId) => {
+const leaseResponse = leased => {
   const response = new runsProtobuf.LeaseCandidateRangesResponse();
   if (!leased) return response.setOutcome(runsProtobuf.LeaseOutcome.LEASE_OUTCOME_EXHAUSTED);
-  const assignment = new runsProtobuf.AssignedCandidateRange().setJobId("job-multicore")
-    .setCampaignId("longest-program-search").setRunId(runId).setPrefix("0000000")
+  const assignment = new runsProtobuf.AssignedCandidateRange().setJobId("00000000-0000-4000-8000-000000000001")
+    .setCampaignId("longest-program-search").setPrefix("0000000")
     .setLease(new runsProtobuf.LeaseMetadata().setGeneration("1").setToken("test-token")
       .setExpiresAtMs(String(Date.now() + 60 * 60 * 1000)))
     .setEvaluator(new runsProtobuf.EvaluatorIdentity().setSemanticsRevision("test-v1").setBuildId("test-build"));
@@ -129,8 +122,7 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
   await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
   await page.route("**/api/v1/config", route => fulfillProto(route, config(24 * 60 * 60 * 1000)));
-  await page.route("**/api/v1/guest-session", route => fulfillProto(route, guestSession(), 201));
-  await page.route("**/api/v1/runs", route => { runRequests.push(route.request().method()); return fulfillProto(route, createRunResponse("should-not-be-created"), 201); });
+  await page.route("**/api/v1/campaigns/*/leases", route => { runRequests.push(route.request().method()); return fulfillProto(route, leaseResponse(false)); });
 
   await page.goto("/");
   await page.getByRole("button", { name: "Start run" }).click();
@@ -259,7 +251,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
           setTimeout(() => this.onmessage?.({ data: { type: "solve-result", poolProtocolVersion: message.poolProtocolVersion,
             chunkId: message.chunkId, chunkInterval: assignment.interval, result: {
             protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-            runId: assignment.runId, leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+            leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
             outcomes: { halted: "0", cycled: "0", pruned: width, errors: "0" }, winnersByLength: {},
           } } }), 0);
           return;
@@ -278,19 +270,14 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
   await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
-  await page.route("**/api/v1/guest-session", route => fulfillProto(route, guestSession(), 201));
   await page.route("**/api/v1/config", route => fulfillProto(route, config(2_592_000_000)));
-  await page.route("**/api/v1/runs", route => {
-    if (route.request().method() === "POST") return fulfillProto(route, createRunResponse("run-multicore"), 201);
-    return route.fallback();
-  });
-  await page.route("**/api/v1/runs/run-multicore", route => fulfillProto(route, readRunResponse("run-multicore")));
-  await page.route("**/api/v1/runs/run-multicore/lease", route => {
-    if (leased) return fulfillProto(route, leaseResponse(false, "run-multicore"));
+  await page.route("**/api/v1/campaigns/longest-program-search", route => fulfillProto(route, new runsProtobuf.ReadAccountCampaignResponse()));
+  await page.route("**/api/v1/campaigns/longest-program-search/leases", route => {
+    if (leased) return fulfillProto(route, leaseResponse(false));
     leased = true;
-    return fulfillProto(route, leaseResponse(true, "run-multicore"));
+    return fulfillProto(route, leaseResponse(true));
   });
-  await page.route("**/api/v1/runs/run-multicore/results:batch", async route => {
+  await page.route("**/api/v1/campaigns/longest-program-search/results:batch", async route => {
     const batch = runsProtobuf.SubmitCandidateRangeBatchRequest.deserializeBinary(route.request().postDataBuffer());
     const payload = batch.getSubmissionsList()[0].toObject();
     submitted = payload;
@@ -321,7 +308,7 @@ test("scheduled run does not request work outside its selected window", async ({
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
   await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
-  await page.route("**/api/v1/runs", route => { runRequests.push(route.request().method()); return fulfillProto(route, createRunResponse("must-not-start-outside-window"), 201); });
+  await page.route("**/api/v1/campaigns/*/leases", route => { runRequests.push(route.request().method()); return fulfillProto(route, leaseResponse(false)); });
   await page.goto("/run-configuration");
   await expect(page.getByRole("heading", { name: "Run configuration" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("p18-run-configuration-v1"))).not.toBeNull();
@@ -338,15 +325,11 @@ test("scheduled run does not request work outside its selected window", async ({
   await expect(page.locator("#solve-unit")).toHaveText(/Cancel schedule/);
 });
 
-test("account sign-in prepares a guest identity for account linking before OAuth", async ({ page }) => {
+test("account sign-in starts OAuth without a guest identity", async ({ page }) => {
   const requestOrder = [];
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
   await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
-  await page.route("**/api/v1/guest-session", route => {
-    requestOrder.push("guest-session");
-    return fulfillProto(route, guestSession(), 201, { "set-cookie": "p18_guest=browser-session-token-12345678901234567890; Path=/; SameSite=Lax" });
-  });
   await page.route("**/api/account/google/start", route => {
     requestOrder.push("oauth-start");
     return route.fulfill({ status: 200, contentType: "text/plain", body: "OAuth flow started" });
@@ -355,7 +338,7 @@ test("account sign-in prepares a guest identity for account linking before OAuth
   await page.getByRole("link", { name: "Sign in / create account", exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole("button", { name: "Continue with Google" }).click();
-  await expect.poll(() => requestOrder).toEqual(["guest-session", "oauth-start"]);
+  await expect.poll(() => requestOrder).toEqual(["oauth-start"]);
 });
 
 test("service failures preserve sign-in access and expose retryable states", async ({ page }) => {

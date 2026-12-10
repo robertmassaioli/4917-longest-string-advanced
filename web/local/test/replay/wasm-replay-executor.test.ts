@@ -33,15 +33,14 @@ test("local winner validation commits replay evidence from the WASM executor", a
   context.after(async () => { service.close(); await rm(directory, { recursive: true, force: true }); });
   service.createCampaign({ campaignId: "wasm-winner-campaign", length: 16,
     evaluator: { semanticsRevision: "sem-v1", buildId: "wasm-test" } });
-  service.createRun({ runId: "wasm-winner-run", accountId: "wasm-winner-account",
-    campaignId: "wasm-winner-campaign", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
-  const assignment = service.lease({ runId: "wasm-winner-run", requestId: "wasm-winner-lease",
-    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  const lease = service.leaseOutcome({ accountId: "wasm-winner-account", campaignId: "wasm-winner-campaign",
+    requestId: "wasm-winner-lease", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  const assignment = lease.status === "leased" ? lease.assignment : undefined;
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const reportedCount = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
   const result = { protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    campaignId: assignment.campaignId, leaseGeneration: assignment.lease.generation,
     outcomes: { halted: reportedCount, cycled: "0", pruned: "0", errors: "0" },
     evaluator: assignment.evaluator,
     winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {

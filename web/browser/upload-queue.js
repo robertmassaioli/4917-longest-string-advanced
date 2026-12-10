@@ -15,7 +15,6 @@ function canonicalReceiptResult(result) {
     kind: result.kind,
     jobId: result.jobId,
     campaignId: result.campaignId,
-    runId: result.runId,
     leaseGeneration: String(result.leaseGeneration),
     evaluator: { semanticsRevision: evaluator.semanticsRevision, buildId: evaluator.buildId },
     outcomes: {
@@ -40,7 +39,7 @@ export function receiptMatchesPayload(receipt, payload) {
   const envelopeMatches = receipt?.state === "received" && receipt.validation === "pending" &&
     receipt.submissionId === payload?.submissionId &&
     receipt.jobId === payload?.assignment?.jobId &&
-    receiptResult?.runId === payload.assignment.runId &&
+    receiptResult?.campaignId === payload.assignment.campaignId &&
     receiptResult.jobId === payload.assignment.jobId &&
     String(receiptResult.leaseGeneration) === String(payload.assignment.lease.generation);
   const resultMatches = canonicalReceiptResult(receiptResult) !== null &&
@@ -54,17 +53,17 @@ function openDatabase() {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable; the complete result was not uploaded"));
   if (openDatabasePromise) return openDatabasePromise;
   openDatabasePromise = new Promise((resolve, reject) => {
-    const request = indexedDB.open(DATABASE_NAME, 2);
+    const request = indexedDB.open(DATABASE_NAME, 3);
     request.onupgradeneeded = event => {
       const db = request.result;
       const store = db.objectStoreNames.contains(STORE_NAME)
         ? request.transaction.objectStore(STORE_NAME) : db.createObjectStore(STORE_NAME, { keyPath: "key" });
-      if (event.oldVersion < 2) {
+      if (event.oldVersion < 3) {
         const legacy = store.get(QUEUE_KEY);
         legacy.onsuccess = () => {
           const record = legacy.result;
           if (record?.payloadText) store.put({ key: QUEUE_KEY, items: [{
-            submissionId: record.submissionId, runId: record.runId, payloadText: record.payloadText,
+            submissionId: record.submissionId, campaignId: record.campaignId, payloadText: record.payloadText,
             byteLength: record.byteLength, storedAt: record.storedAt,
           }] });
         };
@@ -102,10 +101,10 @@ function validatePayload(payload) {
     throw new TypeError("Complete upload record is malformed");
   }
   const { assignment, result } = payload;
-  if (typeof assignment.runId !== "string" || typeof assignment.jobId !== "string" ||
-      typeof assignment.lease?.generation !== "string" || typeof result.runId !== "string" ||
+  if (typeof assignment.campaignId !== "string" || typeof assignment.jobId !== "string" ||
+      typeof assignment.lease?.generation !== "string" || typeof result.campaignId !== "string" ||
       typeof result.jobId !== "string" || typeof result.leaseGeneration !== "string" ||
-      assignment.runId !== result.runId || assignment.jobId !== result.jobId ||
+      assignment.campaignId !== result.campaignId || assignment.jobId !== result.jobId ||
       assignment.lease.generation !== result.leaseGeneration) {
     throw new TypeError("Complete upload record identity does not match its result");
   }
@@ -120,13 +119,13 @@ export async function putPendingUploads(payloads) {
     const payloadText = JSON.stringify(payload);
     const byteLength = new TextEncoder().encode(payloadText).byteLength;
     if (byteLength > MAX_UPLOAD_RECORD_BYTES) throw new RangeError(`Upload queue record exceeds ${MAX_UPLOAD_RECORD_BYTES} bytes`);
-    return { submissionId: payload.submissionId, runId: payload.assignment.runId, payloadText, byteLength,
+    return { submissionId: payload.submissionId, campaignId: payload.assignment.campaignId, payloadText, byteLength,
       storedAt: new Date().toISOString() };
   });
   if (new Set(newItems.map(item => item.submissionId)).size !== newItems.length)
     throw new RangeError("Upload batch contains duplicate submission IDs");
-  if (new Set(newItems.map(item => item.runId)).size !== 1)
-    throw new RangeError("Upload batch results must belong to the same run");
+  if (new Set(newItems.map(item => item.campaignId)).size !== 1)
+    throw new RangeError("Upload batch results must belong to the same campaign");
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
@@ -144,9 +143,9 @@ export async function putPendingUploads(payloads) {
     await transactionResult(transaction);
     throw new RangeError("Upload queue is full; resolve the saved batch before evaluating another unit");
   }
-  if (items.some(saved => saved.runId !== newItems[0].runId)) {
+  if (items.some(saved => saved.campaignId !== newItems[0].campaignId)) {
     await transactionResult(transaction);
-    throw new RangeError("Saved upload batch belongs to another run");
+    throw new RangeError("Saved upload batch belongs to another campaign");
   }
   if (additions.length) store.put({ key: QUEUE_KEY, items: [...items, ...additions] });
   await transactionResult(transaction);

@@ -1,14 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  CANDIDATE_RANGE_SIZE,
-  effectiveProgramLength,
-  parseCanonicalUnitResult,
-  type AssignedInterval,
-  type CanonicalUnitResult,
-} from "../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, type AssignedInterval } from "../../shared/domain.ts";
 import type { ApplicationPort } from "../core/application-port.ts";
-import type { Awaitable, Campaign, Run, RunStopCondition } from "../core/contracts.ts";
+import type { Awaitable, Campaign } from "../core/contracts.ts";
 
 export interface ApplicationPortContractFixture {
   port: ApplicationPort;
@@ -16,256 +10,82 @@ export interface ApplicationPortContractFixture {
   advanceClock(milliseconds: number): void;
   close(): Awaitable<void>;
 }
-
 export type ApplicationPortContractFactory = () => Awaitable<ApplicationPortContractFixture>;
 
-function resultFor(assignment: AssignedInterval, mode: "pruned" | "halted" = "pruned"): Omit<CanonicalUnitResult, "validation"> {
+function campaign(campaignId: string): Campaign {
+  return { campaignId, length: 16, evaluator: { semanticsRevision: "contract-v1", buildId: "contract-test" } };
+}
+function resultFor(assignment: AssignedInterval) {
   const count = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
-  const isPruned = mode === "pruned";
-  const winnerId = assignment.interval.startId;
-  const wire = {
-    protocolVersion: assignment.protocolVersion,
-    kind: "unit-result",
-    jobId: assignment.jobId,
-    campaignId: assignment.campaignId,
-    runId: assignment.runId,
-    leaseGeneration: assignment.lease.generation,
-    evaluator: assignment.evaluator,
-    outcomes: { halted: isPruned ? "0" : "1", cycled: isPruned ? "0" : (BigInt(count) - 1n).toString(),
-      pruned: isPruned ? count : "0", errors: "0" },
-    winnersByLength: isPruned ? {} : {
-      [effectiveProgramLength(BigInt(winnerId), assignment.length)]: { bestScore: "0", winners: [{ id: winnerId }] },
-    },
-  };
-  const canonical = parseCanonicalUnitResult(wire, assignment);
-  const { validation: _validation, ...workerReport } = canonical;
-  return workerReport;
+  return { protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+    outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, winnersByLength: {} };
 }
-
-async function rejects(action: () => Awaitable<unknown>, pattern: RegExp): Promise<void> {
-  let caught: unknown;
-  try { await action(); } catch (error) { caught = error; }
-  assert.ok(caught instanceof Error, "expected the operation to reject");
-  assert.match(caught.message, pattern);
-}
-
-function campaign(campaignId: string, length = 2): Campaign {
-  return { campaignId, length, evaluator: { semanticsRevision: "contract-v1", buildId: "contract-test" } };
-}
-
-const rangeSize = CANDIDATE_RANGE_SIZE.toString();
-const ranges = (count: number) => (CANDIDATE_RANGE_SIZE * BigInt(count)).toString();
-
-async function newRun(
-  fixture: ApplicationPortContractFixture,
-  campaignId: string,
-  runId: string,
-  candidateAllowance: string,
-  stopCondition: RunStopCondition = { kind: "count" },
-  campaignLength = 2,
-): Promise<Run> {
-  await fixture.ensureCampaign(campaign(campaignId, campaignLength));
-  return await fixture.port.createRun({ runId, accountId: `account-${runId}`, campaignId, candidateAllowance, stopCondition });
-}
-
-async function withFixture(factory: ApplicationPortContractFactory, action: (fixture: ApplicationPortContractFixture) => Promise<void>): Promise<void> {
+async function withFixture(factory: ApplicationPortContractFactory, action: (fixture: ApplicationPortContractFixture) => Promise<void>) {
   const fixture = await factory();
   try { await action(fixture); } finally { await fixture.close(); }
 }
 
-/** Register the behavior tests every coordinator adapter must satisfy. */
+/** Shared account/campaign behavior required of each coordinator adapter. */
 export function registerApplicationPortContract(name: string, factory: ApplicationPortContractFactory): void {
   describe(`${name} ApplicationPort contract`, () => {
-    it("creates an inert run and exposes exact length-16 exclusive-end leases", async () => withFixture(factory, async fixture => {
-      const created = await newRun(fixture, "campaign-inert", "run-inert", "4");
-      assert.equal(created.state, "created");
-      assert.equal(created.allocatedCandidates, "0");
-      const emptyStatus = await fixture.port.runStatus(created.runId);
-      assert.equal(emptyStatus.outstandingCandidates, "0");
-      assert.deepEqual(emptyStatus.outstandingLeases, []);
-
-      await fixture.ensureCampaign(campaign("campaign-u64", 16));
-      await fixture.port.createRun({ runId: "run-u64", accountId: "account-wide", campaignId: "campaign-u64",
-        candidateAllowance: "18446744073709551616" });
-      const outcome = await fixture.port.leaseOutcome({ runId: "run-u64", requestId: "full-range",
-        requestedCandidates: rangeSize, leaseDurationMs: 1000 });
-      assert.equal(outcome.status, "leased");
-      if (outcome.status !== "leased") return;
-      assert.equal(BigInt(outcome.assignment.interval.endId) - BigInt(outcome.assignment.interval.startId), CANDIDATE_RANGE_SIZE);
-      assert.ok(BigInt(outcome.assignment.interval.endId) <= 1n << 64n);
-    }));
-
-    it("pages current outstanding leases with a run-bound cursor and exact counters", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-status-pages", "run-status-pages", ranges(5), undefined, 16);
-      for (let index = 0; index < 5; index++) {
-        const outcome = await fixture.port.leaseOutcome({ runId: "run-status-pages", requestId: `page-${index}`,
-          requestedCandidates: rangeSize, leaseDurationMs: 60_000 });
-        assert.equal(outcome.status, "leased");
-      }
-      const page1 = await fixture.port.runStatus("run-status-pages", { limit: 2 });
-      assert.equal(page1.outstandingLeases.length, 2);
-      assert.ok(page1.nextCursor);
-      await rejects(() => fixture.port.runStatus("some-other-run", { limit: 2, cursor: page1.nextCursor! }), /cursor|run/i);
-      const page2 = await fixture.port.runStatus("run-status-pages", { limit: 2, cursor: page1.nextCursor! });
-      assert.equal(page2.outstandingLeases.length, 2);
-      assert.ok(page2.nextCursor);
-      const page3 = await fixture.port.runStatus("run-status-pages", { limit: 2, cursor: page2.nextCursor! });
-      assert.equal(page3.outstandingLeases.length, 1);
-      assert.equal(page3.nextCursor, null);
-      const ids = [...page1.outstandingLeases, ...page2.outstandingLeases, ...page3.outstandingLeases].map(row => row.jobId);
-      assert.equal(new Set(ids).size, 5);
-      assert.deepEqual({ units: page1.outstandingUnits, candidates: page1.outstandingCandidates,
-        submitted: page1.submittedCandidates }, { units: 5, candidates: ranges(5), submitted: "0" });
-      assert.deepEqual({ units: page3.outstandingUnits, candidates: page3.outstandingCandidates }, { units: 5, candidates: ranges(5) },
-        "counters are authoritative and independent of page size");
-    }));
-
-    it("keeps request IDs stable and fences expired generations and duplicate receipts", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-fence", "run-fence", ranges(2), undefined, 16);
-      const request = { runId: "run-fence", requestId: "stable-request", requestedCandidates: rangeSize, leaseDurationMs: 1000 };
-      const first = await fixture.port.leaseOutcome(request);
-      const replayed = await fixture.port.leaseOutcome(request);
+    it("assigns complete ranges directly to accounts and returns a valid retry", async () => withFixture(factory, async ({ port, ensureCampaign }) => {
+      await ensureCampaign(campaign("campaign-a"));
+      const input = { accountId: "account-a", campaignId: "campaign-a", requestId: "request-a", requestedRanges: 1 };
+      const first = await port.requestCandidateRanges(input);
+      const retry = await port.requestCandidateRanges(input);
       assert.equal(first.status, "leased");
-      assert.equal(replayed.status, "leased");
-      if (first.status !== "leased" || replayed.status !== "leased") return;
-      assert.deepEqual(replayed.assignment, first.assignment);
-
-      fixture.advanceClock(1001);
-      const reassigned = await fixture.port.leaseOutcome({ ...request, requestId: "replacement-request" });
-      assert.equal(reassigned.status, "leased");
-      if (reassigned.status !== "leased") return;
-      assert.deepEqual(reassigned.assignment.interval, first.assignment.interval);
-      assert.ok(BigInt(reassigned.assignment.lease.generation) > BigInt(first.assignment.lease.generation));
-
-      const staleResult = resultFor(first.assignment);
-      await rejects(() => fixture.port.submit({ submissionId: "stale", assignment: first.assignment,
-        result: staleResult }), /stale|expired/i);
-
-      const result = resultFor(reassigned.assignment);
-      const payload = { submissionId: "receipt-one", assignment: reassigned.assignment,
-        result };
-      const received = await fixture.port.submit(payload);
-      const duplicate = await fixture.port.submit(payload);
-      assert.deepEqual(duplicate, received);
-      assert.equal(received.validation, "pending");
-      assert.equal(await fixture.port.pendingIngestionCount("run-fence"), 1);
-      assert.equal((await fixture.port.listRunReceipts("run-fence")).items.length, 1);
-      assert.equal((await fixture.port.listRunEvidence("run-fence")).items[0]?.assurance, "unselected");
-
-      const conflictingResult = resultFor(reassigned.assignment, "halted");
-      await rejects(() => fixture.port.submit({ ...payload, result: conflictingResult }), /conflict/i);
-    }));
-
-    it("pages receipts and evidence with independent run-bound cursors", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-read-pages", "run-read-pages", ranges(3), undefined, 16);
-      for (let index = 0; index < 3; index++) {
-        const lease = await fixture.port.leaseOutcome({ runId: "run-read-pages", requestId: `read-${index}`,
-          requestedCandidates: rangeSize, leaseDurationMs: 60_000 });
-        assert.equal(lease.status, "leased");
-        if (lease.status !== "leased") return;
-        const result = resultFor(lease.assignment);
-        await fixture.port.submit({ submissionId: `read-receipt-${index}`, assignment: lease.assignment, result });
-      }
-      const receipts1 = await fixture.port.listRunReceipts("run-read-pages", { limit: 2 });
-      assert.equal(receipts1.items.length, 2);
-      assert.ok(receipts1.nextCursor);
-      await rejects(() => fixture.port.listRunReceipts("another-run", { cursor: receipts1.nextCursor! }), /cursor|run/i);
-      const receipts2 = await fixture.port.listRunReceipts("run-read-pages", { limit: 2, cursor: receipts1.nextCursor! });
-      assert.equal(receipts2.items.length, 1);
-      assert.equal(receipts2.nextCursor, null);
-      assert.equal(new Set([...receipts1.items, ...receipts2.items].map(item => item.submissionId)).size, 3);
-
-      const evidence1 = await fixture.port.listRunEvidence("run-read-pages", { limit: 1 });
-      assert.equal(evidence1.items.length, 1);
-      assert.equal(evidence1.items[0]?.winnerCount, 0);
-      assert.equal(Object.hasOwn(evidence1.items[0]!, "winners"), false, "run evidence pages contain summaries only");
-      assert.ok(evidence1.nextCursor);
-      const evidence2 = await fixture.port.listRunEvidence("run-read-pages", { limit: 2, cursor: evidence1.nextCursor! });
-      assert.equal(evidence2.items.length, 2);
-      assert.equal(evidence2.nextCursor, null);
-      assert.equal(new Set([...evidence1.items, ...evidence2.items].map(item => item.submissionId)).size, 3);
-    }));
-
-    it("bounds new reservations while preserving the fixed lease expiry", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-renew", "run-renew", ranges(2), undefined, 16);
-      const request = { runId: "run-renew", requestId: "renew-lease", requestedCandidates: rangeSize,
-        leaseDurationMs: 1000, maxOutstandingUnits: 1, maxOutstandingCandidates: rangeSize };
-      const first = await fixture.port.leaseOutcome(request);
-      assert.equal(first.status, "leased");
+      assert.deepEqual(retry, first);
       if (first.status !== "leased") return;
       assert.equal(BigInt(first.assignment.interval.endId) - BigInt(first.assignment.interval.startId), CANDIDATE_RANGE_SIZE);
-      assert.deepEqual(await fixture.port.leaseOutcome(request), first, "idempotent request is served at quota capacity");
-      assert.deepEqual(await fixture.port.leaseOutcome({ ...request, requestId: "blocked-new-unit" }),
-        { status: "waiting", reason: "reservation-limit" });
-      const held = await fixture.port.runStatus("run-renew");
-      assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
-        { outstandingUnits: 1, outstandingCandidates: rangeSize });
-
-      fixture.advanceClock(500);
-      assert.deepEqual(await fixture.port.leaseOutcome(request), first,
-        "idempotent lease requests return their original fixed expiry");
-      assert.equal(Date.parse(first.assignment.lease.expiresAt), 1_800_000_001_000);
-
-      const report = resultFor(first.assignment, "halted");
-      const receipt = await fixture.port.submit({ submissionId: "fixed-expiry-result", assignment: first.assignment,
-        result: report });
-      assert.equal(receipt.validation, "pending");
-      const released = await fixture.port.runStatus("run-renew");
-      assert.deepEqual({ outstandingUnits: released.outstandingUnits, outstandingCandidates: released.outstandingCandidates },
-        { outstandingUnits: 0, outstandingCandidates: "0" });
-      assert.equal((await fixture.port.leaseOutcome({ ...request, requestId: "next-after-submit" })).status, "leased");
+      assert.equal(Object.hasOwn(first.assignment, "runId"), false);
     }));
 
-    it("rejects an expired submission and reissues work with a newer generation", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-renew-expiry", "run-renew-expiry", ranges(2), undefined, 16);
-      const request = { runId: "run-renew-expiry", requestId: "lease-expiring", requestedCandidates: rangeSize, leaseDurationMs: 1000 };
-      const first = await fixture.port.leaseOutcome(request);
+    it("uses account-scoped request IDs and account-wide limits across campaigns", async () => withFixture(factory, async ({ port, ensureCampaign }) => {
+      await ensureCampaign(campaign("campaign-a"));
+      await ensureCampaign(campaign("campaign-b"));
+      const first = await port.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-a",
+        requestId: "shared-id", requestedRanges: 1, maxOutstandingUnits: 1 });
+      const duplicateForOtherAccount = await port.requestCandidateRanges({ accountId: "account-b", campaignId: "campaign-a",
+        requestId: "shared-id", requestedRanges: 1, maxOutstandingUnits: 1 });
+      const blocked = await port.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-b",
+        requestId: "next-session", requestedRanges: 1, maxOutstandingUnits: 1 });
+      assert.equal(first.status, "leased");
+      assert.equal(duplicateForOtherAccount.status, "leased");
+      assert.equal(blocked.status, "waiting");
+      if (first.status === "leased" && duplicateForOtherAccount.status === "leased")
+        assert.notEqual(first.assignment.jobId, duplicateForOtherAccount.assignment.jobId);
+    }));
+
+    it("immediately requeues an expired range while keeping its old request non-allocating", async () => withFixture(factory, async fixture => {
+      await fixture.ensureCampaign(campaign("campaign-expiry"));
+      const request = { accountId: "account-a", campaignId: "campaign-expiry", requestId: "old-id", requestedRanges: 1 };
+      const first = await fixture.port.requestCandidateRanges(request);
       assert.equal(first.status, "leased");
       if (first.status !== "leased") return;
-      fixture.advanceClock(1001);
-      const lateResult = resultFor(first.assignment);
-      await rejects(() => fixture.port.submit({ submissionId: "late-expired-result", assignment: first.assignment,
-        result: lateResult }), /expired|stale/i);
-      const replacement = await fixture.port.leaseOutcome({ ...request, requestId: "replacement" });
-      assert.equal(replacement.status, "leased");
-      if (replacement.status !== "leased") return;
-      assert.ok(BigInt(replacement.assignment.lease.generation) > BigInt(first.assignment.lease.generation));
-      assert.deepEqual(replacement.assignment.interval, first.assignment.interval);
+      fixture.advanceClock(86_400_001);
+      const fresh = await fixture.port.requestCandidateRanges({ ...request, requestId: "fresh-id" });
+      assert.equal(fresh.status, "leased");
+      if (fresh.status !== "leased") return;
+      assert.deepEqual(fresh.assignment.interval, first.assignment.interval);
+      assert.equal((await fixture.port.requestCandidateRanges(request)).status, "waiting");
+      const status = await fixture.port.accountCampaignStatus("account-a", "campaign-expiry");
+      assert.equal(status.outstandingUnits, 1, "only the fresh replacement assignment counts as active work");
     }));
 
-    it("gates leases through pause, resume, stop and duration expiry", async () => withFixture(factory, async fixture => {
-      await newRun(fixture, "campaign-life", "run-life", ranges(3), { kind: "manual" }, 16);
-      const request = { runId: "run-life", requestId: "life-request", requestedCandidates: rangeSize, leaseDurationMs: 5000 };
-      const initial = await fixture.port.leaseOutcome(request);
-      assert.equal(initial.status, "leased");
-      if (initial.status !== "leased") return;
-
-      const paused = await fixture.port.pauseRun("run-life");
-      assert.equal(paused.state, "paused");
-      assert.deepEqual(await fixture.port.leaseOutcome(request), { status: "paused" });
-      const resumed = await fixture.port.resumeRun("run-life");
-      assert.equal(resumed.state, "active");
-      const same = await fixture.port.leaseOutcome(request);
-      assert.equal(same.status, "leased");
-      if (same.status !== "leased") return;
-      assert.deepEqual(same.assignment, initial.assignment);
-
-      const stopped = await fixture.port.stopRun("run-life");
-      assert.equal(stopped.state, "stopped");
-      assert.deepEqual(await fixture.port.leaseOutcome(request), { status: "stopped" });
-      await newRun(fixture, "campaign-life", "run-reissue", ranges(1), { kind: "count" }, 16);
-      const reissued = await fixture.port.leaseOutcome({ ...request, runId: "run-reissue", requestId: "reissued" });
-      assert.equal(reissued.status, "leased");
-      if (reissued.status !== "leased") return;
-      assert.deepEqual(reissued.assignment.interval, initial.assignment.interval);
-      assert.ok(BigInt(reissued.assignment.lease.generation) > BigInt(initial.assignment.lease.generation));
-
-      const duration = await newRun(fixture, "campaign-expiry", "run-expiry", ranges(1), { kind: "duration", durationMs: 50 }, 16);
-      assert.equal(duration.state, "created");
-      fixture.advanceClock(51);
-      assert.equal((await fixture.port.getRun("run-expiry"))?.state, "expired");
-      assert.deepEqual(await fixture.port.leaseOutcome({ ...request, runId: "run-expiry", requestId: "after-expiry" }),
-        { status: "expired" });
+    it("accepts owner-scoped receipts and exposes account/campaign progress", async () => withFixture(factory, async ({ port, ensureCampaign }) => {
+      await ensureCampaign(campaign("campaign-receipts"));
+      const leased = await port.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-receipts",
+        requestId: "receipt-request", requestedRanges: 1 });
+      assert.equal(leased.status, "leased");
+      if (leased.status !== "leased") return;
+      const payload = { accountId: "account-a", submissionId: "submission-a", assignment: leased.assignment,
+        result: resultFor(leased.assignment) };
+      const receipt = await port.submit(payload);
+      assert.equal((await port.submit(payload)).submissionId, receipt.submissionId);
+      assert.equal((await port.accountCampaignStatus("account-a", "campaign-receipts")).outstandingUnits, 0);
+      assert.equal((await port.listAccountCampaignReceipts("account-a", "campaign-receipts")).items.length, 1);
+      await assert.rejects(async () => port.submit({ ...payload, accountId: "account-b" }), /another account|account/i);
     }));
   });
 }

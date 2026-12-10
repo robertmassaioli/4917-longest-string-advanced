@@ -265,7 +265,7 @@ export class ReplaySupervisor {
   }
 
   async #runMaintenancePage(): Promise<void> {
-    this.#service.sweepExpiredRuns(this.#options.maintenancePageSize);
+    this.#service.sweepExpiredLeases(this.#options.maintenancePageSize);
     this.#service.recoverInterruptedReplays(this.#options.recoveryPageSize);
   }
 

@@ -27,7 +27,7 @@ function inspectValidationEvents(dbPath:string):Array<{event_key:string;account_
 }
 
 function rangeAssignment(jobId:string, generation:number, buildId="build-8"):AssignedInterval {
-  return {protocolVersion:3,kind:"assigned-interval",jobId,campaignId:"campaign-42",runId:`run-${jobId}`,length:16,
+  return {protocolVersion:3,kind:"assigned-interval",jobId,campaignId:"campaign-42",length:16,
     interval:{startId:"0",endId:CANDIDATE_RANGE_SIZE.toString()},
     lease:{generation:String(generation),token:`token-${jobId}`,expiresAt:new Date(2000).toISOString()},
     evaluator:{semanticsRevision:"sem-3",buildId}};
@@ -36,7 +36,7 @@ function rangeAssignment(jobId:string, generation:number, buildId="build-8"):Ass
 function rangeResult(assignment:AssignedInterval, options:{winnerIds?:string[];bestScore?:string;halted?:string;cycled?:string}={}):Record<string,unknown> {
   const halted=options.halted??"2", cycled=options.cycled??"3";
   const pruned=(CANDIDATE_RANGE_SIZE-BigInt(halted)-BigInt(cycled)).toString();
-  return {protocolVersion:3,kind:"unit-result",jobId:assignment.jobId,campaignId:assignment.campaignId,runId:assignment.runId,
+  return {protocolVersion:3,kind:"unit-result",jobId:assignment.jobId,campaignId:assignment.campaignId,
     leaseGeneration:assignment.lease.generation,evaluator:assignment.evaluator,
     outcomes:{halted,cycled,pruned,errors:"0"},
     winnersByLength:{"16":{bestScore:options.bestScore??"37",winners:(options.winnerIds??["1","2"]).map(id=>({id}))}}};

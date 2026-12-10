@@ -17,7 +17,6 @@ export interface AssignedInterval {
   kind: "assigned-interval";
   jobId: string;
   campaignId: string;
-  runId: string;
   length: number;
   interval: { startId: DecimalUint; endId: DecimalUint };
   lease: { generation: DecimalUint; token: string; expiresAt: string };
@@ -49,7 +48,6 @@ export interface CanonicalUnitResult {
   kind: "unit-result";
   jobId: string;
   campaignId: string;
-  runId: string;
   leaseGeneration: DecimalUint;
   evaluator: { semanticsRevision: string; buildId: string };
   outcomes: {
@@ -85,7 +83,6 @@ export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignment
     result.kind,
     result.jobId,
     result.campaignId,
-    result.runId,
     assignment.interval.startId,
     assignment.interval.endId,
     result.leaseGeneration,
@@ -202,8 +199,8 @@ export function parseAssignedInterval(value: unknown): AssignedInterval {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new TypeError("assignment must be an object");
   const hasPrefix = "prefix" in value;
   const wire = object(value, "assignment", hasPrefix
-    ? ["protocolVersion", "kind", "jobId", "campaignId", "runId", "prefix", "lease", "evaluator"]
-    : ["protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "interval", "lease", "evaluator"]);
+    ? ["protocolVersion", "kind", "jobId", "campaignId", "prefix", "lease", "evaluator"]
+    : ["protocolVersion", "kind", "jobId", "campaignId", "length", "interval", "lease", "evaluator"]);
   if (wire.protocolVersion !== DOMAIN_PROTOCOL_VERSION) throw new RangeError("unsupported protocolVersion");
   if (wire.kind !== "assigned-interval") throw new TypeError("kind must be assigned-interval");
   const length = hasPrefix ? 16 : wire.length;
@@ -239,7 +236,6 @@ export function parseAssignedInterval(value: unknown): AssignedInterval {
     kind: "assigned-interval",
     jobId: text(wire.jobId, "jobId"),
     campaignId: text(wire.campaignId, "campaignId"),
-    runId: text(wire.runId, "runId"),
     length: length as number,
     interval: { startId: start.toString(), endId: end.toString() },
     lease: {
@@ -262,15 +258,14 @@ export function parseAssignedInterval(value: unknown): AssignedInterval {
 export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknown): CanonicalUnitResult {
   const assignment = parseAssignedInterval(assignmentValue);
   const wire = object(value, "unit result", [
-    "protocolVersion", "kind", "jobId", "campaignId", "runId", "leaseGeneration",
+    "protocolVersion", "kind", "jobId", "campaignId", "leaseGeneration",
     "evaluator", "outcomes", "winnersByLength",
   ]);
   if (wire.protocolVersion !== DOMAIN_PROTOCOL_VERSION) throw new RangeError("unsupported protocolVersion");
   if (wire.kind !== "unit-result") throw new TypeError("kind must be unit-result");
   const jobId = text(wire.jobId, "jobId");
   const campaignId = text(wire.campaignId, "campaignId");
-  const runId = text(wire.runId, "runId");
-  if (jobId !== assignment.jobId || campaignId !== assignment.campaignId || runId !== assignment.runId) {
+  if (jobId !== assignment.jobId || campaignId !== assignment.campaignId) {
     throw new RangeError("unit result identity does not match its assignment");
   }
   const start = BigInt(assignment.interval.startId);
@@ -337,7 +332,6 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
     kind: "unit-result",
     jobId,
     campaignId,
-    runId,
     leaseGeneration: leaseGeneration.toString(),
     evaluator: { semanticsRevision, buildId },
     outcomes: {

@@ -116,7 +116,6 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   assert.ok(body.itemsList.every(item => item.evaluator?.semanticsRevision === "canonical-4917-v1" && item.evaluator?.buildId === "browser-wasm-length16-v1"));
   const unsupportedRun = await fetch(`${origin}/api/v1/runs`, {
     method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new RunsProtobuf.CreateRunRequest().setCampaignId("stale-unclaimed-length-7").setCandidateAllowance("1").serializeBinary(),
   });
   assert.equal(unsupportedRun.status, 401);
   assert.equal(unsupportedRun.headers.get("content-type"), "application/protobuf");
@@ -294,8 +293,6 @@ test("repeated SIGTERM shuts down cleanly and unauthenticated work remains unava
   const create = await fetch(`http://127.0.0.1:${second.port}/api/v1/runs`, {
     method: "POST",
     headers: { Origin: `http://127.0.0.1:${second.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new RunsProtobuf.CreateRunRequest().setCampaignId("longest-program-search-v1")
-      .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString()).serializeBinary(),
   });
   assert.equal(create.status, 401);
   assert.equal(create.headers.get("content-type"), "application/protobuf");
@@ -336,15 +333,14 @@ test("runtime shutdown waits for active Node WASM replay before closing durable 
   const service = new LocalDomainService(db);
   service.createCampaign({ campaignId: "longest-program-search-v1", length: 16,
     evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-length16-v1" } });
-  service.createRun({ runId: "runtime-wasm-replay-run", accountId: "runtime-replay-account",
-    campaignId: "longest-program-search-v1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
-  const assignment = service.lease({ runId: "runtime-wasm-replay-run", requestId: "winner-first-range",
-    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 120_000 });
+  const assignmentOutcome = service.leaseOutcome({ accountId: "runtime-replay-account", campaignId: "longest-program-search-v1",
+    requestId: "winner-first-range", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 120_000 });
+  const assignment = assignmentOutcome.status === "leased" ? assignmentOutcome.assignment : undefined;
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const result = {
     protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
       bestScore: "0", winners: [{ id: candidateId }],

@@ -125,7 +125,7 @@
 
 **Why it matters:** A `lease_requests` row lets a retry with the same `(account_id, request_id)` receive the original assignment or a stable expired response after that assignment expires. Deleting the row immediately means a delayed retry with the same ID could be interpreted as a new request and allocate another range. Improvement 8 removes persistent runs, so the idempotency key is account-scoped and applies across all of that account's clients.
 
-**Worked example:** The server grants request `R`, but the response is lost. The lease expires and the range is returned. If cleanup deletes R and the client retries it later, the server no longer knows it is a retry and could grant a different range.
+**Worked example:** The server grants request `R`, but the response is lost. When its lease expires, the exact same candidate range is immediately returned to the campaign queue for a fresh assignment; the expired job is excluded from active-work limits and progress. The old request record remains an idempotency tombstone, so retrying `R` returns a non-allocating expired/waiting outcome and cannot block another request with a fresh ID. If cleanup later deletes R, a sufficiently delayed retry could be treated as a new request.
 
 **Options:**
 
@@ -133,7 +133,7 @@
 - **B — Retain every request row indefinitely:** Prevents reuse of old request IDs, but leaves one row per lease request indefinitely.
 - **C — Delete rows immediately at lease expiry:** Minimizes storage, but makes a late retry indistinguishable from a new request.
 
-**Recommendation: A — Use a bounded retry window with a compact tombstone.** Define the grace period as part of the API contract, keep enough state to return a stable expired outcome during that window, and require new IDs for new logical requests. Expire the tombstones in bounded batches after the window. The duration remains an open product decision; implementation must not select a value until that decision is made.
+**Recommendation: A — Use a bounded retry window with a compact tombstone.** Define the grace period as part of the API contract, keep enough state to return a stable expired outcome during that window, and require new IDs for new logical requests. Expire the tombstones in bounded batches after the window. The duration remains an open product decision; implementation must not select a value until that decision is made. Until then, retain request metadata without cleanup. Expired-range requeue is immediate and independent of tombstone retention; tombstones never reserve or withhold candidate ranges.
 
 ### Q9. What should replace persistent run-level state?
 
@@ -147,7 +147,7 @@
 - **B — Keep `runs` as durable batches:** Preserves server-side stop conditions, counters, and history grouping, but retains a parent record that is not needed to identify the account or candidate range.
 - **C — Keep only `run_lifecycle` and remove `runs`:** Reduces one table, but leaves a run identity and its lifecycle state as a server-side concept.
 
-**Recommendation: A — Remove persistent runs.** Treat a run as a client-side processing session, not a database entity. The server should authorize and account for each candidate-range assignment directly against the signed-in account, while enforcing safety limits from account-level job state and assignment-level lease state. Do not persist run-level candidate allowances, allocated/submitted counters, stop conditions, or lifecycle state. Lease-request idempotency is keyed by `(account_id, request_id)` so retries from another session cannot allocate duplicate work.
+**Recommendation: A — Remove persistent runs.** Treat a run as a client-side processing session, not a database entity. The server should authorize and account for each candidate-range assignment directly against the signed-in account, while enforcing safety limits from account-level job state and assignment-level lease state. Do not persist run-level candidate allowances, allocated/submitted counters, stop conditions, or lifecycle state. Lease-request idempotency is keyed by `(account_id, request_id)` so retries from another session cannot allocate duplicate work. Expired leases return their exact range to the queue immediately and are excluded from active-work computations; a request tombstone cannot delay or prevent reassignment.
 
 ## Status and metadata
 
@@ -409,27 +409,27 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 7 — Expire lease-request idempotency records
 
-**Implementation status:** Proposed; not implemented. `lease_requests` is created and used for retry handling, but there is no bounded tombstone or expiry cleanup worker ([`local-service.ts`](../web/local/src/server/local-service.ts#L316), [`local-service.ts`](../web/local/src/server/local-service.ts#L892)).
+**Implementation status:** Partially implemented with Improvement 8: request IDs are unique under `(account_id, request_id)`, valid retries return the original assignment, stale retries do not allocate again, and request metadata is retained. Bounded tombstone cleanup is pending Q8's grace-period decision.
 
-**Problem today:** `lease_requests` stores one row for each `(run_id, request_id)`, including a job reference and the original lease generation, token, and expiry. Allocation looks up that row to make a retry return the original assignment, or `waiting` if the request's lease is no longer valid. No service cleanup deletes expired `lease_requests` rows, so they accumulate for the lifetime of the database. Deleting them immediately would also allow an old retry to be treated as a new allocation. Improvement 8 removes run IDs from the key; the replacement key is `(account_id, request_id)`, unique across all sessions for the account. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L316) and [retry handling](../web/local/src/server/local-service.ts#L753).
+**Problem today:** `lease_requests` stores one row for each `(account_id, request_id)`, including a job reference and the original lease generation, token, and expiry. A valid retry returns the original assignment; a stale retry returns `waiting` and cannot allocate another range. Metadata is currently retained because Q8 has not selected a grace duration. Expired work is independently returned to the queue immediately, so retaining this request record does not withhold the range. See the [`lease_requests` schema](../web/local/src/server/local-service.ts#L256) and retry handling.
 
 **Goal:** Bound storage used by expired request idempotency records while preserving stable retry behavior for a documented period after lease expiry.
 
 **Proposed behavior:**
 
-- Once the original lease expiry has passed and the associated request can no longer return a valid assignment, mark the request as expired for idempotency purposes.
-- Keep a compact tombstone containing the `(account_id, request_id)`, expiry time, and terminal outcome for the grace period resolved by Q8. During that period, a repeated request ID returns the same expired/waiting outcome and cannot allocate another job, including when retried from another client session.
+- Once the original lease expiry has passed, immediately return that exact range to the queue for a fresh assignment and exclude the expired job from active-work computations. The request ID remains stale for idempotency purposes.
+- Keep request metadata safely until Q8 resolves the grace period. During the eventual retention window, a repeated request ID returns a non-allocating expired/waiting outcome across client sessions. This tombstone must never block range requeue or allocation with a fresh request ID.
 - After the Q8 grace period, delete the tombstone in bounded batches. Document that clients must use a fresh request ID for each new logical lease request and must not retry an expired ID after the supported window.
-- Do not remove a request record while its referenced job lease is still valid or while any request outcome is needed to safely complete an in-flight response.
+- Do not remove a request record while its referenced job lease is still valid or while any request outcome is needed to safely complete an in-flight response. No cleanup is implemented until Q8's duration is decided.
 - Make cleanup transactional and retryable; it must not change job state, return a range twice, or advance the campaign cursor.
 
 **Migration and implementation outline:**
 
-1. Apply the retry window selected by Q8 and publish it in the API contract, including expected offline clients and network recovery behavior.
+1. Apply the retry window selected by Q8 and publish it in the API contract, including expected offline clients and network recovery behavior. This duration-dependent work remains open.
 2. Add a compact tombstone representation or equivalent status fields that preserve request-key uniqueness during that window without retaining lease tokens longer than necessary.
 3. Add a bounded cleanup worker that selects expired requests older than the retry window and deletes their full rows/tombstones safely.
 4. Update allocation to distinguish a fresh request ID from a tombstone hit, and reject or return the stored terminal outcome for a retry within the window.
-5. Verify cleanup and allocation transactions under concurrent retries and lease expiry; confirm an expired request cannot cause a duplicate assignment within the supported retry window.
+5. Verify cleanup and allocation transactions under concurrent retries and lease expiry; confirm expiry requeues immediately, an expired request cannot cause a duplicate assignment within the supported retry window, and the tombstone does not block a fresh request.
 
 **Acceptance criteria:**
 
@@ -441,21 +441,21 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 8 — Remove persistent runs and assign ranges directly to accounts
 
-**Implementation status:** Proposed; not implemented. The schema and allocation paths still depend on `runs` and `run_lifecycle` ([`local-service.ts`](../web/local/src/server/local-service.ts#L246), [`local-service.ts`](../web/local/src/server/local-service.ts#L277)).
+**Implementation status:** Implemented in the local runtime and API: persistent `runs`/`run_lifecycle` storage and APIs are removed; jobs and requests are account-owned; client run configuration remains local. Improvement 7's duration-dependent tombstone cleanup is still pending Q8.
 
-**Problem today:** Each run is stored as a server-side record with an owner, campaign, candidate allowance, allocated count, state, and creation time. A second `run_lifecycle` row stores stop condition, expiry, outstanding counters, and lifecycle state. Jobs and lease requests reference `run_id`, so the server persists a grouping layer around candidate-range assignments even though authenticated accounts are the durable owners and clients process ranges sequentially. See [`runs` and `run_lifecycle` definitions](../web/local/src/server/local-service.ts#L246) and [run creation](../web/local/src/server/local-service.ts#L560).
+**Problem today:** Persistent run tables duplicated the account, campaign, and lease ownership already represented by jobs and request records. The run-level candidate allowance, counters, stop conditions, and lifecycle state were also server-side records even though clients process ranges sequentially.
 
 **Goal:** Do not persist a server-side run entity. Treat a run as a client-side session/configuration and make each candidate-range job directly owned by an account and campaign.
 
 **Proposed behavior:**
 
 - Replace run creation and run-scoped lease requests with an account-authenticated request for one candidate range at a time. The server selects the next available range and creates a job directly associated with the account and campaign. Request IDs are unique per account, not per client session.
-- Enforce concurrent assignment and candidate limits across all sessions for an account by deriving current usage from its active jobs; do not store run allowances or allocated/outstanding/submitted counters. Candidate-range lease expiry and requeue remain authoritative server behavior.
+- Enforce concurrent assignment and candidate limits across all sessions for an account by deriving current usage from its active jobs; do not store run allowances or allocated/outstanding/submitted counters. On expiry, immediately requeue the same range for a fresh assignment and exclude the expired job from active-work computations.
 - Keep sequential processing preferences, local stop conditions, and client display progress in the client. The server remains authoritative for campaign availability, account caps, lease validity, and accepted submissions.
-- Provide account/campaign status queries derived from active jobs and compact validated-range summaries; do not persist per-run candidate allowances, counters, stop conditions, or lifecycle rows. Keep client stop conditions and sequential request configuration local.
+- Provide account/campaign status queries derived from active jobs, submitted jobs, and retained compact validated-range summaries; do not persist per-run candidate allowances, counters, stop conditions, or lifecycle rows. Keep client stop conditions and sequential request configuration local.
 - Use Improvement 6's compact range summaries for retained history, keyed by account and campaign rather than by a persistent run.
 
-**Storage outline:** Remove `runs` and `run_lifecycle`. Add direct `account_id` ownership to `jobs` and compact range-history records; replace `run_id` references in `lease_requests`, receipts/evidence access paths, and related tables with the smallest account/campaign/range identifiers needed. Enforce unique `(account_id, request_id)` while a request is live or its tombstone remains in the Q8 grace window. Retire run-specific lifecycle counters and indexes. Provider identities remain linked to the canonical account under Improvement 1; this is separate from assignment ownership.
+**Storage outline:** Remove `runs` and `run_lifecycle`. Add direct `account_id` ownership to `jobs`; replace `run_id` references in `lease_requests`, receipts/evidence access paths, and related tables with the smallest account/campaign/range identifiers needed. Enforce unique `(account_id, request_id)` while a request and its tombstone are retained. Retire run-specific lifecycle counters and indexes. Provider identities remain linked to the canonical account under Improvement 1; this is separate from assignment ownership.
 
 **Migration and implementation outline:**
 

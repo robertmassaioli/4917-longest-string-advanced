@@ -2,78 +2,21 @@ syntax = "proto3";
 
 package longest_string.v1;
 
-// Run API messages for the resource-oriented HTTPS API. Errors use the shared
+// Account/campaign assignment messages for the resource-oriented HTTPS API. Errors use the shared
 // longest_string.v1.ApiError from transport.proto as the complete error body.
 // UUID-valued identifiers in this schema are UTF-8 canonical UUID strings
 // (lowercase hexadecimal, hyphenated 8-4-4-4-12 form). IDs that are not UUIDs
 // retain their documented domain representation.
 
-message RunStopCondition {
-  oneof condition {
-    ManualStopCondition manual = 1;
-    CountStopCondition count = 2;
-    DurationStopCondition duration = 3;
-    DeadlineStopCondition deadline = 4;
-  }
+message ReadAccountCampaignRequest {
+  uint32 status_limit = 1;
+  string status_cursor = 2;
+  uint32 receipt_limit = 3;
+  string receipt_cursor = 4;
+  uint32 evidence_limit = 5;
+  string evidence_cursor = 6;
 }
-
-message ManualStopCondition {}
-message CountStopCondition {}
-message DurationStopCondition {
-  uint64 duration_ms = 1 [jstype = JS_STRING];
-}
-message DeadlineStopCondition {
-  // Absolute Unix epoch time in milliseconds, UTC.
-  uint64 deadline_at_ms = 1 [jstype = JS_STRING];
-}
-
-message Run {
-  // Canonical UUID string.
-  string run_id = 1;
-  // Canonical UUID string identifying the account owner.
-  string account_id = 2;
-  // Campaign identifier as defined by the campaign catalog.
-  string campaign_id = 3;
-  uint64 candidate_allowance = 4 [jstype = JS_STRING];
-  uint64 allocated_candidates = 5 [jstype = JS_STRING];
-  RunState state = 6;
-  // Unix epoch milliseconds, UTC.
-  uint64 created_at_ms = 7 [jstype = JS_STRING];
-  RunStopCondition stop_condition = 8;
-  // Absent when this run has no expiration time; otherwise Unix epoch ms UTC.
-  optional uint64 expires_at_ms = 9 [jstype = JS_STRING];
-}
-
-enum RunState {
-  RUN_STATE_UNSPECIFIED = 0;
-  RUN_STATE_CREATED = 1;
-  RUN_STATE_ACTIVE = 2;
-  RUN_STATE_PAUSED = 3;
-  RUN_STATE_STOPPED = 4;
-  RUN_STATE_EXPIRED = 5;
-  RUN_STATE_COMPLETED = 6;
-}
-
-message CreateRunRequest {
-  string campaign_id = 1;
-  optional uint64 candidate_allowance = 2 [jstype = JS_STRING];
-  optional RunStopCondition stop_condition = 3;
-}
-message CreateRunResponse { Run run = 1; }
-
-message ReadRunRequest {
-  // Canonical UUID string. Normally supplied by the resource path.
-  string run_id = 1;
-  uint32 status_limit = 2;
-  // Opaque, unpadded base64url cursor returned by this API.
-  string status_cursor = 3;
-  uint32 receipt_limit = 4;
-  string receipt_cursor = 5;
-  uint32 evidence_limit = 6;
-  string evidence_cursor = 7;
-}
-message ReadRunResponse {
-  Run run = 1;
+message ReadAccountCampaignResponse {
   repeated OutstandingLease outstanding_leases = 2;
   uint64 outstanding_candidates = 3 [jstype = JS_STRING];
   uint32 outstanding_units = 4;
@@ -82,7 +25,7 @@ message ReadRunResponse {
   string status_next_cursor = 6;
   repeated SubmissionReceipt receipts = 7;
   string receipt_next_cursor = 8;
-  repeated RunEvidenceSummary evidence = 9;
+  repeated AccountCampaignEvidenceSummary evidence = 9;
   string evidence_next_cursor = 10;
   uint32 pending_ingestion_count = 11;
 }
@@ -120,7 +63,7 @@ message AssignedCandidateRange {
   // Canonical UUID strings.
   string job_id = 1;
   string campaign_id = 2;
-  string run_id = 3;
+  reserved 3;
   // Seven lowercase hexadecimal nibbles, left-padded with zeroes and taken
   // from the most-significant seven nibbles of the 16-nibble candidate ID.
   string prefix = 4;
@@ -130,6 +73,8 @@ message AssignedCandidateRange {
 
 message LeaseCandidateRangesRequest {
   uint32 requested_ranges = 1;
+  // Stable across retries of one logical request, unique per account.
+  string request_id = 2;
 }
 message LeaseCandidateRangesResponse {
   LeaseOutcome outcome = 1;
@@ -141,9 +86,7 @@ enum LeaseOutcome {
   LEASE_OUTCOME_LEASED = 1;
   LEASE_OUTCOME_WAITING = 2;
   LEASE_OUTCOME_EXHAUSTED = 3;
-  LEASE_OUTCOME_PAUSED = 4;
-  LEASE_OUTCOME_STOPPED = 5;
-  LEASE_OUTCOME_EXPIRED = 6;
+  reserved 4 to 6;
 }
 enum LeaseWaitingReason {
   LEASE_WAITING_REASON_UNSPECIFIED = 0;
@@ -166,7 +109,7 @@ message CandidateRangeResult {
   // Canonical UUID strings.
   string job_id = 1;
   string campaign_id = 2;
-  string run_id = 3;
+  reserved 3;
   uint64 lease_generation = 4 [jstype = JS_STRING];
   EvaluatorIdentity evaluator = 5;
   OutcomeCounts outcomes = 6;
@@ -226,36 +169,27 @@ message SubmitCandidateRangeBatchResponse {
   repeated CandidateRangeSubmissionOutcome outcomes = 1;
 }
 
-message PauseRunRequest { string run_id = 1; }
-message PauseRunResponse { Run run = 1; }
-message ResumeRunRequest { string run_id = 1; }
-message ResumeRunResponse { Run run = 1; }
-message StopRunRequest { string run_id = 1; }
-message StopRunResponse { Run run = 1; }
-
-message ListRunReceiptsRequest {
-  string run_id = 1;
+message ListAccountCampaignReceiptsRequest {
   uint32 limit = 2;
   // Opaque, unpadded base64url cursor.
   string cursor = 3;
 }
-message ListRunReceiptsResponse {
+message ListAccountCampaignReceiptsResponse {
   repeated SubmissionReceipt items = 1;
   string next_cursor = 2;
 }
 
-message RunEvidenceSummary {
+message AccountCampaignEvidenceSummary {
   string submission_id = 1;
   string assurance = 2;
   uint64 winner_count = 3 [jstype = JS_STRING];
 }
-message ListRunEvidenceRequest {
-  string run_id = 1;
+message ListAccountCampaignEvidenceRequest {
   uint32 limit = 2;
   string cursor = 3;
 }
-message ListRunEvidenceResponse {
-  repeated RunEvidenceSummary items = 1;
+message ListAccountCampaignEvidenceResponse {
+  repeated AccountCampaignEvidenceSummary items = 1;
   string next_cursor = 2;
 }
 message EvidenceWinner {
@@ -272,7 +206,7 @@ enum WinnerReplayState {
   WINNER_REPLAY_STATE_REJECTED = 4;
 }
 message ListEvidenceWinnersRequest {
-  string run_id = 1;
+  string campaign_id = 1;
   string submission_id = 2;
   uint32 limit = 3;
   string cursor = 4;

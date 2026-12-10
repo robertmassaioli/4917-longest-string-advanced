@@ -14,7 +14,6 @@ const assignment = {
   kind: "assigned-interval",
   jobId: "job-1",
   campaignId: "campaign-1",
-  runId: "run-1",
   length: 2,
   interval: { startId: "14", endId: "16" },
   lease: { generation: "3", token: "lease-secret", expiresAt: "2026-12-06T01:00:00Z" },
@@ -27,7 +26,6 @@ function result(overrides: Record<string, unknown> = {}) {
     kind: "unit-result",
     jobId: "job-1",
     campaignId: "campaign-1",
-    runId: "run-1",
     leaseGeneration: "3",
     evaluator: { semanticsRevision: "semantics-1", buildId: "build-1" },
     outcomes: { halted: "2", cycled: "0", pruned: "0", errors: "0" },
@@ -116,7 +114,7 @@ test("unit result requires exact terminal accounting and matching assignment ide
     outcomes: { halted: "1", cycled: "0", pruned: "0", errors: "1" },
   }), assignment), /errors block exact completion/);
   assert.throws(() => parseCanonicalUnitResult(result({ leaseGeneration: "4" }), assignment), /lease generation/);
-  assert.throws(() => parseCanonicalUnitResult(result({ runId: "other" }), assignment), /identity/);
+  assert.throws(() => parseCanonicalUnitResult(result({ accountId: "other" }), assignment), /unknown field/);
   assert.throws(() => parseCanonicalUnitResult(result({ evaluator: { semanticsRevision: "old", buildId: "build-1" } }), assignment), /evaluator/);
   assert.throws(() => parseCanonicalUnitResult(result({ validation: { report: "reported", winnerReplay: "validated", assurance: "accepted" } }), assignment), /unknown field/);
 });

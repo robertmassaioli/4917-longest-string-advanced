@@ -56,18 +56,17 @@ export class SqliteWinnerReadStore {
   }
 
   #readAccount(accountId: string, rank: number): ValidatedWinner[] {
-    const source = this.#db.prepare(`SELECT r.account_id AS account_id, ? AS rank,
+    const source = this.#db.prepare(`SELECT j.account_id AS account_id, ? AS rank,
         j.length, c.candidate_id, p.actual_score AS score, j.semantics_revision, j.start_id, j.end_id
-      FROM runs r
-      JOIN jobs j ON j.run_id=r.run_id
+      FROM jobs j
       JOIN submission_receipts receipt ON receipt.job_id=j.job_id
       JOIN submission_replay_claims c ON c.submission_id=receipt.submission_id
       JOIN replay_jobs p ON p.replay_id=c.replay_id
-      WHERE r.account_id=?
+      WHERE j.account_id=?
         AND p.state='replayed' AND p.termination='halted' AND p.actual_score=p.claimed_score
         AND c.claimed_score=p.claimed_score AND c.candidate_id=p.candidate_id
         AND p.semantics_revision=j.semantics_revision AND p.length=j.length
-        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||r.account_id)
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||j.account_id)
       ORDER BY j.length, j.start_id, j.end_id`)
       .all(rank, accountId) as WinnerSource[];
     return source.map(row => {
