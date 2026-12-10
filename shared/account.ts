@@ -40,6 +40,7 @@ export interface OAuthLoginAttempt {
   nonce: string | null;
   expiresAtMs: number;
   consumedAtMs: number | null;
+  targetAccountId?: string | null;
 }
 export interface OAuthLoginAttemptBinding {
   stateHash: string;
@@ -48,11 +49,17 @@ export interface OAuthLoginAttemptBinding {
   guestId: string | null;
   guestSessionTokenHash: string | null;
   nowMs: number;
+  targetAccountId?: string | null;
 }
 
 /** Persistence boundary. Methods must be atomic and retries must be safe. */
 export interface AccountStore {
   accountForProvider(identity: ProviderIdentity): Promise<Account | undefined>;
+  linkProvider(identity: ProviderIdentity, accountId: string): Promise<void>;
+  mergeAccounts(survivingAccountId: string, mergedAccountId: string, proof: ProviderIdentity): Promise<void>;
+  createMergeChallenge(challenge: { tokenHash: string; survivingAccountId: string; mergedAccountId: string; proof: ProviderIdentity; expiresAtMs: number }): Promise<void>;
+  consumeMergeChallenge(tokenHash: string, survivingAccountId: string, nowMs: number): Promise<{ mergedAccountId: string; proof: ProviderIdentity } | undefined>;
+  readMergeChallenge(tokenHash: string, survivingAccountId: string, nowMs: number): Promise<{ mergedAccountId: string; proof: ProviderIdentity } | undefined>;
   createAccount(identity: ProviderIdentity, accountId: string): Promise<Account>;
   ensureBetterAuthAccount(userId: string, accountId: string): Promise<string>;
   accountForBetterAuthUser(userId: string): Promise<string | undefined>;
@@ -82,6 +89,38 @@ export class AccountService {
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
     return this.#store.accountForProvider(identity);
+  }
+
+  async linkProvider(identity: ProviderIdentity, accountId: string): Promise<void> {
+    validateIdentity(identity); required(accountId, "accountId");
+    return this.#store.linkProvider(identity, accountId);
+  }
+
+  async mergeAccounts(survivingAccountId: string, mergedAccountId: string, proof: ProviderIdentity): Promise<void> {
+    required(survivingAccountId, "survivingAccountId"); required(mergedAccountId, "mergedAccountId");
+    validateIdentity(proof);
+    if (survivingAccountId === mergedAccountId) throw new RangeError("accounts must be different to merge");
+    await this.#store.mergeAccounts(survivingAccountId, mergedAccountId, proof);
+  }
+
+  async createMergeChallenge(challenge: { tokenHash: string; survivingAccountId: string; mergedAccountId: string; proof: ProviderIdentity; expiresAtMs: number }): Promise<void> {
+    validateTokenHash(challenge.tokenHash); validateIdentity(challenge.proof);
+    required(challenge.survivingAccountId, "survivingAccountId"); required(challenge.mergedAccountId, "mergedAccountId");
+    if (challenge.survivingAccountId === challenge.mergedAccountId) throw new RangeError("accounts must be different to merge");
+    checkedNow(challenge.expiresAtMs);
+    await this.#store.createMergeChallenge(challenge);
+  }
+
+  async confirmMerge(tokenHash: string, survivingAccountId: string): Promise<void> {
+    validateTokenHash(tokenHash); required(survivingAccountId, "survivingAccountId");
+    const challenge = await this.#store.consumeMergeChallenge(tokenHash, survivingAccountId, checkedNow(this.#clock()));
+    if (!challenge) throw new RangeError("merge review has expired or is invalid");
+    await this.#store.mergeAccounts(survivingAccountId, challenge.mergedAccountId, challenge.proof);
+  }
+
+  async reviewMerge(tokenHash:string,survivingAccountId:string): Promise<{mergedAccountId:string;proof:ProviderIdentity}|undefined> {
+    validateTokenHash(tokenHash); required(survivingAccountId,"survivingAccountId");
+    return this.#store.readMergeChallenge(tokenHash,survivingAccountId,checkedNow(this.#clock()));
   }
 
   /** Provider retries resolve to the same account because identity is unique. */

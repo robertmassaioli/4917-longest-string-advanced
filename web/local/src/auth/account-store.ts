@@ -31,6 +31,11 @@ export class SqliteAccountStore implements AccountStore {
         PRIMARY KEY (provider, issuer, subject)
       );
       CREATE INDEX IF NOT EXISTS account_identities_by_account ON account_identities(account_id);
+      CREATE TABLE IF NOT EXISTS account_merge_audit (
+        merge_id TEXT PRIMARY KEY, surviving_account_id TEXT NOT NULL, merged_account_id TEXT NOT NULL,
+        proof_provider TEXT NOT NULL, proof_issuer TEXT NOT NULL, proof_subject TEXT NOT NULL,
+        merged_at_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS better_auth_account_mappings (
         better_auth_user_id TEXT PRIMARY KEY,
         account_id TEXT NOT NULL REFERENCES accounts(account_id),
@@ -73,15 +78,23 @@ export class SqliteAccountStore implements AccountStore {
         guest_session_token_hash TEXT CHECK (guest_session_token_hash IS NULL OR length(guest_session_token_hash) = 64),
         code_verifier TEXT NOT NULL,
         nonce TEXT,
+        target_account_id TEXT,
         expires_at_ms INTEGER NOT NULL,
         consumed_at_ms INTEGER,
         CHECK ((guest_id IS NULL) = (guest_session_token_hash IS NULL))
       );
       CREATE INDEX IF NOT EXISTS oauth_login_attempts_by_expiry ON oauth_login_attempts(expires_at_ms);
+      CREATE TABLE IF NOT EXISTS account_merge_challenges (
+        token_hash TEXT PRIMARY KEY CHECK(length(token_hash)=64), surviving_account_id TEXT NOT NULL,
+        merged_account_id TEXT NOT NULL, proof_provider TEXT NOT NULL, proof_issuer TEXT NOT NULL, proof_subject TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL, consumed_at_ms INTEGER
+      );
       CREATE TABLE IF NOT EXISTS contribution_identity_links (
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL CHECK(identity_kind = 'guest'), account_id TEXT NOT NULL
       );
     `);
+    if (!(this.#db.pragma("table_info(oauth_login_attempts)") as Array<{name:string}>).some(column => column.name === "target_account_id"))
+      this.#db.exec("ALTER TABLE oauth_login_attempts ADD COLUMN target_account_id TEXT");
     this.#assertCanonicalForeignKeys();
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
@@ -231,6 +244,93 @@ export class SqliteAccountStore implements AccountStore {
     return row ? account(row) : undefined;
   }
 
+  async linkProvider(identity: ProviderIdentity, accountId: string): Promise<void> {
+    validateIdentity(identity); text(accountId, "accountId");
+    const now = checkedNow(this.#clock());
+    this.#db.transaction(() => {
+      if (!this.#db.prepare("SELECT 1 FROM accounts WHERE account_id=?").get(accountId)) throw new RangeError("account does not exist");
+      const prior = this.#db.prepare("SELECT account_id FROM account_identities WHERE provider=? AND issuer=? AND subject=?")
+        .get(identity.provider, identity.issuer, identity.subject) as {account_id:string}|undefined;
+      if (prior && prior.account_id !== accountId) throw new RangeError("provider identity is linked to another account; explicit account merge is required");
+      this.#db.prepare(`INSERT OR IGNORE INTO account_identities(provider,issuer,subject,account_id,linked_at_ms) VALUES(?,?,?,?,?)`)
+        .run(identity.provider, identity.issuer, identity.subject, accountId, now);
+    }).immediate();
+  }
+
+  async mergeAccounts(survivor: string, loser: string, proof: ProviderIdentity): Promise<void> {
+    validateIdentity(proof); text(survivor, "survivingAccountId"); text(loser, "mergedAccountId");
+    if (survivor === loser) throw new RangeError("accounts must be different to merge");
+    this.#db.transaction(() => {
+      const accounts = this.#db.prepare("SELECT account_id FROM accounts WHERE account_id IN (?,?) ORDER BY account_id")
+        .all(survivor, loser) as Array<{account_id:string}>;
+      if (accounts.length !== 2) throw new RangeError("both accounts must still exist");
+      const identityOwner = this.#db.prepare("SELECT account_id FROM account_identities WHERE provider=? AND issuer=? AND subject=?")
+        .get(proof.provider, proof.issuer, proof.subject) as {account_id:string}|undefined;
+      if (identityOwner?.account_id !== loser) throw new RangeError("freshly authenticated identity is not attached to the account being merged");
+      const mergeId = randomUUID(), now = checkedNow(this.#clock());
+      this.#db.prepare(`INSERT INTO account_merge_audit VALUES(?,?,?,?,?,?,?)`)
+        .run(mergeId, survivor, loser, proof.provider, proof.issuer, proof.subject, now);
+
+      this.#db.prepare("UPDATE account_identities SET account_id=? WHERE account_id=?").run(survivor, loser);
+      this.#db.prepare("UPDATE better_auth_account_mappings SET account_id=? WHERE account_id=?").run(survivor, loser);
+      this.#db.prepare("UPDATE account_sessions SET account_id=? WHERE account_id=?").run(survivor, loser);
+      if (this.#tableExists("app_guest_account_memberships")) this.#db.prepare("UPDATE app_guest_account_memberships SET account_id=? WHERE account_id=?").run(survivor, loser);
+      if (this.#tableExists("guest_account_memberships")) this.#db.prepare("UPDATE guest_account_memberships SET account_id=? WHERE account_id=?").run(survivor, loser);
+      // This legacy table permits only one guest per account. Its complete
+      // many-guest replacement above is authoritative after migration.
+      if (this.#tableExists("guest_account_claims")) this.#db.prepare("DELETE FROM guest_account_claims WHERE account_id=?").run(loser);
+      this.#mergeContributionOwnership(survivor, loser);
+      this.#mergeValidationOwnership(survivor, loser);
+      this.#db.prepare("DELETE FROM accounts WHERE account_id=?").run(loser);
+      this.#invalidateContributionProjection();
+    }).immediate();
+  }
+
+  #mergeContributionOwnership(survivor: string, loser: string): void {
+    if (this.#tableExists("contribution_aliases")) {
+      const aliases = this.#db.prepare("SELECT account_id,alias,alias_key,opted_in,deleted FROM contribution_aliases WHERE account_id IN (?,?)")
+        .all(survivor, loser) as Array<{account_id:string;alias:string|null;alias_key:string|null;opted_in:number;deleted:number}>;
+      const keep = aliases.find(row => row.account_id === survivor), move = aliases.find(row => row.account_id === loser);
+      if (move) {
+        if (keep) {
+          if (keep.alias === null && !keep.deleted && move.alias !== null && !move.deleted) {
+            this.#db.prepare("UPDATE contribution_aliases SET alias=?,alias_key=?,opted_in=?,deleted=? WHERE account_id=?")
+              .run(move.alias, move.alias_key, move.opted_in, move.deleted, survivor);
+          }
+          this.#db.prepare("DELETE FROM contribution_aliases WHERE account_id=?").run(loser);
+        } else this.#db.prepare("UPDATE contribution_aliases SET account_id=? WHERE account_id=?").run(survivor, loser);
+      }
+    }
+    if (this.#tableExists("contribution_identity_links")) {
+      this.#db.prepare(`INSERT OR IGNORE INTO contribution_identity_links(identity_key,identity_kind,account_id)
+        SELECT identity_key,identity_kind,? FROM contribution_identity_links WHERE account_id=?`).run(survivor, loser);
+      this.#db.prepare("DELETE FROM contribution_identity_links WHERE account_id=?").run(loser);
+    }
+    for (const table of ["contribution_pending", "contribution_ledger"]) {
+      if (this.#tableExists(table)) this.#db.prepare(`UPDATE ${table} SET identity_key=?,identity_kind='account' WHERE identity_key=?`)
+        .run(`account:${survivor}`, `account:${loser}`);
+    }
+    if (this.#tableExists("contribution_suppressed")) {
+      this.#db.prepare("INSERT OR IGNORE INTO contribution_suppressed(identity_key,identity_kind) SELECT ?,identity_kind FROM contribution_suppressed WHERE identity_key=?")
+        .run(`account:${survivor}`, `account:${loser}`);
+      this.#db.prepare("DELETE FROM contribution_suppressed WHERE identity_key=?").run(`account:${loser}`);
+    }
+  }
+
+  #mergeValidationOwnership(survivor: string, loser: string): void {
+    if (this.#tableExists("validation_accounts")) {
+      const a = this.#db.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id=?").get(survivor) as {reliability:number;trusted:number;credit:number}|undefined;
+      const b = this.#db.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id=?").get(loser) as {reliability:number;trusted:number;credit:number}|undefined;
+      if (a && b) {
+        this.#db.prepare("UPDATE validation_accounts SET reliability=?,trusted=?,credit=? WHERE account_id=?")
+          .run(a.reliability + b.reliability - 5, a.trusted || b.trusted ? 1 : 0, a.credit + b.credit, survivor);
+        this.#db.prepare("DELETE FROM validation_accounts WHERE account_id=?").run(loser);
+      } else if (b) this.#db.prepare("UPDATE validation_accounts SET account_id=? WHERE account_id=?").run(survivor, loser);
+    }
+    for (const table of ["validation_jobs", "validation_job_history", "validation_events"])
+      if (this.#tableExists(table)) this.#db.prepare(`UPDATE ${table} SET account_id=? WHERE account_id=?`).run(survivor, loser);
+  }
+
   async createAccount(identity: ProviderIdentity, accountId: string): Promise<Account> {
     validateIdentity(identity);
     text(accountId, "accountId");
@@ -372,23 +472,49 @@ export class SqliteAccountStore implements AccountStore {
       (SELECT state_hash FROM oauth_login_attempts WHERE expires_at_ms <= ? OR consumed_at_ms IS NOT NULL LIMIT 50)`)
       .run(checkedNow(this.#clock()));
     this.#db.prepare(`INSERT INTO oauth_login_attempts
-      (state_hash, provider, expected_origin, guest_id, guest_session_token_hash, code_verifier, nonce, expires_at_ms, consumed_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(attempt.stateHash, attempt.provider, attempt.expectedOrigin,
-      attempt.guestId, attempt.guestSessionTokenHash, attempt.codeVerifier, attempt.nonce, attempt.expiresAtMs);
+      (state_hash, provider, expected_origin, guest_id, guest_session_token_hash, code_verifier, nonce, target_account_id, expires_at_ms, consumed_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(attempt.stateHash, attempt.provider, attempt.expectedOrigin,
+      attempt.guestId, attempt.guestSessionTokenHash, attempt.codeVerifier, attempt.nonce, attempt.targetAccountId ?? null, attempt.expiresAtMs);
   }
 
   async consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined> {
     validateOAuthBinding(binding);
     const consume = this.#db.transaction(() => {
       const row = this.#db.prepare(`SELECT state_hash, provider, expected_origin, guest_id, guest_session_token_hash,
-        code_verifier, nonce, expires_at_ms, consumed_at_ms FROM oauth_login_attempts WHERE state_hash = ?`).get(binding.stateHash) as OAuthAttemptRow | undefined;
+        code_verifier, nonce, target_account_id, expires_at_ms, consumed_at_ms FROM oauth_login_attempts WHERE state_hash = ?`).get(binding.stateHash) as OAuthAttemptRow | undefined;
       if (!row || row.provider !== binding.provider || row.consumed_at_ms !== null || row.expires_at_ms <= binding.nowMs || row.expected_origin !== binding.expectedOrigin ||
-          row.guest_id !== binding.guestId || row.guest_session_token_hash !== binding.guestSessionTokenHash) return undefined;
+          row.guest_id !== binding.guestId || row.guest_session_token_hash !== binding.guestSessionTokenHash ||
+          row.target_account_id !== (binding.targetAccountId ?? null)) return undefined;
       this.#db.prepare("UPDATE oauth_login_attempts SET consumed_at_ms = ? WHERE state_hash = ? AND consumed_at_ms IS NULL")
         .run(binding.nowMs, binding.stateHash);
       return oauthAttempt({ ...row, consumed_at_ms: binding.nowMs });
     });
     return consume.immediate();
+  }
+
+  async createMergeChallenge(challenge: {tokenHash:string;survivingAccountId:string;mergedAccountId:string;proof:ProviderIdentity;expiresAtMs:number}): Promise<void> {
+    validateTokenHash(challenge.tokenHash); validateIdentity(challenge.proof);
+    this.#db.prepare(`INSERT INTO account_merge_challenges(token_hash,surviving_account_id,merged_account_id,proof_provider,proof_issuer,proof_subject,expires_at_ms,consumed_at_ms)
+      VALUES(?,?,?,?,?,?,?,NULL)`).run(challenge.tokenHash, challenge.survivingAccountId, challenge.mergedAccountId, challenge.proof.provider,
+      challenge.proof.issuer, challenge.proof.subject, checkedNow(challenge.expiresAtMs));
+  }
+
+  async consumeMergeChallenge(tokenHash:string,survivingAccountId:string,nowMs:number): Promise<{mergedAccountId:string;proof:ProviderIdentity}|undefined> {
+    validateTokenHash(tokenHash); text(survivingAccountId,"survivingAccountId"); checkedNow(nowMs);
+    return this.#db.transaction(() => {
+      const row=this.#db.prepare(`SELECT merged_account_id,proof_provider,proof_issuer,proof_subject FROM account_merge_challenges
+        WHERE token_hash=? AND surviving_account_id=? AND expires_at_ms>? AND consumed_at_ms IS NULL`).get(tokenHash,survivingAccountId,nowMs) as any;
+      if(!row)return undefined;
+      const changed=this.#db.prepare("UPDATE account_merge_challenges SET consumed_at_ms=? WHERE token_hash=? AND consumed_at_ms IS NULL").run(nowMs,tokenHash);
+      return changed.changes ? {mergedAccountId:row.merged_account_id,proof:{provider:row.proof_provider,issuer:row.proof_issuer,subject:row.proof_subject}} : undefined;
+    }).immediate();
+  }
+
+  async readMergeChallenge(tokenHash:string,survivingAccountId:string,nowMs:number): Promise<{mergedAccountId:string;proof:ProviderIdentity}|undefined> {
+    validateTokenHash(tokenHash); text(survivingAccountId,"survivingAccountId"); checkedNow(nowMs);
+    const row=this.#db.prepare(`SELECT merged_account_id,proof_provider,proof_issuer,proof_subject FROM account_merge_challenges
+      WHERE token_hash=? AND surviving_account_id=? AND expires_at_ms>? AND consumed_at_ms IS NULL`).get(tokenHash,survivingAccountId,nowMs) as any;
+    return row ? {mergedAccountId:row.merged_account_id,proof:{provider:row.proof_provider,issuer:row.proof_issuer,subject:row.proof_subject}} : undefined;
   }
 
   #invalidateContributionProjection(): void {
@@ -417,7 +543,7 @@ function validatePageLimit(limit: number): void {
 }
 function validateOAuthAttempt(attempt: OAuthLoginAttempt): void {
   validateOAuthBinding({ stateHash: attempt.stateHash, provider: attempt.provider, expectedOrigin: attempt.expectedOrigin, guestId: attempt.guestId,
-    guestSessionTokenHash: attempt.guestSessionTokenHash, nowMs: 0 });
+    guestSessionTokenHash: attempt.guestSessionTokenHash, nowMs: 0, targetAccountId: attempt.targetAccountId ?? null });
   if (!(attempt.provider === "google" || attempt.provider === "github") || typeof attempt.codeVerifier !== "string" ||
       attempt.codeVerifier.length < 43 || attempt.codeVerifier.length > 128 ||
       (attempt.provider === "google" ? typeof attempt.nonce !== "string" || attempt.nonce.length < 16 : attempt.nonce !== null) ||
@@ -435,18 +561,19 @@ function validateOAuthBinding(binding: OAuthLoginAttemptBinding): void {
   if (binding.guestId !== null) text(binding.guestId, "guestId");
   if (binding.guestSessionTokenHash !== null && !/^[a-f0-9]{64}$/.test(binding.guestSessionTokenHash))
     throw new TypeError("guestSessionTokenHash must be lowercase SHA-256 hex");
+  if (binding.targetAccountId !== undefined && binding.targetAccountId !== null) text(binding.targetAccountId, "targetAccountId");
   checkedNow(binding.nowMs);
 }
 function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
   return { stateHash: row.state_hash, provider: row.provider, expectedOrigin: row.expected_origin, guestId: row.guest_id,
     guestSessionTokenHash: row.guest_session_token_hash, codeVerifier: row.code_verifier, nonce: row.nonce,
-    expiresAtMs: row.expires_at_ms, consumedAtMs: row.consumed_at_ms };
+    expiresAtMs: row.expires_at_ms, consumedAtMs: row.consumed_at_ms, targetAccountId: row.target_account_id };
 }
 
 interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; robohash_id: string; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }
 interface OAuthAttemptRow { state_hash: string; provider: "google" | "github"; expected_origin: string; guest_id: string | null;
-  guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
+  guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; target_account_id: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
 function account(row: AccountRow): Account {
   return { accountId: row.account_id, robohashId: row.robohash_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
 }

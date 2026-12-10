@@ -622,6 +622,7 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const service = new LocalDomainService(databasePath, { idFactory: (() => { let id = 0; return () => `oauth-id-${++id}`; })() });
   const accountStore = new SqliteAccountStore(databasePath);
   const accounts = new AccountService(accountStore);
+  let githubSubject=987654;
   let nextRandom = 0;
   const oidcHelpers = {
     randomPKCECodeVerifier: () => "v".repeat(43),
@@ -640,7 +641,7 @@ test("local OAuth routes bind the initiating guest and require its account for c
       }
       if (url === "https://api.github.com/user") {
         assert.equal(new Headers(init?.headers).get("authorization"), "Bearer provider-token-never-stored");
-        return new Response(JSON.stringify({ id: 987654, login: "mutable-name", email: "ignored@example.test" }), { status: 200,
+        return new Response(JSON.stringify({ id: githubSubject, login: "mutable-name", email: "ignored@example.test" }), { status: 200,
           headers: { "content-type": "application/json" } });
       }
       throw new Error(`unexpected OAuth fetch: ${url}`);
@@ -694,6 +695,30 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const sessionBody = await protobufObject(session, Protobuf.AccountSessionResponse);
   assert.equal(sessionBody.authenticated, true);
   assert.match(sessionBody.robohashId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+  const survivorAccount=await accounts.accountForSession(accountSessionTokenHash(accountToken)); assert.ok(survivorAccount);
+  githubSubject=987655;
+  const other=await accounts.signIn({provider:"github",issuer:"https://github.com",subject:String(githubSubject)});
+  assert.notEqual(other.accountId,survivorAccount);
+  const linkStart=await fetch(`${baseUrl}/api/account/github/link/start`,{method:"POST",redirect:"manual",
+    headers:{Origin:baseUrl,"Content-Type":"application/x-www-form-urlencoded",Cookie:`${guest.cookie}; p18_account=${accountToken}`} });
+  assert.equal(linkStart.status,303);
+  const linkProviderUrl=new URL(linkStart.headers.get("location")!);
+  assert.equal(linkProviderUrl.searchParams.get("prompt"),"login","linking requests fresh provider authentication");
+  const linkCookie=linkStart.headers.get("set-cookie")!.split(";",1)[0]!;
+  const linkCallback=await fetch(`${baseUrl}/api/account/callback/github?state=${encodeURIComponent(linkProviderUrl.searchParams.get("state")!)}&code=fixture-code`,
+    {redirect:"manual",headers:{Cookie:`${guest.cookie}; p18_account=${accountToken}; ${linkCookie}`} });
+  assert.equal(linkCallback.status,303);
+  assert.equal(linkCallback.headers.get("location"),"/api/account/merge/review");
+  const mergeCookie=linkCallback.headers.get("set-cookie")!.split(",").find(cookie=>cookie.trim().startsWith("p18_merge="))!.split(";",1)[0]!;
+  const review=await fetch(`${baseUrl}/api/account/merge/review`,{headers:{Cookie:`p18_account=${accountToken}; ${mergeCookie}`} });
+  assert.equal(review.status,200); assert.match(await review.text(),/Confirm merge/);
+  const merge=await fetch(`${baseUrl}/api/account/merge/confirm`,{method:"POST",headers:{Origin:baseUrl,"Content-Type":"application/json",
+    Cookie:`p18_account=${accountToken}; ${mergeCookie}`},body:JSON.stringify({confirm:true})});
+  assert.equal(merge.status,204);
+  assert.equal((await accounts.accountForProvider({provider:"github",issuer:"https://github.com",subject:String(githubSubject)}))?.accountId,survivorAccount);
+  assert.equal(await accounts.robohashIdForAccount(other.accountId),undefined);
+
   const logout = await post(baseUrl, "/api/v1/account/logout", {}, `p18_account=${accountToken}`);
   assert.equal(logout.status, 204); assert.match(logout.headers.get("set-cookie")!, /Max-Age=0/);
   const revoked = await fetch(`${baseUrl}/api/v1/account/session`, { headers: { Cookie: `p18_account=${accountToken}`, Accept: "application/protobuf" } });

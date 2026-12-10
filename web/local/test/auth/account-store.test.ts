@@ -8,6 +8,7 @@ import Database from "better-sqlite3";
 import { AccountService } from "../../../../shared/account.ts";
 import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteAccountStore } from "../../src/auth/account-store.ts";
+import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 import { registerAccountStoreContract } from "../../../../coordinator/testing/account-store.contract.ts";
 
 registerAccountStoreContract("SQLite", async () => {
@@ -18,6 +19,48 @@ registerAccountStoreContract("SQLite", async () => {
   return { store, seedGuest: async guestId => { domain.createGuest(guestId); }, close: () => {
     store.close(); domain.close(); rmSync(directory, { recursive: true, force: true });
   } };
+});
+
+test("provider linking is explicit and account merge preserves survivor identity while combining owned records",async t=>{
+  const directory=mkdtempSync(join(tmpdir(),"account-merge-")),path=join(directory,"campaign.sqlite");
+  const domain=new LocalDomainService(path),store=new SqliteAccountStore(path,{clock:()=>10_000}),contributions=new SqliteContributionStore(path);
+  t.after(()=>{contributions.close();store.close();domain.close();rmSync(directory,{recursive:true,force:true})});
+  domain.createGuest("merge-guest-a");domain.createGuest("merge-guest-b");
+  const accounts=new AccountService(store,{clock:()=>10_000,idFactory:(()=>{let n=0;return()=>`new-${++n}`})()});
+  await accounts.signIn({provider:"google",issuer:"https://accounts.google.com",subject:"primary"});
+  await accounts.signIn({provider:"github",issuer:"https://github.com",subject:"secondary"});
+  await accounts.linkProvider({provider:"github",issuer:"https://github.com",subject:"unlinked"},"new-1");
+  await assert.rejects(accounts.linkProvider({provider:"github",issuer:"https://github.com",subject:"secondary"},"new-1"),/another account/);
+  await accounts.claimCurrentGuest("merge-guest-a","new-1");await accounts.claimCurrentGuest("merge-guest-b","new-2");
+  await contributions.setAlias("new-1","Primary",true);await contributions.setAlias("new-2","Secondary",true);
+  const sessionHash=createHash("sha256").update("merge-session").digest("hex");
+  await accounts.createSession(sessionHash,"new-2",60_000);
+  const db=new Database(path);
+  db.exec(`INSERT INTO validation_accounts VALUES('new-1',6,0,2),('new-2',8,1,3);
+    INSERT INTO validation_ranges(range_id,state) VALUES('range-a','accepted'),('range-b','accepted');
+    INSERT INTO validation_jobs(job_id,range_id,role,cycle,state,account_id) VALUES('worker-a','range-a','primary',1,'accepted','new-1'),('worker-b','range-b','primary',1,'accepted','new-2');
+    INSERT INTO validation_job_history VALUES('worker-a',1,'new-1',0,1),('worker-b',1,'new-2',1,1);
+    INSERT INTO validation_events VALUES('event-a','new-1',1,'pass','v1'),('event-b','new-2',1,'pass','v1');
+    INSERT INTO contribution_ledger(ledger_event_id,source_event_id,adjustment_of,identity_key,identity_kind,category,amount,job_id,execution_id,occurred_at_ms,weight_version,policy_version,evidence_refs_json,credit_unit_id)
+      VALUES('l1','e1',NULL,'account:new-1','account','search','7',NULL,NULL,1,NULL,'v1','[]',NULL),('l2','e2',NULL,'account:new-2','account','search','9',NULL,NULL,1,NULL,'v1','[]',NULL);`);
+  db.close();
+  const challenge='c'.repeat(64);
+  await accounts.createMergeChallenge({tokenHash:challenge,survivingAccountId:"new-1",mergedAccountId:"new-2",proof:{provider:"github",issuer:"https://github.com",subject:"secondary"},expiresAtMs:20_000});
+  assert.equal((await accounts.reviewMerge(challenge,"new-1"))?.mergedAccountId,"new-2");
+  await accounts.confirmMerge(challenge,"new-1");
+  assert.equal(await accounts.robohashIdForAccount("new-2"),undefined);
+  assert.equal(await accounts.accountForSession(sessionHash),"new-1");
+  assert.deepEqual((await accounts.guestMemberships("new-1")).guestIds,["merge-guest-a","merge-guest-b"]);
+  const read=new Database(path,{readonly:true});
+  try{
+    assert.equal((read.prepare("SELECT count(*) AS n FROM account_identities WHERE account_id='new-1'").get() as any).n,3);
+    assert.deepEqual(read.prepare("SELECT reliability,trusted,credit FROM validation_accounts WHERE account_id='new-1'").get(),{reliability:9,trusted:1,credit:5});
+    assert.equal((read.prepare("SELECT count(*) AS n FROM validation_jobs WHERE account_id='new-1'").get() as any).n,2);
+    assert.equal((read.prepare("SELECT count(DISTINCT account_id) AS n FROM validation_job_history").get() as any).n,1);
+    assert.equal((read.prepare("SELECT count(DISTINCT identity_key) AS n FROM contribution_ledger").get() as any).n,1);
+    assert.equal((read.prepare("SELECT alias FROM contribution_aliases WHERE account_id='new-1'").get() as any).alias,"Primary");
+    assert.equal((read.prepare("SELECT count(*) AS n FROM account_merge_audit").get() as any).n,1);
+  }finally{read.close()}
 });
 
 test("SQLite claim concurrency has one winner and retries after an ambiguous response are idempotent", async t => {

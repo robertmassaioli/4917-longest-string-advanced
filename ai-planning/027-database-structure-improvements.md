@@ -165,7 +165,7 @@ The current database inventory is documented in [`notes/database-structure.md`](
 
 ### Improvement 1 — Separate application accounts from provider identities
 
-**Implementation status:** Partially implemented. `accounts` is the canonical principal, `account_identities` stores provider tuples separately, startup migration moves legacy provider rows and Better Auth mappings onto that principal, and `app_accounts` is retired by the migration ([`account-store.ts`](../web/local/src/auth/account-store.ts#L16), [`canonical-account migration`](../web/local/src/auth/account-store.ts#L92)). However, sign-in still creates a new account for an unrecognized provider identity; there is no authenticated explicit provider-link flow. Therefore the recommendation is not complete until identity linking and its acceptance criteria are implemented.
+**Implementation status:** Implemented. `accounts` is the canonical principal, `account_identities` stores provider tuples separately, and startup migration moves legacy provider rows and Better Auth mappings onto that principal. A signed-in user can explicitly start provider linking; OAuth state is bound to that account and fresh provider authorization is requested. An identity already attached elsewhere produces a short-lived merge review, and merging requires explicit confirmation after reauthentication. The confirmed merge keeps the signed-in account, moves provider identities, Better Auth mappings, sessions, guest memberships and account-owned contribution/validation history, combines accepted credits and reliability totals, preserves the survivor's RoboHash and alias when present, releases the other alias, and records an audit event. Historical validation worker IDs are rewritten to the survivor while adjudication outcomes remain intact ([`account-store.ts`](../web/local/src/auth/account-store.ts), [`auth routes`](../web/local/src/server/http-api/routes/auth.ts), [`OAuth flow`](../shared/account-login.ts)).
 
 **Problem today:** The OAuth `accounts` table stores `provider`, `issuer`, and `subject` on the account row. Its `account_id` is the primary key, so an account row represents one provider identity. `AccountService.signIn` looks up the exact provider identity and creates a new account ID when it is not found. As a result, signing in with another provider can create a second application account instead of another login method for the first one.
 
@@ -202,7 +202,7 @@ erDiagram
 
 The provider identity is the immutable tuple `(provider, issuer, subject)`, not an email address or display name. The tuple must be globally unique so one external identity cannot authorize two application accounts. An account may own multiple identity rows. Sessions continue to reference the stable application account.
 
-**Linking behavior:** A signed-in user explicitly starts a link flow, authenticates with the provider being added, and the server attaches the validated provider subject to the current account. Do not auto-link or merge accounts based only on matching email addresses. If the identity is already attached to another account, stop and use the recovery/merge policy from Q3.
+**Linking behavior:** A signed-in user explicitly starts a link flow, freshly authenticates with the provider being added, and the server attaches the validated provider subject to the current account. Do not auto-link or merge accounts based only on matching email addresses. If the identity is already attached to another account, stop normal linking and offer the short-lived, explicit review-and-confirm merge flow from Q3.
 
 **Migration outline:**
 
@@ -223,6 +223,9 @@ Migration must be additive and preserve the existing ability to sign in during r
 - A provider identity that is not yet linked follows the explicit account-creation flow; it is not attached by matching email alone.
 - Existing OAuth sessions and Better Auth mappings retain their intended account owner through migration. Guest memberships and guest-owned history are deleted without migration under Q6.
 - Account identity linking and any later account merge behavior are auditable.
+- Merge confirmation is bound to the signed-in surviving account and a fresh OAuth proof for an identity attached to the account being merged. It expires, can be used once, and does not change anything before explicit confirmation.
+- The account the user is signed into survives with its account ID and RoboHash UUID. Its alias is kept when present; otherwise the other alias may be retained. The released alias is available for future use.
+- Both accounts' Better Auth mappings and sessions, provider identities, guest memberships, contribution entries, winning-result history, and validation worker history resolve to the surviving account. Accepted credits and validation reliability totals are combined; already adjudicated validation outcomes are retained.
 
 ### Improvement 2 — Require globally unique contribution aliases
 

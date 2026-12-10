@@ -29,8 +29,8 @@ export interface AccountLoginOptions {
   /** Test seam for the OAuth protocol helpers. */
   openidClient?: () => Promise<typeof import("openid-client")>;
 }
-export interface GuestLoginBinding { guestId: string | null; guestSessionTokenHash: string | null; }
-export interface AccountLoginResult { accountId: string; sessionToken: string; guestClaim: "none" | "claimed" | "already-linked"; }
+export interface GuestLoginBinding { guestId: string | null; guestSessionTokenHash: string | null; targetAccountId?: string | null; }
+export interface AccountLoginResult { accountId: string; sessionToken: string; guestClaim: "none" | "claimed" | "already-linked"; linked?: boolean; mergeToken?: string; mergeAccountId?: string; }
 
 /** OAuth begin/callback coordinator. Attempts are short-lived, single-use, and bound to one browser guest session. */
 export class AccountLoginService {
@@ -69,18 +69,19 @@ export class AccountLoginService {
     const stateHash = sha256(state), now = checkedNow(this.#clock());
     const attempt: OAuthLoginAttempt = { stateHash, provider, expectedOrigin: this.#config.publicOrigin,
       guestId: binding.guestId, guestSessionTokenHash: binding.guestSessionTokenHash, codeVerifier, nonce,
-      expiresAtMs: now + ATTEMPT_LIFETIME_MS, consumedAtMs: null };
+      expiresAtMs: now + ATTEMPT_LIFETIME_MS, consumedAtMs: null, targetAccountId: binding.targetAccountId ?? null };
     const redirectUri = callbackUri(this.#config.publicOrigin, provider);
     const challenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
     let authorizationUrl: URL;
     if (provider === "google") {
       const config = await this.#google(client);
       authorizationUrl = oidc.buildAuthorizationUrl(config, { redirect_uri: redirectUri, scope: "openid",
-        state, nonce: nonce!, code_challenge: challenge, code_challenge_method: "S256" });
+        state, nonce: nonce!, code_challenge: challenge, code_challenge_method: "S256",
+        ...(binding.targetAccountId ? { prompt: "select_account", max_age: "0" } : {}) });
     } else {
       authorizationUrl = new URL("https://github.com/login/oauth/authorize");
       authorizationUrl.search = new URLSearchParams({ client_id: client.clientId, redirect_uri: redirectUri, scope: "read:user",
-        state, code_challenge: challenge, code_challenge_method: "S256" }).toString();
+        state, code_challenge: challenge, code_challenge_method: "S256", ...(binding.targetAccountId ? { prompt: "login" } : {}) }).toString();
     }
     await this.#store.createOAuthLoginAttempt(attempt);
     return authorizationUrl;
@@ -94,13 +95,27 @@ export class AccountLoginService {
     const state = callbackUrl.searchParams.get("state");
     if (!state || state.length > 256) throw new TypeError("OAuth state is missing or invalid");
     const attempt = await this.#store.consumeOAuthLoginAttempt({ stateHash: sha256(state), provider, expectedOrigin: this.#config.publicOrigin,
-      guestId: binding.guestId, guestSessionTokenHash: binding.guestSessionTokenHash, nowMs: checkedNow(this.#clock()) });
+      guestId: binding.guestId, guestSessionTokenHash: binding.guestSessionTokenHash, nowMs: checkedNow(this.#clock()), targetAccountId: binding.targetAccountId ?? null });
     if (!attempt || attempt.provider !== provider) throw new TypeError("OAuth login attempt is invalid, expired, or already used");
     const denial = callbackUrl.searchParams.get("error");
     if (denial) throw new TypeError(denial === "access_denied" ? "sign-in was cancelled" : "provider denied sign-in");
     const code = callbackUrl.searchParams.get("code");
     if (!code || code.length > 4096) throw new TypeError("OAuth authorization code is missing or invalid");
     const identity = provider === "google" ? await this.#googleIdentity(callbackUrl, attempt) : await this.#githubIdentity(code, attempt);
+    if (attempt.targetAccountId) {
+      const current = await this.#accounts.accountForProvider(identity);
+      if (!current) {
+        await this.#accounts.linkProvider(identity, attempt.targetAccountId);
+        return { accountId: attempt.targetAccountId, sessionToken: "", guestClaim: "none", linked: true };
+      }
+      if (current.accountId === attempt.targetAccountId)
+        return { accountId: attempt.targetAccountId, sessionToken: "", guestClaim: "none", linked: true };
+      const mergeToken = this.#tokenFactory();
+      if (!/^[A-Za-z0-9_-]{32,128}$/.test(mergeToken)) throw new Error("merge token generator returned an invalid value");
+      await this.#accounts.createMergeChallenge({ tokenHash: sha256(mergeToken), survivingAccountId: attempt.targetAccountId,
+        mergedAccountId: current.accountId, proof: identity, expiresAtMs: checkedNow(this.#clock()) + ATTEMPT_LIFETIME_MS });
+      return { accountId: attempt.targetAccountId, sessionToken: "", guestClaim: "none", mergeToken, mergeAccountId: current.accountId };
+    }
     const account = await this.#accounts.signIn(identity);
     let guestClaim: AccountLoginResult["guestClaim"] = "none";
     if (attempt.guestId !== null) guestClaim = await this.#accounts.claimCurrentGuest(attempt.guestId, account.accountId);
