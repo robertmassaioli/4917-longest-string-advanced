@@ -56,6 +56,20 @@ export class SqliteWinnerReadStore {
   }
 
   #readAccount(accountId: string, rank: number): ValidatedWinner[] {
+    const hasProductProjection = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table'
+      AND name='leaderboard_program_contributors'`).get();
+    if (hasProductProjection) {
+      const retained = this.#db.prepare(`SELECT ? AS account_id, ? AS rank, p.program_length AS length,
+          p.candidate_id, p.output_length AS score, p.semantics_revision, p.start_id, p.end_id
+        FROM leaderboard_program_contributors c JOIN leaderboard_programs p
+          ON p.campaign_id=c.campaign_id AND p.semantics_revision=c.semantics_revision
+          AND p.program_length=c.program_length AND p.candidate_id=c.candidate_id
+        WHERE c.contributor_account_id=?
+          AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||c.contributor_account_id)
+        ORDER BY p.program_length, length(p.output_length), p.output_length DESC, p.candidate_id`)
+        .all(accountId, rank, accountId) as WinnerSource[];
+      if (retained.length > 0) return retained.map(row => this.#winnerFromSource(row)).filter((row): row is ValidatedWinner => !!row);
+    }
     const source = this.#db.prepare(`SELECT j.account_id AS account_id, ? AS rank,
         j.length, c.candidate_id, p.actual_score AS score, j.semantics_revision, j.start_id, j.end_id
       FROM jobs j
@@ -69,14 +83,16 @@ export class SqliteWinnerReadStore {
         AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||j.account_id)
       ORDER BY j.length, j.start_id, j.end_id`)
       .all(rank, accountId) as WinnerSource[];
-    return source.map(row => {
-      const id = BigInt(row.candidate_id), start = BigInt(row.start_id), end = BigInt(row.end_id);
-      if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << BigInt(4 * row.length))) return undefined;
-      const program = id.toString(16).toUpperCase().padStart(row.length, "0");
-      if (program.length !== row.length) return undefined;
-      return { programLength: row.length, program, candidateId: row.candidate_id, outputLength: row.score,
-        semanticsRevision: row.semantics_revision, candidateRange: { startId: row.start_id, endId: row.end_id } };
-    }).filter((row): row is ValidatedWinner => !!row);
+    return source.map(row => this.#winnerFromSource(row)).filter((row): row is ValidatedWinner => !!row);
+  }
+
+  #winnerFromSource(row: WinnerSource): ValidatedWinner | undefined {
+    const id = BigInt(row.candidate_id), start = BigInt(row.start_id), end = BigInt(row.end_id);
+    if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << BigInt(4 * row.length))) return undefined;
+    const program = id.toString(16).toUpperCase().padStart(row.length, "0");
+    if (program.length !== row.length) return undefined;
+    return { programLength: row.length, program, candidateId: row.candidate_id, outputLength: row.score,
+      semanticsRevision: row.semantics_revision, candidateRange: { startId: row.start_id, endId: row.end_id } };
   }
 }
 

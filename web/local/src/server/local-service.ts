@@ -37,6 +37,7 @@ import type { ApplicationPort } from "../../../../coordinator/core/application-p
 import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
+import { SqliteLeaderboardProductStore, type AcceptedLeaderboardProgram } from "../stores/leaderboard-product-store.ts";
 
 const LEASE_REQUEST_RETRY_GRACE_MS = 24 * 60 * 60 * 1000;
 
@@ -197,6 +198,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #idFactory: () => string;
   readonly #objectStore: ObjectStore;
   readonly #candidateValidation: CandidateRangeValidationService;
+  readonly #leaderboardProducts: SqliteLeaderboardProductStore;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
@@ -405,6 +407,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
+    this.#leaderboardProducts = new SqliteLeaderboardProductStore(this.#db);
   }
 
   /** Pre-production policy: discard guest-owned work before retiring its principal. */
@@ -505,7 +508,23 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   close(): void {
     this.#candidateValidation.close();
+    this.#leaderboardProducts.close();
     this.#db.close();
+  }
+
+  /**
+   * Persist an upstream terminal range decision before deleting the jobs it
+   * accepted. This is deliberately not called by replay completion: replaying
+   * a claimed candidate validates that candidate, not range agreement.
+   */
+  commitAcceptedRangeProduct(input: {
+    decisionId: string;
+    campaignId: string;
+    semanticsRevision: string;
+    acceptedJobIds: string[];
+    programs: AcceptedLeaderboardProgram[];
+  }): "committed" | "already-committed" {
+    return this.#leaderboardProducts.commitAcceptedRange({ ...input, committedAtMs: this.#clock() });
   }
 
   ensureAccount(accountId: string, trusted = false) { return this.#candidateValidation.ensureAccount(accountId, trusted); }
@@ -571,9 +590,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     }).immediate();
     const counters = this.#db.prepare(`SELECT
       SUM(CASE WHEN j.state = 'leased' AND r.job_id IS NULL AND j.lease_expires_at_ms > ? THEN 1 ELSE 0 END) AS outstanding_units,
-      SUM(CASE WHEN j.state = 'submitted' THEN 1 ELSE 0 END) AS submitted_units
+      COALESCE((SELECT submitted_units FROM account_campaign_progress WHERE account_id=? AND campaign_id=?), 0) +
+        COALESCE(SUM(CASE WHEN j.state = 'submitted' THEN 1 ELSE 0 END), 0) AS submitted_units
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id
-      WHERE j.account_id = ? AND j.campaign_id = ?`).get(now, accountId, campaignId) as
+      WHERE j.account_id = ? AND j.campaign_id = ?`).get(now, accountId, campaignId, accountId, campaignId) as
       { outstanding_units: number | null; submitted_units: number | null };
     const rows = this.#db.prepare(`SELECT j.job_id, j.start_id, j.end_id, j.generation, j.lease_expires_at_ms
       FROM jobs j LEFT JOIN returned_jobs r ON r.job_id = j.job_id

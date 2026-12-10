@@ -156,6 +156,26 @@ test("submission attribution and campaign progress are directly account-owned", 
   assert.throws(() => service.submit({ ...payload, accountId: "account-b" }), /another account/);
 });
 
+test("accepted product commit deletes terminal operational rows and preserves campaign progress", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const leased = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "accepted",
+    requestedRanges: 1 });
+  assert.equal(leased.status, "leased");
+  if (leased.status !== "leased") return;
+  const assignment = leased.assignment;
+  service.submit({ accountId: "account-a", submissionId: "accepted-submission", assignment, result: reportFor(assignment) });
+  const ingestion = service.nextPendingIngestion();
+  assert.ok(ingestion);
+  service.ingestOne(ingestion.submissionId);
+  assert.equal(service.commitAcceptedRangeProduct({ decisionId: "accepted-decision", campaignId: "campaign-1",
+    semanticsRevision: "machine-1", acceptedJobIds: [assignment.jobId], programs: [] }), "committed");
+  assert.equal(service.accountCampaignStatus("account-a", "campaign-1").submittedCandidates, ranges(1));
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE job_id=?").get(assignment.jobId)?.count, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS count FROM submission_receipts WHERE submission_id='accepted-submission'").get()?.count, 0);
+  db.close();
+});
+
 test("certified suffixes are derived from the cursor and leave no per-range rows", async context => {
   const h = await harness(context), service = h.makeService(); setup(service);
   const assignment = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "after-skips",
