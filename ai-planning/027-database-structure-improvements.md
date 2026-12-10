@@ -368,7 +368,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
 
-**Implementation status:** Proposed; not implemented. Submitted jobs and their receipts remain in the operational schema; no terminal-job retention cleanup is currently implemented ([`local-service.ts`](../web/local/src/server/local-service.ts#L255)).
+**Implementation status:** Partially implemented. Candidate validation now persists ingestion completion and terminal cleanup eligibility, then clears raw findings through an atomic, retry-safe operation that can process a bounded batch after restart. Compact job outcomes, credit attribution, and range decisions remain stored. A periodic service worker and deployment configuration are not implemented; those choices remain in [Proposal 033](033-validation-evidence-cleanup.md) and are not accepted by this change.
 
 **Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, account/campaign range history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
 
@@ -389,7 +389,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 1. Inventory every read path that joins `jobs`, `submission_receipts`, `reported_intervals`, and replay claims, including run evidence, contribution attribution, and public/personal winner reads.
 2. Define the minimal retained range summary and winner provenance, and update all read paths to use it without raw job rows.
-3. Add a durable terminal/cleanup marker and a bounded, batched cleanup worker. Delete dependent rows in foreign-key-safe order only after the eligibility checks pass.
+3. Add a durable terminal/cleanup marker and bounded, batched cleanup operation. Delete dependent raw data only after the eligibility checks pass; periodic scheduling is a separate operational decision.
 4. Retain a content hash and compact status summary where needed to reject duplicate or late submissions after the raw receipt has been removed.
 5. Verify cleanup is retry-safe, preserves account totals and published winner provenance, and cannot remove work still pending ingestion or assurance.
 6. Set and document retention periods for any remaining raw or disputed evidence; monitor database growth and cleanup lag.
@@ -398,11 +398,11 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - All jobs and required receipts remain available while Q5 pair validation, ingestion, third-job tie-break, or review is pending.
 - Cleanup eligibility follows Q5's job and credit states; a job is not considered finished merely because it was submitted or passed preliminary validation.
-- After all dependent work is terminal, raw job and receipt payload rows are removed according to the retention policy.
+- After all dependent work is terminal and ingestion is durably complete, raw job payloads are cleared by the cleanup operation. Scheduling that operation remains outstanding.
 - Compact pair/tie-break outcomes, current credited state, account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
 - Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
-- Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
+- Database usage from completed job payloads is bounded once a caller runs the cleanup operation; periodic cleanup and its latency remain to be decided under Proposal 033.
 
 ### Improvement 7 — Expire lease-request idempotency records
 

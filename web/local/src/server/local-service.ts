@@ -514,6 +514,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
   adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
   cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
+  markIngestionComplete(rangeId: string) { return this.#candidateValidation.markIngestionComplete(rangeId); }
+  cleanupEligible(limit = 100) { return this.#candidateValidation.cleanupEligible(limit); }
   rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
   cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 

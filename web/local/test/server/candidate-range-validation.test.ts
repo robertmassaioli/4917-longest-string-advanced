@@ -64,6 +64,22 @@ test("zero reliability remains eligible and below-zero accounts are blocked",asy
 test("LocalDomainService keeps validation state in its SQLite database across reopen",async t=>{const dir=await mkdtemp(join(tmpdir(),"p029-persist-"));const path=join(dir,"campaign.sqlite");let n=0;let app=new LocalDomainService(path,{clock:()=>1000,idFactory:()=>`persist-job-${++n}`});app.ensureAccount("persist");app.createRange("persist-range");const j=app.assign("persist-range","primary","persist",20);app.close();app=new LocalDomainService(path,{clock:()=>1000,idFactory:()=>`persist-job-${++n}`});assert.equal(app.range("persist-range").state,"primary_assigned");assert.equal(app.job(j.jobId).generation,1);app.close();await rm(dir,{recursive:true,force:true});});
 test("cleanup waits for terminal adjudication and completed ingestion",async t=>{const {app}=await fixture(t);const p=assigned(app,"primary","trusted");await send(app,p,"ok");assert.equal(app.cleanup("range",false),0);assert.equal(app.rawPresent(p.jobId),true);assert.equal(app.cleanup("range",true),1);});
 
+test("cleanup eligibility survives reopen and bounded batches preserve compact decisions",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"p029-cleanup-"));const path=join(dir,"campaign.sqlite");let n=0;
+  let app=new LocalDomainService(path,{clock:()=>1000,idFactory:()=>`cleanup-job-${++n}`});
+  app.ensureAccount("cleanup-trusted",true);app.createRange("cleanup-a");app.createRange("cleanup-b");
+  const a=app.assign("cleanup-a","primary","cleanup-trusted",20);await app.submitValidation(a.jobId,a.generation,"compact-answer",true);app.markIngestionComplete("cleanup-a");
+  const b=app.assign("cleanup-b","primary","cleanup-trusted",20);await app.submitValidation(b.jobId,b.generation,"other-answer",true);app.markIngestionComplete("cleanup-b");
+  app.close();
+  app=new LocalDomainService(path,{clock:()=>1000,idFactory:()=>`cleanup-job-${++n}`});
+  assert.equal(app.cleanupEligible(1),1);assert.equal(app.rawPresent(a.jobId),false);assert.equal(app.rawPresent(b.jobId),true);
+  assert.equal(app.cleanupEligible(1),1);assert.equal(app.rawPresent(b.jobId),false);
+  assert.equal(app.job(a.jobId).finding,"compact-answer");assert.equal(app.account("cleanup-trusted").credit,2);assert.equal(app.range("cleanup-a").state,"accepted");
+  app.close();await rm(dir,{recursive:true,force:true});
+});
+
+test("cleanup batch limits are validated",async t=>{const {app}=await fixture(t);assert.throws(()=>app.cleanupEligible(0),/between 1 and 1000/);assert.throws(()=>app.cleanupEligible(1001),/between 1 and 1000/);});
+
 test("one active job per role is reassigned in place and accepted ranges create no later jobs",async t=>{
   const {app}=await fixture(t);
   const primary=assigned(app,"primary","worker-a");
