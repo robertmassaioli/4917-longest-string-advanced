@@ -612,6 +612,7 @@ function DevelopmentQuickLogin() {
   const users = [
     { name: "New Volunteer", email: "new-volunteer@example.test" },
     { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
+    { name: "Development Administrator", email: "admin@example.test" },
   ];
   const getDevelopmentLink = async () => {
     setBusy(true); setError(""); setDevLink("");
