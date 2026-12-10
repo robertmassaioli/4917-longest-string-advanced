@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, effectiveProgramLength } from "../../../../shared/domain.ts";
 import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 import { ReplaySupervisor } from "../../src/replay/replay-supervisor.ts";
 import { WasmReplayExecutor } from "../../src/replay/wasm-replay-executor.ts";
@@ -41,11 +41,13 @@ test("local winner validation commits replay evidence from the WASM executor", a
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
   const reportedCount = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
-  const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: assignment.length,
-    interval: assignment.interval, leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+  const result = { protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId,
+    campaignId: assignment.campaignId, runId: assignment.runId, leaseGeneration: assignment.lease.generation,
     outcomes: { halted: reportedCount, cycled: "0", pruned: "0", errors: "0" },
-    bestScore: "0", winners: [{ id: candidateId, score: "0" }] };
+    evaluator: assignment.evaluator,
+    winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: {
+      bestScore: "0", winners: [{ id: candidateId }],
+    } } };
   service.submit({ submissionId: "wasm-winner-submission", assignment, result,
     contentHash: hashUnitResult(result, assignment) });
 
@@ -57,5 +59,7 @@ test("local winner validation commits replay evidence from the WASM executor", a
   assert.equal(await supervisor.runOne(), "replayed");
   assert.deepEqual(service.reportEvidence("wasm-winner-submission").winners,
     [{ candidateId, claimedScore: "0", replayState: "replayed", actualScore: "0" }]);
-  assert.deepEqual(service.verifiedBest("sem-v1", 16), { candidateId, score: "0" });
+  const effectiveLength = effectiveProgramLength(BigInt(candidateId), assignment.length);
+  const effectiveCandidateId = (BigInt(candidateId) >> BigInt((assignment.length - effectiveLength) * 4)).toString();
+  assert.deepEqual(service.verifiedBest("sem-v1", effectiveLength), { candidateId: effectiveCandidateId, score: "0" });
 });
