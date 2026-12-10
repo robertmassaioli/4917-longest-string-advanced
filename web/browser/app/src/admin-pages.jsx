@@ -70,12 +70,27 @@ function auditActionLabel(event) {
 }
 
 function auditChangeDetail(event) {
+  if (event.action === "authorization.bootstrapped") {
+    const describe = snapshot => {
+      if (!snapshot || typeof snapshot !== "object") return "Unknown permissions";
+      const role = snapshot.role === "administrator" ? "Administrator" : "User";
+      const count = Array.isArray(snapshot.capabilities) ? snapshot.capabilities.length : 0;
+      return `${role} · ${count} ${count === 1 ? "permission" : "permissions"}`;
+    };
+    return `${describe(event.oldValue)} → ${describe(event.newValue)}`;
+  }
   if (event.action === "capabilities.changed") {
-    const count = Array.isArray(event.newValue) ? event.newValue.length : 0;
-    return `${count} administrator ${count === 1 ? "permission" : "permissions"} enabled`;
+    const previous = new Set(Array.isArray(event.oldValue) ? event.oldValue : []);
+    const current = new Set(Array.isArray(event.newValue) ? event.newValue : []);
+    const label = capability => CAPABILITIES.find(([key]) => key === capability)?.[1] || capability;
+    const added = [...current].filter(capability => !previous.has(capability)).map(label);
+    const removed = [...previous].filter(capability => !current.has(capability)).map(label);
+    return [added.length ? `Added: ${added.join(", ")}` : "", removed.length ? `Removed: ${removed.join(", ")}` : ""]
+      .filter(Boolean).join(" · ") || `${current.size} administrator permissions unchanged`;
   }
   if (event.oldValue == null || event.newValue == null) return "";
-  return `${String(event.oldValue)} → ${String(event.newValue)}`;
+  const describe = value => typeof value === "object" ? JSON.stringify(value) : String(value);
+  return `${describe(event.oldValue)} → ${describe(event.newValue)}`;
 }
 
 function shortAccountId(accountId) {
