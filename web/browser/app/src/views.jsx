@@ -635,16 +635,16 @@ function LiveRangeProgress({ state, progress }) {
   </section>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload.", progress = null }) {
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload.", progress = null, legacyManaged = false }) {
   const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
       <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button><button id="new-solve-run" type="button" hidden>New run</button></div>
-      <p id="solve-backend-status" className="run-message" aria-live="polite">{message}</p>
+      <p id="solve-backend-status" className="run-message" aria-live="polite">{legacyManaged ? null : message}</p>
       {(state === "running" || state === "active" || state === "paused" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
-      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{uploadMessage}</p>
-      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre></details>
+      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{legacyManaged ? null : uploadMessage}</p>
+      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{legacyManaged ? null : state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre></details>
     </div>
   </section>;
 }
@@ -687,7 +687,7 @@ export function CampaignPageView({ account = { state: "guest" }, campaignState =
   </div>;
 }
 
-export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null }) {
+export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null, legacyManaged = false }) {
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
@@ -697,7 +697,7 @@ export function LiveRunPageView({ state = "idle", message, uploadMessage, progre
         : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
-    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage} progress={progress}/>
+    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage} progress={progress} legacyManaged={legacyManaged}/>
   </div>;
 }
 

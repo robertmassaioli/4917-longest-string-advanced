@@ -44,6 +44,12 @@ const solveScheduleEnd = document.querySelector("#solve-schedule-end");
 const scheduleTimeZoneLabel = document.querySelector("#schedule-time-zone-label");
 const solveUploadStatus = document.querySelector("#solve-upload-status");
 const solveBackendStatus = document.querySelector("#solve-backend-status");
+if (solveBackendStatus && !solveBackendStatus.textContent.trim())
+  solveBackendStatus.textContent = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.";
+if (solveOutput && !solveOutput.textContent.trim())
+  solveOutput.textContent = "Ready. Review your saved run configuration, then start.";
+if (solveUploadStatus && !solveUploadStatus.textContent.trim())
+  solveUploadStatus.textContent = "No pending candidate-range upload.";
 const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
 const solveConfigurationStorageKey = "p18-run-configuration-v1";
@@ -675,10 +681,7 @@ function setSolveControls(state) {
 function publishLiveRunState(state = solveRunInfo?.state ?? "idle") {
   const available = scheduledRunActive || solveRunning || state === "paused";
   const displayState = scheduledRunActive && !solveRunning ? "scheduled" : solveRunning ? "running" : state;
-  window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: {
-    available, state: displayState,
-    message: solveOutput.textContent,
-  } }));
+  window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: { available, state: displayState } }));
 }
 
 window.addEventListener("p18:request-live-run-state", () => publishLiveRunState());

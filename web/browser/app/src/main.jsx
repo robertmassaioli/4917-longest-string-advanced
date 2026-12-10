@@ -18,14 +18,14 @@ function RoutedApp() {
   navigateRef.current = navigate;
   const controller = useMemo(() => createSiteController(), []);
   const state = useSiteController(controller);
-  const [liveRun, setLiveRun] = useState({ available: false, state: "idle", message: undefined });
+  const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
   const [liveProgress, setLiveProgress] = useState(null);
   const [adminOverview, setAdminOverview] = useState(null);
   const [runPreflight, setRunPreflight] = useState({ state: "idle" });
   const preflightDecision = useRef(null);
   useEffect(() => {
     void controller.initialize();
-    const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle", message: undefined });
+    const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
     const onRangeProgress = event => {
       const update = event.detail;
       if (!update || typeof update.rangeKey !== "string") return;
@@ -136,7 +136,7 @@ function RoutedApp() {
       />
     </div>
     <div hidden={location.pathname !== "/live-run"}>
-      <LiveRunPageView state={liveRun.state} message={liveRun.message} progress={liveProgress} />
+      <LiveRunPageView state={liveRun.state} progress={liveProgress} legacyManaged />
     </div>
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
