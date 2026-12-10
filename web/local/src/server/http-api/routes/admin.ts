@@ -49,7 +49,9 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     if (query && query.length > 200) throw new HttpError(400, "query is too long");
     if (cursor !== undefined && cursor.length > 2048) throw new HttpError(400, "cursor is too long");
     const page = await options.accountAuth!.accounts.listAuthorizations({ query, limit, cursor });
-    return context.json({ items: page.accounts.map(accountRow), nextCursor: page.nextCursor });
+    const items = await Promise.all(page.accounts.map(async account =>
+      accountRow(account, await options.accountAuth!.accounts.robohashIdForAccount(account.accountId))));
+    return context.json({ items, nextCursor: page.nextCursor });
   });
 
   app.patch("/api/admin/accounts/:accountId", async context => {
@@ -113,7 +115,7 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
       if (error instanceof AccountAuthorizationError) throw new HttpError(403, error.message);
       throw error;
     }
-    return context.json(accountRow(updated));
+    return context.json(accountRow(updated, await options.accountAuth!.accounts.robohashIdForAccount(updated.accountId)));
   });
 
   app.get("/api/admin/audit", async context => {
@@ -206,9 +208,10 @@ function pageLimit(value: string | undefined, name: string): number | undefined 
   return limit;
 }
 
-function accountRow(account: AccountAuthorization | AccountAuthorizationListItem) {
+function accountRow(account: AccountAuthorization | AccountAuthorizationListItem, robohashId?: string) {
   return { accountId: account.accountId, role: account.role, capabilities: account.capabilities, trustStatus: account.trustStatus,
     candidateAccess: account.candidateAccess, authorizationVersion: account.authorizationVersion,
     trustChangedAt: account.trustChangedAt, trustChangedByAccountId: account.trustChangedByAccountId, trustReason: account.trustReason,
+    ...(robohashId ? { robohashId } : {}),
     ...("email" in account && account.email ? { email: account.email } : {}) };
 }
