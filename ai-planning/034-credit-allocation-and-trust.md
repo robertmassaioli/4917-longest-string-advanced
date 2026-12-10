@@ -19,7 +19,10 @@ decision. It receives 1 Credit and 1 Reliability point after that decision is
 final. Passing individual validation alone does not increase Reliability: the
 result may still be contradicted by the range adjudication. A result identified
 as an inconsistent outlier earns no positive Reliability point or Credit and
-receives the three-way inconsistency penalty.
+receives the three-way inconsistency penalty. This outlier exception applies
+even if the trusted-result rule selects its answer in a three-result
+adjudication; selecting an answer under that rule does not make the
+inconsistent job successful for Credit or Reliability.
 
 **Recommendation:** Award **1 Credit** for each successful fully validated
 full candidate-range job, whether it is the primary search, replay, or
@@ -75,10 +78,11 @@ and [Proposal 029](029-candidate-range-validation-state-machine.md):
 - If two untrusted valid results disagree, award 1 Credit to each of the two
   matching, accepted jobs after a two-of-three decision. The outlier earns
   no Credit or positive Reliability and loses 10 Reliability points for
-  inconsistency. An indecisive range earns no Credit while it awaits review;
-  if an administrator
-  selects a passing result, only that selected job earns its role's 1 Credit
-  and 1 Reliability point.
+  inconsistency, even if the trusted-result rule selects its answer. Each
+  matching account receives the separate +1 agreement Reliability bonus
+  specified in Proposal 029. An indecisive range earns no Credit while it
+  awaits review; if an administrator selects a passing result, only that
+  selected job earns its role's 1 Credit and 1 Reliability point.
 - Individually invalid, expired without submission, rejected, or otherwise
   unselected jobs earn no Contribution Credit or positive Reliability point.
   Reliability penalties for invalid or inconsistent results still apply.
