@@ -15,19 +15,19 @@ multiply or discount either reward.
 
 In this proposal, a **successful fully validated job** is one whose result
 passes individual validation and is included in the final accepted range
-decision. It receives 1 Credit and the +1 Reliability point earned for its
-successful individual validation. A result can pass individual validation
-and later be identified as an inconsistent outlier; it earns the individual
-validation Reliability point, receives the three-way penalty, and earns no
-Credit because it is not part of the accepted decision.
+decision. It receives 1 Credit and 1 Reliability point after that decision is
+final. Passing individual validation alone does not increase Reliability: the
+result may still be contradicted by the range adjudication. A result identified
+as an inconsistent outlier earns no positive Reliability point or Credit and
+receives the three-way inconsistency penalty.
 
 **Recommendation:** Award **1 Credit** for each successful fully validated
 full candidate-range job, whether it is the primary search, replay, or
-tie-break. Its successful individual validation also adds **1 Reliability
-point**, exactly once. Credit is applied after the range decision accepts that
-job's result and required winner checks are complete. This equal starting
-weight matches the current assignment model: each role processes the same
-full nine-nibble range.
+tie-break. It earns **1 Reliability point** only after its result is accepted
+by the final range decision. Credit is applied after the range decision
+accepts that job's result and required winner checks are complete. This equal
+starting weight matches the current assignment model: each role processes the
+same full nine-nibble range.
 
 ## Starting weights
 
@@ -47,37 +47,41 @@ not an assignment generation, request, or submission retry.
 
 Trusted status is granted by an administrator and captured with the job when
 it is assigned. A client cannot claim trusted status. Reliability is an earned
-score, not the trusted flag: every successful individual validation adds one
-Reliability point, even if a later cross-check identifies that result as an
-inconsistent outlier. A three-way inconsistency then subtracts 10 additional
-Reliability points immediately. A result that fails its own individual
-validation loses one Reliability point. Trusted status selects the assurance
-path, as specified in [Proposal 026](026-account-roles-and-trusted-contributors.md)
+score, not the trusted flag. Add one Reliability point only after the result
+passes individual validation and the final range decision accepts it. A result
+that is still awaiting comparison or administrator review gets no positive
+point yet. If the final three-way check identifies a result as inconsistent,
+do not grant it a positive point; subtract 10 Reliability points immediately.
+A result that fails its own individual validation loses one Reliability point.
+Trusted status selects the assurance path, as specified in [Proposal 026](026-account-roles-and-trusted-contributors.md)
 and [Proposal 029](029-candidate-range-validation-state-machine.md):
 
 - A trusted primary that passes individual validation and required winner
-  checks can be accepted without a routine replay. It earns 1 Search Credit
-  and 1 Reliability point.
+  checks can be accepted without a routine replay. Once accepted, it earns 1
+  Search Credit and 1 Reliability point.
 - An untrusted primary creates an independent replay. If both results pass and
-  agree, each accepted job earns its 1 Credit and 1 Reliability point: one
-  Search Credit and one Validation Credit.
+  agree, each accepted job earns its 1 Credit and 1 Reliability point after
+  the agreement is established: one Search Credit and one Validation Credit.
 - If a trusted and untrusted valid result disagree, accept the trusted result
   under Proposal 029's trusted-result rule. The trusted job earns 1 Credit and
-  1 Reliability point; the discrepant untrusted job earns no Credit and
-  receives the applicable Reliability adjustment and negative outcome.
+  1 Reliability point; the discrepant untrusted job earns no Credit or
+  positive Reliability and receives the applicable Reliability penalty and
+  negative outcome.
 - If a verifier was already active when a trusted result was accepted, let it
   finish under Q7. A valid matching result earns 1 Validation Credit and 1
-  Reliability point as corroboration. A discrepant result earns no Credit,
-  receives the applicable Reliability adjustment, and cannot reopen the range.
+  Reliability point once its corroboration is confirmed. A discrepant result
+  earns no Credit or positive Reliability, receives the applicable Reliability
+  penalty, and cannot reopen the range.
 - If two untrusted valid results disagree, award 1 Credit to each of the two
   matching, accepted jobs after a two-of-three decision. The outlier earns
-  none and loses 10 additional Reliability points for inconsistency. An
-  indecisive range earns no Credit while it awaits review; if an administrator
+  no Credit or positive Reliability and loses 10 Reliability points for
+  inconsistency. An indecisive range earns no Credit while it awaits review;
+  if an administrator
   selects a passing result, only that selected job earns its role's 1 Credit
   and 1 Reliability point.
 - Individually invalid, expired without submission, rejected, or otherwise
-  unselected jobs earn no Contribution Credit. Reliability changes follow the
-  individual-validation and inconsistency rules above, regardless of Credit.
+  unselected jobs earn no Contribution Credit or positive Reliability point.
+  Reliability penalties for invalid or inconsistent results still apply.
 
 Trust therefore changes the number of jobs normally needed for assurance, not
 the per-job rate. A trusted path may produce less total Credit for a range
@@ -86,16 +90,16 @@ awarded for work that was never assigned and completed.
 
 ## Applying credit safely
 
-1. Passing individual validation earns +1 Reliability exactly once. If the
-   job is included in the final accepted range decision, apply its +1 Credit
-   after required winner checks and dependent ingestion are complete. Apply
-   invalidity and inconsistency penalties at their defined adjudication
-   points; the successful-validation reward and inconsistency penalty can both
-   apply to an outlier identified by the three-way check.
-2. In retry-safe transactions, record the per-job successful-validation
-   Reliability adjustment and credited amount, then update the account's
-   Search or Validation aggregate and Reliability score. Ensure each effect
-   can be applied once even if validation and adjudication are retried.
+1. Passing individual validation does not yet change Reliability. Once the
+   final range decision accepts the job, apply its +1 Credit and +1 Reliability
+   after required winner checks and dependent ingestion are complete. Apply a
+   -1 penalty when individual validation fails and a -10 penalty when a
+   three-way check identifies an inconsistent result; neither penalty is
+   offset by an unearned positive point.
+2. In retry-safe transactions, record each finalized per-job Credit and
+   Reliability adjustment, then update the account's Search or Validation
+   aggregate and Reliability score. Ensure each effect can be applied once
+   even if validation and adjudication are retried.
 3. Apply the rewards once per accepted job, including both accepted jobs when
    pair validation agrees. Do not use a separate per-award ledger; this follows
    Improvement 4 in [Proposal 027](027-database-structure-improvements.md).
@@ -114,8 +118,9 @@ Primary, replay, and tie-break assignments all cover one complete nine-nibble
 candidate range. Equal weights avoid making trusted status or role selection a
 pay-rate multiplier and implement Proposal 029 Q4's decision to credit every
 accepted job once. Search versus Validation remains visible as a category.
-Reliability tracks successful individual validation and the separate penalties
-for invalid or inconsistent results.
+Reliability tracks accepted validated results and the separate penalties for
+invalid or inconsistent results. Do not award a positive point while a result
+is still awaiting comparison or review.
 
 Keep this as a fixed, versioned starting policy. Revisit the weights only if
 the assigned unit changes or benchmark data shows that roles perform
@@ -126,9 +131,9 @@ recorded at creation.
 ## Acceptance criteria
 
 - Every successful fully validated job included in the final accepted decision
-  earns exactly 1 Credit and has exactly 1 successful-validation Reliability
-  point applied. A three-way inconsistency also applies its separate
-  10-point penalty.
+  earns exactly 1 Credit and 1 Reliability point after that decision is final.
+  No positive Reliability point is granted before adjudication; a three-way
+  outlier receives the 10-point penalty without a positive point.
 - An unsubmitted expiry, an invalid result, a rejected result, an outlier, and
   a result still under review receive no Contribution Credit.
 - Trusted status changes the assurance path but never the rewards assigned to
@@ -147,6 +152,5 @@ recorded at creation.
 
 Accept or revise the starting policy: **each successful fully validated job
 included in the final accepted decision earns 1 Credit (Search for primary;
-Validation for replay or tie-break), and its successful individual validation
-adds 1 Reliability point. Trusted status changes assurance only, with no
-reward multiplier.**
+Validation for replay or tie-break) and 1 Reliability point after the decision
+is final. Trusted status changes assurance only, with no reward multiplier.**

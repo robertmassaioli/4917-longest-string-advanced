@@ -111,9 +111,11 @@ that would change the all-ties behavior and needs a separate decision.
 
 Follow [Proposal 034](034-credit-allocation-and-trust.md)'s proposed starting
 weights: each successful fully validated job included in the accepted range
-decision earns one Credit in its Search or Validation category, and successful
-individual validation adds one Reliability point. Apply Credit only after the
-Proposal 029 range decision and required winner checks are complete. A trusted
+decision earns one Credit in its Search or Validation category and one
+Reliability point after the decision is final. Passing individual validation
+alone does not increase Reliability; do not grant the point until adjudication
+accepts the result. Apply Credit only after the Proposal 029 range decision and
+required winner checks are complete. A trusted
 primary follows the trusted assurance path; trusted status does not multiply
 rewards. A valid matching verifier that was already active may earn its own
 Validation Credit and be included as a contributor. Rejected, invalid,
