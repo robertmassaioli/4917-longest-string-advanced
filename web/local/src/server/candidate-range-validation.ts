@@ -7,8 +7,8 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
   readonly #ownsDb: boolean;
   readonly #clock: () => number;
   readonly #id: () => string;
-  static readonly INVALID_PENALTY = 2;
-  static readonly RELIABILITY_POLICY_VERSION = "invalid-result-v1";
+  static readonly INVALID_PENALTY = 1;
+  static readonly RELIABILITY_POLICY_VERSION = "credit-reliability-v1";
 
   constructor(path: string | Database.Database, options: { clock?: () => number; idFactory?: () => string } = {}) {
     this.#clock = options.clock ?? Date.now; this.#id = options.idFactory ?? (() => crypto.randomUUID());
@@ -92,7 +92,7 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
       }
       if(j.expiresAt<=now) throw new RangeError("expired or stale assignment");
       this.#db.prepare("UPDATE validation_jobs SET state='submitted',finding=?,valid=?,raw_present=1,expires_at=NULL WHERE job_id=?").run(finding,+valid,jobId);
-      if(valid){this.#db.prepare("UPDATE validation_jobs SET state='passed' WHERE job_id=?").run(jobId);this.#event(`pass:${jobId}`,j.accountId,1,"individual_validation");}
+      if(valid){this.#db.prepare("UPDATE validation_jobs SET state='passed' WHERE job_id=?").run(jobId);}
       else {this.#db.prepare("UPDATE validation_jobs SET state='failed' WHERE job_id=?").run(jobId);this.#event(`invalid:${jobId}`,j.accountId,-CandidateRangeValidationService.INVALID_PENALTY,"individually_invalid");if(j.trusted)this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='trusted_result_invalid' WHERE range_id=?").run(j.rangeId);}
       this.#adjudicate(j.rangeId); return this.job(jobId);
     }).immediate();
@@ -101,7 +101,13 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
   #adjudicate(range:string):void {
     let jobs=this.jobs(range); const primary=jobs.find(j=>j.role==="primary"), replay=jobs.find(j=>j.role==="replay"), tie=jobs.find(j=>j.role==="tie_break");
     if(primary?.valid===false||replay?.valid===false||tie?.valid===false){if(!(primary?.trusted&&primary.valid===false)&&!(replay?.trusted&&replay.valid===false)&&!(tie?.trusted&&tie.valid===false))this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='invalid_result' WHERE range_id=? AND state!='accepted'").run(range);return;}
-    if(primary?.trusted&&(primary.state==="passed"||primary.state==="accepted")) {if(replay?.state==="passed"&&replay.finding!==primary.finding)this.#negative(replay);this.#accept(range,[primary]);return;}
+    if(primary?.trusted&&(primary.state==="passed"||primary.state==="accepted")) {
+      if(replay?.state==="passed") {
+        if(replay.finding===primary.finding)this.#accept(range,[primary,replay]);
+        else this.#negative(replay);
+      }
+      this.#accept(range,[primary]);return;
+    }
     if(!primary||!replay||primary.state!=="passed"||replay.state!=="passed")return;
     if(primary.finding===replay.finding){this.#accept(range,[primary,replay]);return;}
     if(primary.trusted!==replay.trusted){const trusted=primary.trusted?primary:replay, untrusted=primary.trusted?replay:primary;this.#accept(range,[trusted]);this.#negative(untrusted);return;}
@@ -109,10 +115,23 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
     if(tie.state!=="passed")return;
     jobs=this.jobs(range);const votes=new Map<string,ValidationJob[]>();for(const j of jobs.filter(j=>j.valid===true)){const k=j.finding!;votes.set(k,[...(votes.get(k)??[]),j]);}
     const pair=[...votes.values()].find(v=>v.length===2);if(!pair){this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='indecisive' WHERE range_id=?").run(range);return;}
-    const outlier=jobs.find(j=>j.valid===true&&!pair.includes(j))!;this.#db.prepare("UPDATE validation_jobs SET state='rejected' WHERE job_id=? AND state='passed'").run(outlier.jobId);for(const j of pair)this.#event(`agreement:${range}:${j.jobId}`,j.accountId,1,"three_way_agreement");this.#event(`outlier:${range}:${outlier.jobId}`,outlier.accountId,-10,"three_way_outlier");this.#accept(range,pair);
+    const outlier=jobs.find(j=>j.valid===true&&!pair.includes(j))!;
+    for(const j of pair)this.#event(`agreement:${range}:${j.jobId}`,j.accountId,1,"three_way_agreement");
+    this.#event(`outlier:${range}:${outlier.jobId}`,outlier.accountId,-10,"three_way_outlier");
+    const trusted=jobs.filter(j=>j.valid===true&&j.trusted);
+    const trustedOutlier=trusted.some(j=>j.jobId===outlier.jobId);
+    if(trustedOutlier) {
+      for(const j of pair)this.#negative(j);
+      this.#db.prepare("UPDATE validation_jobs SET state='rejected' WHERE job_id IN (?,?) AND state='passed'").run(pair[0].jobId,pair[1].jobId);
+      this.#accept(range,[]);
+      this.#db.prepare("UPDATE validation_jobs SET state='accepted' WHERE job_id=? AND state='passed'").run(outlier.jobId);
+      return;
+    }
+    if(trusted.length===1) this.#negative(outlier);
+    this.#accept(range,pair);
   }
   #negative(job:ValidationJob):void {const changed=this.#db.prepare("UPDATE validation_jobs SET negative_recorded=1,state='rejected' WHERE job_id=? AND negative_recorded=0").run(job.jobId);if(changed.changes)this.#db.prepare("INSERT OR IGNORE INTO validation_events VALUES(?,?,?,?,?)").run(`negative:${job.jobId}`,job.accountId,0,"trusted_override_discrepancy","negative-outcome-v1");}
-  #accept(range:string,jobs:ValidationJob[]):void {const changed=this.#db.prepare("UPDATE validation_ranges SET state='accepted',reason=NULL WHERE range_id=? AND state!='accepted'").run(range);if(!changed.changes)return;for(const j of jobs){const c=this.#db.prepare("UPDATE validation_jobs SET state='accepted',credited=1 WHERE job_id=? AND credited=0").run(j.jobId);if(c.changes)this.#db.prepare("UPDATE validation_accounts SET credit=credit+1 WHERE account_id=?").run(j.accountId);} }
+  #accept(range:string,jobs:ValidationJob[]):void {this.#db.prepare("UPDATE validation_ranges SET state='accepted',reason=NULL WHERE range_id=? AND state!='accepted'").run(range);for(const j of jobs){const c=this.#db.prepare("UPDATE validation_jobs SET state='accepted',credited=1 WHERE job_id=? AND credited=0").run(j.jobId);if(c.changes){this.#db.prepare("UPDATE validation_accounts SET credit=credit+1 WHERE account_id=?").run(j.accountId);this.#event(`accepted:${j.jobId}`,j.accountId,1,"fully_validated_job");}} }
   adminSelect(rangeId:string,jobId:string):void {this.#db.transaction(()=>{const j=this.job(jobId);if(j.rangeId!==rangeId||j.valid!==true)throw new RangeError("review selection must be a passing result for this range");const r=this.range(rangeId);if(r.state==="accepted"&&j.state==="accepted")return;if(r.state!=="needs_review")throw new RangeError("range is not under review");this.#accept(rangeId,[j]);}).immediate();}
   adminRejectAllAndRestart(rangeId:string):void {this.#db.transaction(()=>{const r=this.range(rangeId);if(r.state!=="needs_review")throw new RangeError("range is not under review");this.#db.prepare("INSERT INTO validation_cycles VALUES(?,?,?,'rejected_all_restart')").run(rangeId,r.cycle,r.expiries);this.#db.prepare("UPDATE validation_jobs SET state='rejected' WHERE range_id=? AND cycle=? AND state NOT IN ('failed','rejected')").run(rangeId,r.cycle);this.#db.prepare("UPDATE validation_ranges SET cycle=cycle+1,expiries=0,state='primary_available',reason=NULL,ingestion_complete=0,cleanup_eligible_at=NULL WHERE range_id=?").run(rangeId);this.#queue(rangeId,"primary");}).immediate();}
   #cleanupRange(rangeId:string):number {return this.#db.transaction(()=>{
