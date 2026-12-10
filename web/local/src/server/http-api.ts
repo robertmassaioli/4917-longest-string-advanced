@@ -2,33 +2,26 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createAdaptorServer } from "@hono/node-server";
-import { Hono } from "hono";
-import { CANDIDATE_RANGE_SIZE, parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
+import { Hono, type MiddlewareHandler } from "hono";
+import { parseDecimalUint, UINT64_EXCLUSIVE_END } from "../../../../shared/domain.ts";
 import { accountForRequest, enforceSameOrigin, guestForRequest, HttpError, privateHeaders, requestHostUrl, serveStatic } from "./http-api/http.ts";
 import { registerAuthRoutes } from "./http-api/routes/auth.ts";
 import { registerPublicRoutes } from "./http-api/routes/public.ts";
 import { registerRunRoutes } from "./http-api/routes/runs.ts";
 import type { LocalApiEnvironment, LocalApiOptions, LocalApiService } from "./http-api/types.ts";
+import { protobufError, ProtobufTransportError } from "../../../../shared/protobuf.ts";
 
 export type { LocalApiOptions } from "./http-api/types.ts";
 
 /** Build the application as composable routes and middleware, then adapt it to Node's HTTP server. */
 export function createLocalApiServer(service: LocalApiService, options: LocalApiOptions = {}) {
   const maxRequestBytes = options.maxRequestBytes ?? 16 * 1024;
-  const maxUnitSize = parseDecimalUint(options.maxCandidatesPerUnit ?? CANDIDATE_RANGE_SIZE.toString(), "maxCandidatesPerUnit", UINT64_EXCLUSIVE_END);
-  if (maxUnitSize !== CANDIDATE_RANGE_SIZE) throw new RangeError("maxCandidatesPerUnit must equal one full length-16 candidate range");
-  const leaseDurationMs = options.leaseDurationMs ?? 120_000;
   const maxOutstandingUnits = options.maxOutstandingUnitsPerRun ?? 10;
   const maxOutstandingCandidates = parseDecimalUint(options.maxOutstandingCandidatesPerRun ?? "687194767360",
     "maxOutstandingCandidatesPerRun", UINT64_EXCLUSIVE_END);
-  const leaseRenewalIntervalMs = options.leaseRenewalIntervalMs ?? Math.max(100, Math.floor(leaseDurationMs / 3));
   if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0) throw new RangeError("maxRequestBytes must be a positive safe integer");
-  if (!Number.isSafeInteger(leaseDurationMs) || leaseDurationMs <= 0) throw new RangeError("leaseDurationMs must be a positive safe integer");
   if (!Number.isSafeInteger(maxOutstandingUnits) || maxOutstandingUnits <= 0) throw new RangeError("maxOutstandingUnitsPerRun must be a positive safe integer");
   if (maxOutstandingCandidates === 0n) throw new RangeError("maxOutstandingCandidatesPerRun must be positive");
-  if (!Number.isSafeInteger(leaseRenewalIntervalMs) || leaseRenewalIntervalMs <= 0 || leaseRenewalIntervalMs >= leaseDurationMs) {
-    throw new RangeError("leaseRenewalIntervalMs must be positive and shorter than leaseDurationMs");
-  }
   const idFactory = options.idFactory ?? randomUUID;
   const tokenFactory = options.tokenFactory ?? (() => randomBytes(32).toString("base64url"));
 
@@ -48,7 +41,17 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
     }
   });
 
+  app.use("/api/v1/*", requireProtobufAccept);
+
   app.onError((error, context) => {
+    if (isProtobufRoute(context.req.path)) {
+      if (error instanceof ProtobufTransportError)
+        return protobufError(error.code, error.message, error.status);
+      if (error instanceof HttpError) return protobufError("request_failed", error.message, error.status);
+      if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)
+        return protobufError("invalid_request", error.message, 400);
+      return protobufError("internal_error", "internal server error", 500, true);
+    }
     if (error instanceof HttpError) return context.json({ error: error.message }, error.status);
     if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)
       return context.json({ error: error.message }, 400);
@@ -61,9 +64,9 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
   });
 
   registerAuthRoutes(app, service, options, maxRequestBytes, idFactory, tokenFactory);
-  registerPublicRoutes(app, service, options, leaseDurationMs, leaseRenewalIntervalMs, maxOutstandingUnits, maxOutstandingCandidates);
+  registerPublicRoutes(app, service, options, maxOutstandingUnits, maxOutstandingCandidates);
   registerRunRoutes(app, service, {
-    maxRequestBytes, maxUnitSize, maxOutstandingUnits, maxOutstandingCandidates, leaseDurationMs,
+    maxRequestBytes, maxOutstandingUnits, maxOutstandingCandidates,
     idFactory, campaigns: options.campaigns,
     accountAuth: options.accountAuth, emailAuth: options.emailAuth,
   });
@@ -81,6 +84,17 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
 
   return createAdaptorServer({ fetch: (request, bindings) => app.fetch(request, bindings) }) as Server;
 }
+
+function isProtobufRoute(path: string): boolean {
+  return path.startsWith("/api/v1/");
+}
+
+const requireProtobufAccept: MiddlewareHandler<LocalApiEnvironment> = async (context, next) => {
+  const accept = context.req.header("Accept")?.split(",").some(value =>
+    value.trim().split(";", 1)[0]?.toLowerCase() === "application/protobuf");
+  if (!accept) return protobufError("unsupported_media_type", "Accept must include application/protobuf", 406);
+  await next();
+};
 
 /** Bind the adapted server to IPv4 loopback only. */
 export function listenLocalApi(server: ReturnType<typeof createLocalApiServer>, port = 0): Promise<AddressInfo> {

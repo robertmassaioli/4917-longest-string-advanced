@@ -1,30 +1,35 @@
 import { createHash } from "node:crypto";
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
-import { HttpError, cookieToken, parseObject, publicRequestOrigin, readJson, requireEmptyForm } from "../http.ts";
+import { HttpError, cookieToken, publicRequestOrigin, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
-import type { ApplicationPort } from "../../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../../coordinator/core/application-port.ts";
+import Protobuf from "../../../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
+import { protobufResponse, decodeProtobufRequest } from "../../../../../../shared/protobuf.ts";
 
 export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, options: LocalApiOptions, maxRequestBytes: number,
   idFactory: () => string, tokenFactory: () => string): void {
-  app.post("/api/guest-session", async context => {
-    parseObject(await readJson(context.req.raw, maxRequestBytes), []);
+  app.post("/api/v1/guest-session", async context => {
+    await decodeProtobufRequest(context.req.raw, maxRequestBytes, Protobuf.GuestSessionRequest);
     const token = tokenFactory();
     if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) throw new Error("tokenFactory must return a base64url token of at least 32 characters");
     const tokenHash = createHash("sha256").update(token, "utf8").digest("hex");
     const guest = await service.createGuestSession(tokenHash, idFactory());
-    context.header("Set-Cookie", `p18_guest=${token}; HttpOnly; SameSite=Lax; Path=/`);
-    return context.json({ guestSession: { createdAt: guest.createdAt } }, 201);
+    const response = protobufResponse(new Protobuf.GuestSessionResponse()
+      .setCreatedAtMs(String(Date.parse(guest.createdAt))), 201);
+    response.headers.append("Set-Cookie", `p18_guest=${token}; HttpOnly; SameSite=Lax; Path=/`);
+    return response;
   });
 
-  app.post("/api/dev/magic-link", async context => {
+  app.post("/api/v1/dev/magic-link", async context => {
     if (!options.emailAuth?.devMagicLinksEnabled || !options.emailAuth.requestDevelopmentMagicLink)
       throw new HttpError(404, "development sign-in links are not available");
-    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["email"]);
-    if (typeof body.email !== "string") throw new HttpError(400, "email is required");
+    const body = await decodeProtobufRequest(context.req.raw, maxRequestBytes, Protobuf.DevMagicLinkRequest);
+    const email = body.getEmail();
+    if (!email) throw new HttpError(400, "email is required");
     try {
       const callbackOrigin = publicRequestOrigin(context.req.raw, context.get("requestOrigin"), options.publicOrigin);
-      const url = await options.emailAuth.requestDevelopmentMagicLink(body.email, `${callbackOrigin.origin}/`, context.req.raw.headers);
-      return context.json({ url });
+      const url = await options.emailAuth.requestDevelopmentMagicLink(email, `${callbackOrigin.origin}/`, context.req.raw.headers);
+      return protobufResponse(new Protobuf.DevMagicLinkResponse().setUrl(url));
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
       throw new HttpError(503, "could not create a development sign-in link");
@@ -38,7 +43,7 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     try {
       const contentType = context.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (contentType === "application/x-www-form-urlencoded") await requireEmptyForm(context.req.raw, maxRequestBytes);
-      else parseObject(await readJson(context.req.raw, maxRequestBytes), []);
+      else throw new HttpError(415, "Content-Type must be application/x-www-form-urlencoded");
       const guest = await guestBinding(context.req.raw, service);
       const authorizationUrl = await options.accountAuth.loginForOrigin(context.get("requestOrigin").origin)
         .begin(provider, guest);
@@ -69,7 +74,7 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     }
   });
 
-  app.post("/api/account/logout", async context => {
+  app.post("/api/v1/account/logout", async context => {
     const accountToken = cookieToken(context.req.raw, "p18_account");
     if (accountToken && options.accountAuth)
       await options.accountAuth.accounts.revokeSession(accountSessionTokenHash(accountToken)).catch(() => false);
@@ -77,16 +82,27 @@ export function registerAuthRoutes(app: LocalApiApp, service: ApplicationPort, o
     return context.body(null, 204);
   });
 
-  app.get("/api/account/session", async context => {
+  app.get("/api/v1/account/session", async context => {
     const accountToken = cookieToken(context.req.raw, "p18_account");
     const legacyAccount = accountToken && options.accountAuth
       ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken)) : undefined;
     const emailAccount = options.emailAuth ? await options.emailAuth.accountForRequest(context.req.raw.headers) : undefined;
-    const authenticated = !!(legacyAccount ?? emailAccount);
+    const accountId = legacyAccount ?? emailAccount;
+    const authenticated = !!accountId;
+    const robohashId = accountId && options.accountAuth
+      ? await options.accountAuth.accounts.robohashIdForAccount(accountId) : undefined;
+    const aliasProfile = accountId && options.contributions?.readAlias
+      ? await options.contributions.readAlias(accountId) : undefined;
     const user = emailAccount && options.emailAuth?.profileForRequest
       ? await options.emailAuth.profileForRequest(context.req.raw.headers) : undefined;
-    return context.json({ authenticated, ...(user ? { user } : {}), ...(options.emailAuth ? { emailAuthEnabled: true,
-      devMagicLinksEnabled: options.emailAuth.devMagicLinksEnabled ?? false } : {}) }, authenticated ? 200 : 401);
+    const response = new Protobuf.AccountSessionResponse().setAuthenticated(authenticated)
+      .setAliasSelected(!!aliasProfile && aliasProfile.alias !== null && aliasProfile.optedIn && !aliasProfile.deleted)
+      .setEmailAuthEnabled(!!options.emailAuth)
+      .setDevMagicLinksEnabled(options.emailAuth?.devMagicLinksEnabled ?? false);
+    if (robohashId) response.setRobohashId(robohashId);
+    if (aliasProfile?.alias !== null && aliasProfile?.alias !== undefined) response.setAlias(aliasProfile.alias);
+    if (user) response.setUser(new Protobuf.SessionUser().setName(user.name).setEmail(user.email));
+    return protobufResponse(response, authenticated ? 200 : 401);
   });
 }
 

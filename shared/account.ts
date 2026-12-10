@@ -11,6 +11,8 @@ export interface ProviderIdentity {
 
 export interface Account {
   accountId: string;
+  /** Stable, randomly generated public seed used only to select this account's RoboHash avatar. */
+  robohashId: string;
   identity: ProviderIdentity;
   createdAt: string;
 }
@@ -54,6 +56,7 @@ export interface AccountStore {
   createAccount(identity: ProviderIdentity, accountId: string): Promise<Account>;
   ensureBetterAuthAccount(userId: string, accountId: string): Promise<string>;
   accountForBetterAuthUser(userId: string): Promise<string | undefined>;
+  robohashIdForAccount(accountId: string): Promise<string | undefined>;
   createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession>;
   accountForSessionHash(tokenHash: string, nowMs: number): Promise<string | undefined>;
   revokeAccountSession(tokenHash: string, nowMs: number): Promise<boolean>;
@@ -103,6 +106,11 @@ export class AccountService {
   async accountForBetterAuthUser(userId: string): Promise<string | undefined> {
     required(userId, "userId");
     return this.#store.accountForBetterAuthUser(userId);
+  }
+
+  async robohashIdForAccount(accountId: string): Promise<string | undefined> {
+    required(accountId, "accountId");
+    return this.#store.robohashIdForAccount(accountId);
   }
 
   async createSession(tokenHash: string, accountId: string, lifetimeMs: number): Promise<AccountSession> {

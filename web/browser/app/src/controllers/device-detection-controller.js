@@ -220,12 +220,13 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
   }
   const cpuChoices = [results.cpu, results["cpu-multicore"]].filter(result => result?.rate > 0);
   const fastestCpu = cpuChoices.sort((left, right) => right.rate - left.rate)[0];
-  // Auto is a preference order, not a fastest-backend selector: use WebGPU
-  // whenever the measured path is usable, then the configured CPU worker pool.
-  const recommendedBackend = results.webgpu?.rate > 0 ? "gpu" : fastestCpu ? "cpu" : null;
+  const fastestBackend = [fastestCpu, results.webgpu].filter(result => result?.rate > 0)
+    .sort((left, right) => right.rate - left.rate)[0] ?? null;
+  const recommendedBackend = fastestBackend === results.webgpu ? "gpu" : fastestBackend ? "cpu" : null;
   return {
     cpu: results.cpu, cpuMulticore: results["cpu-multicore"] ?? null, cpuWorkers,
     fastestCpuBackend: fastestCpu === results["cpu-multicore"] ? "cpu-multicore" : fastestCpu ? "cpu" : null,
+    fastestBackend: recommendedBackend,
     gpu: results.webgpu, recommendedBackend, length: SPEED_TEST_LENGTH,
     environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration.",
   };

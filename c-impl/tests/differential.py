@@ -63,27 +63,33 @@ def main():
         for key, value in want.items():
             if got[key] != value:
                 raise SystemExit(f'step case {index} {case=} {key}: C={got[key]!r}, Haskell={value!r}')
-    # The two-cell exhaustive C search must agree with the Haskell-core
-    # baseline on every halt and on the best score and tied winners. The C
-    # search runs to exact halt/cycle classification; Haskell runs are bounded
-    # generously, and a missed late halt would show up as a halt-count mismatch.
+    # The two-cell C search must agree with the Haskell-core baseline on the
+    # best score and tied winners. C omits leading-zero IDs and statically
+    # prunes candidates that cannot produce output, so its executed halt count
+    # is not comparable to an exhaustive Haskell halt count. Check that those
+    # candidate groups still account for the full search space.
     length, limit = 2, 10000
     candidates = [[a, b] for a in range(16) for b in range(16)]
     search_rows = ''.join('run|' + ','.join(map(str, p)) + '|' + str(limit) + '\n' for p in candidates)
     search_oracle = subprocess.run([args.stack, 'exec', '--', '4917-oracle'], cwd=args.haskell_dir,
                                    input=search_rows, text=True, capture_output=True,
                                    timeout=180, check=True).stdout.splitlines()
-    winners = []; best = -1; complete = 0
+    winners = []; best = -1
     for program, row in zip(candidates, search_oracle):
         fields = row.split('\t')
         if fields[0] == 'halted':
-            complete += 1; score = int(fields[7])
+            score = int(fields[7])
             if score > best: best = score; winners = [program]
             elif score == best: winners.append(program)
     c_search = subprocess.run([args.c, 'search', '--length', str(length), '--json'],
                               text=True, capture_output=True, timeout=10, check=True)
     got_search = json.loads(c_search.stdout)
-    if (int(got_search['candidate_count']) != len(candidates) or int(got_search['halted']) != complete or
+    executed = int(got_search['candidate_count'])
+    skipped = int(got_search['skipped_candidate_count'])
+    statically_pruned = int(got_search['statically_pruned'])
+    if (int(got_search['search_space_count']) != len(candidates) or
+        executed + skipped != len(candidates) or skipped - statically_pruned != 16 or
+        int(got_search['halted']) + int(got_search['cycled']) + int(got_search['errors']) != executed or
         int(got_search['best_output_characters']) != best or int(got_search['winner_count']) != len(winners) or
         got_search['first_winner'] != winners[0]):
         raise SystemExit(f'search differs from exhaustive Haskell baseline: C={got_search}, Haskell best={best}, winners={len(winners)}')

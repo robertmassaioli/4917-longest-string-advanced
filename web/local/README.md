@@ -133,13 +133,17 @@ the exact callback URI for the local origin and port, for example
 `http://127.0.0.1:8000/api/account/callback/github`.
 
 The browser starts login with a same-origin empty form POST to
-`/api/account/{google|github}/start` and logs out with `POST /api/account/logout`.
-The provider callback is a GET.
+`/api/account/{google|github}/start` and logs out with
+`POST /api/v1/account/logout`. The provider callback is a GET.
 Successful login sets the opaque `p18_account` HttpOnly cookie; the guest cookie
 uses SameSite=Lax so the provider's top-level callback can carry the initiating
-guest session. `GET /api/account/session` returns only
-`{ "authenticated": true }` or `{ "authenticated": false }` (200 or 401).
-Provider access tokens and email/profile claims are not retained.
+guest session. `GET /api/v1/account/session` returns an
+`AccountSessionResponse` Protobuf message (200 or 401).
+Provider access tokens and email/profile claims are not retained. Better Auth's
+own `/api/auth/*` endpoints remain a named protocol exception: their sign-in
+and sign-out handlers require Better Auth's JSON/form protocol. The app-owned
+session and development-link APIs use Protobuf; provider-start and callback
+routes retain ordinary HTTP forms and redirects.
 
 ## Local backup and restore
 
@@ -177,3 +181,33 @@ startup. `AccountService` exposes `canReadGuestHistory` for account-backed
 history reads while guest principals remain limited to their own guest ID.
 Provider OAuth callbacks and UI are a separate slice; this store does not
 match email addresses or usernames.
+
+### Protobuf API generation
+
+The versioned application data API uses binary Protocol Buffers at `/api/v1/`.
+Install the standard Protocol Buffers compiler (`protoc` 36.2) and the npm
+dependencies used by the shared package and local/browser apps:
+
+```sh
+npm --prefix shared ci
+npm --prefix web/local ci
+npm --prefix web/browser ci
+```
+
+Then generate the browser and server message classes with:
+
+```sh
+npm --prefix shared run generate
+```
+
+The generator checks the `protoc` version before writing output. It writes
+ignored files under `shared/generated/proto/`; rerun it after a clean clone,
+and before running individual Node test commands that import Protobuf classes.
+The normal `shared` and `web/local` npm test commands, local service start, and
+browser UI build generate classes automatically. The `.proto` files under
+`shared/proto/` are authoritative. Generation uses the official `protoc-gen-js`
+JavaScript plugin and the `google-protobuf` runtime; generated files are build
+artifacts and must not be committed or edited by hand. The API uses
+`application/protobuf` for these binary messages. Unsigned 64-bit values use
+decimal-string JS bindings (`jstype = JS_STRING`) to avoid precision loss in
+JavaScript.

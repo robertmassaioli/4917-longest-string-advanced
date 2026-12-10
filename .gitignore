@@ -22,6 +22,7 @@ program_cache.json
 *.cache
 web/browser/node_modules/
 shared/node_modules/
+shared/generated/
 web/local/node_modules/
 web/local/data/
 build/

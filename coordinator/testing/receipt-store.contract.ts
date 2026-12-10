@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import { CANDIDATE_RANGE_SIZE, canonicalUnitResultBytes, parseCanonicalUnitResult, type AssignedInterval, type CanonicalUnitResult } from "../../shared/domain.ts";
-import type { ApplicationPort, Awaitable, Campaign } from "../core/contracts.ts";
+import type { ApplicationPort } from "../core/application-port.ts";
+import type { Awaitable, Campaign } from "../core/contracts.ts";
 import { prepareReceiptCommand, type ReceiptStore } from "../core/receipt-store.ts";
 
 export interface ReceiptStoreContractFixture {
@@ -15,16 +16,16 @@ export interface ReceiptStoreContractFixture {
 export type ReceiptStoreContractFactory = () => Awaitable<ReceiptStoreContractFixture>;
 
 function digest(result: CanonicalUnitResult, assignment: AssignedInterval): string {
-  return createHash("sha256").update(canonicalUnitResultBytes(result), "utf8").digest("hex");
+  return createHash("sha256").update(canonicalUnitResultBytes(result, assignment), "utf8").digest("hex");
 }
 
 function report(assignment: AssignedInterval): Omit<CanonicalUnitResult, "validation"> {
   const count = (BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId)).toString();
   const result = parseCanonicalUnitResult({
     protocolVersion: assignment.protocolVersion, kind: "unit-result", jobId: assignment.jobId,
-    campaignId: assignment.campaignId, runId: assignment.runId, length: assignment.length,
-    interval: assignment.interval, leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
-    outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, bestScore: null, winners: [],
+    campaignId: assignment.campaignId, runId: assignment.runId,
+    leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+    outcomes: { halted: "0", cycled: "0", pruned: count, errors: "0" }, winnersByLength: {},
   }, assignment);
   const { validation: _validation, ...wire } = result;
   return wire;
@@ -47,9 +48,8 @@ export function registerReceiptStoreContract(name: string, factory: ReceiptStore
         assert.equal(lease.status, "leased");
         if (lease.status !== "leased") return;
         const result = report(lease.assignment);
-        const contentHash = digest(parseCanonicalUnitResult(result, lease.assignment), lease.assignment);
         const command = prepareReceiptCommand({ submissionId: "receipt-store-submission", ownerId: guest.guestId,
-          assignment: lease.assignment, result, contentHash }, digest);
+          assignment: lease.assignment, result }, digest);
         const first = await fixture.receipts.receive(command);
         assert.equal(first.state, "received");
         assert.equal(first.validation, "pending");

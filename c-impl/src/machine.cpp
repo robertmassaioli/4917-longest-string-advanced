@@ -4,17 +4,35 @@
 
 #include <algorithm>
 #include <cstring>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 
-using i4917_resume_key = std::array<uint8_t, I4917_MEMORY_SIZE + 3>;
+struct i4917_resume_key {
+    std::array<uint8_t, I4917_MEMORY_SIZE> memory{};
+    uint8_t r0 = 0;
+    uint8_t r1 = 0;
+    uint8_t pc = 0;
+
+    friend bool operator==(const i4917_resume_key &a, const i4917_resume_key &b) {
+        return a.memory == b.memory && a.r0 == b.r0 && a.r1 == b.r1 && a.pc == b.pc;
+    }
+    friend bool operator<(const i4917_resume_key &a, const i4917_resume_key &b) {
+        return std::tie(a.memory, a.r0, a.r1, a.pc) < std::tie(b.memory, b.r0, b.r1, b.pc);
+    }
+};
+
 struct i4917_resume_key_hash {
     size_t operator()(const i4917_resume_key &key) const noexcept {
         uint64_t hash = 1469598103934665603ULL;
-        for (uint8_t byte : key) {
+        const auto add = [&hash](uint8_t byte) {
             hash ^= byte;
             hash *= 1099511628211ULL;
-        }
+        };
+        for (uint8_t byte : key.memory) add(byte);
+        add(key.r0);
+        add(key.r1);
+        add(key.pc);
         return static_cast<size_t>(hash);
     }
 };
@@ -139,12 +157,12 @@ static i4917_run_result result(i4917_state s, uint64_t steps, uint64_t start_out
     return r;
 }
 
-static std::array<uint8_t, I4917_MEMORY_SIZE + 3> resumable_key(const i4917_state &s) {
-    std::array<uint8_t, I4917_MEMORY_SIZE + 3> key{};
-    std::memcpy(key.data(), s.memory, I4917_MEMORY_SIZE);
-    key[I4917_MEMORY_SIZE] = s.r0;
-    key[I4917_MEMORY_SIZE + 1] = s.r1;
-    key[I4917_MEMORY_SIZE + 2] = s.pc;
+static i4917_resume_key resumable_key(const i4917_state &s) {
+    i4917_resume_key key{};
+    std::copy(std::begin(s.memory), std::end(s.memory), key.memory.begin());
+    key.r0 = s.r0;
+    key.r1 = s.r1;
+    key.pc = s.pc;
     return key;
 }
 
@@ -865,12 +883,9 @@ bool read_u64(const uint8_t *&cursor, const uint8_t *end, uint64_t &value) {
     return true;
 }
 bool valid_resume_key(const i4917_resume_key &key) {
-    i4917_state state{};
-    std::memcpy(state.memory, key.data(), I4917_MEMORY_SIZE);
-    state.r0 = key[I4917_MEMORY_SIZE];
-    state.r1 = key[I4917_MEMORY_SIZE + 1];
-    state.pc = key[I4917_MEMORY_SIZE + 2];
-    return i4917_state_valid(&state);
+    for (size_t i = 0; i < I4917_MEMORY_SIZE; ++i)
+        if (key.memory[i] > 15) return false;
+    return key.r0 <= 15 && key.r1 <= 15 && key.pc <= 15;
 }
 } // namespace
 
@@ -902,8 +917,11 @@ bool i4917_resume_checkpoint_write(const i4917_resumable *evaluation,
     std::vector<i4917_resume_key> ordered(evaluation->visited.begin(), evaluation->visited.end());
     std::sort(ordered.begin(), ordered.end());
     for (const auto &key : ordered) {
-        std::memcpy(cursor, key.data(), key.size());
-        cursor += key.size();
+        std::memcpy(cursor, key.memory.data(), key.memory.size());
+        cursor += key.memory.size();
+        *cursor++ = key.r0;
+        *cursor++ = key.r1;
+        *cursor++ = key.pc;
     }
     return static_cast<size_t>(cursor - buffer) == required;
 }
@@ -947,8 +965,11 @@ i4917_resumable *i4917_resume_checkpoint_restore(const uint8_t *buffer,
 
     while (visited_count-- > 0) {
         i4917_resume_key key{};
-        std::memcpy(key.data(), cursor, key.size());
-        cursor += key.size();
+        std::memcpy(key.memory.data(), cursor, key.memory.size());
+        cursor += key.memory.size();
+        key.r0 = *cursor++;
+        key.r1 = *cursor++;
+        key.pc = *cursor++;
         if (!valid_resume_key(key) || !evaluation->visited.insert(key).second) {
             delete evaluation;
             return nullptr;

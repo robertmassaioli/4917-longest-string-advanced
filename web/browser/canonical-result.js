@@ -1,19 +1,18 @@
 /**
- * Canonical v1 worker-result hash bytes. Keep this fixed-order JSON array in
- * sync with shared/domain.ts:canonicalUnitResultBytes. Every exact quantity
- * except the declared length is canonical decimal text.
+ * Canonical v3 result digest bytes. Keep this fixed-order JSON array in sync
+ * with shared/domain.ts:canonicalUnitResultBytes. This digest is server-side
+ * idempotency metadata; clients do not include it in submissions.
  */
-export function canonicalUnitResultBytes(result) {
+export function canonicalUnitResultBytes(result, assignment) {
   return JSON.stringify([
-    "proposal18-unit-result-v1",
+    "proposal18-unit-result-v3",
     result.protocolVersion,
     result.kind,
     result.jobId,
     result.campaignId,
     result.runId,
-    result.length,
-    result.interval.startId,
-    result.interval.endId,
+    assignment.interval.startId,
+    assignment.interval.endId,
     result.leaseGeneration,
     result.evaluator.semanticsRevision,
     result.evaluator.buildId,
@@ -21,15 +20,18 @@ export function canonicalUnitResultBytes(result) {
     result.outcomes.cycled,
     result.outcomes.pruned,
     result.outcomes.errors,
-    result.bestScore,
-    result.winners.map(winner => [winner.id, winner.score]),
+    Object.keys(result.winnersByLength).sort((a, b) => Number(a) - Number(b)).map(length => [
+      length,
+      result.winnersByLength[length].bestScore,
+      result.winnersByLength[length].winners.map(winner => winner.id),
+    ]),
   ]);
 }
 
-export async function hashUnitResult(result) {
+export async function hashUnitResult(result, assignment) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(canonicalUnitResultBytes(result)),
+    new TextEncoder().encode(canonicalUnitResultBytes(result, assignment)),
   );
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }

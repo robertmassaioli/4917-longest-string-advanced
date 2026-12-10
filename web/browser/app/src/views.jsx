@@ -6,6 +6,7 @@ import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMUL
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
 import { encodeProgramId } from "../../candidate-range.js";
+import { ApiError, DevMagicLinkRequest, DevMagicLinkResponse, GuestSessionRequest, GuestSessionResponse } from "../../protobuf-api.js";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -174,20 +175,30 @@ function useWakeLockWhile(active) {
   return begin;
 }
 
-export function AppShell({ account, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
+export function AppShell({ account, leaderboard = { state: "loading", rows: [] }, personalWinners = { state: "hidden", rows: [] }, onSignOut, liveRun = { available: false, state: "idle" }, children }) {
   const location = useLocation();
   const [moreOpen, setMoreOpen] = React.useState(false);
-  React.useEffect(() => setMoreOpen(false), [location.pathname]);
+  const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const accountMenuRef = React.useRef(null);
+  React.useEffect(() => { setMoreOpen(false); setAccountMenuOpen(false); }, [location.pathname]);
   React.useEffect(() => {
-    if (!moreOpen) return undefined;
-    const onKeyDown = event => { if (event.key === "Escape") setMoreOpen(false); };
+    if (!accountMenuOpen) return undefined;
+    const onKeyDown = event => { if (event.key === "Escape") setAccountMenuOpen(false); };
+    const onPointerDown = event => { if (!accountMenuRef.current?.contains(event.target)) setAccountMenuOpen(false); };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [moreOpen]);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => { window.removeEventListener("keydown", onKeyDown); document.removeEventListener("pointerdown", onPointerDown); };
+  }, [accountMenuOpen]);
   const hasLiveRun = liveRun.available && liveRun.state !== "idle";
   const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login"].includes(location.pathname);
+  const ownContribution = account?.robohashId && leaderboard?.state === "ready"
+    ? leaderboard.rows.find(row => row.robohashId === account.robohashId) : undefined;
+  const longestProgramLength = personalWinners?.state === "ready" && personalWinners.rows.length
+    ? Math.max(...personalWinners.rows.map(row => row.programLength)) : undefined;
+  const accountCredits = ownContribution?.lifetime?.total;
+  const accountTitle = account?.user?.name || account?.user?.email || "Your account";
   return <div className="site-shell" data-account-state={account?.state ?? "loading"}>
-    <header className="topbar">
+    <header className={`topbar${accountMenuOpen ? " account-menu-open" : ""}`}>
       <Link className="brand" to="/" aria-label="4917 volunteer search home"><img className="brand-mark" src="/brand-mark.svg" alt="" /><span>Search volunteers</span></Link>
       <nav aria-label="Main navigation">
         <NavLink to="/" end>Campaign</NavLink>
@@ -197,10 +208,36 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/leaderboard">Leaderboard</NavLink>
         <NavLink to="/emulator">Program emulator</NavLink>
         <NavLink to="/generalize">Generalize</NavLink>
-        {account?.state === "signed-in" && <NavLink to="/account">Account</NavLink>}
       </nav>
-      <div className="account-nav">
-        {account?.state === "signed-in" ? <><span className="signed-in-label">Signed in</span>{account.signOutError && <span className="sign-out-error" role="alert">{account.signOutError}</span>}<button className="button button-quiet account-header-signout" disabled={account.signingOut} onClick={onSignOut}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> :
+      <div className="account-nav" ref={accountMenuRef}>
+        {account?.state === "signed-in" ? <>
+          <button className="account-menu-trigger" type="button" aria-label={`Open account menu for ${accountTitle}`} aria-expanded={accountMenuOpen} aria-controls="signed-in-contributor-menu" onClick={() => setAccountMenuOpen(open => !open)}>
+            {account.robohashId ? <img className="account-avatar" src={robohashUrl(account.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="account-avatar account-avatar-fallback" aria-hidden="true">49</span>}
+            <span className="account-trigger-copy"><strong>{account.user?.name || "Account"}</strong><small>Contributor</small></span><span className="account-trigger-chevron" aria-hidden="true">⌄</span>
+          </button>
+          {accountMenuOpen && <>
+            <button className="contributor-menu-backdrop" type="button" aria-label="Close account menu" onClick={() => setAccountMenuOpen(false)}/>
+            <section className="contributor-menu" id="signed-in-contributor-menu" aria-label="Your contributor card">
+              <button className="contributor-menu-close" type="button" aria-label="Close account menu" onClick={() => setAccountMenuOpen(false)}>×</button>
+              <div className="contributor-menu-profile">
+                {account.robohashId ? <img className="contributor-menu-avatar" src={robohashUrl(account.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="contributor-menu-avatar account-avatar-fallback" aria-hidden="true">49</span>}
+                <div className="contributor-menu-identity"><strong>Your contribution</strong><span>{accountTitle}</span><small>{account.aliasSelected ? account.alias : account.alias ? `${account.alias} · hidden from leaderboard` : "No alias selected · contributions are uncredited"}</small></div>
+              </div>
+              <div className="contributor-menu-stats" aria-label="Contribution summary">
+                <div><strong>{accountCredits && /^(0|[1-9][0-9]*)$/.test(accountCredits) ? BigInt(accountCredits).toLocaleString() : "—"}</strong><span>Lifetime contribution credits</span></div>
+                <div><strong>{longestProgramLength ? `${longestProgramLength} nibble${longestProgramLength === 1 ? "" : "s"}` : "—"}</strong><span>Longest program found</span></div>
+              </div>
+              {!ownContribution && !longestProgramLength && <p className="contributor-menu-note">Your contribution summary will appear here when it is available.</p>}
+              <div className="contributor-menu-actions">
+                <Link className="contributor-menu-link" to="/account" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">◉</span><span>Account &amp; results</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
+                <Link className="contributor-menu-link" to="/leaderboard" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">↗</span><span>Volunteer leaderboard</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
+                {account.signOutError && <p className="contributor-menu-error" role="alert">{account.signOutError}</p>}
+                <button className="contributor-menu-link contributor-menu-signout" type="button" disabled={account.signingOut} onClick={() => { setAccountMenuOpen(false); onSignOut(); }}><span className="contributor-menu-glyph" aria-hidden="true">↪</span><span>{account.signingOut ? "Signing out…" : "Sign out"}</span></button>
+              </div>
+              <p className="contributor-menu-footnote">Your RoboHash avatar stays the same if you choose an alias later.</p>
+            </section>
+          </>}
+        </> :
           <Link className="button button-quiet account-header-action" to="/login">Sign in / create account</Link>}
       </div>
     </header>
@@ -215,7 +252,7 @@ export function AppShell({ account, onSignOut, liveRun = { available: false, sta
         <NavLink to="/leaderboard" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Leaderboard</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/emulator" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Program emulator</span><span aria-hidden="true">↗</span></NavLink>
         <NavLink to="/generalize" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Generalize</span><span aria-hidden="true">↗</span></NavLink>
-        {account?.state === "signed-in" ? <><NavLink to="/account" className={({ isActive }) => `mobile-more-link${isActive ? " active" : ""}`}><span>Account</span><span aria-hidden="true">↗</span></NavLink><button className="mobile-more-link mobile-more-signout" type="button" disabled={account.signingOut} onClick={() => { setMoreOpen(false); onSignOut(); }}>{account.signingOut ? "Signing out…" : "Sign out"}</button></> : <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
+        {account?.state !== "signed-in" && <Link className="mobile-more-link" to="/login">Sign in / create account<span aria-hidden="true">↗</span></Link>}
       </div></>}
     </nav>
     <main id="top">{children}</main>
@@ -350,7 +387,7 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
       </section>}
       {trace.length >= EMULATOR_TRACE_LIMIT && <p role="alert">Trace limit reached ({EMULATOR_TRACE_LIMIT} snapshots). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}
     </section>}
-    <details><summary>Load example</summary><h2>Notable published examples</h2><p>These are a bounded selection of validated public winner records, not a full archive. <Link to="/leaderboard">Browse the contribution leaderboard</Link>.</p>{publicWinners.state === "loading" && <p role="status">Loading published examples…</p>}{publicWinners.state === "not-ready" && <p>Public winner examples are not available yet.</p>}{["error","unavailable"].includes(publicWinners.state) && <p role="alert">Public examples could not be loaded. <button className="text-link" onClick={onRetryPublicWinners}>Retry</button></p>}{publicWinners.state === "empty" && <p>No validated public winner examples are available.</p>}{publicWinners.state === "ready" && <ul>{publicWinners.rows.map((record,i) => <li key={`${record.alias}-${record.programLength}-${record.candidateId}`}><button className="text-link" onClick={() => resetRun(record.program,{label:"Public leaderboard",alias:record.alias,outputScore:record.outputLength,contributionRank:record.contributionRank,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · {record.alias} (rank {record.contributionRank}) · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}{account.state === "signed-in" ? <><h2>My best programs</h2>{personalWinners.state === "loading" && <p role="status">Loading your best programs…</p>}{personalWinners.state === "unavailable" && <p>Your personal winner records are not available right now. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "error" && <p role="alert">Your personal best programs could not be loaded. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "empty" && <p>No personal best programs have been recorded yet.</p>}{personalWinners.state === "ready" && <ul>{personalWinners.rows.map(record => <li key={record.programLength}><button className="text-link" onClick={() => resetRun(record.program,{label:"Personal best",outputScore:record.outputLength,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}</> : account.state !== "loading" && <p><Link to="/login">Sign in</Link> to view personal best programs.</p>}</details>
+    <details><summary>Load example</summary><h2>Notable published examples</h2><p>These are a bounded selection of validated public winner records, not a full archive. <Link to="/leaderboard">Browse the contribution leaderboard</Link>.</p>{publicWinners.state === "loading" && <p role="status">Loading published examples…</p>}{publicWinners.state === "not-ready" && <p>Public winner examples are not available yet.</p>}{["error","unavailable"].includes(publicWinners.state) && <p role="alert">Public examples could not be loaded. <button className="text-link" onClick={onRetryPublicWinners}>Retry</button></p>}{publicWinners.state === "empty" && <p>No validated public winner examples are available.</p>}{publicWinners.state === "ready" && <ul>{publicWinners.rows.map((record,i) => <li className="public-winner-row" key={`${record.robohashId}-${record.programLength}-${record.candidateId}`}><img className="robohash-avatar" src={robohashUrl(record.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><button className="text-link" onClick={() => resetRun(record.program,{label:"Public leaderboard",alias:record.alias,outputScore:record.outputLength,contributionRank:record.contributionRank,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · {record.alias}{record.aliasSelected ? "" : " · uncredited"} (rank {record.contributionRank}) · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}{account.state === "signed-in" ? <><h2>My best programs</h2>{personalWinners.state === "loading" && <p role="status">Loading your best programs…</p>}{personalWinners.state === "unavailable" && <p>Your personal winner records are not available right now. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "error" && <p role="alert">Your personal best programs could not be loaded. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "empty" && <p>No personal best programs have been recorded yet.</p>}{personalWinners.state === "ready" && <ul>{personalWinners.rows.map(record => <li key={record.programLength}><button className="text-link" onClick={() => resetRun(record.program,{label:"Personal best",outputScore:record.outputLength,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}</> : account.state !== "loading" && <p><Link to="/login">Sign in</Link> to view personal best programs.</p>}</details>
   </section>;
 }
 
@@ -414,7 +451,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds measured` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
   return <section className={`device-card state-${state}`} aria-labelledby="device-heading">
     <div className="device-copy"><p className="eyebrow">OPTIONAL DEVICE CHECK</p><h2 id="device-heading">See how your browser performs</h2>
-      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. The speed test measures each available path; Automatic prefers WebGPU and falls back to your configured CPU workers.</p>
+      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. Before a run starts, its speed test selects the fastest measured path and uses that rate to size sequential candidate-range requests.</p>
       {state === "error" && <div className="device-error" role="alert"><p className="inline-error">{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
       {checking && <p className="inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
       {state === "complete" && result && <div className="calibration-results" role="status">
@@ -424,9 +461,9 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
       </div>}
       <div className="speed-test-panel" aria-labelledby="speed-test-heading">
         <h3 id="speed-test-heading">Compare evaluator speed</h3>
-        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. Automatic uses WebGPU first, then your configured CPU workers if WebGPU cannot run.</p>
+        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. The fastest measured evaluator is selected for the run.</p>
         {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.min(30, Math.floor(speedTest.progress.measuredSeconds))} of 30 seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}</div></>}
-        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Recommended default: <strong>Automatic · WebGPU first when available, then WASM CPU · {speedResult.cpuWorkers} workers</strong>. This device's speed test found {recommendation === "gpu" ? "WebGPU usable" : "WASM CPU to be the available recommended path"}; run configuration is set to Automatic and saved on this device.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so the saved compute method was not changed.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. The run will use this evaluator, and its measured rate determines how many candidate ranges are requested sequentially.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
         <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
       </div>
@@ -444,7 +481,7 @@ export function AccountView({ state = "guest", error = "", user, processedRanges
   </div>
   <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
     {bestByProgramLength.length ? <div className="table-wrap"><table><caption className="visually-hidden">Your longest-output program for each program length and the candidate range where it was found</caption><thead><tr><th scope="col">Program length</th><th scope="col">Output length</th><th scope="col">Best program</th><th scope="col">Candidate range found</th></tr></thead><tbody>{bestByProgramLength.map(record => <tr key={record.programLength}><th scope="row">{record.programLength} nibbles</th><td className="total-cell">{record.outputLength?.toLocaleString() ?? "—"}</td><td className="program-cell"><code>{record.program ?? "—"}</code></td><td>{record.candidateRange ?? "—"}</td></tr>)}</tbody></table></div> : <p className="personal-bests-empty">No personal bests have been recorded yet. Completed candidate ranges will update this table.</p>}
-  </div></div>{showSignOut && <form id="account-logout" action="/api/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
+  </div></div>{showSignOut && <form id="account-logout" action="/api/v1/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
   if (state === "unavailable") return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Sign-in status unavailable</h3><p id="account-status" role="status">{error || "Account status is temporarily unavailable."} You need an account to participate.</p></div></section>;
   return <section className="account-card"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h3>Create an account to participate</h3><p id="account-status" role="status">You need to sign in before your browser can reserve candidate ranges.</p><p>Your processed ranges and longest finds will be tracked on your account.</p></div>
     <div id="account-sign-in" className="provider-actions"><form action="/api/account/google/start" method="post"><button className="button button-light" type="submit">Continue with Google</button></form><form action="/api/account/github/start" method="post"><button className="button button-dark" type="submit">Continue with GitHub</button></form></div>
@@ -459,7 +496,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start uses your saved run configuration and requests an assigned range."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
     </div>
   </section>;
 }
@@ -498,11 +535,47 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
-        <label className="field">Ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="10" step="1" defaultValue="5"/><small>The client processes these full ranges in order and submits each result before moving to the next.</small></label>
+          <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="5" step="1" defaultValue="5"/><small>A saved speed test chooses up to five sequential ranges that fit the remaining run limits. If the full batch is estimated to finish within 30 minutes, the browser uploads all results together; otherwise it uploads each completed range promptly.</small></label>
+          <label className="field field-wide run-mode-option"><input id="solve-immediate-results" type="checkbox"/><span><strong>Send results immediately</strong><small>For testing, upload each completed range as soon as it finishes. Results still use the batch API, with one result in each request.</small></span></label>
         <label className="field">Fixed candidate range size <input id="solve-unit-size" type="number" min="68719476736" max="68719476736" step="1" defaultValue="68719476736" readOnly/><small>Every client processes the full nine-nibble suffix for one seven-nibble prefix. The browser divides that complete range among local workers.</small></label>
       </div>
       <div className="setup-footer"><p><strong>{accountState !== "signed-in" ? "Sign in before starting." : "Changes save automatically."}</strong> {accountState !== "signed-in" ? "Create an account or sign in to reserve candidate ranges." : "Return to the campaign and start when you are ready."}</p><Link className="button button-primary button-large" to="/">Back to campaign</Link></div>
     </div>
+  </div>;
+}
+
+export function RunPreflightView({ state = "idle", progress, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
+  if (state === "idle") return null;
+  const rate = plan?.fastest?.rate;
+  const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
+    ? null : plan.estimatedBatchTimeMs / 3_600_000;
+  return <div style={{ position: "fixed", inset: 0, zIndex: 100, display: "grid", placeItems: "center", padding: 20,
+    background: "rgba(2, 13, 16, .82)" }}>
+    <section role="dialog" aria-modal="true" aria-labelledby="run-preflight-title" className="setup-card"
+      style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
+      <p className="eyebrow">BEFORE YOUR RUN</p>
+      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      {state === "testing" ? <>
+        <p>We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size.</p>
+        <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
+      </> : plan?.batchSize > 0 ? <>
+        <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
+        <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong> and process them sequentially. The estimated processing time is {plan.estimatedBatchTimeMs < 60 * 60 * 1000 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
+        <p>{plan.batchUploadEligible
+          ? "The whole allocation fits within the 30-minute window, so the browser will save the completed results and send them together in one request."
+          : "This allocation is estimated to exceed 30 minutes, so the browser will upload each completed range promptly."} The plan also respects your remaining run allowance and time, the five-result request limit, and the lease safety window.</p>
+        {reusedSavedSpeedTest && <p role="status">Using the speed test saved on this device. Run the speed test again from Device Performance to refresh it.</p>}
+      </> : <>
+        <p role="alert">This device cannot finish one full candidate range within the available time and lease safety limits. Change the compute method or run settings, then try again.</p>
+      </>}
+      <div className="setup-footer">
+        <p>{state === "testing" ? "No run or candidate range is requested until this check is complete." : "You can review this estimate before the run starts."}</p>
+        <div className="setup-actions">
+          <button className="button button-light" onClick={onCancel}>Cancel</button>
+          {state === "ready" && <button className="button button-primary" onClick={onContinue} disabled={plan?.batchSize < 1}>Continue</button>}
+        </div>
+      </div>
+    </section>
   </div>;
 }
 
@@ -521,11 +594,11 @@ export function RunDashboardView({ state = "idle", message = "Automatic tries We
 
 export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null, onRetry = () => {} }) {
   return <section id="leaderboard" className="leaderboard-section" aria-labelledby="credits-heading"><div id="credits-section">
-    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Public aliases only</span></div>
-    <p className="section-intro">See each person’s accepted candidate ranges, longest program found, and contribution credits. Ranks reflect accepted contribution credits.</p>
+    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Anonymous RoboHash avatars</span></div>
+    <p className="section-intro">All accepted contributions and winning results are shown. When someone has not chosen a public alias, they appear as “No alias selected” and are marked uncredited.</p>
     <p id="credits-status" className="table-state" role="status" aria-live="polite">{state === "loading" ? "Loading the latest snapshot…" : state === "not-ready" ? "No public contribution snapshot is available yet." : state === "empty" ? "No public contributors are listed yet." : state === "error" ? "Leaderboard is temporarily unavailable." : "Current public contribution snapshot."}</p>
     {state === "error" && <div className="table-error"><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
-    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.alias}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell">{row.alias}</td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
+    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.robohashId}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell"><div className="leaderboard-contributor"><img className="robohash-avatar" src={robohashUrl(row.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><span>{row.alias}</span>{!row.aliasSelected && <small className="uncredited-label">uncredited</small>}</div></td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
   </div></section>;
 }
 
@@ -577,11 +650,45 @@ export function DevicePerformancePageView({ device = { state: "idle" }, speedTes
   </div>;
 }
 
-export function AccountPageView({ account = { state: "guest" } }) {
+function AliasSettingsView({ account, onSaveAlias = async () => ({ ok: false, error: "Alias editing is unavailable." }) }) {
+  const [draft, setDraft] = React.useState(account.alias ?? "");
+  const [optedIn, setOptedIn] = React.useState(account.aliasSelected === true);
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [notice, setNotice] = React.useState("");
+  React.useEffect(() => {
+    setDraft(account.alias ?? "");
+    setOptedIn(account.aliasSelected === true);
+  }, [account.alias, account.aliasSelected]);
+  const submit = async event => {
+    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    const alias = draft.trim();
+    const result = await onSaveAlias(alias || null, !!alias && optedIn);
+    setSaving(false);
+    if (!result?.ok) setError(result?.error || "Could not save your alias. Please try again.");
+    else setNotice("Alias settings saved.");
+  };
+  return <section className="account-card account-alias-settings" aria-labelledby="alias-settings-heading">
+    <div className="alias-settings-copy"><p className="eyebrow">LEADERBOARD IDENTITY</p><h3 id="alias-settings-heading">Choose a public alias</h3>
+      <p>Your RoboHash stays the same. Aliases are unique after trimming and case-insensitive Unicode normalization.</p></div>
+    <form className="alias-settings-form" onSubmit={submit}>
+      <label className="field">Alias<input name="alias" type="text" autoComplete="nickname" maxLength={40} value={draft}
+        onChange={event => setDraft(event.target.value)} placeholder="Choose an alias" aria-describedby="alias-settings-help"/></label>
+      <p id="alias-settings-help" className="alias-settings-help">If another contributor already uses this alias, choose a different one.</p>
+      <label className="alias-opt-in"><input type="checkbox" checked={optedIn} disabled={!draft.trim()}
+        onChange={event => setOptedIn(event.target.checked)}/> Show this alias on the public leaderboard</label>
+      {error && <p className="alias-settings-error" role="alert">{error}</p>}
+      {notice && <p className="alias-settings-notice" role="status">{notice}</p>}
+      <button className="button button-primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save alias"}</button>
+    </form>
+  </section>;
+}
+
+export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
   </div>;
 }
 
@@ -591,13 +698,16 @@ async function prepareGuestSession() {
     localStorage.setItem(guestStorageKey, "ready");
     return;
   }
-  const response = await fetch("/api/guest-session", {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: "{}",
+  const response = await fetch("/api/v1/guest-session", {
+    method: "POST", credentials: "same-origin", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    body: new GuestSessionRequest().serializeBinary(),
   });
   if (!response.ok) {
-    const result = await response.json().catch(() => ({}));
-    throw new Error(result.message || result.error || "Could not prepare this browser session.");
+    const result = response.headers.get("content-type")?.includes("application/protobuf")
+      ? ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject() : {};
+    throw new Error(result.message || "Could not prepare this browser session.");
   }
+  GuestSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer()));
   localStorage.setItem(guestStorageKey, "ready");
 }
 
@@ -614,10 +724,15 @@ function DevelopmentQuickLogin() {
     setBusy(true); setError(""); setDevLink("");
     try {
       await prepareGuestSession();
-      const response = await fetch("/api/dev/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }) });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not create a development sign-in link.");
+      const response = await fetch("/api/v1/dev/magic-link", { method: "POST", credentials: "same-origin",
+        headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+        body: new DevMagicLinkRequest().setEmail(email).serializeBinary() });
+      if (!response.ok) {
+        const result = response.headers.get("content-type")?.includes("application/protobuf")
+          ? ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject() : {};
+        throw new Error(result.message || "Could not create a development sign-in link.");
+      }
+      const result = DevMagicLinkResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
       setDevLink(result.url);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create a development sign-in link.");
@@ -832,3 +947,5 @@ export function GeneralizationPageView() {
     </section>}
   </div>;
 }
+
+function robohashUrl(robohashId) { return `https://robohash.org/${encodeURIComponent(robohashId)}.png?size=80x80`; }

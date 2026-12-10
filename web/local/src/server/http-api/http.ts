@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import type { Context } from "hono";
-import type { ApplicationPort } from "../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../coordinator/core/application-port.ts";
 import { accountSessionTokenHash } from "../../../../../shared/account-login.ts";
 import type { LocalApiEnvironment } from "./types.ts";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -151,8 +151,8 @@ export async function serveStatic(directory: string, pathname: string): Promise<
   const routePath = normalized.replace(/\/+$/, "");
   const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
-    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "lease-renewal-controller.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
-    "wasm-completion-pool.js", "wasm-completion-worker.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
+    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
+    "wasm-completion-pool.js", "wasm-completion-worker.js", "protobuf-api.js", "solver.wgsl", "solver-search.wgsl", "machine.wasm", "machine.js",
   ]);
   if (assetPath.startsWith("wasm/")) {
     if (!/^wasm\/machine\.(?:js|wasm)$/.test(assetPath)) throw new HttpError(404, "file not found");

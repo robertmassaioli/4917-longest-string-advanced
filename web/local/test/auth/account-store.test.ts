@@ -101,6 +101,55 @@ test("SQLite upgrade additively backfills first-generation one-to-one claims and
   } finally { inspect.close(); }
 });
 
+test("SQLite canonical-account upgrade preserves Better Auth IDs and dependent membership rows before retiring app_accounts", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "canonical-accounts-"));
+  const path = join(directory, "campaign.sqlite");
+  const domain = new LocalDomainService(path);
+  domain.createGuest("email-guest");
+  const legacy = new Database(path);
+  legacy.pragma("foreign_keys = ON");
+  legacy.exec(`CREATE TABLE app_accounts (account_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL);
+    INSERT INTO app_accounts VALUES ('email-account-id', 1000);
+    CREATE TABLE better_auth_account_mappings (
+      better_auth_user_id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES app_accounts(account_id), created_at_ms INTEGER NOT NULL
+    );
+    INSERT INTO better_auth_account_mappings VALUES ('better-auth-user', 'email-account-id', 1100);
+    CREATE TABLE app_guest_account_memberships (
+      guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id), account_id TEXT NOT NULL REFERENCES app_accounts(account_id), claimed_at_ms INTEGER NOT NULL
+    );
+    INSERT INTO app_guest_account_memberships VALUES ('email-guest', 'email-account-id', 1200);`);
+  legacy.close();
+  const store = new SqliteAccountStore(path);
+  t.after(() => { store.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });
+  assert.equal(await store.accountForBetterAuthUser("better-auth-user"), "email-account-id");
+  assert.equal(await store.accountForGuest("email-guest"), "email-account-id");
+  const inspect = new Database(path, { readonly: true });
+  try {
+    assert.equal((inspect.prepare("SELECT created_at_ms FROM accounts WHERE account_id='email-account-id'").get() as {created_at_ms:number}).created_at_ms, 1000);
+    assert.equal((inspect.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='app_accounts'").get() as {n:number}).n, 0);
+    assert.equal((inspect.prepare("SELECT COUNT(*) AS n FROM pragma_foreign_key_check").get() as {n:number}).n, 0);
+  } finally { inspect.close(); }
+});
+
+test("SQLite canonical-account upgrade refuses to retire app_accounts with an orphaned Better Auth mapping", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "canonical-accounts-orphan-"));
+  const path = join(directory, "campaign.sqlite");
+  const domain = new LocalDomainService(path);
+  const legacy = new Database(path);
+  legacy.exec(`CREATE TABLE app_accounts (account_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL);
+    CREATE TABLE better_auth_account_mappings (
+      better_auth_user_id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES app_accounts(account_id), created_at_ms INTEGER NOT NULL
+    );
+    PRAGMA foreign_keys=OFF;
+    INSERT INTO better_auth_account_mappings VALUES ('orphan-user', 'missing-account', 1100);`);
+  legacy.close();
+  t.after(() => { domain.close(); rmSync(directory, { recursive: true, force: true }); });
+  assert.throws(() => new SqliteAccountStore(path), /dependent Better Auth mappings or guest memberships/);
+  const inspect = new Database(path, { readonly: true });
+  try { assert.ok(inspect.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_accounts'").get()); }
+  finally { inspect.close(); }
+});
+
 test("SQLite OAuth attempts bind provider, origin and guest session, then consume exactly once", async t => {
   const directory = mkdtempSync(join(tmpdir(), "account-oauth-"));
   const path = join(directory, "campaign.sqlite");

@@ -32,9 +32,12 @@ export interface ContributionLedgerEvent {
 }
 
 export interface ContributionAlias { accountId: string; alias: string | null; optedIn: boolean; deleted: boolean; }
+export const NO_ALIAS_SELECTED = "No alias selected";
 export interface PublicContributionRow {
   rank: number;
   alias: string;
+  aliasSelected: boolean;
+  robohashId: string;
   lifetime: { search: string; validation: string; total: string };
   last30Days: { search: string; validation: string; total: string };
 }
@@ -48,6 +51,7 @@ export interface ContributionStore {
   award(evidence: ContributionEvidence, ledgerEventId: string, acceptedPolicyVersion: string): Promise<"awarded" | "already-awarded">;
   adjust(input: { ledgerEventId: string; sourceEventId: string; adjustmentOf: string; contributor: ContributionIdentity;
     category: ContributionCategory; amount: string; occurredAtMs: number; evidenceRefs: string[] }): Promise<"recorded" | "already-recorded">;
+  readAlias(accountId: string): Promise<ContributionAlias>;
   setAlias(accountId: string, alias: string | null, optedIn: boolean): Promise<void>;
   suppressContributor(identity: ContributionIdentity): Promise<void>;
   refreshSnapshot(options: SnapshotOptions): Promise<ContributionSnapshot>;
@@ -79,6 +83,10 @@ export class ContributionService {
     return this.#store.award(evidence, ledgerEventId, policy);
   }
   adjust(input: Parameters<ContributionStore["adjust"]>[0]) { return this.#store.adjust(validateAdjustment(input)); }
+  readAlias(accountId: string) {
+    required(accountId, "accountId");
+    return this.#store.readAlias(accountId);
+  }
   setAlias(accountId: string, alias: string | null, optedIn: boolean) {
     required(accountId, "accountId");
     if (alias !== null && (typeof alias !== "string" || alias.trim().length < 1 || alias.trim().length > 40 || /[<>\u0000-\u001f]/.test(alias)))

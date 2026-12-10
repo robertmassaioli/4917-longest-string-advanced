@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { AccountSessionResponse, CampaignListResponse, ContributionLeaderboardResponse, WinnerLeaderboardResponse } from "../../protobuf-api.js";
+
+const fulfillProto = (route, message, status = 200) => route.fulfill({ status, contentType: "application/protobuf",
+  body: Buffer.from(message.serializeBinary()) });
 
 test("speed test keeps the screen awake while measuring and releases it when finished", async ({ page }) => {
   await page.addInitScript(() => {
@@ -31,15 +35,15 @@ test("speed test keeps the screen awake while measuring and releases it when fin
       terminate() {}
     };
   });
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, new AccountSessionResponse().setAuthenticated(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, new CampaignListResponse()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, new ContributionLeaderboardResponse().setRefreshedAtMs("0")));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, new WinnerLeaderboardResponse().setRefreshedAtMs("0")));
 
   await page.goto("/");
   await page.getByRole("link", { name: "Device & speed" }).click();
   await page.getByRole("button", { name: "Run configured-backend speed test" }).click();
-  await expect(page.getByText(/Recommended default: Automatic/)).toBeVisible();
+  await expect(page.getByText(/Fastest measured:/)).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__wakeLockStats.releases)).toBe(1);
   const stats = await page.evaluate(() => window.__wakeLockStats);
   expect(stats.requests).toBe(1);

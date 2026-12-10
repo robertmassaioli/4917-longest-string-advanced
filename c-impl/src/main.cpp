@@ -368,9 +368,10 @@ int generalized_search_cmd(uint64_t length, bool json) {
         const uint16_t free_cells = static_cast<uint16_t>(in_length & ~region.fixed_cells);
         const uint64_t representative_id = region_representative_id(region, length);
         uint16_t accesses = 0;
+        uint16_t output_operand_locations = 0;
         const i4917_run_result result =
             i4917_detail::run_search_aggregate_candidate_with_accesses(
-                representative_id, length, accesses);
+                representative_id, length, accesses, output_operand_locations);
         ++simulated_representatives;
 
         const uint16_t newly_fixed = static_cast<uint16_t>(free_cells & accesses);
@@ -497,10 +498,12 @@ int repeat_trigger_search_cmd(uint64_t length, bool json) {
         }
         uint64_t amount = 1, advance = 1;
         uint16_t accesses = 0;
+        uint16_t output_operand_locations = 0;
         i4917_run_result result;
         const bool tracked = trace_next;
         if (tracked) {
-            result = i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+            result = i4917_detail::run_search_aggregate_candidate_with_accesses(
+                id, length, accesses, output_operand_locations);
             ++reps;
             unsigned wild = 0;
             for (uint64_t cell = length; cell > 0; --cell) {
@@ -581,10 +584,12 @@ int generalized_cursor_search_cmd(uint64_t length, bool json, bool early_stop_tr
     // the first fixed cell to its left and zero the suffix for the next range.
     while (full_space || id < total) {
         uint16_t accesses = in_length;
+        uint16_t output_operand_locations = 0;
         i4917_run_result result;
         bool probe = false;
         if (!early_stop_trigger && !break_even_trigger) {
-            result = i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses);
+            result = i4917_detail::run_search_aggregate_candidate_with_accesses(
+                id, length, accesses, output_operand_locations);
             ++simulated_representatives;
         } else if (early_stop_trigger) {
             result = i4917_detail::run_search_aggregate_candidate(id, length);
@@ -594,13 +599,14 @@ int generalized_cursor_search_cmd(uint64_t length, bool json, bool early_stop_tr
             const uint64_t trigger_steps = std::max<uint64_t>(2U, length / 3U);
             if (result.termination == I4917_HALTED && result.steps <= trigger_steps) {
                 result = i4917_detail::run_search_aggregate_candidate_with_accesses(
-                    id, length, accesses);
+                    id, length, accesses, output_operand_locations);
                 ++simulated_representatives;
             }
         } else {
             probe = fast_since_probe >= 256U;
             result = probe
-                ? i4917_detail::run_search_aggregate_candidate_with_accesses(id, length, accesses)
+                ? i4917_detail::run_search_aggregate_candidate_with_accesses(
+                      id, length, accesses, output_operand_locations)
                 : i4917_detail::run_search_aggregate_candidate(id, length);
             if (probe)
                 fast_since_probe = 0;

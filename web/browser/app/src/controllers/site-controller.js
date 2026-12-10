@@ -1,6 +1,8 @@
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
+import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
+  PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 
 const initialState = {
   account: { state: "loading" },
@@ -33,11 +35,27 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
     }
     return { response, body };
   };
+  const requestProtobuf = async (url, type, init = {}) => {
+    const response = await fetchImpl(url, { credentials: "same-origin", cache: "no-store", ...init,
+      headers: { Accept: "application/protobuf", ...init.headers } });
+    const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
+    if (contentType !== "application/protobuf") throw new Error("Server returned an invalid Protobuf response");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!response.ok) {
+      let message = `Server returned ${response.status}`;
+      try { message = ApiError.deserializeBinary(bytes).getMessage() || message; } catch {}
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    return { response, body: type.deserializeBinary(bytes).toObject() };
+  };
   const loadAccount = async () => {
     try {
-      const { response, body } = await requestJson("/api/account/session");
+      const { response, body } = await requestProtobuf("/api/v1/account/session", AccountSessionResponse);
       if (response.status === 401 || body?.authenticated === false) return { state: "guest", emailAuthEnabled: body?.emailAuthEnabled === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true };
+      if (!response.ok) throw new Error(`Server returned ${response.status}`);
       if (body?.authenticated !== true) return { state: "unavailable", error: "Unexpected account status." };
       const stats = {};
       if (typeof body.processedRanges === "string" && /^(0|[1-9][0-9]*)$/.test(body.processedRanges))
@@ -55,8 +73,14 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       }
       const email = typeof body?.user?.email === "string" && body.user.email.trim() ? body.user.email.trim() : undefined;
       const name = typeof body?.user?.name === "string" && body.user.name.trim() ? body.user.name.trim() : undefined;
+      const robohashId = typeof body?.robohashId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.robohashId)
+        ? body.robohashId : undefined;
+      const alias = typeof body?.alias === "string" ? body.alias : "";
       return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true,
+        ...(robohashId ? { robohashId } : {}),
+        alias, aliasSelected: body?.aliasSelected === true,
         ...(email ? { user: { email, ...(name ? { name } : {}) } } : {}), ...stats };
     } catch (error) {
       if (error.status === 401) return { state: "guest", emailAuthEnabled: error.emailAuthEnabled === true,
@@ -66,39 +90,51 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   };
   const loadCampaigns = async () => {
     try {
-      const { body } = await requestJson("/api/campaigns");
-      const items = Array.isArray(body?.items) ? body.items : [];
+      const response = await fetchImpl("/api/v1/campaigns", { credentials: "same-origin", cache: "no-store",
+        headers: { Accept: "application/protobuf" } });
+      if (!response.ok) throw new Error(`Server returned ${response.status}`);
+      const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
+      if (contentType !== "application/protobuf") throw new Error("Server returned an invalid campaign response");
+      const body = CampaignListResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+      const items = Array.isArray(body?.itemsList) ? body.itemsList.map(item => ({ campaignId: item.campaignId,
+        length: item.length, evaluator: item.evaluator })) : [];
       return { state: items.length ? "ready" : "empty", items };
     } catch { return { state: "unavailable", items: [] }; }
   };
   const loadLeaderboard = async () => {
     try {
-      const { body } = await requestJson("/api/leaderboard/contributions?limit=20");
+      const { body } = await requestProtobuf("/api/v1/leaderboard/contributions?limit=20", ContributionLeaderboardResponse);
       const exactUnits = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
-      if (!Number.isSafeInteger(body?.refreshedAtMs) || body.refreshedAtMs < 0 || !Array.isArray(body?.rows) ||
-          !body.rows.every(row => Number.isSafeInteger(row?.rank) && row.rank > 0 && typeof row.alias === "string" &&
+      const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+      const refreshedAtMs = Number(body?.refreshedAtMs);
+      if (!Number.isSafeInteger(refreshedAtMs) || refreshedAtMs < 0 || !Array.isArray(body?.rowsList) ||
+          !body.rowsList.every(row => Number.isSafeInteger(row?.rank) && row.rank > 0 && typeof row.alias === "string" &&
+            typeof row.aliasSelected === "boolean" && uuid(row.robohashId) &&
             exactUnits(row?.lifetime?.search) && exactUnits(row?.lifetime?.validation) && exactUnits(row?.lifetime?.total) &&
             exactUnits(row?.last30Days?.total) &&
             (row.processedRanges === undefined || exactUnits(row.processedRanges)) &&
             (row.maxProgramLength === undefined || (Number.isInteger(row.maxProgramLength) && row.maxProgramLength >= 1 && row.maxProgramLength <= 16))))
         throw new Error("Invalid leaderboard response");
-      if (body.refreshedAtMs === 0 && body.rows.length === 0) return { state: "not-ready", rows: [] };
-      return { state: body.rows.length ? "ready" : "empty", rows: body.rows, refreshedAt: body.refreshedAtMs };
+      const rows = body.rowsList.map(row => ({ ...row, last30Days: row.last30Days }));
+      if (refreshedAtMs === 0 && rows.length === 0) return { state: "not-ready", rows: [] };
+      return { state: rows.length ? "ready" : "empty", rows, refreshedAt: refreshedAtMs };
     } catch { return { state: "error", rows: [] }; }
   };
   const validateWinners = (rows, { publicRecords, limit }) => {
     const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+    const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
     if (!Array.isArray(rows) || rows.length > limit) return null;
     const identities = new Set();
     const valid = rows.map(record => {
-      if ((publicRecords && (typeof record?.alias !== "string" || !record.alias.trim() || record.alias.length > 40 || /[<>\u0000-\u001f]/.test(record.alias) || !Number.isSafeInteger(record.contributionRank) || record.contributionRank < 1)) ||
+      if ((publicRecords && (typeof record?.alias !== "string" || !record.alias.trim() || record.alias.length > 40 || /[<>\u0000-\u001f]/.test(record.alias) ||
+            typeof record.aliasSelected !== "boolean" || !uuid(record.robohashId) || !Number.isSafeInteger(record.contributionRank) || record.contributionRank < 1)) ||
           !Number.isInteger(record?.programLength) || record.programLength < 1 || record.programLength > 16 ||
           typeof record.semanticsRevision !== "string" || !record.semanticsRevision || record.semanticsRevision.length > 128 || !decimal(record.candidateId) || !decimal(record.outputLength) ||
           typeof record.candidateRange?.startId !== "string" || typeof record.candidateRange?.endId !== "string" || !decimal(record.candidateRange.startId) || !decimal(record.candidateRange.endId) ||
           BigInt(record.candidateRange.startId) >= BigInt(record.candidateRange.endId) || BigInt(record.candidateId) < BigInt(record.candidateRange.startId) || BigInt(record.candidateId) >= BigInt(record.candidateRange.endId)) return null;
       const program = parseProgram(record.program);
       if (program.error || program.length !== record.programLength) return null;
-      const identity = publicRecords ? `${record.alias}\0${record.programLength}` : String(record.programLength);
+      const identity = publicRecords ? `${record.robohashId}\0${record.programLength}` : String(record.programLength);
       if (identities.has(identity)) return null;
       identities.add(identity);
       return { ...record, program: program.nibbles, candidateRange: { startId: record.candidateRange.startId, endId: record.candidateRange.endId } };
@@ -107,18 +143,19 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   };
   const loadPublicWinners = async () => {
     try {
-      const { body } = await requestJson("/api/leaderboard/winners?limit=20");
-      if (!Number.isSafeInteger(body?.refreshedAtMs) || body.refreshedAtMs < 0) throw new Error("Invalid winner snapshot");
-      const rows = validateWinners(body.rows, { publicRecords: true, limit: 20 });
+      const { body } = await requestProtobuf("/api/v1/leaderboard/winners?limit=20", WinnerLeaderboardResponse);
+      const refreshedAtMs = Number(body?.refreshedAtMs);
+      if (!Number.isSafeInteger(refreshedAtMs) || refreshedAtMs < 0) throw new Error("Invalid winner snapshot");
+      const rows = validateWinners(body.rowsList, { publicRecords: true, limit: 20 });
       if (!rows) throw new Error("Invalid public winner records");
-      return { state: body.refreshedAtMs === 0 ? "not-ready" : rows.length ? "ready" : "empty", rows, refreshedAt: body.refreshedAtMs };
+      return { state: refreshedAtMs === 0 ? "not-ready" : rows.length ? "ready" : "empty", rows, refreshedAt: refreshedAtMs };
     } catch (error) { return { state: error.status === 404 || error.status === 503 ? "not-ready" : "error", rows: [] }; }
   };
   const loadPersonalWinners = async accountState => {
     if (accountState !== "signed-in") return { state: "hidden", rows: [] };
     try {
-      const { body } = await requestJson("/api/account/winners");
-      const rows = validateWinners(body?.rows, { publicRecords: false, limit: 16 });
+      const { body } = await requestProtobuf("/api/v1/account/winners", PersonalWinnersResponse);
+      const rows = validateWinners(body?.rowsList, { publicRecords: false, limit: 16 });
       if (!rows) throw new Error("Invalid personal winner records");
       return { state: rows.length ? "ready" : "empty", rows };
     } catch (error) { return { state: error.status === 404 || error.status === 503 ? "unavailable" : "error", rows: [] }; }
@@ -143,6 +180,22 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const personalWinners = await loadPersonalWinners(state.account.state);
       if (!cancelled) update({ personalWinners });
     },
+    async saveAlias(alias, optedIn) {
+      try {
+        const request = new SetAliasRequest().setOptedIn(optedIn);
+        if (alias !== null) request.setAlias(alias);
+        await requestProtobuf("/api/v1/account/alias", SetAliasResponse, { method: "POST",
+          headers: { "Content-Type": "application/protobuf" }, body: request.serializeBinary() });
+        const [account, leaderboard] = await Promise.all([loadAccount(), loadLeaderboard()]);
+        if (!cancelled) update({ account, leaderboard });
+        return { ok: true };
+      } catch (error) {
+        const message = error.status === 409 && /alias is already in use/i.test(error.message)
+          ? "That alias is already in use. Please choose another alias."
+          : error.message || "Could not save your alias. Please try again.";
+        return { ok: false, error: message };
+      }
+    },
     async refreshPublicWinners() {
       update({ publicWinners: { ...state.publicWinners, state: "loading" } });
       const publicWinners = await loadPublicWinners();
@@ -155,7 +208,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         if (state.account.user) {
           await requestJson("/api/auth/sign-out", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         }
-        await requestJson("/api/account/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const response = await fetchImpl("/api/v1/account/logout", { method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { Accept: "application/protobuf" } });
+        if (!response.ok) throw new Error(`Server returned ${response.status}`);
         const account = await loadAccount();
         if (account.state !== "guest") throw new Error("The server still has an active session.");
         update({ account, personalWinners: { state: "hidden", rows: [] } });
@@ -201,20 +256,30 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
           } }); },
         });
         if (!cancelled) {
+          try { globalThis.localStorage?.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
+          catch { /* The result remains available in memory for this page. */ }
           if (result.recommendedBackend) {
             try {
               const key = "p18-run-configuration-v1";
               const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
-              saved.backend = "auto";
+              saved.backend = result.recommendedBackend;
+              if (result.recommendedBackend === "cpu")
+                saved.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
               saved.recommendedBackend = result.recommendedBackend;
               globalThis.localStorage?.setItem(key, JSON.stringify(saved));
               const select = globalThis.document?.querySelector("#solve-backend");
-              if (select) { select.value = "auto"; select.dispatchEvent(new Event("change", { bubbles: true })); }
+              if (select) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
+              if (result.recommendedBackend === "cpu") {
+                const workers = globalThis.document?.querySelector("#solve-cpu-workers");
+                if (workers) { workers.value = saved.cpuWorkers; workers.dispatchEvent(new Event("change", { bubbles: true })); }
+              }
             } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
           }
           update({ speedTest: { state: "complete", result, error: "", progress: null,
             histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
+          return result;
         }
+        return result;
       } catch (error) {
         if (!cancelled && error.name !== "AbortError") update({ speedTest: {
           state: "error", result: null, error: error.message,

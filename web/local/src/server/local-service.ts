@@ -6,6 +6,7 @@ import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../../..
 import {
   candidateSpaceSize,
   candidatePrefixRangeEnd,
+  CANDIDATE_RANGE_LEASE_DURATION_MS,
   CANDIDATE_RANGE_SIZE,
   canonicalUnitResultBytes,
   parseAssignedInterval,
@@ -17,14 +18,11 @@ import {
   type CanonicalUnitResult,
 } from "../../../../shared/domain.ts";
 import type {
-  ApplicationPort,
   Campaign,
   CreateRunInput,
   EvidenceWinnerPage,
   GuestSession,
   LeaseOutcome,
-  LeaseRenewalOutcome,
-  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   RunEvidenceSummary,
@@ -34,10 +32,13 @@ import type {
   RunReceiptPage,
   RunStatus,
   RunStatusOptions,
+  RequestCandidateRangesInput,
   RunStopCondition,
   SubmissionReceipt,
   SubmitUnitResultInput,
 } from "../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
+import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { normalizeRunCreateInput } from "../../../../coordinator/core/run-input.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
@@ -47,8 +48,6 @@ export type {
   CreateRunInput,
   GuestSession,
   LeaseOutcome,
-  LeaseRenewalOutcome,
-  LeaseRenewalRequest,
   LeaseRequest,
   ReportEvidenceStatus,
   Run,
@@ -207,8 +206,13 @@ function decodeEvidenceWinnersCursor(submissionId: string, cursor?: string): str
 
 /** Hash a normalized result manifest for stable submission idempotency. */
 export function hashUnitResult(value: unknown, assignment: unknown): string {
-  const canonical = parseCanonicalUnitResult(value, assignment);
-  return createHash("sha256").update(canonicalUnitResultBytes(canonical), "utf8").digest("hex");
+  // Canonical domain results carry coordinator validation state. It is part
+  // of durable receipt state, but never part of the worker submission/hash.
+  const workerResult = value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "validation"))
+    : value;
+  const canonical = parseCanonicalUnitResult(workerResult, assignment);
+  return createHash("sha256").update(canonicalUnitResultBytes(canonical, assignment), "utf8").digest("hex");
 }
 
 /**
@@ -220,6 +224,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #clock: () => number;
   readonly #idFactory: () => string;
   readonly #objectStore: ObjectStore;
+  readonly #candidateValidation: CandidateRangeValidationService;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
@@ -483,28 +488,34 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         ELSE NULL END`);
     }
     this.#db.exec("CREATE INDEX IF NOT EXISTS run_lifecycle_by_expiry ON run_lifecycle(state, expires_at_ms, run_id)");
-    this.#db.exec(`CREATE TABLE IF NOT EXISTS lease_renewals (
-      run_id TEXT NOT NULL REFERENCES runs(run_id), request_id TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(job_id),
-      generation TEXT NOT NULL, lease_token TEXT NOT NULL, lease_expires_at_ms INTEGER NOT NULL, created_at_ms INTEGER NOT NULL,
-      PRIMARY KEY (run_id, request_id)
-    )`);
-    const renewalColumns = this.#db.prepare("PRAGMA table_info(lease_renewals)").all() as Array<{ name: string }>;
-    if (!renewalColumns.some(column => column.name === "lease_expires_at_ms")) {
-      this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_expires_at_ms INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!renewalColumns.some(column => column.name === "request_signature")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN request_signature TEXT");
-    if (!renewalColumns.some(column => column.name === "lease_duration_ms")) this.#db.exec("ALTER TABLE lease_renewals ADD COLUMN lease_duration_ms INTEGER");
     const startupNow = this.#clock();
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#db.prepare(`INSERT OR IGNORE INTO run_lifecycle
       (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms)
       SELECT run_id, state, 'manual', NULL, NULL, NULL FROM runs`).run();
+    this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
   }
 
   close(): void {
+    this.#candidateValidation.close();
     this.#db.close();
   }
+
+  ensureAccount(accountId: string, trusted = false) { return this.#candidateValidation.ensureAccount(accountId, trusted); }
+  account(accountId: string) { return this.#candidateValidation.account(accountId); }
+  createRange(rangeId: string) { return this.#candidateValidation.createRange(rangeId); }
+  range(rangeId: string) { return this.#candidateValidation.range(rangeId); }
+  job(jobId: string) { return this.#candidateValidation.job(jobId); }
+  jobs(rangeId: string) { return this.#candidateValidation.jobs(rangeId); }
+  assign(rangeId: string, role: "primary" | "replay" | "tie_break", accountId: string, leaseMs: number) { return this.#candidateValidation.assign(rangeId, role, accountId, leaseMs); }
+  expire(jobId: string, generation: number) { return this.#candidateValidation.expire(jobId, generation); }
+  submitValidation(jobId: string, generation: number, finding: string, valid: boolean) { return this.#candidateValidation.submitValidation(jobId, generation, finding, valid); }
+  adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
+  adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
+  cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
+  rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
+  cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 
   createCampaign(campaign: Campaign): Campaign {
     const campaignId = requireText(campaign.campaignId, "campaignId");
@@ -718,6 +729,15 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return outcome.status === "leased" ? outcome.assignment : null;
   }
 
+  /** Apply the public candidate-range policy outside the HTTP adapter. */
+  requestCandidateRanges(input: RequestCandidateRangesInput): LeaseOutcome {
+    return this.leaseOutcome({
+      ...input,
+      requestedCandidates: CANDIDATE_RANGE_SIZE.toString(),
+      leaseDurationMs: CANDIDATE_RANGE_LEASE_DURATION_MS,
+    });
+  }
+
   leaseOutcome(input: LeaseRequest): LeaseOutcome {
     const requestedRanges = input.requestedRanges ?? 1;
     if (!Number.isSafeInteger(requestedRanges) || requestedRanges < 1 || requestedRanges > 10)
@@ -754,7 +774,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     isoTime(expiresAtMs);
 
     return this.#db.transaction((): LeaseOutcome => {
-      const run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
+      let run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow | undefined;
       if (!run) throw new RangeError("run does not exist");
       this.#refreshRunLifecycle(runId, now);
       const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
@@ -764,6 +784,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         return { status: lifecycle.state === "completed" ? "exhausted" : lifecycle.state };
       }
       this.#returnExpiredLeases(now, 32, runId);
+      // Expiry reclamation releases this run's allocated allowance. Reload the
+      // row inside the same transaction before deciding whether work remains.
+      run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow;
       const reservationOwnerId = input.reservationOwnerId === undefined ? run.guest_id : requireText(input.reservationOwnerId, "reservationOwnerId");
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
@@ -913,93 +936,27 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     }).immediate();
   }
 
-  renewLease(input: LeaseRenewalRequest): LeaseRenewalOutcome {
-    const runId = requireText(input.runId, "runId");
-    const requestId = requireText(input.requestId, "requestId");
-    const assignment = parseAssignedInterval(input.assignment);
-    if (assignment.runId !== runId) throw new RangeError("renewal assignment belongs to a different run");
-    if (!Number.isSafeInteger(input.leaseDurationMs) || input.leaseDurationMs <= 0) {
-      throw new RangeError("leaseDurationMs must be a positive safe integer");
-    }
-    const now = this.#clock();
-    isoTime(now);
-    const proposedExpiry = now + input.leaseDurationMs;
-    isoTime(proposedExpiry);
-    const requestSignature = JSON.stringify([runId, requestId, assignment, input.leaseDurationMs]);
-
-    return this.#db.transaction((): LeaseRenewalOutcome => {
-      if (!this.#db.prepare("SELECT 1 FROM runs WHERE run_id = ?").get(runId)) throw new RangeError("run does not exist");
-      const prior = this.#db.prepare(`SELECT job_id, generation, lease_token, lease_expires_at_ms, request_signature, lease_duration_ms
-        FROM lease_renewals WHERE run_id = ? AND request_id = ?`).get(runId, requestId) as
-        { job_id: string; generation: string; lease_token: string; lease_expires_at_ms: number; request_signature: string | null; lease_duration_ms: number | null } | undefined;
-      if (prior) {
-        if (prior.request_signature === null || prior.request_signature !== requestSignature || prior.lease_duration_ms !== input.leaseDurationMs ||
-            prior.job_id !== assignment.jobId || prior.generation !== assignment.lease.generation || prior.lease_token !== assignment.lease.token)
-          throw new RangeError("renewal requestId was already used for different or legacy request content");
-        return { status: "renewed", assignment: parseAssignedInterval({ ...assignment,
-          lease: { ...assignment.lease, expiresAt: isoTime(prior.lease_expires_at_ms) } }) };
-      }
-      this.#refreshRunLifecycle(runId, now);
-      const lifecycle = this.#db.prepare("SELECT * FROM run_lifecycle WHERE run_id = ?")
-        .get(runId) as RunLifecycleRow | undefined;
-      if (!lifecycle) throw new RangeError("run does not exist");
-      if (lifecycle.state === "paused" || lifecycle.state === "stopped" ||
-          lifecycle.state === "expired" || lifecycle.state === "completed") {
-        return { status: lifecycle.state === "completed" ? "expired" : lifecycle.state };
-      }
-      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
-        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
-        WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
-      if (!job || job.run_id !== runId || job.campaign_id !== assignment.campaignId ||
-          job.length !== assignment.length || job.start_id !== assignment.interval.startId ||
-          job.end_id !== assignment.interval.endId || job.generation !== assignment.lease.generation ||
-          job.lease_token !== assignment.lease.token || job.semantics_revision !== assignment.evaluator.semanticsRevision ||
-          job.build_id !== assignment.evaluator.buildId || job.state !== "leased" ||
-          this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(assignment.jobId)) {
-        return { status: "stale" };
-      }
-      if (job.lease_expires_at_ms <= now) return { status: "expired" };
-
-      const runExpiry = lifecycle.expires_at_ms;
-      const renewedExpiry = runExpiry === null ? proposedExpiry : Math.min(proposedExpiry, runExpiry);
-      if (renewedExpiry <= now) return { status: "expired" };
-      const changed = this.#db.prepare(`UPDATE jobs SET lease_expires_at_ms = ?
-        WHERE job_id = ? AND state = 'leased' AND generation = ? AND lease_token = ? AND lease_expires_at_ms > ?`)
-        .run(renewedExpiry, job.job_id, job.generation, job.lease_token, now).changes;
-      if (changed !== 1) return { status: "waiting" };
-      this.#db.prepare(`UPDATE lease_requests SET lease_expires_at_ms = ?
-        WHERE run_id = ? AND job_id = ? AND generation = ? AND lease_token = ?`)
-        .run(renewedExpiry, runId, job.job_id, job.generation, job.lease_token);
-      this.#db.prepare(`INSERT INTO lease_renewals
-        (run_id, request_id, job_id, generation, lease_token, lease_expires_at_ms, created_at_ms, request_signature, lease_duration_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(runId, requestId, job.job_id, job.generation, job.lease_token, renewedExpiry, now, requestSignature, input.leaseDurationMs);
-      return { status: "renewed", assignment: this.#assignment({ ...job, lease_expires_at_ms: renewedExpiry }) };
-    }).immediate();
-  }
-
   submit(input: SubmitUnitResultInput): SubmissionReceipt {
     return this.#submitReceipt(input);
   }
 
   receive(command: ReceiptCommand): SubmissionReceipt {
     const { validation: _validation, ...workerResult } = command.result;
+    if (command.contentHash !== hashUnitResult(workerResult, command.assignment))
+      throw new RangeError("receipt command content digest does not match its canonical result");
     return this.#submitReceipt({
       submissionId: command.submissionId,
       assignment: command.assignment,
       result: workerResult,
-      contentHash: command.contentHash,
       ownerId: command.ownerId,
     });
   }
 
   #submitReceipt(input: SubmitUnitResultInput & { ownerId?: string }): SubmissionReceipt {
     const submissionId = requireText(input.submissionId, "submissionId");
-    if (!/^[a-f0-9]{64}$/.test(input.contentHash)) throw new TypeError("contentHash must be lowercase SHA-256 hex");
     const assignment = parseAssignedInterval(input.assignment);
     const result = parseCanonicalUnitResult(input.result, assignment);
-    const expectedHash = hashUnitResult(input.result, assignment);
-    if (input.contentHash !== expectedHash) throw new RangeError("contentHash does not match the canonical result manifest");
+    const contentHash = hashUnitResult(result, assignment);
     const resultJson = JSON.stringify(result);
     const now = this.#clock();
     const receivedAt = isoTime(now);
@@ -1008,7 +965,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const existing = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
         .get(submissionId) as ReceiptRow | undefined;
       if (existing) {
-        if (existing.content_hash !== input.contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
+        if (existing.content_hash !== contentHash || existing.job_id !== assignment.jobId || existing.generation !== assignment.lease.generation) {
           throw new RangeError("submissionId already exists with conflicting content or identity");
         }
         if (input.ownerId) {
@@ -1047,7 +1004,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         submission_id: submissionId,
         job_id: job.job_id,
         generation: job.generation,
-        content_hash: input.contentHash,
+        content_hash: contentHash,
         result_json: resultJson,
         received_at_ms: now,
       };
@@ -1105,31 +1062,36 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const recordedAt = this.#clock();
       const existingReport = this.#db.prepare("SELECT * FROM reported_intervals WHERE job_id = ?")
         .get(job.job_id) as { submission_id: string; start_id: string; end_id: string; outcomes_json: string; best_score: string | null; winner_count: number } | undefined;
+      const allWinners = Object.entries(canonical.winnersByLength).flatMap(([length, bucket]) =>
+        bucket.winners.map(winner => ({ id: winner.id, length: Number(length), score: bucket.bestScore })));
+      const bestScore = allWinners.reduce<string | null>((best, winner) =>
+        best === null || BigInt(winner.score) > BigInt(best) ? winner.score : best, null);
       if (existingReport) {
-        if (existingReport.submission_id !== submissionId || existingReport.start_id !== canonical.interval.startId ||
-            existingReport.end_id !== canonical.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
-            existingReport.best_score !== canonical.bestScore || existingReport.winner_count !== canonical.winners.length) {
+        if (existingReport.submission_id !== submissionId || existingReport.start_id !== assignment.interval.startId ||
+            existingReport.end_id !== assignment.interval.endId || existingReport.outcomes_json !== JSON.stringify(canonical.outcomes) ||
+            existingReport.best_score !== bestScore || existingReport.winner_count !== allWinners.length) {
           throw new RangeError("reported interval conflicts with the immutable receipt");
         }
       } else {
         this.#db.prepare(`INSERT INTO reported_intervals
           (job_id, submission_id, start_id, end_id, outcomes_json, best_score, winner_count, recorded_at_ms)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(job.job_id, submissionId, canonical.interval.startId, canonical.interval.endId,
-            JSON.stringify(canonical.outcomes), canonical.bestScore, canonical.winners.length, recordedAt);
+          .run(job.job_id, submissionId, assignment.interval.startId, assignment.interval.endId,
+            JSON.stringify(canonical.outcomes), bestScore, allWinners.length, recordedAt);
       }
 
-      for (const winner of canonical.winners) {
+      for (const winner of allWinners) {
+        const normalizedCandidateId = (BigInt(winner.id) >> BigInt(4 * (job.length - winner.length))).toString();
         const readyOrder = this.#nextReplayOrder();
         this.#db.prepare(`INSERT OR IGNORE INTO replay_jobs
           (replay_id, semantics_revision, length, candidate_id, claimed_score, state, generation,
            attempts, checkpoint, next_attempt_at_ms, ready_order, created_at_ms, updated_at_ms)
           VALUES (?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?, ?, ?, ?)`)
-          .run(this.#idFactory(), job.semantics_revision, job.length, winner.id, winner.score,
+          .run(this.#idFactory(), job.semantics_revision, winner.length, normalizedCandidateId, winner.score,
             recordedAt, readyOrder, recordedAt, recordedAt);
         const replay = this.#db.prepare(`SELECT replay_id, state FROM replay_jobs
           WHERE semantics_revision = ? AND length = ? AND candidate_id = ? AND claimed_score = ?`)
-          .get(job.semantics_revision, job.length, winner.id, winner.score) as { replay_id: string; state: string };
+          .get(job.semantics_revision, winner.length, normalizedCandidateId, winner.score) as { replay_id: string; state: string };
         this.#db.prepare(`INSERT OR IGNORE INTO submission_replay_claims
           (submission_id, replay_id, candidate_id, claimed_score) VALUES (?, ?, ?, ?)`)
           .run(submissionId, replay.replay_id, winner.id, winner.score);
@@ -1540,7 +1502,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
   #assignment(job: JobRow): AssignedInterval {
     const assigned = {
-      protocolVersion: 1,
+      protocolVersion: 3,
       kind: "assigned-interval",
       jobId: job.job_id,
       campaignId: job.campaign_id,
@@ -1561,7 +1523,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     return {
       submissionId: row.submission_id,
       jobId: row.job_id,
-      contentHash: row.content_hash,
       state: "received",
       validation: "pending",
       receivedAt,
