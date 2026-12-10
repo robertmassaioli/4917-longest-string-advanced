@@ -460,6 +460,11 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
       if (this.#tableExists("guest_account_claims")) this.#db.prepare("DELETE FROM guest_account_claims WHERE account_id=?").run(loser);
       this.#mergeContributionOwnership(survivor, loser);
       this.#mergeValidationOwnership(survivor, loser);
+      // Authorization is account-scoped and does not have a merge policy:
+      // retain the survivor's role and capabilities, then remove the loser's
+      // dependent rows before deleting its principal.
+      this.#db.prepare("DELETE FROM account_admin_capabilities WHERE account_id=?").run(loser);
+      this.#db.prepare("DELETE FROM account_authorization WHERE account_id=?").run(loser);
       this.#db.prepare("DELETE FROM accounts WHERE account_id=?").run(loser);
       this.#invalidateContributionProjection();
     }).immediate();

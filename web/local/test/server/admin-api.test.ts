@@ -71,15 +71,14 @@ test("administrator overview reports campaign-scoped persisted lease and ingesti
   const fixture = await setup();
   t.after(fixture.close);
   const { baseUrl, domain, cookies } = fixture;
-  const guest = domain.createGuest("metrics-guest");
-  const run = domain.createRun({ runId: "metrics-run", guestId: guest.guestId, campaignId: "campaign-1",
-    candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() });
-  const leased = domain.lease({ runId: run.runId, requestId: "metrics-lease", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  const leased = domain.lease({ accountId: "regular", campaignId: "campaign-1", requestId: "metrics-lease",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(leased);
-  const submitted = domain.lease({ runId: run.runId, requestId: "metrics-lease-2", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+  const submitted = domain.lease({ accountId: "regular", campaignId: "campaign-1", requestId: "metrics-lease-2",
+    requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(submitted);
   const result = { protocolVersion: DOMAIN_PROTOCOL_VERSION, kind: "unit-result", jobId: submitted.jobId, campaignId: submitted.campaignId,
-    runId: submitted.runId, leaseGeneration: submitted.lease.generation,
+    leaseGeneration: submitted.lease.generation,
     evaluator: submitted.evaluator, outcomes: { halted: "0", cycled: CANDIDATE_RANGE_SIZE.toString(), pruned: "0", errors: "0" },
     winnersByLength: {} };
   domain.submit({ submissionId: "metrics-submission", assignment: submitted, result, contentHash: hashUnitResult(result, submitted) });
@@ -105,14 +104,11 @@ test("pending validation metrics follow replay claims back to their source campa
   t.after(fixture.close);
   const { domain } = fixture;
   domain.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
-  const guest = domain.createGuest("validation-guest");
-  const run = domain.createRun({ runId: "validation-run", guestId: guest.guestId, campaignId: "campaign-2",
-    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
-  const assignment = domain.lease({ runId: run.runId, requestId: "validation-lease",
+  const assignment = domain.lease({ accountId: "regular", campaignId: "campaign-2", requestId: "validation-lease",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
   const result = { protocolVersion: DOMAIN_PROTOCOL_VERSION, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
+    leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
     winnersByLength: { [String(effectiveProgramLength(BigInt(assignment.interval.startId), assignment.length))]:
       { bestScore: "1", winners: [{ id: assignment.interval.startId }] } } };
@@ -146,19 +142,19 @@ test("validation readers can inspect persisted run data without owning the run",
   const fixture = await setup();
   t.after(fixture.close);
   const { baseUrl, domain, cookies } = fixture;
-  domain.createGuest("another-users-guest");
-  const run = domain.createRun({ runId: "another-users-run", guestId: "another-users-guest", campaignId: "campaign-1",
-    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  // The local campaign service is run-free. Stub the persisted run read port
+  // with an account-owned record to exercise the administrator route contract.
+  installRunValidationReadFixture(domain, { runId: "another-users-run", accountId: "regular", campaignId: "campaign-1" });
 
-  const response = await fetch(`${baseUrl}/api/admin/runs/${run.runId}/validation?limit=1&receiptLimit=2&evidenceLimit=3`, {
+  const response = await fetch(`${baseUrl}/api/admin/runs/another-users-run/validation?limit=1&receiptLimit=2&evidenceLimit=3`, {
     headers: { Cookie: cookies.admin },
   });
   assert.equal(response.status, 200, await response.clone().text());
-  const body = await response.json() as { run: { runId: string; guestId: string }; outstandingLeases: unknown[];
+  const body = await response.json() as { run: { runId: string; accountId: string }; outstandingLeases: unknown[];
     receipts: { items: unknown[]; nextCursor: string | null }; evidence: { items: unknown[]; nextCursor: string | null };
     pendingIngestionCount: number };
   assert.equal(body.run.runId, "another-users-run");
-  assert.equal(body.run.guestId, "another-users-guest");
+  assert.equal(body.run.accountId, "regular");
   assert.deepEqual(body.outstandingLeases, []);
   assert.deepEqual(body.receipts, { items: [], nextCursor: null });
   assert.deepEqual(body.evidence, { items: [], nextCursor: null });
@@ -169,9 +165,7 @@ test("validation reads require the validation capability and validate bounded pa
   const fixture = await setup();
   t.after(fixture.close);
   const { baseUrl, domain, cookies } = fixture;
-  domain.createGuest("validation-guest");
-  domain.createRun({ runId: "validation-run", guestId: "validation-guest", campaignId: "campaign-1",
-    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  installRunValidationReadFixture(domain, { runId: "validation-run", accountId: "regular", campaignId: "campaign-1" });
   const endpoint = `${baseUrl}/api/admin/runs/validation-run/validation`;
 
   assert.equal((await fetch(endpoint)).status, 401);
@@ -234,4 +228,14 @@ async function setup() {
   const baseUrl = `http://127.0.0.1:${address.port}`;
   return { baseUrl, domain, store, accounts, cookies: Object.fromEntries(Object.entries(tokens).map(([key, token]) => [key, `p18_account=${token}`])) as Record<keyof typeof tokens, string>,
     close: async () => { await new Promise<void>(resolve => server.close(() => resolve())); store.close(); domain.close(); await rm(directory, { recursive: true, force: true }); } };
+}
+
+function installRunValidationReadFixture(domain: LocalDomainService, run: {runId:string;accountId:string;campaignId:string}): void {
+  Object.assign(domain, {
+    getRun: async (runId: string) => runId === run.runId ? run : undefined,
+    runStatus: async () => ({ outstandingLeases: [] }),
+    listRunReceipts: async () => ({ items: [], nextCursor: null }),
+    listRunEvidence: async () => ({ items: [], nextCursor: null }),
+    pendingIngestionCount: async () => 0,
+  });
 }

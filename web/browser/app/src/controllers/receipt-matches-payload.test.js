@@ -19,7 +19,7 @@ const result = {
 function payload() {
   return {
     submissionId: "submission-1",
-    assignment: { jobId: "job-1", runId: "run-1", lease: { generation: "4" } },
+    assignment: { jobId: "job-1", campaignId: "campaign-1", runId: "run-1", lease: { generation: "4" } },
     result: structuredClone(result),
   };
 }
