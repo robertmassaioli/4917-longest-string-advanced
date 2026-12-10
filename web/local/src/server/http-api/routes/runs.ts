@@ -4,7 +4,7 @@ import Protobuf from "../../../../../../shared/generated/proto/longest_string/v1
 import { decodeProtobufRequest, protobufResponse } from "../../../../../../shared/protobuf.ts";
 import type { Context } from "hono";
 import type { LocalApiApp, LocalApiEnvironment, RunRouteOptions, RunRouteService } from "../types.ts";
-import { HttpError, accountForRequest, guestForRequest } from "../http.ts";
+import { HttpError, accountForRequest } from "../http.ts";
 
 const { CreateRunRequest, CreateRunResponse, Run: RunMessage, RunStopCondition: StopMessage,
   ManualStopCondition, CountStopCondition, DurationStopCondition, DeadlineStopCondition,
@@ -21,29 +21,23 @@ const { CreateRunRequest, CreateRunResponse, Run: RunMessage, RunStopCondition: 
 
 export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, options: RunRouteOptions): void {
   const requireRunAccess = async (context: Context<LocalApiEnvironment>, next: () => Promise<void>): Promise<void> => {
-    const guestId = await guestForRequest(context.req.raw, service);
-    if (!guestId) throw new HttpError(401, "guest session required");
-    if (options.accountAuth) {
-      const accountId = await accountForRequest(context.req.raw, options);
-      if (!accountId) throw new HttpError(401, "account sign-in required");
-      if (!await options.accountAuth.accounts.canReadGuestHistory({ kind: "account", accountId }, guestId))
-        throw new HttpError(403, "guest session is not linked to the signed-in account");
-    }
-    context.set("guestId", guestId);
+    const accountId = await accountForRequest(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "account sign-in required");
+    context.set("accountId", accountId);
     await next();
   };
   app.use("/api/v1/runs", requireRunAccess);
   app.use("/api/v1/runs/*", requireRunAccess);
 
   app.post("/api/v1/runs", async context => {
-    const guestId = context.get("guestId");
+    const accountId = context.get("accountId");
     const body = (await decodeProtobufRequest(context.req.raw, options.maxRequestBytes, CreateRunRequest)).toObject();
     if (!body.campaignId) throw new HttpError(400, "campaignId is required");
     if (options.campaigns && !options.campaigns.some(campaign => campaign.campaignId === body.campaignId))
       throw new HttpError(400, "campaignId is not provisioned by this runtime");
     const stopCondition = body.stopCondition ? parseStopCondition(body.stopCondition) : undefined;
     const run = await service.createRun({
-      runId: options.idFactory(), guestId, campaignId: body.campaignId,
+      runId: options.idFactory(), accountId, campaignId: body.campaignId,
       candidateAllowance: body.candidateAllowance || undefined, stopCondition,
     });
     return protobufResponse(new CreateRunResponse().setRun(runMessage(run)), 201);
@@ -52,7 +46,7 @@ export function registerRunRoutes(app: LocalApiApp, service: RunRouteService, op
   app.get("/api/v1/runs/:runId/evidence/:submissionId/winners", async context => {
     const runId = context.req.param("runId"), submissionId = context.req.param("submissionId");
     const run = await service.getRun(runId);
-    if (!run || run.guestId !== context.get("guestId")) throw new HttpError(404, "run not found");
+    if (!run || run.accountId !== context.get("accountId")) throw new HttpError(404, "run not found");
     const request = new ListEvidenceWinnersRequest().setRunId(runId).setSubmissionId(submissionId)
       .setLimit(queryNumber(context.req.query("limit")) ?? 0).setCursor(context.req.query("cursor") ?? "");
     const args = request.toObject();
@@ -241,7 +235,7 @@ function batchErrorCode(error: unknown): string {
 function runMessage(run: any): any {
   const condition = stopConditionMessage(run.stopCondition);
   const state = RunState[`RUN_STATE_${run.state.toUpperCase()}` as keyof typeof RunState] as number;
-  const result = new RunMessage().setRunId(run.runId).setGuestId(run.guestId).setCampaignId(run.campaignId)
+  const result = new RunMessage().setRunId(run.runId).setAccountId(run.accountId).setCampaignId(run.campaignId)
     .setCandidateAllowance(run.candidateAllowance).setAllocatedCandidates(run.allocatedCandidates).setState(state)
     .setCreatedAtMs(String(Date.parse(run.createdAt))).setStopCondition(condition);
   if (run.expiresAt) result.setExpiresAtMs(String(Date.parse(run.expiresAt)));
@@ -312,6 +306,6 @@ function replayState(value: string): number {
 function queryNumber(value: string | undefined): number | undefined { return value === undefined ? undefined : Number(value); }
 async function ownedRun(context: Context<LocalApiEnvironment>, service: RunRouteService, runId: string) {
   const run = await service.getRun(runId);
-  if (!run || run.guestId !== context.get("guestId")) throw new HttpError(404, "run not found");
+  if (!run || run.accountId !== context.get("accountId")) throw new HttpError(404, "run not found");
   return run;
 }

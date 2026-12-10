@@ -3,7 +3,7 @@ import { CANDIDATE_RANGE_SIZE, candidateSpaceSize, parseDecimalUint } from "../.
 
 export interface NormalizedRunCreateInput {
   runId: string;
-  guestId: string;
+  accountId: string;
   campaignId: string;
   candidateAllowance: string;
   stopCondition: RunStopCondition;
@@ -25,7 +25,7 @@ function isoTime(milliseconds: number): string {
 /** Shared local/AWS validation for creating an inert run from an immutable campaign length. */
 export function normalizeRunCreateInput(input: CreateRunInput, campaignLength: number, createdAtMs: number): NormalizedRunCreateInput {
   const runId = requireText(input.runId, "runId");
-  const guestId = requireText(input.guestId, "guestId");
+  const accountId = requireText(input.accountId, "accountId");
   const campaignId = requireText(input.campaignId, "campaignId");
   const capacity = candidateSpaceSize(campaignLength);
   const candidateAllowance = input.candidateAllowance === undefined
@@ -44,7 +44,7 @@ export function normalizeRunCreateInput(input: CreateRunInput, campaignLength: n
         !Number.isSafeInteger(createdAtMs + stopCondition.durationMs)) {
       throw new RangeError("durationMs must be a positive safe integer that fits the server clock");
     }
-    return { runId, guestId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition,
+    return { runId, accountId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition,
       createdAtMs, expiresAtMs: createdAtMs + stopCondition.durationMs };
   }
   if (stopCondition.kind === "deadline") {
@@ -52,11 +52,11 @@ export function normalizeRunCreateInput(input: CreateRunInput, campaignLength: n
     if (!Number.isFinite(parsed) || parsed <= createdAtMs || isoTime(parsed) !== stopCondition.deadlineAt) {
       throw new RangeError("deadlineAt must be a future canonical ISO-8601 UTC timestamp");
     }
-    return { runId, guestId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition,
+    return { runId, accountId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition,
       createdAtMs, expiresAtMs: parsed };
   }
   if (stopCondition.kind !== "manual" && stopCondition.kind !== "count") {
     throw new RangeError("stopCondition.kind must be manual, count, duration, or deadline");
   }
-  return { runId, guestId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition, createdAtMs };
+  return { runId, accountId, campaignId, candidateAllowance: candidateAllowance.toString(), stopCondition, createdAtMs };
 }

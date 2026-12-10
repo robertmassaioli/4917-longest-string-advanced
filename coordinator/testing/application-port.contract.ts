@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import {
   CANDIDATE_RANGE_SIZE,
@@ -65,10 +64,8 @@ async function newRun(
   stopCondition: RunStopCondition = { kind: "count" },
   campaignLength = 2,
 ): Promise<Run> {
-  const tokenHash = createHash("sha256").update(`token-${runId}`, "utf8").digest("hex");
-  const guest = await fixture.port.createGuestSession(tokenHash, `guest-${runId}`);
   await fixture.ensureCampaign(campaign(campaignId, campaignLength));
-  return await fixture.port.createRun({ runId, guestId: guest.guestId, campaignId, candidateAllowance, stopCondition });
+  return await fixture.port.createRun({ runId, accountId: `account-${runId}`, campaignId, candidateAllowance, stopCondition });
 }
 
 async function withFixture(factory: ApplicationPortContractFactory, action: (fixture: ApplicationPortContractFixture) => Promise<void>): Promise<void> {
@@ -87,9 +84,8 @@ export function registerApplicationPortContract(name: string, factory: Applicati
       assert.equal(emptyStatus.outstandingCandidates, "0");
       assert.deepEqual(emptyStatus.outstandingLeases, []);
 
-      const wideGuest = await fixture.port.createGuestSession("b".repeat(64), "guest-wide");
       await fixture.ensureCampaign(campaign("campaign-u64", 16));
-      await fixture.port.createRun({ runId: "run-u64", guestId: wideGuest.guestId, campaignId: "campaign-u64",
+      await fixture.port.createRun({ runId: "run-u64", accountId: "account-wide", campaignId: "campaign-u64",
         candidateAllowance: "18446744073709551616" });
       const outcome = await fixture.port.leaseOutcome({ runId: "run-u64", requestId: "full-range",
         requestedCandidates: rangeSize, leaseDurationMs: 1000 });

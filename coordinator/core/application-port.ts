@@ -2,7 +2,6 @@ import type { CandidateRangeValidationPort } from "./candidate-range-validation-
 import type {
   CreateRunInput,
   EvidenceWinnerPage,
-  GuestSession,
   LeaseOutcome,
   LeaseRequest,
   Run,
@@ -23,8 +22,6 @@ import type { Awaitable } from "./contracts.ts";
  * on Hono, a Node HTTP server, or SQLite implementation details.
  */
 export interface ApplicationPort extends CandidateRangeValidationPort {
-  createGuestSession(tokenHash: string, guestId: string): Awaitable<GuestSession>;
-  guestForTokenHash(tokenHash: string): Awaitable<string | undefined>;
   createRun(input: CreateRunInput): Awaitable<Run>;
   getRun(runId: string): Awaitable<Run | undefined>;
   runStatus(runId: string, options?: RunStatusOptions): Awaitable<RunStatus>;

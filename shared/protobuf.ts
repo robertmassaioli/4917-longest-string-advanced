@@ -64,7 +64,3 @@ export function decodeCampaignList(bytes: Uint8Array): InstanceType<typeof Campa
 export function decodeConfiguration(bytes: Uint8Array): InstanceType<typeof ConfigurationResponse> {
   return ConfigurationResponse.deserializeBinary(bytes);
 }
-
-export function encodeGuestSessionRequest(): Uint8Array {
-  return new Protobuf.GuestSessionRequest().serializeBinary();
-}

@@ -20,8 +20,7 @@ const fixtures = [
   { name: "New Volunteer", email: "new-volunteer@example.test" },
   { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
 ];
-// Account storage references the local service's guests table. Initialize the
-// domain schema first, matching the normal runtime startup order, so this also
+// Initialize the domain schema first, matching the normal runtime startup order, so this also
 // works against a brand-new development database.
 const service = new LocalDomainService(databasePath);
 const store = new SqliteAccountStore(databasePath);
@@ -31,7 +30,7 @@ const captures: Array<{ to: string; subject: string; url: string }> = [];
 let emailAuth: Awaited<ReturnType<typeof createLocalEmailAuth>> | undefined;
 
 try {
-  emailAuth = await createLocalEmailAuth({ databasePath, accounts, guests: { guestForTokenHash: () => undefined },
+  emailAuth = await createLocalEmailAuth({ databasePath, accounts,
     captureEmail: message => { captures.push(message); } });
   for (const fixture of fixtures) {
     const captureStart = captures.length;

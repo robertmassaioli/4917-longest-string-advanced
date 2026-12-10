@@ -7,6 +7,44 @@ import Database from "better-sqlite3";
 import { ContributionService, type ContributionEvidence } from "../../../../shared/contribution.ts";
 import { SqliteContributionStore } from "../../src/stores/contribution-store.ts";
 
+test("startup deletes guest contribution rows and removes guest-only identity constraints", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "contribution-guest-cleanup-")); const path = join(dir, "db.sqlite");
+  const legacy = new Database(path);
+  legacy.exec(`CREATE TABLE contribution_pending (
+      event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, execution_id TEXT NOT NULL, identity_key TEXT NOT NULL,
+      identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')), category TEXT NOT NULL CHECK(category IN ('search','validation')),
+      occurred_at_ms INTEGER NOT NULL, weight_version TEXT, assigned_amount TEXT, policy_version TEXT, evidence_refs_json TEXT NOT NULL
+    );
+    CREATE TABLE contribution_ledger (
+      ledger_event_id TEXT PRIMARY KEY, source_event_id TEXT NOT NULL UNIQUE, adjustment_of TEXT,
+      identity_key TEXT NOT NULL, identity_kind TEXT NOT NULL CHECK(identity_kind IN ('guest','account')),
+      category TEXT NOT NULL CHECK(category IN ('search','validation')), amount TEXT NOT NULL, job_id TEXT, execution_id TEXT,
+      occurred_at_ms INTEGER NOT NULL, weight_version TEXT, policy_version TEXT NOT NULL, evidence_refs_json TEXT NOT NULL
+    );
+    INSERT INTO contribution_pending VALUES ('guest-event','job','exec','guest:g','guest','search',1,NULL,NULL,NULL,'[]');
+    INSERT INTO contribution_pending VALUES ('account-event','job','exec','account:a','account','search',1,NULL,NULL,NULL,'[]');
+    INSERT INTO contribution_ledger VALUES ('guest-ledger','guest-source',NULL,'guest:g','guest','search','1','job','exec',1,NULL,'assurance-v2','[]');
+    INSERT INTO contribution_ledger VALUES ('account-ledger','account-source',NULL,'account:a','account','search','1','job','exec',1,NULL,'assurance-v2','[]');`);
+  legacy.close();
+  const store = new SqliteContributionStore(path);
+  try {
+    const inspect = new Database(path, { readonly: true });
+    try {
+      for (const table of ["contribution_pending", "contribution_ledger"]) {
+        const schema = (inspect.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table) as {sql:string}).sql;
+        assert.equal(schema.includes("guest"), false);
+        assert.equal(inspect.prepare(`SELECT count(*) AS count FROM ${table} WHERE identity_kind='guest'`).get().count, 0);
+        assert.equal(inspect.prepare(`SELECT count(*) AS count FROM ${table} WHERE identity_kind='account'`).get().count, 1);
+      }
+    } finally { inspect.close(); }
+    await assert.rejects(async () => {
+      const db = new Database(path);
+      try { db.prepare(`INSERT INTO contribution_pending VALUES ('new-guest','job','exec','guest:g','guest','search',1,NULL,NULL,NULL,'[]',NULL)`).run(); }
+      finally { db.close(); }
+    }, /CHECK constraint/);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("ledger keeps work pending without accepted Q2 policy and awards idempotently with preassigned integer weight", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const store = new SqliteContributionStore(join(dir, "db.sqlite"));
   const evidence = sample("event-a"); const closed = new ContributionService(store);
@@ -40,7 +78,6 @@ test("snapshots include anonymous contributors, split categories and suppress de
     await service.award(sample("s1", { category: "search", occurredAtMs: at, assignedAmount: "10" }), "l1");
     await service.award(sample("v1", { category: "validation", occurredAtMs: at, assignedAmount: "3" }), "l2");
     await service.setAlias("acct-1", "  Cobalt  ", true);
-    await (store as any).linkGuestToAccount("guest-1", "acct-1");
     const snapshot = await service.refreshSnapshot({ nowMs: at + 1000, limit: 1 });
     assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "10", validation: "3", total: "13" },
       last30Days: { search: "10", validation: "3", total: "13" } }]);
@@ -60,7 +97,7 @@ test("snapshots include anonymous contributors, split categories and suppress de
 });
 
 function sample(eventId: string, patch: Partial<ContributionEvidence> = {}): ContributionEvidence {
-  return { eventId, creditUnitId: eventId, jobId: "job-1", executionId: "exec-1", contributor: { kind: "guest", guestId: "guest-1" }, category: "search",
+  return { eventId, creditUnitId: eventId, jobId: "job-1", executionId: "exec-1", contributor: { kind: "account", accountId: "acct-1" }, category: "search",
     occurredAtMs: 1_800_000_000_000, assignedWeightVersion: "weight-benchmark-v1", assignedAmount: "10",
     assurancePolicyVersion: "assurance-v2", assuranceEvidenceRefs: ["replay:proof-1"], ...patch };
 }

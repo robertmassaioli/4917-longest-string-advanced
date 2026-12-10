@@ -15,7 +15,7 @@ test("Better Auth email magic link creates and reuses a canonical application ac
   const store = new SqliteAccountStore(path);
   const accounts = new AccountService(store, { idFactory: () => "canonical-email-account" });
   const links: string[] = [];
-  const emailAuth = await createLocalEmailAuth({ databasePath: path, accounts, guests: domain,
+  const emailAuth = await createLocalEmailAuth({ databasePath: path, accounts,
     env: { NODE_ENV: "test", BETTER_AUTH_BASE_URL: "http://127.0.0.1:8000", BETTER_AUTH_SECRET: "test-secret-that-is-long-enough-for-better-auth" },
     captureEmail: message => { links.push(message.url); } });
   t.after(() => { emailAuth.close(); store.close(); domain.close(); rmSync(directory, { recursive: true, force: true }); });

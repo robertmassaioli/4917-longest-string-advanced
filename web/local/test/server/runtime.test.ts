@@ -14,6 +14,8 @@ import { SqliteContributionStore } from "../../src/stores/contribution-store.ts"
 import { CANDIDATE_RANGE_SIZE, effectiveProgramLength } from "../../../../shared/domain.ts";
 import Protobuf from "../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
 import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
+import { WasmReplayExecutor } from "../../src/replay/wasm-replay-executor.ts";
+import { ReplaySupervisor } from "../../src/replay/replay-supervisor.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const NATIVE = join(ROOT, "build/native-proposal18/4917-replay-worker");
@@ -55,14 +57,14 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
 
 function bareManifest(extra: Record<string, unknown> = {}) {
   return {
-    version: 1,
+    version: 2,
     campaignId: "custom-length-4",
     length: 4,
     semanticsRevision: "canonical-4917-v1",
     buildId: "custom-build",
     wasmModule: "wasm/machine.js",
     wasmBinary: "wasm/machine.wasm",
-    artifacts: Object.fromEntries(["nativeWorker", "wasmModule", "wasmBinary"].map(key =>
+    artifacts: Object.fromEntries(["nativeWorker", "wasmModule", "wasmBinary", "nodeWasmModule", "nodeWasmBinary"].map(key =>
       [key, { sha256: "a".repeat(64), bytes: 1 }])),
     ...extra,
   };
@@ -112,15 +114,8 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   const body = Protobuf.CampaignListResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
   assert.deepEqual(body.itemsList.map(({ campaignId, length }) => ({ campaignId, length })), campaigns);
   assert.ok(body.itemsList.every(item => item.evaluator?.semanticsRevision === "canonical-4917-v1" && item.evaluator?.buildId === "browser-wasm-length16-v1"));
-  const guestResponse = await fetch(`${origin}/api/v1/guest-session`, {
-    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Protobuf.GuestSessionRequest().serializeBinary(),
-  });
-  assert.equal(guestResponse.status, 201);
-  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
-  assert.ok(cookie);
   const unsupportedRun = await fetch(`${origin}/api/v1/runs`, {
-    method: "POST", headers: { Origin: origin, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    method: "POST", headers: { Origin: origin, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
     body: new RunsProtobuf.CreateRunRequest().setCampaignId("stale-unclaimed-length-7").setCandidateAllowance("1").serializeBinary(),
   });
   assert.equal(unsupportedRun.status, 401);
@@ -283,7 +278,7 @@ async function stopTwice(child: ReturnType<typeof spawn>): Promise<number> {
   return code ?? -1;
 }
 
-test("repeated SIGTERM shuts down cleanly and guest session remains non-participating after runtime restart", async context => {
+test("repeated SIGTERM shuts down cleanly and unauthenticated work remains unavailable after restart", async context => {
   const f = await fixture(context);
   const db = join(f.directory, "persistent.sqlite");
   const env = {
@@ -293,19 +288,12 @@ test("repeated SIGTERM shuts down cleanly and guest session remains non-particip
     P18_REPLAY_EXECUTABLE: NATIVE,
   };
   const first = await launchRuntime(env);
-  const guestResponse = await fetch(`http://127.0.0.1:${first.port}/api/v1/guest-session`, {
-    method: "POST", headers: { Origin: `http://127.0.0.1:${first.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new Protobuf.GuestSessionRequest().serializeBinary(),
-  });
-  assert.equal(guestResponse.status, 201);
-  const cookie = guestResponse.headers.get("set-cookie")?.split(";", 1)[0];
-  assert.ok(cookie);
   assert.equal(await stopTwice(first.child), 0);
 
   const second = await launchRuntime(env);
   const create = await fetch(`http://127.0.0.1:${second.port}/api/v1/runs`, {
     method: "POST",
-    headers: { Origin: `http://127.0.0.1:${second.port}`, Cookie: cookie!, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+    headers: { Origin: `http://127.0.0.1:${second.port}`, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
     body: new RunsProtobuf.CreateRunRequest().setCampaignId("longest-program-search-v1")
       .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString()).serializeBinary(),
   });
@@ -328,7 +316,8 @@ test("shutdown deadline bounds an active incomplete HTTP request", async context
   socket.on("error", () => {}); // The shutdown deadline closes active sockets, which may surface as ECONNRESET.
   context.after(() => socket.destroy());
   await once(socket, "connect");
-  socket.write(`POST /api/guest-session HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{`);
+  socket.write(`POST /api/v1/dev/magic-link HTTP/1.1\r\nHost: 127.0.0.1:${runtime.port}\r\nOrigin: http://127.0.0.1:${runtime.port}\r\nAccept: application/protobuf\r\nContent-Type: application/protobuf\r\nContent-Length: 20\r\n\r\n{`);
+  await new Promise(resolveWait => setTimeout(resolveWait, 50));
   const started = Date.now();
   runtime.child.kill("SIGTERM");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -341,16 +330,15 @@ test("shutdown deadline bounds an active incomplete HTTP request", async context
   assert.ok(Date.now() - started < 2_500);
 });
 
-test("SIGTERM stops an active replay child before closing durable state", async context => {
+test("runtime shutdown waits for active Node WASM replay before closing durable state", async context => {
   const f = await fixture(context);
-  const db = join(f.directory, "active-child.sqlite");
+  const db = join(f.directory, "active-wasm-replay.sqlite");
   const service = new LocalDomainService(db);
   service.createCampaign({ campaignId: "longest-program-search-v1", length: 16,
     evaluator: { semanticsRevision: "canonical-4917-v1", buildId: "browser-wasm-length16-v1" } });
-  const guest = service.createGuest("runtime-replay-guest");
-  service.createRun({ runId: "runtime-replay-run", guestId: guest.guestId, campaignId: "longest-program-search-v1",
-    candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
-  const assignment = service.lease({ runId: "runtime-replay-run", requestId: "winner-first-range",
+  service.createRun({ runId: "runtime-wasm-replay-run", accountId: "runtime-replay-account",
+    campaignId: "longest-program-search-v1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const assignment = service.lease({ runId: "runtime-wasm-replay-run", requestId: "winner-first-range",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 120_000 });
   assert.ok(assignment);
   const candidateId = assignment.interval.startId;
@@ -362,32 +350,65 @@ test("SIGTERM stops an active replay child before closing durable state", async 
       bestScore: "0", winners: [{ id: candidateId }],
     } },
   };
-  service.submit({ submissionId: "runtime-replay-submission", assignment, result });
+  service.submit({ submissionId: "runtime-wasm-replay-submission", assignment, result });
   service.close();
 
-  const sentinel = join(f.directory, "child-started");
-  const fakeWorker = join(f.directory, "fake-replay-worker");
-  await writeFile(fakeWorker, `#!/bin/sh\nprintf started > '${sentinel}'\nexec /bin/sleep 60\n`);
-  await chmod(fakeWorker, 0o755);
-  const manifestPath = join(f.directory, "fake-evaluator-manifest.json");
-  await writeEvaluatorManifest({ staticDirectory: join(ROOT, "web/browser"), nativeWorkerPath: fakeWorker, outputPath: manifestPath });
-  const runtime = await launchRuntime({
-    P18_DATABASE_PATH: db,
-    P18_OBJECT_DIRECTORY: `${db}.objects`,
-    P18_EVALUATOR_MANIFEST: manifestPath,
-    P18_REPLAY_EXECUTABLE: fakeWorker,
+  let markReplayStarted!: () => void;
+  let releaseReplay!: () => void;
+  const replayStarted = new Promise<void>(resolveStarted => { markReplayStarted = resolveStarted; });
+  const replayGate = new Promise<void>(resolveReplay => { releaseReplay = resolveReplay; });
+  const runtime = await startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: db,
+    objectDirectory: `${db}.objects`,
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+    shutdownDeadlineMs: 3_000,
+    replaySupervisorFactory: (localService, options) => {
+      const configured = options.executor!;
+      const blockingExecutor = {
+        buildId: configured.buildId,
+        semanticsRevision: configured.semanticsRevision,
+        async runSlice() {
+          markReplayStarted();
+          await replayGate;
+          return { status: "halted" as const, steps: "2", actualScore: "0" };
+        },
+      };
+      return new ReplaySupervisor(localService, { ...options, executor: blockingExecutor });
+    },
   });
-  const deadline = Date.now() + 5_000;
-  let childStarted = false;
-  while (Date.now() < deadline) {
-    try { await import("node:fs/promises").then(fs => fs.access(sentinel)); childStarted = true; break; }
-    catch { await new Promise(resolveWait => setTimeout(resolveWait, 25)); }
-  }
-  assert.equal(childStarted, true, "replay worker was dispatched after HTTP readiness");
-  assert.equal(await stopTwice(runtime.child), 0);
+  context.after(async () => { releaseReplay(); await runtime.close(); });
+  await replayStarted;
 
+  let closed = false;
+  const closing = runtime.close().then(code => { closed = true; return code; });
+  await new Promise(resolveWait => setTimeout(resolveWait, 25));
+  assert.equal(closed, false, "runtime keeps SQLite open while its active replay settles");
+  releaseReplay();
+  assert.equal(await closing, 0);
   const reopened = new LocalDomainService(db);
   context.after(() => { try { reopened.close(); } catch { /* already closed */ } });
-  assert.deepEqual(reopened.reportEvidence("runtime-replay-submission").winners,
-    [{ candidateId, claimedScore: "0", replayState: "queued", actualScore: null }]);
+  assert.deepEqual(reopened.reportEvidence("runtime-wasm-replay-submission").winners,
+    [{ candidateId, claimedScore: "0", replayState: "replayed", actualScore: "0" }]);
+});
+
+test("local runtime supplies the Node WASM executor for winner replay", async context => {
+  const f = await fixture(context);
+  let executor: unknown;
+  const runtime = await startLocalRuntime({
+    projectRoot: ROOT,
+    databasePath: join(f.directory, "wasm-replay.sqlite"),
+    objectDirectory: join(f.directory, "wasm-replay-objects"),
+    evaluatorManifestPath: f.manifestPath,
+    nativeWorkerPath: NATIVE,
+    port: 0,
+    replaySupervisorFactory: (_service, options) => {
+      executor = options.executor;
+      return { start() {}, stop: async () => {} };
+    },
+  });
+  context.after(async () => { await runtime.close(); });
+  assert.ok(executor instanceof WasmReplayExecutor);
 });

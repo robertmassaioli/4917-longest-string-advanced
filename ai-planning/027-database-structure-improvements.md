@@ -165,13 +165,13 @@ The current database inventory is documented in [`notes/database-structure.md`](
 
 ### Improvement 1 — Separate application accounts from provider identities
 
-**Implementation status:** Implemented. `accounts` is the canonical principal, `account_identities` stores provider tuples separately, and startup migration moves legacy provider rows and Better Auth mappings onto that principal. A signed-in user can explicitly start provider linking; OAuth state is bound to that account and fresh provider authorization is requested. An identity already attached elsewhere produces a short-lived merge review, and merging requires explicit confirmation after reauthentication. The confirmed merge keeps the signed-in account, moves provider identities, Better Auth mappings, sessions, guest memberships and account-owned contribution/validation history, combines accepted credits and reliability totals, preserves the survivor's RoboHash and alias when present, releases the other alias, and records an audit event. Historical validation worker IDs are rewritten to the survivor while adjudication outcomes remain intact ([`account-store.ts`](../web/local/src/auth/account-store.ts), [`auth routes`](../web/local/src/server/http-api/routes/auth.ts), [`OAuth flow`](../shared/account-login.ts)).
+**Implementation status:** Implemented. `accounts` is the canonical principal, `account_identities` stores provider tuples separately, and startup migration moves legacy provider rows and Better Auth mappings onto that principal. A signed-in user can explicitly start provider linking; OAuth state is bound to that account and fresh provider authorization is requested. An identity already attached elsewhere produces a short-lived merge review, and merging requires explicit confirmation after reauthentication. The confirmed merge keeps the signed-in account, moves provider identities, Better Auth mappings, sessions, and account-owned contribution/validation history, combines accepted credits and reliability totals, preserves the survivor's RoboHash and alias when present, releases the other alias, and records an audit event. Guest-owned data follows the deletion policy in Q6. Historical validation worker IDs are rewritten to the survivor; original assignment identities are retained as merge evidence so distinct-worker adjudication remains auditable, while accepted outcomes remain intact ([`account-store.ts`](../web/local/src/auth/account-store.ts), [`auth routes`](../web/local/src/server/http-api/routes/auth.ts), [`OAuth flow`](../shared/account-login.ts)).
 
 **Problem today:** The OAuth `accounts` table stores `provider`, `issuer`, and `subject` on the account row. Its `account_id` is the primary key, so an account row represents one provider identity. `AccountService.signIn` looks up the exact provider identity and creates a new account ID when it is not found. As a result, signing in with another provider can create a second application account instead of another login method for the first one.
 
 The database also has an `app_accounts` table used by Better Auth mappings. The current schema therefore has two account-shaped tables with different authentication paths. See [`account-store.ts`](../web/local/src/auth/account-store.ts#L17) and [`account.ts`](../shared/account.ts#L4).
 
-**Goal:** Represent a stable application account separately from the authentication identities that can access it. A person can add or remove supported login identities without changing the account ID that owns their sessions, guest memberships, and contribution history.
+**Goal:** Represent a stable application account separately from the authentication identities that can access it. A person can add or remove supported login identities without changing the account ID that owns their sessions and contribution history.
 
 **Proposed target shape:**
 
@@ -225,7 +225,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Account identity linking and any later account merge behavior are auditable.
 - Merge confirmation is bound to the signed-in surviving account and a fresh OAuth proof for an identity attached to the account being merged. It expires, can be used once, and does not change anything before explicit confirmation.
 - The account the user is signed into survives with its account ID and RoboHash UUID. Its alias is kept when present; otherwise the other alias may be retained. The released alias is available for future use.
-- Both accounts' Better Auth mappings and sessions, provider identities, guest memberships, contribution entries, winning-result history, and validation worker history resolve to the surviving account. Accepted credits and validation reliability totals are combined; already adjudicated validation outcomes are retained.
+- Both accounts' Better Auth mappings and sessions, provider identities, contribution entries, winning-result history, and validation worker history resolve to the surviving account. Guest-owned data is deleted under Q6. Accepted credits and validation reliability totals are combined; already adjudicated validation outcomes are retained.
 
 ### Improvement 2 — Require globally unique contribution aliases
 
@@ -264,9 +264,9 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 3 — Compute certified suffix skips without storing each range
 
-**Implementation status:** Proposed; not implemented. The allocation path still writes rows to `certified_suffix_ranges` ([`local-service.ts`](../web/local/src/server/local-service.ts#L803)).
+**Implementation status:** Implemented. Allocation derives certified skips from `campaigns.next_id` and advances that cursor inside the existing immediate allocation transaction. New databases do not create `certified_suffix_ranges`; startup validates that every legacy certificate end is at or before its campaign cursor, then drops the obsolete table.
 
-**Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserts a row into `certified_suffix_ranges` and advances the campaign cursor. The row stores the range bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp. The allocation path does not read these rows later; the skip decision is recomputed from the campaign cursor and the generalizer. The table therefore adds one persistent row for each range skipped without participating in allocation or recovery. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
+**Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserted a row into `certified_suffix_ranges` and advanced the campaign cursor. The row stored bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp, but allocation never read it; the skip decision is derived from the cursor and generalizer. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
 
 **Goal:** Keep only the state needed to resume allocation and recover work. Do not persist one certificate row per deterministically skipped range.
 
@@ -281,11 +281,11 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 **Migration outline:**
 
-1. Confirm with a repository-wide query and operational review that `certified_suffix_ranges` is not consumed by a report, audit, or restore path.
-2. Verify existing `campaigns.next_id` values already point beyond every certified range recorded for that campaign.
-3. Preserve a read-only export only if historical certificate records are required for audit; otherwise retire the table through an additive forward migration after any required backup.
-4. Remove the per-range insert and retain the generalizer and transactional cursor advance.
-5. Verify that restart, concurrent allocation, and unsupported-range fallback all continue from the durable campaign cursor while active and returned assignments remain recoverable.
+1. Confirm with a repository-wide query and operational review that `certified_suffix_ranges` is not consumed by a report, audit, backup, or restore path.
+2. At startup, verify every legacy certificate end is at or before the campaign's durable `next_id`; if any cursor is behind a recorded skip, abort startup without dropping the table.
+3. Drop the obsolete table after validation because no certificate-history export is required for this deterministic skip policy.
+4. Derive skips with the checked generalizer and update `next_id` in the allocation transaction without inserting per-range rows.
+5. Verify that restart, concurrent allocation, and unsupported-range fallback continue from the durable cursor while active and returned assignments remain recoverable.
 
 **Acceptance criteria:**
 
@@ -336,13 +336,13 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 5 — Remove guest identities and make accounts the direct owners
 
-**Implementation status:** Proposed; not implemented. The runtime still creates and reads `guests` and `guest_sessions`, and guest ownership/membership tables remain ([`local-service.ts`](../web/local/src/server/local-service.ts#L237), [`account-store.ts`](../web/local/src/auth/account-store.ts#L35)).
+**Implementation status:** Implemented. New runs and contributions use account IDs directly; guest principals, sessions, API paths, memberships, claims, and identity links are removed. Startup deletes legacy guest-owned run trees and contribution rows without migration under Q6, while preserving Better Auth users/sessions and independent OAuth state/PKCE/nonce/replay protections.
 
-**Problem today:** The database creates a `guests` row and browser `guest_sessions` before authentication. Runs refer to a `guest_id`, and guest membership/claim tables later connect that identity to an account. OAuth login attempts may also retain a guest ID and guest-session token hash so the pre-login browser identity can be associated with the resulting account. This structure supports guest-owned activity before sign-in, but the product requires an account before a candidate range can be reserved. The OAuth binding permits the guest fields to be null, so they are not intrinsically required to authenticate. See [`guests` and related tables](notes/database-structure.md#L80) and [`http-api.ts`](../web/local/src/server/http-api.ts#L364).
+**Problem today:** The previous schema created a `guests` row and browser `guest_sessions` before authentication. Runs, contribution identities, and membership tables referred to those guest IDs, and OAuth attempts carried optional guest bindings. The product requires an account before user-specific work begins, so these guest structures were unnecessary. OAuth attempts now retain only the independent state, provider, origin, PKCE verifier, nonce, expiry, and consumed state needed for secure sign-in.
 
 **Goal:** Require authentication before any user-specific work begins and use the canonical account ID directly wherever the database currently uses a guest identity. Do not create a separate persistent guest principal or guest session cookie.
 
-**Proposed behavior:**
+**Implemented behavior:**
 
 - Complete account sign-in or creation first. Only after authentication succeeds may a client reserve a candidate range or create account-owned work.
 - Store `account_id` as the direct owner on runs and any other user-owned work records. Use the account identity directly for contribution aggregation and access checks.
@@ -350,15 +350,15 @@ Migration must be additive and preserve the existing ability to sign in during r
 - Do not create guest membership/claim rows to connect a temporary identity to an account. Account linking between providers remains governed by Improvement 1.
 - Delete guest-owned records under Q6 before retiring guest tables. Do not migrate guest ownership or contribution history to accounts.
 
-**Storage outline:** Delete guest-owned rows and remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows without migrating their data. For future account-owned work, use direct account references where ownership is needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
+**Storage changes:** Delete guest-owned rows and remove `guests`, `guest_sessions`, guest-to-account claim/membership tables, and guest identity-link rows without migrating their data. For future account-owned work, use direct account references where ownership is needed. Remove guest-only API port methods and cookie handling. Do not conflate the guest identity tables with short-lived OAuth login-attempt state, which remains necessary for secure sign-in.
 
-**Removal outline (no guest-data migration):**
+**Startup removal (no guest-data migration):**
 
 1. Inventory guest references, including run ownership, contribution identities, pending work, OAuth attempts, memberships, and foreign keys.
 2. Delete guest identities and all dependent guest-owned rows; do not infer or backfill account ownership.
 3. Remove guest tables, guest-only columns and foreign keys, API methods, and cookie handling. Preserve independent OAuth login-attempt state required for secure sign-in.
 4. Ensure new work requires authentication and stores its account owner directly.
-5. Verify sign-in and OAuth callback security work with no guest cookie, and that users cannot reserve work until authenticated.
+5. Verify sign-in and OAuth callback security work without guest cookies, and that users cannot reserve work until authenticated.
 
 **Acceptance criteria:**
 
@@ -371,7 +371,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 6 — Clean up finished jobs while retaining compact validated history
 
-**Implementation status:** Proposed; not implemented. Submitted jobs and their receipts remain in the operational schema; no terminal-job retention cleanup is currently implemented ([`local-service.ts`](../web/local/src/server/local-service.ts#L255)).
+**Implementation status:** Partially implemented. Candidate validation now persists ingestion completion and terminal cleanup eligibility, then clears raw findings through an atomic, retry-safe operation that can process a bounded batch after restart. Compact job outcomes, credit attribution, and range decisions remain stored. A periodic service worker and deployment configuration are not implemented; those choices remain in [Proposal 033](033-validation-evidence-cleanup.md) and are not accepted by this change.
 
 **Problem today:** A submitted job remains in `jobs` with `state = 'submitted'`. Its full client result remains in `submission_receipts.result_json`, and ingestion adds `reported_intervals` and replay links. There is no retention cleanup for completed jobs or their raw receipts. These records support processing, account/campaign range history, contribution attribution, and validated-winner listings, so deleting only the `jobs` row would break existing reads and foreign-key relationships. See [`local-service.ts`](../web/local/src/server/local-service.ts#L255) and [`winner-read-store.ts`](../web/local/src/stores/winner-read-store.ts#L55).
 
@@ -392,7 +392,7 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 1. Inventory every read path that joins `jobs`, `submission_receipts`, `reported_intervals`, and replay claims, including run evidence, contribution attribution, and public/personal winner reads.
 2. Define the minimal retained range summary and winner provenance, and update all read paths to use it without raw job rows.
-3. Add a durable terminal/cleanup marker and a bounded, batched cleanup worker. Delete dependent rows in foreign-key-safe order only after the eligibility checks pass.
+3. Add a durable terminal/cleanup marker and bounded, batched cleanup operation. Delete dependent raw data only after the eligibility checks pass; periodic scheduling is a separate operational decision.
 4. Retain a content hash and compact status summary where needed to reject duplicate or late submissions after the raw receipt has been removed.
 5. Verify cleanup is retry-safe, preserves account totals and published winner provenance, and cannot remove work still pending ingestion or assurance.
 6. Set and document retention periods for any remaining raw or disputed evidence; monitor database growth and cleanup lag.
@@ -401,11 +401,11 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 - All jobs and required receipts remain available while Q5 pair validation, ingestion, third-job tie-break, or review is pending.
 - Cleanup eligibility follows Q5's job and credit states; a job is not considered finished merely because it was submitted or passed preliminary validation.
-- After all dependent work is terminal, raw job and receipt payload rows are removed according to the retention policy.
+- After all dependent work is terminal and ingestion is durably complete, raw job payloads are cleared by the cleanup operation. Scheduling that operation remains outstanding.
 - Compact pair/tie-break outcomes, current credited state, account/campaign range history, account attribution, contribution totals, and validated-winner provenance remain available after cleanup.
 - Late, duplicate, or stale submissions cannot recreate credit or overwrite a cleaned result.
 - Cleanup works in bounded batches, survives restart, and can be retried without data loss or duplicate effects.
-- Database usage from completed job payloads is bounded by the documented retention period rather than growing indefinitely.
+- Database usage from completed job payloads is bounded once a caller runs the cleanup operation; periodic cleanup and its latency remain to be decided under Proposal 033.
 
 ### Improvement 7 — Expire lease-request idempotency records
 

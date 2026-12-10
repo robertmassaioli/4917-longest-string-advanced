@@ -36,12 +36,6 @@ message ConfigurationResponse {
   uint64 max_outstanding_candidates = 3 [jstype = JS_STRING];
 }
 
-message GuestSessionRequest {}
-
-message GuestSessionResponse {
-  uint64 created_at_ms = 1 [jstype = JS_STRING];
-}
-
 message DevMagicLinkRequest { string email = 1; }
 
 message DevMagicLinkResponse { string url = 1; }

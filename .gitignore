@@ -27,6 +27,7 @@ web/local/node_modules/
 web/local/data/
 build/
 web/browser/wasm/
+web/local/wasm/
 web/browser/test-results/
 web/browser/playwright-report/
 web/browser/dist/

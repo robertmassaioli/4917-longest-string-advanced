@@ -50,7 +50,11 @@ async function harness(context: TestContext): Promise<Harness> {
     const server = createLocalApiServer(service, {
       ...options,
       idFactory: () => `api-id-${++id}`,
-      tokenFactory: () => `opaque_guest_token_${++session}_abcdefghijklmnopqrstuvwx`,
+      tokenFactory: () => `opaque_account_token_${++session}_abcdefghijklmnopqrstuvwx`,
+      emailAuth: { handler: async () => new Response(null, { status: 404 }), accountForRequest: async headers => {
+        const token = headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("p18_account="))?.slice("p18_account=".length);
+        return token || undefined;
+      } },
     });
     servers.push(server);
     const address = await listenLocalApi(server);
@@ -161,11 +165,11 @@ test("winner routes bound responses, keep identities private and require account
 test("evidence summary avoids winners and nested route pages a large tie set", async context => {
   const h = await harness(context), service = h.makeService();
   installCampaign(service, 16);
-  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const api = await h.makeApi(service), account = await newAccount(api.baseUrl);
   const rangeSize = CANDIDATE_RANGE_SIZE;
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: rangeSize.toString() }, guest.cookie);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: rangeSize.toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "large-tie");
+  const leased = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "large-tie");
   assert.equal(leased.status, 200, await leased.clone().text());
   const { assignmentsList } = await protobufObject(leased, RunsProtobuf.LeaseCandidateRangesResponse);
   const assignment = assignmentsList[0] && expandProtobufAssignment(assignmentsList[0]);
@@ -185,16 +189,16 @@ test("evidence summary avoids winners and nested route pages a large tie set", a
   service.submit({ submissionId: "large-tie-report", assignment, result: workerResult });
   service.ingestOne("large-tie-report");
 
-  const evidenceResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}?evidenceLimit=1`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const evidenceResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}?evidenceLimit=1`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   const evidence = await protobufObject(evidenceResponse, RunsProtobuf.ReadRunResponse);
   assert.deepEqual(evidence.evidenceList, [{ submissionId: "large-tie-report", assurance: "unselected", winnerCount: "105" }]);
   const firstResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}/evidence/large-tie-report/winners?limit=100`,
-    { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+    { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   const first = await protobufObject(firstResponse, RunsProtobuf.ListEvidenceWinnersResponse);
   assert.equal(first.itemsList.length, 100);
   assert.ok(first.nextCursor);
   const secondResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}/evidence/large-tie-report/winners?limit=100&cursor=${encodeURIComponent(first.nextCursor!)}`,
-    { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+    { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   const second = await protobufObject(secondResponse, RunsProtobuf.ListEvidenceWinnersResponse);
   assert.deepEqual(second.itemsList.map(row => row.candidateId), Array.from({ length: 5 }, (_, index) =>
     (BigInt(assignment.interval.startId) + 100n + BigInt(index)).toString()));
@@ -269,18 +273,10 @@ async function postProtobuf(baseUrl: string, path: string, body: Uint8Array, opt
   }, body });
 }
 
-async function newGuest(baseUrl: string): Promise<{ cookie: string; token: string }> {
-  const response = await postProtobuf(baseUrl, "/api/v1/guest-session", new Protobuf.GuestSessionRequest().serializeBinary());
-  assert.equal(response.status, 201, await response.clone().text());
-  assert.equal(response.headers.get("content-type"), "application/protobuf");
-  const guest = Protobuf.GuestSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
-  assert.ok(Number(guest.createdAtMs) > 0);
-  const setCookie = response.headers.get("set-cookie");
-  assert.ok(setCookie);
-  assert.match(setCookie, /HttpOnly/);
-  assert.match(setCookie, /SameSite=Lax/);
-  const cookie = setCookie.split(";", 1)[0]!;
-  return { cookie, token: cookie.slice("p18_guest=".length) };
+let accountCookieSequence = 0;
+async function newAccount(_baseUrl: string): Promise<{ cookie: string; token: string }> {
+  const token = `test-account-${++accountCookieSequence}`;
+  return { cookie: `p18_account=${token}`, token };
 }
 
 function cycleReport(assignment: AssignedInterval) {
@@ -317,13 +313,13 @@ function expandProtobufAssignment(wire: any): AssignedInterval {
     interval: { startId: startId.toString(), endId: (startId + CANDIDATE_RANGE_SIZE).toString() } };
 }
 
-test("guest can create an inert run, receive a clamped lease, submit, and read pending status", async context => {
+test("account can create an inert run, receive a clamped lease, submit, and read pending status", async context => {
   const h = await harness(context);
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
-  const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
+  const account = await newAccount(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, account.cookie);
   assert.equal(created.status, 201);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
   assert.equal(run.state, RunsProtobuf.RunState.RUN_STATE_CREATED);
@@ -331,7 +327,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
 
   const leaseResponse = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, {
     requestedRanges: 1,
-  }, guest.cookie, undefined, "lease-stable-1");
+  }, account.cookie, undefined, "lease-stable-1");
   assert.equal(leaseResponse.status, 200, await leaseResponse.clone().text());
   assert.equal(leaseResponse.status, 200);
   const { assignmentsList } = await protobufObject(leaseResponse, RunsProtobuf.LeaseCandidateRangesResponse);
@@ -342,7 +338,7 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   const result = cycleReport(assignment);
   const submitted = await post(api.baseUrl, `/api/runs/${run.runId}/results:batch`, {
     submissions: [{ submissionId: "http-submission-1", assignment, result }],
-  }, guest.cookie);
+  }, account.cookie);
   assert.equal(submitted.status, 200);
   const { outcomesList } = await protobufObject(submitted, RunsProtobuf.SubmitCandidateRangeBatchResponse);
   const receipt = outcomesList[0]!.receipt!;
@@ -351,10 +347,10 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
   assert.equal(service.pendingOutbox().length, 1);
   assert.match(submitted.headers.get("cache-control") ?? "", /no-store/);
   const legacySingleRoute = await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results`,
-    new RunsProtobuf.SubmitCandidateRangeRequest().serializeBinary(), { cookie: guest.cookie });
+    new RunsProtobuf.SubmitCandidateRangeRequest().serializeBinary(), { cookie: account.cookie });
   assert.equal(legacySingleRoute.status, 404, "only the batch result endpoint is available");
 
-  const statusResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const statusResponse = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   assert.equal(statusResponse.status, 200);
   const status = await protobufObject(statusResponse, RunsProtobuf.ReadRunResponse);
   assert.equal(status.run.state, RunsProtobuf.RunState.RUN_STATE_COMPLETED);
@@ -364,11 +360,11 @@ test("guest can create an inert run, receive a clamped lease, submit, and read p
 test("batch submission records valid results independently and reports idempotent retries", async context => {
   const h = await harness(context), service = h.makeService();
   installCampaign(service);
-  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
+  const api = await h.makeApi(service), account = await newAccount(api.baseUrl);
   const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1",
-    candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie);
+    candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const leaseResponse = await post(api.baseUrl, `/api/v1/runs/${run.runId}/lease`, { requestedRanges: 2 }, guest.cookie);
+  const leaseResponse = await post(api.baseUrl, `/api/v1/runs/${run.runId}/lease`, { requestedRanges: 2 }, account.cookie);
   const { assignmentsList } = await protobufObject(leaseResponse, RunsProtobuf.LeaseCandidateRangesResponse);
   assert.equal(assignmentsList.length, 2);
   const assignments = assignmentsList.map(expandProtobufAssignment);
@@ -376,7 +372,7 @@ test("batch submission records valid results independently and reports idempoten
     assignment, result: cycleReport(assignment) }));
   submissions[1].result.outcomes.errors = "1";
 
-  const response = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, guest.cookie);
+  const response = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, account.cookie);
   assert.equal(response.status, 200, await response.clone().text());
   const decoded = await protobufObject(response, RunsProtobuf.SubmitCandidateRangeBatchResponse);
   assert.deepEqual(decoded.outcomesList.map(item => [item.submissionId, item.status, item.errorCode]), [
@@ -386,7 +382,7 @@ test("batch submission records valid results independently and reports idempoten
   assert.equal(service.getReceipt("batch-0")?.validation, "pending");
   assert.equal(service.getReceipt("batch-1"), undefined);
 
-  const retry = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, guest.cookie);
+  const retry = await post(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, { submissions }, account.cookie);
   assert.equal(retry.status, 200);
   const retried = await protobufObject(retry, RunsProtobuf.SubmitCandidateRangeBatchResponse);
   assert.equal(retried.outcomesList[0].status, RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED);
@@ -396,12 +392,12 @@ test("batch submission records valid results independently and reports idempoten
 test("batch submission rejects an envelope with more than five results before writing", async context => {
   const h = await harness(context), service = h.makeService();
   installCampaign(service);
-  const api = await h.makeApi(service), guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1" }, guest.cookie);
+  const api = await h.makeApi(service), account = await newAccount(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1" }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
   const request = new RunsProtobuf.SubmitCandidateRangeBatchRequest().setSubmissionsList(Array.from({ length: 6 }, () =>
     new RunsProtobuf.SubmitCandidateRangeRequest()));
-  const response = await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, request.serializeBinary(), { cookie: guest.cookie });
+  const response = await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results:batch`, request.serializeBinary(), { cookie: account.cookie });
   assert.equal(response.status, 400);
   const error = await protobufObject(response, Protobuf.ApiError);
   assert.equal(error.code, "request_failed");
@@ -413,8 +409,8 @@ test("missing cookies and foreign run owners cannot read or write run state", as
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
-  const owner = await newGuest(api.baseUrl);
-  const stranger = await newGuest(api.baseUrl);
+  const owner = await newAccount(api.baseUrl);
+  const stranger = await newAccount(api.baseUrl);
   const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, owner.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
 
@@ -426,9 +422,9 @@ test("missing cookies and foreign run owners cannot read or write run state", as
   assert.equal((await postProtobuf(api.baseUrl, `/api/v1/runs/${run.runId}/results`, new Uint8Array(),
     { cookie: stranger.cookie })).status, 404);
   const ignoredUnknownField = await post(api.baseUrl, "/api/v1/runs", {
-    campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), guestId: "owner-controlled-id",
+    campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), accountId: "owner-controlled-id",
   }, stranger.cookie);
-  assert.equal(ignoredUnknownField.status, 201, "unknown Protobuf fields are ignored; they cannot choose the server-authenticated guest identity");
+  assert.equal(ignoredUnknownField.status, 201, "unknown Protobuf fields are ignored; they cannot choose the server-authenticated account identity");
 });
 
 test("same-origin enforcement and request body cap reject unsafe writes", async context => {
@@ -436,10 +432,10 @@ test("same-origin enforcement and request body cap reject unsafe writes", async 
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service, { maxRequestBytes: 256 });
-  const emptyGuestRequest = new Protobuf.GuestSessionRequest().serializeBinary();
-  const wrongOrigin = await postProtobuf(api.baseUrl, "/api/v1/guest-session", emptyGuestRequest, { origin: "http://attacker.example" });
+  const account = await newAccount(api.baseUrl);
+  const wrongOrigin = await postProtobuf(api.baseUrl, "/api/v1/runs", new Uint8Array(), { origin: "http://attacker.example", cookie: account.cookie });
   assert.equal(wrongOrigin.status, 403);
-  const large = await postProtobuf(api.baseUrl, "/api/v1/guest-session", new Uint8Array(512));
+  const large = await postProtobuf(api.baseUrl, "/api/v1/runs", new Uint8Array(512), { cookie: account.cookie });
   assert.equal(large.status, 413);
   assert.match(large.headers.get("cache-control") ?? "", /no-store/);
 });
@@ -448,36 +444,35 @@ test("versioned API rejects non-Protobuf and malformed Protobuf payloads", async
   const h = await harness(context);
   const service = h.makeService(); installCampaign(service);
   const api = await h.makeApi(service);
-  const guest = await newGuest(api.baseUrl);
+  const account = await newAccount(api.baseUrl);
   const wrongType = await fetch(`${api.baseUrl}/api/v1/runs`, { method: "POST", headers: {
-    Accept: "application/protobuf", "Content-Type": "application/json", Origin: api.baseUrl, Cookie: guest.cookie,
+    Accept: "application/protobuf", "Content-Type": "application/json", Origin: api.baseUrl, Cookie: account.cookie,
   }, body: JSON.stringify({ campaignId: "campaign-1" }) });
   assert.equal(wrongType.status, 415);
   const wrongTypeError = await protobufObject(wrongType, Protobuf.ApiError);
   assert.equal(wrongTypeError.code, "unsupported_media_type");
-  const malformed = await postProtobuf(api.baseUrl, "/api/v1/guest-session", new Uint8Array([0xff]));
+  const malformed = await postProtobuf(api.baseUrl, "/api/v1/runs", new Uint8Array([0xff]), { cookie: account.cookie });
   assert.equal(malformed.status, 400);
   const malformedError = await protobufObject(malformed, Protobuf.ApiError);
   assert.equal(malformedError.code, "malformed_protobuf");
 });
 
-test("server-issued guest cookie resolves after server and database reopen", async context => {
+test("account-owned run remains available after server and database reopen", async context => {
   const h = await harness(context);
   const service = h.makeService();
   installCampaign(service);
   const firstApi = await h.makeApi(service);
-  const guest = await newGuest(firstApi.baseUrl);
-  const created = await post(firstApi.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
+  const account = await newAccount(firstApi.baseUrl);
+  const created = await post(firstApi.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const tokenHash = createHash("sha256").update(guest.token).digest("hex");
-  assert.ok(service.guestForTokenHash(tokenHash));
+  assert.equal(service.getRun(run.runId)?.accountId, account.token);
   await firstApi.close();
   service.close();
 
   const reopenedService = h.makeService();
-  assert.ok(reopenedService.guestForTokenHash(tokenHash));
+  assert.equal(reopenedService.getRun(run.runId)?.accountId, account.token);
   const reopenedApi = await h.makeApi(reopenedService);
-  const status = await fetch(`${reopenedApi.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const status = await fetch(`${reopenedApi.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   assert.equal(status.status, 200);
   assert.match(status.headers.get("cache-control") ?? "", /no-store/);
 });
@@ -487,16 +482,16 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
-  const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
+  const account = await newAccount(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "durable-lease");
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "durable-lease");
   const { assignmentsList } = await protobufObject(lease, RunsProtobuf.LeaseCandidateRangesResponse);
   const assignment = expandProtobufAssignment(assignmentsList[0]!);
   const result = cycleReport(assignment);
   const response = await post(api.baseUrl, `/api/runs/${run.runId}/results:batch`, {
     submissions: [{ submissionId: "durable-http-result", assignment, result }],
-  }, guest.cookie);
+  }, account.cookie);
   assert.equal(response.status, 200);
   assert.equal(service.getReceipt("durable-http-result")?.validation, "pending");
   assert.deepEqual(service.pendingOutbox().map(item => item.kind), ["ingest-submission"]);
@@ -505,7 +500,7 @@ test("result acknowledgement is backed by durable receipt and ingestion outbox",
 
   const reopened = h.makeService();
   const reopenedApi = await h.makeApi(reopened);
-  const status = await fetch(`${reopenedApi.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const status = await fetch(`${reopenedApi.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   assert.equal(status.status, 200);
   const statusBody = await protobufObject(status, RunsProtobuf.ReadRunResponse);
   assert.deepEqual(statusBody.receiptsList.map(item => [item.submissionId, item.validation]), [["durable-http-result", RunsProtobuf.SubmissionValidation.SUBMISSION_VALIDATION_PENDING]]);
@@ -517,10 +512,10 @@ test("browser and shared canonical result bytes have exact parity", async contex
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
-  const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
+  const account = await newAccount(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "canonical-parity");
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "canonical-parity");
   const { assignmentsList } = await protobufObject(lease, RunsProtobuf.LeaseCandidateRangesResponse);
   const assignment = expandProtobufAssignment(assignmentsList[0]!);
   const result = cycleReport(assignment);
@@ -535,24 +530,24 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
   const service = h.makeService();
   installCampaign(service);
   const api = await h.makeApi(service);
-  const guest = await newGuest(api.baseUrl);
-  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 4n).toString() }, guest.cookie);
+  const account = await newAccount(api.baseUrl);
+  const created = await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 4n).toString() }, account.cookie);
   const { run } = await protobufObject(created, RunsProtobuf.CreateRunResponse);
-  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "before-pause");
+  const lease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "before-pause");
   const { assignmentsList } = await protobufObject(lease, RunsProtobuf.LeaseCandidateRangesResponse);
   const assignment = expandProtobufAssignment(assignmentsList[0]!);
-  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/pause`, {}, guest.cookie)).status, 200);
-  const pausedLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "paused-request");
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/pause`, {}, account.cookie)).status, 200);
+  const pausedLease = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "paused-request");
   assert.equal((await protobufObject(pausedLease, RunsProtobuf.LeaseCandidateRangesResponse)).outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_PAUSED);
-  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/resume`, {}, guest.cookie)).status, 200);
-  const status = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/resume`, {}, account.cookie)).status, 200);
+  const status = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   const body = await protobufObject(status, RunsProtobuf.ReadRunResponse);
   assert.equal(body.run.state, RunsProtobuf.RunState.RUN_STATE_ACTIVE);
   assert.deepEqual(body.outstandingLeasesList.map(item => item.jobId), [assignment.jobId]);
-  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/stop`, {}, guest.cookie)).status, 200);
-  const afterStop = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "stopped-request");
+  assert.equal((await post(api.baseUrl, `/api/runs/${run.runId}/stop`, {}, account.cookie)).status, 200);
+  const afterStop = await post(api.baseUrl, `/api/runs/${run.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "stopped-request");
   assert.equal((await protobufObject(afterStop, RunsProtobuf.LeaseCandidateRangesResponse)).outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_STOPPED);
-  const stoppedStatus = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const stoppedStatus = await fetch(`${api.baseUrl}/api/v1/runs/${run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   const stopped = await protobufObject(stoppedStatus, RunsProtobuf.ReadRunResponse);
   assert.equal(stopped.run.state, RunsProtobuf.RunState.RUN_STATE_STOPPED);
   assert.equal(stopped.run.allocatedCandidates, "0");
@@ -560,12 +555,12 @@ test("run pause, resume, stop and expiry expose distinct lease outcomes and outs
 
   const timed = await post(api.baseUrl, "/api/v1/runs", {
     campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString(), stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 1_000).toISOString() },
-  }, guest.cookie);
+  }, account.cookie);
   const { run: timedRun } = await protobufObject(timed, RunsProtobuf.CreateRunResponse);
   h.now.value += 1_000;
-  const expiredStatus = await fetch(`${api.baseUrl}/api/v1/runs/${timedRun.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const expiredStatus = await fetch(`${api.baseUrl}/api/v1/runs/${timedRun.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } });
   assert.equal((await protobufObject(expiredStatus, RunsProtobuf.ReadRunResponse)).run.state, RunsProtobuf.RunState.RUN_STATE_EXPIRED);
-  const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestedRanges: 1 }, guest.cookie, undefined, "after-deadline");
+  const expiredLease = await post(api.baseUrl, `/api/runs/${timedRun.runId}/lease`, { requestedRanges: 1 }, account.cookie, undefined, "after-deadline");
   assert.equal((await protobufObject(expiredLease, RunsProtobuf.LeaseCandidateRangesResponse)).outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_EXPIRED);
 });
 
@@ -578,45 +573,45 @@ test("server applies fixed one-day leases, caps reservations, and rejects expire
   const apiConfig = Protobuf.ConfigurationResponse.deserializeBinary(new Uint8Array(await configResponse.arrayBuffer())).toObject();
   assert.deepEqual(apiConfig, { maxLeaseDurationMs: "86400000",
     maxOutstandingUnits: 1, maxOutstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
-  const guest = await newGuest(api.baseUrl);
-  const run = await protobufObject(await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, guest.cookie), RunsProtobuf.CreateRunResponse);
+  const account = await newAccount(api.baseUrl);
+  const run = await protobufObject(await post(api.baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: (CANDIDATE_RANGE_SIZE * 2n).toString() }, account.cookie), RunsProtobuf.CreateRunResponse);
   const request = { requestedRanges: 1 };
-  const firstResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie, undefined, "one-reservation");
+  const firstResponse = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, account.cookie, undefined, "one-reservation");
   const firstWire = await protobufObject(firstResponse, RunsProtobuf.LeaseCandidateRangesResponse);
   const first = { ...firstWire, assignment: expandAssignment(firstWire.assignmentsList[0]!) };
   assert.equal(first.outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_LEASED);
   assert.equal(BigInt(first.assignment.interval.endId) - BigInt(first.assignment.interval.startId), CANDIDATE_RANGE_SIZE);
   // The client no longer supplies an idempotency key. A second allocation
   // request is a fresh request and waits at the one-reservation limit.
-  const capped = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, guest.cookie);
+  const capped = await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request, account.cookie);
   const cappedBody = await protobufObject(capped, RunsProtobuf.LeaseCandidateRangesResponse);
   assert.equal(cappedBody.outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_WAITING);
   assert.equal(cappedBody.waitingReason, RunsProtobuf.LeaseWaitingReason.LEASE_WAITING_REASON_RESERVATION_LIMIT);
-  const held = await protobufObject(await fetch(`${api.baseUrl}/api/v1/runs/${run.run.runId}`, { headers: { Cookie: guest.cookie, Accept: "application/protobuf" } }), RunsProtobuf.ReadRunResponse);
+  const held = await protobufObject(await fetch(`${api.baseUrl}/api/v1/runs/${run.run.runId}`, { headers: { Cookie: account.cookie, Accept: "application/protobuf" } }), RunsProtobuf.ReadRunResponse);
   assert.deepEqual({ outstandingUnits: held.outstandingUnits, outstandingCandidates: held.outstandingCandidates },
     { outstandingUnits: 1, outstandingCandidates: CANDIDATE_RANGE_SIZE.toString() });
 
   assert.equal((await fetch(`${api.baseUrl}/api/v1/runs/${run.run.runId}/renew`, { method: "POST",
-    headers: { Cookie: guest.cookie, Origin: api.baseUrl, Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: new Uint8Array() })).status, 404,
+    headers: { Cookie: account.cookie, Origin: api.baseUrl, Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: new Uint8Array() })).status, 404,
     "the HTTP adapter does not expose a renewal action");
 
   h.now.value += 86_400_001;
   const late = await post(api.baseUrl, `/api/runs/${run.run.runId}/results:batch`, {
     submissions: [{ submissionId: "expired-generation-result", assignment: first.assignment,
       result: cycleReport(first.assignment) }],
-  }, guest.cookie);
+  }, account.cookie);
   assert.equal(late.status, 200);
   const lateOutcome = (await protobufObject(late, RunsProtobuf.SubmitCandidateRangeBatchResponse)).outcomesList[0]!;
   assert.equal(lateOutcome.status, RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED);
   const replacement = await protobufObject(await post(api.baseUrl, `/api/runs/${run.run.runId}/lease`, request,
-    guest.cookie, undefined, "replacement-after-expiry"), RunsProtobuf.LeaseCandidateRangesResponse);
+    account.cookie, undefined, "replacement-after-expiry"), RunsProtobuf.LeaseCandidateRangesResponse);
   const replacementAssignment = expandAssignment(replacement.assignmentsList[0]!);
   assert.equal(replacement.outcome, RunsProtobuf.LeaseOutcome.LEASE_OUTCOME_LEASED);
   assert.deepEqual(replacementAssignment.interval, first.assignment.interval);
   assert.ok(BigInt(replacementAssignment.lease.generation) > BigInt(first.assignment.lease.generation));
 });
 
-test("local OAuth routes bind the initiating guest and require its account for campaign APIs", async context => {
+test("local OAuth routes preserve independent state and account-owned campaign access", async context => {
   const directory = await mkdtemp(join(tmpdir(), "proposal18-oauth-http-"));
   const databasePath = join(directory, "oauth.sqlite");
   const service = new LocalDomainService(databasePath, { idFactory: (() => { let id = 0; return () => `oauth-id-${++id}`; })() });
@@ -657,38 +652,32 @@ test("local OAuth routes bind the initiating guest and require its account for c
     accountStore.close(); service.close(); await rm(directory, { recursive: true, force: true });
   });
 
-  const guest = await newGuest(baseUrl);
-  const guestId = await service.guestForTokenHash(createHash("sha256").update(guest.token).digest("hex"));
-  assert.ok(guestId);
-  const runResponse = await post(baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }, guest.cookie);
-  assert.equal(runResponse.status, 401, "a guest session alone cannot reserve campaign work");
+  const unauthenticated = await post(baseUrl, "/api/v1/runs", { campaignId: "campaign-1" });
+  assert.equal(unauthenticated.status, 401, "account sign-in is required before work allocation");
 
   const start = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
-    headers: { Origin: baseUrl, "Content-Type": "application/x-www-form-urlencoded", Cookie: guest.cookie } });
+    headers: { Origin: baseUrl, "Content-Type": "application/x-www-form-urlencoded" } });
   assert.equal(start.status, 303, await start.clone().text());
   const providerUrl = new URL(start.headers.get("location")!);
   const state = providerUrl.searchParams.get("state")!;
   const originMismatch = await fetch(`${baseUrl}/api/account/github/start`, { method: "POST", redirect: "manual",
-    headers: { Origin: "http://localhost", "Content-Type": "application/json", Cookie: guest.cookie }, body: "{}" });
+    headers: { Origin: "http://localhost", "Content-Type": "application/json" }, body: "{}" });
   assert.equal(originMismatch.status, 403);
 
   const callback = `${baseUrl}/api/account/callback/github?state=${encodeURIComponent(state)}&code=fixture-code`;
-  const missingGuestCookie = await fetch(callback, { redirect: "manual" });
-  assert.equal(missingGuestCookie.status, 400, "cookie-less callback cannot consume a guest-bound attempt");
-  const completed = await fetch(callback, { redirect: "manual", headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const completed = await fetch(callback, { redirect: "manual", headers: { Accept: "application/protobuf" } });
   assert.equal(completed.status, 303);
   assert.equal(completed.headers.get("location"), "/");
   const accountCookie = completed.headers.get("set-cookie")!;
   assert.match(accountCookie, /^p18_account=a{43};/);
   assert.match(accountCookie, /HttpOnly/); assert.match(accountCookie, /Secure/); assert.match(accountCookie, /SameSite=Lax/);
   const accountToken = accountCookie.split(";", 1)[0]!.slice("p18_account=".length);
-  assert.equal(await accountStore.accountForGuest(guestId), await accounts.accountForSession(accountSessionTokenHash(accountToken)));
 
   const authorizedRun = await post(baseUrl, "/api/v1/runs", { campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() },
-    `${guest.cookie}; p18_account=${accountToken}`);
-  assert.equal(authorizedRun.status, 201, `${await authorizedRun.clone().text()}\na signed-in account can use the guest identity linked during OAuth`);
+    `p18_account=${accountToken}`);
+  assert.equal(authorizedRun.status, 201, `${await authorizedRun.clone().text()}\na signed-in account can allocate work`);
   const runId = (await protobufObject(authorizedRun, RunsProtobuf.CreateRunResponse)).run.runId;
-  assert.equal(service.getRun(runId)?.guestId, guestId, "OAuth account membership retains the run's guest ownership");
+  assert.equal(service.getRun(runId)?.accountId, await accounts.accountForSession(accountSessionTokenHash(accountToken)));
 
   const session = await fetch(`${baseUrl}/api/v1/account/session`, { headers: { Cookie: `p18_account=${accountToken}`, Accept: "application/protobuf" } });
   assert.equal(session.status, 200);
@@ -701,13 +690,13 @@ test("local OAuth routes bind the initiating guest and require its account for c
   const other=await accounts.signIn({provider:"github",issuer:"https://github.com",subject:String(githubSubject)});
   assert.notEqual(other.accountId,survivorAccount);
   const linkStart=await fetch(`${baseUrl}/api/account/github/link/start`,{method:"POST",redirect:"manual",
-    headers:{Origin:baseUrl,"Content-Type":"application/x-www-form-urlencoded",Cookie:`${guest.cookie}; p18_account=${accountToken}`} });
+    headers:{Origin:baseUrl,"Content-Type":"application/x-www-form-urlencoded",Cookie:`p18_account=${accountToken}`} });
   assert.equal(linkStart.status,303);
   const linkProviderUrl=new URL(linkStart.headers.get("location")!);
   assert.equal(linkProviderUrl.searchParams.get("prompt"),"login","linking requests fresh provider authentication");
   const linkCookie=linkStart.headers.get("set-cookie")!.split(";",1)[0]!;
   const linkCallback=await fetch(`${baseUrl}/api/account/callback/github?state=${encodeURIComponent(linkProviderUrl.searchParams.get("state")!)}&code=fixture-code`,
-    {redirect:"manual",headers:{Cookie:`${guest.cookie}; p18_account=${accountToken}; ${linkCookie}`} });
+    {redirect:"manual",headers:{Cookie:`p18_account=${accountToken}; ${linkCookie}`} });
   assert.equal(linkCallback.status,303);
   assert.equal(linkCallback.headers.get("location"),"/api/account/merge/review");
   const mergeCookie=linkCallback.headers.get("set-cookie")!.split(",").find(cookie=>cookie.trim().startsWith("p18_merge="))!.split(";",1)[0]!;
@@ -725,6 +714,6 @@ test("local OAuth routes bind the initiating guest and require its account for c
   assert.equal(revoked.status, 401);
   const revokedMessage = await protobufObject(revoked, Protobuf.AccountSessionResponse);
   assert.equal(revokedMessage.authenticated, false);
-  const replay = await fetch(callback, { redirect: "manual", headers: { Cookie: guest.cookie, Accept: "application/protobuf" } });
+  const replay = await fetch(callback, { redirect: "manual", headers: { Accept: "application/protobuf" } });
   assert.equal(replay.status, 400);
 });

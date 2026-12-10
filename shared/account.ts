@@ -24,18 +24,12 @@ export interface AccountSession {
   revokedAt: string | null;
 }
 
-export interface AccountPrincipal { kind: "account"; accountId: string; }
-export interface GuestPrincipal { kind: "guest"; guestId: string; }
-export type HistoryPrincipal = AccountPrincipal | GuestPrincipal;
-export interface GuestMembershipPage { guestIds: string[]; nextCursor: string | null; }
 
 /** Short-lived OAuth attempt. Only the state digest is used as its storage key. */
 export interface OAuthLoginAttempt {
   stateHash: string;
   provider: AccountProvider;
   expectedOrigin: string;
-  guestId: string | null;
-  guestSessionTokenHash: string | null;
   codeVerifier: string;
   nonce: string | null;
   expiresAtMs: number;
@@ -46,8 +40,6 @@ export interface OAuthLoginAttemptBinding {
   stateHash: string;
   provider: AccountProvider;
   expectedOrigin: string;
-  guestId: string | null;
-  guestSessionTokenHash: string | null;
   nowMs: number;
   targetAccountId?: string | null;
 }
@@ -67,10 +59,6 @@ export interface AccountStore {
   createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession>;
   accountForSessionHash(tokenHash: string, nowMs: number): Promise<string | undefined>;
   revokeAccountSession(tokenHash: string, nowMs: number): Promise<boolean>;
-  claimGuest(guestId: string, accountId: string): Promise<"claimed" | "already-linked">;
-  guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage>;
-  accountForGuest(guestId: string): Promise<string | undefined>;
-  guestExists(guestId: string): Promise<boolean>;
   createOAuthLoginAttempt(attempt: OAuthLoginAttempt): Promise<void>;
   consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined>;
 }
@@ -170,25 +158,6 @@ export class AccountService {
     return this.#store.revokeAccountSession(tokenHash, checkedNow(this.#clock()));
   }
 
-  async claimCurrentGuest(guestId: string, accountId: string): Promise<"claimed" | "already-linked"> {
-    required(guestId, "guestId"); required(accountId, "accountId");
-    return this.#store.claimGuest(guestId, accountId);
-  }
-
-  async guestMemberships(accountId: string, options: { limit?: number; cursor?: string } = {}): Promise<GuestMembershipPage> {
-    required(accountId, "accountId");
-    const limit = options.limit ?? 50;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
-    if (options.cursor !== undefined && (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > 8192))
-      throw new TypeError("membership cursor must be a non-empty bounded string");
-    return this.#store.guestIdsForAccount(accountId, limit, options.cursor);
-  }
-
-  async canReadGuestHistory(principal: HistoryPrincipal, guestId: string): Promise<boolean> {
-    required(guestId, "guestId");
-    if (principal.kind === "guest") return principal.guestId === guestId;
-    return (await this.#store.accountForGuest(guestId)) === principal.accountId;
-  }
 }
 
 export function validateIdentity(identity: ProviderIdentity): void {

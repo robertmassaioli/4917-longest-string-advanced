@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,8 +33,7 @@ async function fixture(context: TestContext, allowance = rangeCount(2)): Promise
     length: 16,
     evaluator: { semanticsRevision: "flow-v1", buildId: "flow-test" },
   });
-  await service.createGuestSession(createHash("sha256").update("flow-token").digest("hex"), "guest-flow");
-  await service.createRun({ runId: "run-flow", guestId: "guest-flow", campaignId: "campaign-flow", candidateAllowance: allowance });
+  await service.createRun({ runId: "run-flow", accountId: "account-flow", campaignId: "campaign-flow", candidateAllowance: allowance });
   return { app: service, service, now };
 }
 
