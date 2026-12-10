@@ -64,7 +64,7 @@
       <label id="solve-offset-label" hidden>Repeated-time offset <select id="solve-offset"></select></label>
       <pre id="solve-deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre>
     </div>
-    <label>Fixed candidate range size <input id="solve-unit-size" type="number" min="68719476736" max="68719476736" step="1" value="68719476736" readonly></label>
+    <input id="solve-unit-size" type="hidden" value="68719476736">
     <label>Compute backend <select id="solve-backend"><option value="auto" selected>Automatic (WebGPU with full-range CPU fallback)</option><option value="gpu">WebGPU only</option><option value="cpu">WASM CPU only</option></select></label>
     <label>Intensity <select id="solve-intensity"><option value="low">Low</option><option value="balanced" selected>Balanced</option><option value="high">High</option></select></label>
     <button id="solve-unit">Start / Continue</button>
