@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -187,23 +186,12 @@ test("validation reads require the validation capability and validate bounded pa
   assert.equal((await missingRun.json() as { error: string }).error, "run not found");
 });
 
-test("blocking candidate access leaves run creation and existing leases readable, but prevents another lease", async t => {
+test("blocking candidate access preserves an existing account lease but prevents another lease", async t => {
   const fixture = await setup();
   t.after(fixture.close);
-  const { baseUrl, domain, accounts, store, cookies } = fixture;
-  const guestToken = "blocked-user-guest-session-token";
-  const guest = domain.createGuestSession(createHash("sha256").update(guestToken).digest("hex"), "blocked-guest");
-  await accounts.claimCurrentGuest(guest.guestId, "regular");
-  const userCookie = `p18_guest=${guestToken}; ${cookies.regular}`;
-  const createRequest = new RunsProtobuf.CreateRunRequest().setCampaignId("campaign-1")
-    .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString());
-  const runResponse = await fetch(`${baseUrl}/api/v1/runs`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
-    Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: createRequest.serializeBinary() });
-  assert.equal(runResponse.status, 201, await runResponse.clone().text());
-  const runResult = RunsProtobuf.CreateRunResponse.deserializeBinary(new Uint8Array(await runResponse.arrayBuffer())).toObject();
-  const runId = runResult.run!.runId;
-  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestedRanges(1);
-  const leaseResponse = await fetch(`${baseUrl}/api/v1/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+  const { baseUrl, store, cookies } = fixture;
+  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("first-lease").setRequestedRanges(1);
+  const leaseResponse = await fetch(`${baseUrl}/api/v1/campaigns/campaign-1/leases`, { method: "POST", headers: { Cookie: cookies.regular, Origin: baseUrl,
     Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: leaseRequest.serializeBinary() });
   assert.equal(leaseResponse.status, 200);
   const leaseResult = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(new Uint8Array(await leaseResponse.arrayBuffer())).toObject();
@@ -212,14 +200,14 @@ test("blocking candidate access leaves run creation and existing leases readable
   const authorization = await store.authorizationForAccount("regular");
   await store.setCandidateAccess({ actorAccountId: "admin", targetAccountId: "regular", reason: "pause new leasing", requestId: "block-user",
     expectedVersion: authorization.authorizationVersion, candidateAccess: "blocked" });
-  const secondLeaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestedRanges(1);
-  const secondLease = await fetch(`${baseUrl}/api/v1/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+  const secondLeaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("second-lease").setRequestedRanges(1);
+  const secondLease = await fetch(`${baseUrl}/api/v1/campaigns/campaign-1/leases`, { method: "POST", headers: { Cookie: cookies.regular, Origin: baseUrl,
     Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: secondLeaseRequest.serializeBinary() });
   assert.equal(secondLease.status, 403);
-  const stillReadable = await fetch(`${baseUrl}/api/v1/runs/${runId}`, { headers: { Cookie: userCookie, Accept: "application/protobuf" } });
-  assert.equal(stillReadable.status, 200, "blocking future leases leaves the active run readable");
-  const status = RunsProtobuf.ReadRunResponse.deserializeBinary(new Uint8Array(await stillReadable.arrayBuffer())).toObject();
-  assert.equal(status.outstandingLeasesList.length, 1, "the existing lease remains outstanding");
+  const stillReadable = await fetch(`${baseUrl}/api/v1/campaigns/campaign-1`, { headers: { Cookie: cookies.regular, Accept: "application/protobuf" } });
+  assert.equal(stillReadable.status, 200, "blocking future leases leaves the account campaign readable");
+  const status = RunsProtobuf.ReadAccountCampaignResponse.deserializeBinary(new Uint8Array(await stillReadable.arrayBuffer())).toObject();
+  assert.equal(status.outstandingLeasesList.length, 1, "the existing account lease remains outstanding");
 });
 
 async function setup() {

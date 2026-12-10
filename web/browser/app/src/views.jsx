@@ -6,7 +6,7 @@ import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMUL
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
 import { encodeProgramId } from "../../candidate-range.js";
-import { ApiError, DevMagicLinkRequest, DevMagicLinkResponse, GuestSessionRequest, GuestSessionResponse } from "../../protobuf-api.js";
+import { ApiError, DevMagicLinkRequest, DevMagicLinkResponse } from "../../protobuf-api.js";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -701,25 +701,6 @@ export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   </div>;
 }
 
-async function prepareGuestSession() {
-  const guestStorageKey = "p18-browser-guest-v2";
-  if (localStorage.getItem(guestStorageKey) === "ready" || localStorage.getItem("p18-demo-length-2-guest-v1") === "ready") {
-    localStorage.setItem(guestStorageKey, "ready");
-    return;
-  }
-  const response = await fetch("/api/v1/guest-session", {
-    method: "POST", credentials: "same-origin", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
-    body: new GuestSessionRequest().serializeBinary(),
-  });
-  if (!response.ok) {
-    const result = response.headers.get("content-type")?.includes("application/protobuf")
-      ? ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject() : {};
-    throw new Error(result.message || "Could not prepare this browser session.");
-  }
-  GuestSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer()));
-  localStorage.setItem(guestStorageKey, "ready");
-}
-
 function DevelopmentQuickLogin() {
   const [email, setEmail] = React.useState("new-volunteer@example.test");
   const [busy, setBusy] = React.useState(false);
@@ -733,7 +714,6 @@ function DevelopmentQuickLogin() {
   const getDevelopmentLink = async () => {
     setBusy(true); setError(""); setDevLink("");
     try {
-      await prepareGuestSession();
       const response = await fetch("/api/v1/dev/magic-link", { method: "POST", credentials: "same-origin",
         headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
         body: new DevMagicLinkRequest().setEmail(email).serializeBinary() });
@@ -775,7 +755,6 @@ function EmailAccountForm() {
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email") ?? "").trim();
     try {
-      await prepareGuestSession();
       const response = await fetch("/api/auth/sign-in/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, name: email.split("@")[0], callbackURL: `${window.location.origin}/` }) });
       const result = await response.json().catch(() => ({}));

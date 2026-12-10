@@ -5,7 +5,7 @@ import { deletePendingUploads, getPendingUpload, getPendingUploads, putPendingUp
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
 import { DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
-import { ApiError, CampaignListResponse, ConfigurationResponse, GuestSessionRequest, GuestSessionResponse, runsProtobuf } from "./protobuf-api.js";
+import { ApiError, CampaignListResponse, ConfigurationResponse, runsProtobuf } from "./protobuf-api.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");

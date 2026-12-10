@@ -28,4 +28,4 @@ To run the local service behind HTTPS and generate a development sign-in URL:
    ```
 
    The magic-link command prints the URL. Open it using the same HTTPS origin. These commands use the local profile and local SQLite database; they do not send the generated link by email.
-   For browser sign-in, use the login page's **Get a development link (no email)** button instead. Enter either seeded fixture email; opening the resulting link in the same browser preserves and links its guest session. This local-only shortcut is limited to the two seeded accounts and can be disabled with `P18_DEV_MAGIC_LINKS_ENABLED=false`.
+   For browser sign-in, use the login page's **Get a development link (no email)** button instead. Select a seeded fixture; opening the resulting link signs that account into the browser. No guest session is created or linked. This local-only shortcut is limited to seeded accounts and can be disabled with `P18_DEV_MAGIC_LINKS_ENABLED=false`.

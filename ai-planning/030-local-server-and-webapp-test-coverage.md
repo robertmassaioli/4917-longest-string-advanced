@@ -129,19 +129,16 @@ Extend the existing port-contract and local-service tests for:
 
 ### 3. Identity, authorization, and origin boundaries
 
-Exercise route behavior for guest and account sessions, not only store-level
-methods:
+Exercise route behavior for authenticated account sessions, not only
+store-level methods:
 
-- missing, malformed, expired, and foreign guest/account cookies cannot read
-  or mutate another principal's runs, leases, receipts, or history;
-- linking an existing guest to a signed-in account is idempotent and preserves
-  run ownership; a guest linked to a different account is rejected without
-  partial mutation;
-- a magic link issued for a seeded local test account can be consumed once,
-  on the same origin, in the browser that owns the guest session; it creates an
-  authenticated account session and links that guest;
+- missing, malformed, expired, and foreign account cookies cannot read or
+  mutate another account's leases, receipts, or history;
+- magic links are single-use, origin-validated, and scoped to the account whose
+  verified email requested them; no guest principal or browser-binding cookie
+  is created or linked;
 - expired, reused, tampered, cross-origin, or unknown-user development links
-  fail without authenticating or linking another guest;
+  fail without authenticating another account;
 - development magic-link routes are available only under the local profile,
   only for explicitly seeded test identities, and are absent when the feature
   flag is off;
@@ -203,8 +200,7 @@ Add deterministic controller tests for the live run and account flows:
   when an error occurs; successful logout is reflected immediately without a
   full-page reload;
 - development link UI handles an unavailable endpoint, invalid link, expired
-  link, and successful sign-in while preserving the guest session in that
-  browser;
+  link, and successful sign-in without creating a guest session;
 - accessible status/error text is associated with the affected controls, and
   buttons are disabled only while their own operation is pending.
 
@@ -212,8 +208,9 @@ Add deterministic controller tests for the live run and account flows:
 
 Extend `web/browser/app/e2e/` with browser-visible checks for:
 
-- guest campaign flow: campaign → run setup → create/start → live run, with
-  navigation only after server success;
+- signed-out campaign flow: explain the account requirement and guide the user
+  to login; after sign-in, configure/start a run and navigate only after
+  success;
 - create/start failure: the user stays on an actionable page, sees the server
   error, and can retry;
 - lease request failure followed by successful retry; ensure there is one
@@ -234,17 +231,16 @@ Keep `test:e2e:local` as the focused cross-layer suite, with isolated fixture
 database and object paths per run. Cover at minimum:
 
 1. Seed or provision the documented local test identity.
-2. Create a guest session in the browser.
-3. Request the no-email development magic link through the visible login UI.
-4. Open the returned link in the same browser context and assert the account is
-   signed in and the guest session is linked.
-5. Configure one complete candidate range and start the run.
-6. Observe a lease, local candidate processing, and a durable receipt.
-7. Wait for the expected final receipt/validation state with bounded polling;
+2. Request the no-email development magic link through the visible login UI.
+3. Open the returned link and assert the account is signed in, with no guest
+   session request or cookie involved.
+4. Configure one complete candidate range and start the run.
+5. Observe a lease, local candidate processing, and a durable receipt.
+6. Wait for the expected final receipt/validation state with bounded polling;
    fail with a diagnostic snapshot on timeout.
-8. Reload or navigate away and back, then confirm server-backed counters and
+7. Reload or navigate away and back, then confirm server-backed counters and
    account identity remain coherent.
-9. Sign out and verify the UI and API session both reflect signed-out state.
+8. Sign out and verify the UI and API session both reflect signed-out state.
 
 The test must not use email access, ngrok, the developer's persistent database,
 or a production provider. It should clean only its own temporary fixture

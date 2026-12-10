@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { AccountSessionResponse, ApiError, Campaign, CampaignListResponse, ConfigurationResponse, ContributionLeaderboardResponse,
+  DevMagicLinkResponse,
   ContributionRow, ContributionTotals, runsProtobuf } from "../../protobuf-api.js";
 
 const bytes = message => Buffer.from(message.serializeBinary());
@@ -339,6 +340,24 @@ test("account sign-in starts OAuth without a guest identity", async ({ page }) =
   await expect(page).toHaveURL(/\/login$/);
   await page.getByRole("button", { name: "Continue with Google" }).click();
   await expect.poll(() => requestOrder).toEqual(["oauth-start"]);
+});
+
+test("development magic-link login does not provision a guest session", async ({ page }) => {
+  let guestSessionRequests = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/api/v1/guest-session")) guestSessionRequests++;
+  });
+  await page.route("**/api/v1/account/session", route => fulfillProto(route,
+    accountSession(false).setEmailAuthEnabled(true).setDevMagicLinksEnabled(true), 401));
+  await page.route("**/api/v1/dev/magic-link", route => fulfillProto(route,
+    new DevMagicLinkResponse().setUrl("/api/auth/magic-link/verify?token=test-token")));
+
+  await page.goto("/login");
+  await expect(page.getByRole("heading", { name: "Development quick login" })).toBeVisible();
+  await page.getByLabel("Test user").selectOption("returning-volunteer@example.test");
+  await page.getByRole("button", { name: "Get magic link" }).click();
+  await expect(page.getByRole("link", { name: "Open magic link for Returning Volunteer" })).toBeVisible();
+  expect(guestSessionRequests).toBe(0);
 });
 
 test("service failures preserve sign-in access and expose retryable states", async ({ page }) => {

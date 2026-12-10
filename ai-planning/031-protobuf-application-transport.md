@@ -100,7 +100,7 @@ fields merely because Protobuf makes them cheaper.
 | --- | --- |
 | Public data | Campaign list, contribution leaderboard, winner leaderboard, personal winners |
 | Account | Session state, alias update, account settings or identity state used by the app |
-| Guest and development access | Guest-session creation and the app-owned development magic-link helper |
+| Development access | The app-owned development magic-link helper |
 | Runs | Create, read status, pause, resume, stop, and paged receipt/evidence reads |
 | Candidate ranges | Lease request and outcome, assigned-prefix response, candidate-range submission, submission receipt |
 | Administration | Trust, reliability, adjudication, and review messages as those APIs are added |
@@ -108,10 +108,11 @@ fields merely because Protobuf makes them cheaper.
 
 Better Auth's `/api/auth/*` magic-link and sign-out operations retain their
 library-required JSON/form protocol. This is the accepted named exception to
-the Protobuf application-data rule. App-owned guest-session, development
-magic-link helper, account-session, alias, and other data endpoints use the
-versioned Protobuf API. Provider-start routes and provider callbacks that
-perform browser redirects remain conventional HTTP endpoints.
+the Protobuf application-data rule. App-owned development magic-link helper,
+account-session, alias, and other data endpoints use the versioned Protobuf
+API. The app does not create guest sessions. Provider-start routes and
+provider callbacks that perform browser redirects remain conventional HTTP
+endpoints.
 
 ## Message schema design
 

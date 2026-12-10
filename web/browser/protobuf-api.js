@@ -14,8 +14,6 @@ export const {
   DevMagicLinkRequest,
   DevMagicLinkResponse,
   Evaluator,
-  GuestSessionRequest,
-  GuestSessionResponse,
   PersonalWinnersResponse,
   SetAliasRequest,
   SetAliasResponse,
