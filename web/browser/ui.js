@@ -675,7 +675,11 @@ function setSolveControls(state) {
 function publishLiveRunState(state = solveRunInfo?.state ?? "idle") {
   const available = scheduledRunActive || solveRunning || state === "paused";
   const displayState = scheduledRunActive && !solveRunning ? "scheduled" : solveRunning ? "running" : state;
-  window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: { available, state: displayState } }));
+  window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: {
+    available, state: displayState,
+    message: solveOutput.textContent,
+    uploadMessage: solveUploadStatus.textContent,
+  } }));
 }
 
 window.addEventListener("p18:request-live-run-state", () => publishLiveRunState());
