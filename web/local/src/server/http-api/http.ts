@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import type { Context } from "hono";
@@ -7,7 +6,6 @@ import { accountSessionTokenHash } from "../../../../../shared/account-login.ts"
 import type { LocalApiEnvironment } from "./types.ts";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export const SESSION_COOKIE = "p18_guest";
 export const CLIENT_APP_ROUTES = new Set(["account", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
 
 export class HttpError extends Error {
@@ -178,11 +176,6 @@ export async function serveStatic(directory: string, pathname: string): Promise<
     "Content-Type": contentTypes[extname(target)] ?? "application/octet-stream",
     "Content-Length": String(body.byteLength),
   } });
-}
-
-export async function guestForRequest(request: Request, service: ApplicationPort): Promise<string | undefined> {
-  const token = cookieToken(request);
-  return token ? service.guestForTokenHash(createHash("sha256").update(token, "utf8").digest("hex")) : undefined;
 }
 
 export async function accountForRequest(request: Request, options: {

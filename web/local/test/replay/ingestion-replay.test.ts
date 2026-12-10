@@ -35,8 +35,8 @@ async function fixture(context: test.TestContext, length = 16, allowance = CANDI
   });
   let service = makeService();
   service.createCampaign({ campaignId: "campaign-1", length, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
-  const guest = service.createGuest("guest-1");
-  const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
+  const accountId = 'account-1';
+  const run = service.createRun({ runId: "run-1", accountId: accountId, campaignId: "campaign-1", candidateAllowance: allowance });
   const supervisors: ReplaySupervisor[] = [];
   const makeSupervisor = (target: LocalDomainService, options: { executablePath?: string; timeoutMs?: number; killGraceMs?: number; executionLeaseMs?: number; maintenanceIntervalMs?: number; ingestionBurst?: number; onError?: (error: unknown) => void } = {}) => {
     const supervisor = new ReplaySupervisor(target, { executablePath: options.executablePath ?? replayExecutable,
@@ -137,8 +137,8 @@ test("semantic replay identity deduplicates the same claimed candidate across re
   const f = await fixture(context);
   const service = f.service();
   service.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
-  const guest2 = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const accountId2 = 'account-2';
+  service.createRun({ runId: "run-2", accountId: accountId2, campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   for (const runId of ["run-1", "run-2"]) {
     const assignment = service.lease({ runId, requestId: `lease-${runId}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
@@ -323,8 +323,8 @@ test("replay claims follow durable ready order and a failed job yields to later 
   const service = f.service();
   service.createCampaign({ campaignId: "campaign-second-evaluator", length: 16,
     evaluator: { semanticsRevision: "sem-v2", buildId: "native-v2" } });
-  const guest = service.createGuest("guest-second-evaluator");
-  service.createRun({ runId: "run-second-evaluator", guestId: guest.guestId,
+  const accountId = 'account-second-evaluator';
+  service.createRun({ runId: "run-second-evaluator", accountId: accountId,
     campaignId: "campaign-second-evaluator", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   const assignment = service.lease({ runId: "run-second-evaluator", requestId: "second-evaluator-range",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
@@ -355,10 +355,9 @@ test("ingestion bursts yield to ready replay work", async context => {
   await candidateInFirstRange(f);
   const service = f.service();
   for (let index = 0; index < 2; index++) {
-    const guestId = `empty-guest-${index}`;
+    const accountId = `empty-account-${index}`;
     const runId = `empty-run-${index}`;
-    const guest = service.createGuest(guestId);
-    service.createRun({ runId, guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+    service.createRun({ runId, accountId: accountId, campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
     const assignment = service.lease({ runId, requestId: `empty-lease-${index}`,
       requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
     assert.ok(assignment);

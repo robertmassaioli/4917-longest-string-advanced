@@ -47,9 +47,9 @@ function setup(service: LocalDomainService, allowance = ranges(1)) {
     length: 16,
     evaluator: { semanticsRevision: "machine-1", buildId: "build-1" },
   });
-  const guest = service.createGuest("guest-1");
-  const run = service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: allowance });
-  return { guest, run };
+  const accountId = 'account-1';
+  const run = service.createRun({ runId: "run-1", accountId: accountId, campaignId: "campaign-1", candidateAllowance: allowance });
+  return { accountId: accountId, run };
 }
 
 function leaseInput(runId: string, requestId: string, requestedRanges = 1, leaseDurationMs = 60_000) {
@@ -82,12 +82,12 @@ function reportFor(assignment: AssignedInterval) {
 test("run creation is inert and one lease always covers a complete nine-nibble range", async context => {
   const h = await harness(context);
   const service = h.makeService();
-  const { guest, run } = setup(service, ranges(2));
+  const { accountId, run } = setup(service, ranges(2));
   assert.equal(run.state, "created");
   assert.equal(run.allocatedCandidates, "0");
   assert.deepEqual(service.getRun("run-1"), run);
 
-  const uncapped = service.createRun({ runId: "run-uncapped", guestId: guest.guestId, campaignId: "campaign-1" });
+  const uncapped = service.createRun({ runId: "run-uncapped", accountId: accountId, campaignId: "campaign-1" });
   assert.equal(uncapped.candidateAllowance, UINT64_EXCLUSIVE_END.toString());
   assert.deepEqual(uncapped.stopCondition, { kind: "manual" });
 
@@ -100,6 +100,52 @@ test("run creation is inert and one lease always covers a complete nine-nibble r
   assert.equal(BigInt(second.interval.endId) - BigInt(second.interval.startId), RANGE);
   assert.equal(service.getRun("run-1")?.allocatedCandidates, ranges(2));
   assert.equal(service.leaseOutcome(leaseInput("run-1", "lease-3")).status, "waiting");
+});
+
+test("certified suffixes are derived from the cursor and leave no per-range rows", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service);
+
+  // The entry-HALT proof skips the first 1/16 of the space; the silent-opcode
+  // proof then skips the 0x10.. byte family. The next unsupported family runs.
+  const assignment = service.lease(leaseInput("run-1", "after-certified-skips"));
+  assert.ok(assignment);
+  const firstOrdinaryRange = 17n << 56n;
+  assert.equal(BigInt(assignment.interval.startId), firstOrdinaryRange);
+  assert.equal(BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId), RANGE);
+  assert.equal(service.getRun("run-1")?.allocatedCandidates, RANGE.toString());
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'
+    AND name = 'certified_suffix_ranges'`).get(), undefined);
+  db.close();
+});
+
+test("startup retires legacy certificate rows only after cursor validation", async context => {
+  const h = await harness(context);
+  const service = h.makeService();
+  setup(service);
+  service.close();
+
+  const legacy = new Database(h.databasePath);
+  legacy.exec(`CREATE TABLE certified_suffix_ranges (
+    campaign_id TEXT NOT NULL, start_id TEXT NOT NULL, end_id TEXT NOT NULL,
+    representative_id TEXT NOT NULL, candidate_count TEXT NOT NULL, proof_id TEXT NOT NULL,
+    outcome TEXT NOT NULL, score TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (campaign_id, start_id)
+  )`);
+  legacy.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ?").run("1152921504606846976", "campaign-1");
+  legacy.prepare(`INSERT INTO certified_suffix_ranges VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run("campaign-1", "0", "1152921504606846976", "0", "1152921504606846976",
+      "entry-halt-pattern-sound-v1", "halted", "0", 1);
+  legacy.close();
+
+  const migrated = h.makeService();
+  const db = new Database(h.databasePath);
+  assert.equal(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table'
+    AND name = 'certified_suffix_ranges'`).get(), undefined);
+  db.close();
+  assert.equal(migrated.getRun("run-1")?.allocatedCandidates, "0");
 });
 
 test("stable request IDs return the same lease across connections and new requests do not overlap", async context => {
@@ -171,7 +217,7 @@ test("stopping a run returns its unsubmitted ranges for later assignment", async
   assert.equal(service.getRun("run-1")?.allocatedCandidates, "0");
   assert.equal(service.runStatus("run-1").outstandingLeases.length, 0);
 
-  const retryRun = service.createRun({ runId: "retry-after-stop", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: ranges(10) });
+  const retryRun = service.createRun({ runId: "retry-after-stop", accountId: "account-1", campaignId: "campaign-1", candidateAllowance: ranges(10) });
   assert.equal(retryRun.allocatedCandidates, "0");
   const reclaimed = leaseMany(service, "retry-after-stop", "reclaim", 10);
   const originalIds = new Set(original.map(item => item.interval.startId));
@@ -184,7 +230,7 @@ test("deadline expiry returns outstanding ranges and blocks later leases", async
   const service = h.makeService();
   setup(service, ranges(10));
   h.now.value += 10;
-  const expired = service.createRun({ runId: "timed-run", guestId: "guest-1", campaignId: "campaign-1", candidateAllowance: ranges(10),
+  const expired = service.createRun({ runId: "timed-run", accountId: "account-1", campaignId: "campaign-1", candidateAllowance: ranges(10),
     stopCondition: { kind: "deadline", deadlineAt: new Date(h.now.value + 5).toISOString() } });
   assert.equal(expired.state, "created");
   leaseMany(service, "timed-run", "timed-work", 10);
@@ -231,8 +277,8 @@ test("stopping preserves received work and fences reassignment of unsubmitted wo
   assert.equal(service.ingestOne("received-before-stop").intervalReported, true);
   assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "another")), { status: "stopped" });
 
-  const guest = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
+  const accountId = 'account-2';
+  service.createRun({ runId: "run-2", accountId: accountId, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
   const reassigned = service.lease(leaseInput("run-2", "reassigned"));
   assert.ok(reassigned);
   assert.deepEqual(reassigned.interval, old.interval);
@@ -246,8 +292,8 @@ test("duration expiry returns unfinished work and blocks idempotent leases", asy
   const h = await harness(context);
   const service = h.makeService();
   service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
-  const guest = service.createGuest("guest-1");
-  service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
+  const accountId = 'account-1';
+  service.createRun({ runId: "run-1", accountId: accountId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
     stopCondition: { kind: "duration", durationMs: 10 } });
   const old = service.lease(leaseInput("run-1", "expiring"));
   assert.ok(old);
@@ -255,8 +301,8 @@ test("duration expiry returns unfinished work and blocks idempotent leases", asy
   assert.equal(service.getRun("run-1")?.state, "expired");
   assert.equal(service.getRun("run-1")?.allocatedCandidates, "0");
   assert.deepEqual(service.leaseOutcome(leaseInput("run-1", "expiring")), { status: "expired" });
-  const guest2 = service.createGuest("guest-2");
-  service.createRun({ runId: "run-2", guestId: guest2.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
+  const accountId2 = 'account-2';
+  service.createRun({ runId: "run-2", accountId: accountId2, campaignId: "campaign-1", candidateAllowance: RANGE.toString() });
   const reassigned = service.lease(leaseInput("run-2", "after-expiry"));
   assert.ok(reassigned);
   assert.deepEqual(reassigned.interval, old.interval);
@@ -267,8 +313,8 @@ test("a count-limited run completes after its assigned range is received", async
   const h = await harness(context);
   const service = h.makeService();
   service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "machine-1", buildId: "build-1" } });
-  const guest = service.createGuest("guest-1");
-  service.createRun({ runId: "run-1", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
+  const accountId = 'account-1';
+  service.createRun({ runId: "run-1", accountId: accountId, campaignId: "campaign-1", candidateAllowance: RANGE.toString(),
     stopCondition: { kind: "count" } });
   const assignment = service.lease(leaseInput("run-1", "last-count"));
   assert.ok(assignment);
@@ -333,12 +379,42 @@ test("the final length-16 range ends exactly at the exclusive 2^64 boundary", as
   assert.equal(reopened.getRun("run-1")?.allocatedCandidates, RANGE.toString());
 });
 
+test("startup deletes legacy guest-owned runs and dependent records without preserving guest schema", async context => {
+  const f = await harness(context);
+  const legacy = new Database(f.databasePath);
+  legacy.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE guests (guest_id TEXT PRIMARY KEY);
+    CREATE TABLE guest_sessions (token_hash TEXT PRIMARY KEY, guest_id TEXT REFERENCES guests(guest_id));
+    CREATE TABLE runs (run_id TEXT PRIMARY KEY, guest_id TEXT NOT NULL REFERENCES guests(guest_id));
+    CREATE TABLE jobs (job_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id));
+    CREATE TABLE job_events (event_id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(job_id));
+    INSERT INTO guests VALUES ('legacy-guest');
+    INSERT INTO guest_sessions VALUES ('legacy-token-hash', 'legacy-guest');
+    INSERT INTO runs VALUES ('legacy-run', 'legacy-guest');
+    INSERT INTO jobs VALUES ('legacy-job', 'legacy-run');
+    INSERT INTO job_events VALUES ('legacy-event', 'legacy-job');`);
+  legacy.close();
+
+  const service = f.makeService();
+  const inspect = new Database(f.databasePath, { readonly: true });
+  try {
+    const tables = new Set((inspect.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{name:string}>).map(row => row.name));
+    assert.equal(tables.has("guests"), false);
+    assert.equal(tables.has("guest_sessions"), false);
+    assert.equal(tables.has("job_events"), false, "dependent guest work is discarded with guest runs");
+    assert.equal((inspect.pragma("table_info(runs)") as Array<{name:string}>).some(column => column.name === "guest_id"), false);
+    assert.equal((inspect.pragma("table_info(runs)") as Array<{name:string}>).some(column => column.name === "account_id"), true);
+    assert.equal(inspect.prepare("SELECT count(*) AS count FROM runs").get().count, 0);
+    assert.equal(inspect.prepare("SELECT count(*) AS count FROM jobs").get().count, 0);
+  } finally { inspect.close(); service.close(); }
+});
+
 test("counter migration backfills existing reservations without revoking their leases", async context => {
   const f = await harness(context);
   const service = f.makeService();
   service.createCampaign({ campaignId: "campaign-1", length: 16, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
-  const guest = service.createGuest("guest-migration");
-  service.createRun({ runId: "run-migration", guestId: guest.guestId, campaignId: "campaign-1", candidateAllowance: ranges(2) });
+  const accountId = 'account-migration';
+  service.createRun({ runId: "run-migration", accountId: accountId, campaignId: "campaign-1", candidateAllowance: ranges(2) });
   const request = leaseInput("run-migration", "pre-migration-lease");
   const original = service.lease(request);
   assert.ok(original);

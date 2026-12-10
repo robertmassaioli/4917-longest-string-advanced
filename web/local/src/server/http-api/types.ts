@@ -12,7 +12,6 @@ export interface LocalApiOptions {
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
   idFactory?: () => string;
-  tokenFactory?: () => string;
   staticDirectory?: string;
   /** Exact HTTPS origin exposed by a trusted local tunnel such as ngrok. */
   publicOrigin?: string;
@@ -34,7 +33,7 @@ export type LocalApiService = ApplicationPort & { listCampaigns?: () => Campaign
 
 export interface LocalApiVariables {
   requestOrigin: URL;
-  guestId: string;
+  accountId: string;
 }
 
 export type LocalApiEnvironment = {

@@ -24,35 +24,34 @@ export interface AccountSession {
   revokedAt: string | null;
 }
 
-export interface AccountPrincipal { kind: "account"; accountId: string; }
-export interface GuestPrincipal { kind: "guest"; guestId: string; }
-export type HistoryPrincipal = AccountPrincipal | GuestPrincipal;
-export interface GuestMembershipPage { guestIds: string[]; nextCursor: string | null; }
 
 /** Short-lived OAuth attempt. Only the state digest is used as its storage key. */
 export interface OAuthLoginAttempt {
   stateHash: string;
   provider: AccountProvider;
   expectedOrigin: string;
-  guestId: string | null;
-  guestSessionTokenHash: string | null;
   codeVerifier: string;
   nonce: string | null;
   expiresAtMs: number;
   consumedAtMs: number | null;
+  targetAccountId?: string | null;
 }
 export interface OAuthLoginAttemptBinding {
   stateHash: string;
   provider: AccountProvider;
   expectedOrigin: string;
-  guestId: string | null;
-  guestSessionTokenHash: string | null;
   nowMs: number;
+  targetAccountId?: string | null;
 }
 
 /** Persistence boundary. Methods must be atomic and retries must be safe. */
 export interface AccountStore {
   accountForProvider(identity: ProviderIdentity): Promise<Account | undefined>;
+  linkProvider(identity: ProviderIdentity, accountId: string): Promise<void>;
+  mergeAccounts(survivingAccountId: string, mergedAccountId: string, proof: ProviderIdentity): Promise<void>;
+  createMergeChallenge(challenge: { tokenHash: string; survivingAccountId: string; mergedAccountId: string; proof: ProviderIdentity; expiresAtMs: number }): Promise<void>;
+  consumeMergeChallenge(tokenHash: string, survivingAccountId: string, nowMs: number): Promise<{ mergedAccountId: string; proof: ProviderIdentity } | undefined>;
+  readMergeChallenge(tokenHash: string, survivingAccountId: string, nowMs: number): Promise<{ mergedAccountId: string; proof: ProviderIdentity } | undefined>;
   createAccount(identity: ProviderIdentity, accountId: string): Promise<Account>;
   ensureBetterAuthAccount(userId: string, accountId: string): Promise<string>;
   accountForBetterAuthUser(userId: string): Promise<string | undefined>;
@@ -60,10 +59,6 @@ export interface AccountStore {
   createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession>;
   accountForSessionHash(tokenHash: string, nowMs: number): Promise<string | undefined>;
   revokeAccountSession(tokenHash: string, nowMs: number): Promise<boolean>;
-  claimGuest(guestId: string, accountId: string): Promise<"claimed" | "already-linked">;
-  guestIdsForAccount(accountId: string, limit: number, cursor?: string): Promise<GuestMembershipPage>;
-  accountForGuest(guestId: string): Promise<string | undefined>;
-  guestExists(guestId: string): Promise<boolean>;
   createOAuthLoginAttempt(attempt: OAuthLoginAttempt): Promise<void>;
   consumeOAuthLoginAttempt(binding: OAuthLoginAttemptBinding): Promise<OAuthLoginAttempt | undefined>;
 }
@@ -82,6 +77,38 @@ export class AccountService {
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
     return this.#store.accountForProvider(identity);
+  }
+
+  async linkProvider(identity: ProviderIdentity, accountId: string): Promise<void> {
+    validateIdentity(identity); required(accountId, "accountId");
+    return this.#store.linkProvider(identity, accountId);
+  }
+
+  async mergeAccounts(survivingAccountId: string, mergedAccountId: string, proof: ProviderIdentity): Promise<void> {
+    required(survivingAccountId, "survivingAccountId"); required(mergedAccountId, "mergedAccountId");
+    validateIdentity(proof);
+    if (survivingAccountId === mergedAccountId) throw new RangeError("accounts must be different to merge");
+    await this.#store.mergeAccounts(survivingAccountId, mergedAccountId, proof);
+  }
+
+  async createMergeChallenge(challenge: { tokenHash: string; survivingAccountId: string; mergedAccountId: string; proof: ProviderIdentity; expiresAtMs: number }): Promise<void> {
+    validateTokenHash(challenge.tokenHash); validateIdentity(challenge.proof);
+    required(challenge.survivingAccountId, "survivingAccountId"); required(challenge.mergedAccountId, "mergedAccountId");
+    if (challenge.survivingAccountId === challenge.mergedAccountId) throw new RangeError("accounts must be different to merge");
+    checkedNow(challenge.expiresAtMs);
+    await this.#store.createMergeChallenge(challenge);
+  }
+
+  async confirmMerge(tokenHash: string, survivingAccountId: string): Promise<void> {
+    validateTokenHash(tokenHash); required(survivingAccountId, "survivingAccountId");
+    const challenge = await this.#store.consumeMergeChallenge(tokenHash, survivingAccountId, checkedNow(this.#clock()));
+    if (!challenge) throw new RangeError("merge review has expired or is invalid");
+    await this.#store.mergeAccounts(survivingAccountId, challenge.mergedAccountId, challenge.proof);
+  }
+
+  async reviewMerge(tokenHash:string,survivingAccountId:string): Promise<{mergedAccountId:string;proof:ProviderIdentity}|undefined> {
+    validateTokenHash(tokenHash); required(survivingAccountId,"survivingAccountId");
+    return this.#store.readMergeChallenge(tokenHash,survivingAccountId,checkedNow(this.#clock()));
   }
 
   /** Provider retries resolve to the same account because identity is unique. */
@@ -131,25 +158,6 @@ export class AccountService {
     return this.#store.revokeAccountSession(tokenHash, checkedNow(this.#clock()));
   }
 
-  async claimCurrentGuest(guestId: string, accountId: string): Promise<"claimed" | "already-linked"> {
-    required(guestId, "guestId"); required(accountId, "accountId");
-    return this.#store.claimGuest(guestId, accountId);
-  }
-
-  async guestMemberships(accountId: string, options: { limit?: number; cursor?: string } = {}): Promise<GuestMembershipPage> {
-    required(accountId, "accountId");
-    const limit = options.limit ?? 50;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("membership page limit must be between 1 and 100");
-    if (options.cursor !== undefined && (typeof options.cursor !== "string" || !options.cursor || options.cursor.length > 8192))
-      throw new TypeError("membership cursor must be a non-empty bounded string");
-    return this.#store.guestIdsForAccount(accountId, limit, options.cursor);
-  }
-
-  async canReadGuestHistory(principal: HistoryPrincipal, guestId: string): Promise<boolean> {
-    required(guestId, "guestId");
-    if (principal.kind === "guest") return principal.guestId === guestId;
-    return (await this.#store.accountForGuest(guestId)) === principal.accountId;
-  }
 }
 
 export function validateIdentity(identity: ProviderIdentity): void {

@@ -22,6 +22,10 @@ export interface CandidateRangeValidationPort {
   adminSelect(rangeId: string, jobId: string): void;
   adminRejectAllAndRestart(rangeId: string): void;
   cleanup(rangeId: string, ingestionComplete: boolean): number;
+  /** Persist completion of range-dependent ingestion for cleanup discovery after restart. */
+  markIngestionComplete(rangeId: string): void;
+  /** Clear raw findings for a bounded batch of ranges whose durable ingestion and adjudication are complete. */
+  cleanupEligible(limit?: number): number;
   rawPresent(jobId: string): boolean;
   cycleHistory(rangeId: string): CandidateValidationCycle[];
 }

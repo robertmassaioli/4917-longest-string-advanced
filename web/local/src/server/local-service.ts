@@ -21,7 +21,6 @@ import type {
   Campaign,
   CreateRunInput,
   EvidenceWinnerPage,
-  GuestSession,
   LeaseOutcome,
   LeaseRequest,
   ReportEvidenceStatus,
@@ -46,7 +45,6 @@ import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/cer
 export type {
   Campaign,
   CreateRunInput,
-  GuestSession,
   LeaseOutcome,
   LeaseRequest,
   ReportEvidenceStatus,
@@ -73,7 +71,7 @@ interface CampaignRow {
 
 interface RunRow {
   run_id: string;
-  guest_id: string;
+  account_id: string;
   campaign_id: string;
   candidate_allowance: string;
   allocated_candidates: string;
@@ -235,6 +233,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.pragma("synchronous = FULL");
     this.#db.pragma("foreign_keys = ON");
     this.#db.pragma("busy_timeout = 5000");
+    this.#removeLegacyGuestSchema();
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS campaigns (
         campaign_id TEXT PRIMARY KEY,
@@ -243,18 +242,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         semantics_revision TEXT NOT NULL,
         build_id TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS guests (
-        guest_id TEXT PRIMARY KEY,
-        created_at_ms INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS guest_sessions (
-        token_hash TEXT PRIMARY KEY,
-        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
-        created_at_ms INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS runs (
         run_id TEXT PRIMARY KEY,
-        guest_id TEXT NOT NULL REFERENCES guests(guest_id),
+        account_id TEXT NOT NULL,
         campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
         candidate_allowance TEXT NOT NULL,
         allocated_candidates TEXT NOT NULL,
@@ -310,18 +300,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
         ON ready_intervals(campaign_id, created_at_ms, ready_id);
-      CREATE TABLE IF NOT EXISTS certified_suffix_ranges (
-        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
-        start_id TEXT NOT NULL,
-        end_id TEXT NOT NULL,
-        representative_id TEXT NOT NULL,
-        candidate_count TEXT NOT NULL,
-        proof_id TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        score TEXT NOT NULL,
-        recorded_at_ms INTEGER NOT NULL,
-        PRIMARY KEY (campaign_id, start_id)
-      );
       CREATE TABLE IF NOT EXISTS lease_requests (
         run_id TEXT NOT NULL REFERENCES runs(run_id),
         request_id TEXT NOT NULL,
@@ -445,6 +423,24 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare("UPDATE replay_schedule SET next_order = MAX(next_order, ?) WHERE singleton = 1").run(maxReadyOrder.value + 1);
     this.#db.exec("CREATE INDEX IF NOT EXISTS replay_jobs_fair_ready ON replay_jobs(state, next_attempt_at_ms, ready_order, replay_id)");
     this.#db.exec("CREATE INDEX IF NOT EXISTS outbox_ingestion_due ON outbox(kind, dispatched_at_ms, next_attempt_at_ms, created_at_ms)");
+    // Legacy certificate rows are redundant with the durable campaign cursor.
+    // Validate that every persisted skip is already behind that cursor before
+    // retiring the table, so a corrupt/incomplete legacy migration fails safe.
+    const hasCertifiedSuffixRanges = this.#db.prepare(`SELECT 1 FROM sqlite_master
+      WHERE type = 'table' AND name = 'certified_suffix_ranges'`).get();
+    if (hasCertifiedSuffixRanges) {
+      this.#db.transaction(() => {
+        const legacyCertificates = this.#db.prepare(`SELECT c.campaign_id, c.end_id, p.next_id
+          FROM certified_suffix_ranges c LEFT JOIN campaigns p ON p.campaign_id = c.campaign_id`).all() as
+          Array<{ campaign_id: string; end_id: string; next_id: string | null }>;
+        for (const certificate of legacyCertificates) {
+          if (certificate.next_id === null || BigInt(certificate.next_id) < BigInt(certificate.end_id)) {
+            throw new Error(`campaign ${certificate.campaign_id} cursor precedes a persisted certified suffix range`);
+          }
+        }
+        this.#db.exec("DROP TABLE certified_suffix_ranges");
+      }).immediate();
+    }
     const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
     let outstandingCountersAdded = false;
     if (!lifecycleColumns.some(column => column.name === "outstanding_units")) {
@@ -497,6 +493,34 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
   }
 
+  /** Pre-production policy: discard guest-owned work before retiring its principal. */
+  #removeLegacyGuestSchema(): void {
+    const tables = (this.#db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{name:string}>).map(row => row.name);
+    const hasLegacyRuns = tables.includes("runs") && (this.#db.pragma("table_info(runs)") as Array<{name:string}>).some(column => column.name === "guest_id");
+    if (!hasLegacyRuns && !tables.includes("guests") && !tables.includes("guest_sessions")) return;
+    const children = new Map<string, string[]>();
+    for (const table of tables) {
+      const refs = this.#db.pragma(`foreign_key_list("${table.replaceAll('"', '""')}")`) as Array<{table:string}>;
+      for (const ref of refs) children.set(ref.table, [...(children.get(ref.table) ?? []), table]);
+    }
+    const closure = new Set<string>(hasLegacyRuns ? ["runs"] : []);
+    for (const parent of closure) for (const child of children.get(parent) ?? []) closure.add(child);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const visit = (table: string) => { if (seen.has(table)) return; seen.add(table);
+      for (const child of children.get(table) ?? []) if (closure.has(child)) visit(child);
+      ordered.push(table);
+    };
+    for (const table of closure) visit(table);
+    this.#db.pragma("foreign_keys = OFF");
+    try {
+      this.#db.transaction(() => {
+        for (const table of ordered) this.#db.exec(`DROP TABLE IF EXISTS "${table.replaceAll('"', '""')}"`);
+        this.#db.exec("DROP TABLE IF EXISTS guest_sessions; DROP TABLE IF EXISTS guests;");
+      }).immediate();
+    } finally { this.#db.pragma("foreign_keys = ON"); }
+  }
+
   close(): void {
     this.#candidateValidation.close();
     this.#db.close();
@@ -514,6 +538,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   adminSelect(rangeId: string, jobId: string) { return this.#candidateValidation.adminSelect(rangeId, jobId); }
   adminRejectAllAndRestart(rangeId: string) { return this.#candidateValidation.adminRejectAllAndRestart(rangeId); }
   cleanup(rangeId: string, ingestionComplete: boolean) { return this.#candidateValidation.cleanup(rangeId, ingestionComplete); }
+  markIngestionComplete(rangeId: string) { return this.#candidateValidation.markIngestionComplete(rangeId); }
+  cleanupEligible(limit = 100) { return this.#candidateValidation.cleanupEligible(limit); }
   rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
   cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 
@@ -551,34 +577,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
   }
 
-  createGuest(guestId = this.#idFactory()): GuestSession {
-    requireText(guestId, "guestId");
-    const createdAtMs = this.#clock();
-    const createdAt = isoTime(createdAtMs);
-    this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
-    return { guestId, createdAt };
-  }
-
-  /** Persist only a server-generated token hash, never the cookie token itself. */
-  createGuestSession(tokenHash: string, guestId = this.#idFactory()): GuestSession {
-    if (!/^[a-f0-9]{64}$/.test(tokenHash)) throw new TypeError("tokenHash must be lowercase SHA-256 hex");
-    requireText(guestId, "guestId");
-    const createdAtMs = this.#clock();
-    const createdAt = isoTime(createdAtMs);
-    this.#db.transaction(() => {
-      this.#db.prepare("INSERT INTO guests (guest_id, created_at_ms) VALUES (?, ?)").run(guestId, createdAtMs);
-      this.#db.prepare("INSERT INTO guest_sessions (token_hash, guest_id, created_at_ms) VALUES (?, ?, ?)")
-        .run(tokenHash, guestId, createdAtMs);
-    }).immediate();
-    return { guestId, createdAt };
-  }
-
-  guestForTokenHash(tokenHash: string): string | undefined {
-    if (!/^[a-f0-9]{64}$/.test(tokenHash)) return undefined;
-    const row = this.#db.prepare("SELECT guest_id FROM guest_sessions WHERE token_hash = ?").get(tokenHash) as { guest_id: string } | undefined;
-    return row?.guest_id;
-  }
-
   /** Creating a run only records its allowance; no work is leased or started. */
   createRun(input: CreateRunInput): Run {
     const runId = requireText(input.runId, "runId");
@@ -587,16 +585,16 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     if (!campaign) throw new RangeError("campaign does not exist");
     const createdAtMs = this.#clock();
     const normalized = normalizeRunCreateInput(input, campaign.length, createdAtMs);
-    const guestId = normalized.guestId;
+    const accountId = normalized.accountId;
     const allowance = BigInt(normalized.candidateAllowance);
     const stopCondition = normalized.stopCondition;
     const durationMs = stopCondition.kind === "duration" ? stopCondition.durationMs : null;
     const deadlineAtMs = stopCondition.kind === "deadline" ? Date.parse(stopCondition.deadlineAt) : null;
     this.#db.transaction(() => {
       this.#db.prepare(`INSERT INTO runs
-        (run_id, guest_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
+        (run_id, account_id, campaign_id, candidate_allowance, allocated_candidates, state, created_at_ms)
         VALUES (?, ?, ?, ?, '0', 'created', ?)`)
-        .run(runId, guestId, campaignId, allowance.toString(), createdAtMs);
+        .run(runId, accountId, campaignId, allowance.toString(), createdAtMs);
       const expiresAtMs = normalized.expiresAtMs ?? null;
       this.#db.prepare(`INSERT INTO run_lifecycle
         (run_id, state, stop_condition, duration_ms, deadline_at_ms, expires_at_ms) VALUES (?, 'created', ?, ?, ?, ?)`)
@@ -630,7 +628,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           : { kind: lifecycle.stop_condition };
       return {
         runId: row.run_id,
-        guestId: row.guest_id,
+        accountId: row.account_id,
         campaignId: row.campaign_id,
         candidateAllowance: row.candidate_allowance,
         allocatedCandidates: row.allocated_candidates,
@@ -787,7 +785,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       // Expiry reclamation releases this run's allocated allowance. Reload the
       // row inside the same transaction before deciding whether work remains.
       run = this.#db.prepare("SELECT * FROM runs WHERE run_id = ?").get(runId) as RunRow;
-      const reservationOwnerId = input.reservationOwnerId === undefined ? run.guest_id : requireText(input.reservationOwnerId, "reservationOwnerId");
+      const reservationOwnerId = input.reservationOwnerId === undefined ? run.account_id : requireText(input.reservationOwnerId, "reservationOwnerId");
       const priorRequest = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms FROM lease_requests r
         JOIN jobs j ON j.job_id = r.job_id WHERE r.run_id = ? AND r.request_id = ?`).get(runId, requestId) as JobRow | undefined;
@@ -833,17 +831,12 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       let campaignCursor = BigInt(campaign.next_id);
       let intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
 
-      // Walk past ranges covered by a checked generalisation before dispatching
-      // the next range. Unsupported shapes fall through to ordinary work.
+      // Derive proof-based skips from the durable cursor. The enclosing
+      // immediate transaction makes cursor advancement atomic with allocation;
+      // unsupported shapes fall through to ordinary work.
       while (!ready && intervalStart < campaignEnd) {
         const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
         if (!certificate) break;
-        this.#db.prepare(`INSERT INTO certified_suffix_ranges
-          (campaign_id, start_id, end_id, representative_id, candidate_count, proof_id, outcome, score, recorded_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(campaign.campaign_id, certificate.rangeStart.toString(), certificate.rangeEnd.toString(),
-            certificate.representativeId.toString(), certificate.candidateCount.toString(), certificate.proofId,
-            certificate.outcome, certificate.score, now);
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
           .run(certificate.rangeEnd.toString(), campaign.campaign_id, campaignCursor.toString());
         campaignCursor = certificate.rangeEnd;
@@ -969,7 +962,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
           throw new RangeError("submissionId already exists with conflicting content or identity");
         }
         if (input.ownerId) {
-          const existingOwner = this.#db.prepare(`SELECT r.guest_id AS owner_id FROM jobs j JOIN runs r ON r.run_id = j.run_id
+          const existingOwner = this.#db.prepare(`SELECT r.account_id AS owner_id FROM jobs j JOIN runs r ON r.run_id = j.run_id
             WHERE j.job_id = ?`).get(existing.job_id) as { owner_id: string } | undefined;
           if (existingOwner?.owner_id !== input.ownerId) throw new RangeError("receipt belongs to another run owner");
         }
@@ -983,7 +976,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         throw new RangeError(`run does not accept new results in ${lifecycle?.state ?? "missing"} state`);
       }
       if (input.ownerId) {
-        const owner = this.#db.prepare("SELECT guest_id AS owner_id FROM runs WHERE run_id = ?")
+        const owner = this.#db.prepare("SELECT account_id AS owner_id FROM runs WHERE run_id = ?")
           .get(assignment.runId) as { owner_id: string } | undefined;
         if (owner?.owner_id !== input.ownerId) throw new RangeError("run belongs to another owner");
       }

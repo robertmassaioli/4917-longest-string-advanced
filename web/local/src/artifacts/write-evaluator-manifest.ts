@@ -19,12 +19,15 @@ async function digest(path: string): Promise<{ sha256: string; bytes: number }> 
   return { sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength };
 }
 
-/** Write a manifest that binds evaluator identity to the exact native and WASM files. */
+/** Write a manifest that binds evaluator identity to the exact native and browser/Node WASM files. */
 export async function writeEvaluatorManifest(options: EvaluatorManifestOptions): Promise<void> {
   const wasmModule = "wasm/machine.js";
   const wasmBinary = "wasm/machine.wasm";
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+  const nodeWasmModule = resolve(projectRoot, "web/local/wasm/machine.js");
+  const nodeWasmBinary = resolve(projectRoot, "web/local/wasm/machine.wasm");
   const manifest = {
-    version: 1,
+    version: 2,
     campaignId: options.campaignId ?? "longest-program-search-v1",
     length: options.length ?? 16,
     ...(options.campaigns ? { campaigns: options.campaigns } : {}),
@@ -36,6 +39,8 @@ export async function writeEvaluatorManifest(options: EvaluatorManifestOptions):
       nativeWorker: await digest(options.nativeWorkerPath),
       wasmModule: await digest(resolve(options.staticDirectory, wasmModule)),
       wasmBinary: await digest(resolve(options.staticDirectory, wasmBinary)),
+      nodeWasmModule: await digest(nodeWasmModule),
+      nodeWasmBinary: await digest(nodeWasmBinary),
     },
   };
   await mkdir(dirname(options.outputPath), { recursive: true });

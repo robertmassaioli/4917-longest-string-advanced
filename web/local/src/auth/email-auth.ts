@@ -3,29 +3,13 @@ import { magicLink } from "better-auth/plugins";
 import Database from "better-sqlite3";
 import nodemailer from "nodemailer";
 import type { AccountService } from "../../../../shared/account.ts";
-import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
 
 export interface LocalEmailAuthOptions {
   databasePath: string;
   accounts: AccountService;
-  guests: Pick<ApplicationPort, "guestForTokenHash">;
   env?: Record<string, string | undefined>;
   captureEmail?: (message: { to: string; subject: string; url: string }) => void | Promise<void>;
   devMagicLinksEnabled?: boolean;
-}
-
-function guestToken(headers: Headers): string | undefined {
-  const value = headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("p18_guest="));
-  return value?.slice("p18_guest=".length) || undefined;
-}
-
-async function accountAndClaim(userId: string, headers: Headers | undefined, options: LocalEmailAuthOptions): Promise<void> {
-  const accountId = await options.accounts.ensureBetterAuthAccount(userId);
-  const token = headers && guestToken(headers);
-  if (!token) return;
-  const { createHash } = await import("node:crypto");
-  const guestId = await options.guests.guestForTokenHash(createHash("sha256").update(token).digest("hex"));
-  if (guestId) await options.accounts.claimCurrentGuest(guestId, accountId);
 }
 
 export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
@@ -72,7 +56,7 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       after: async context => {
         if (context.path === "/magic-link/verify") {
           const session = context.context.newSession;
-          if (session?.user.emailVerified) await accountAndClaim(session.user.id, context.request?.headers, options);
+          if (session?.user.emailVerified) await options.accounts.ensureBetterAuthAccount(session.user.id);
         }
         return {};
       },

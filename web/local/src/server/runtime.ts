@@ -9,6 +9,7 @@ import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./ht
 import { FileObjectStore } from "../stores/file-object-store.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor, type ReplaySupervisorOptions } from "../replay/replay-supervisor.ts";
+import { WasmReplayExecutor } from "../replay/wasm-replay-executor.ts";
 import { AccountService, type AccountProvider } from "../../../../shared/account.ts";
 import { AccountLoginService, type OAuthClientConfig } from "../../../../shared/account-login.ts";
 import { SqliteAccountStore } from "../auth/account-store.ts";
@@ -24,7 +25,7 @@ const REQUIRED_STATIC_ASSETS = [
 ];
 
 export interface EvaluatorManifest {
-  version: 1;
+  version: 2;
   campaignId: string;
   length: number;
   campaigns?: Array<{ campaignId: string; length: number }>;
@@ -36,6 +37,8 @@ export interface EvaluatorManifest {
     nativeWorker: { sha256: string; bytes: number };
     wasmModule: { sha256: string; bytes: number };
     wasmBinary: { sha256: string; bytes: number };
+    nodeWasmModule: { sha256: string; bytes: number };
+    nodeWasmBinary: { sha256: string; bytes: number };
   };
 }
 
@@ -48,6 +51,8 @@ export interface LocalRuntimePaths {
   evaluatorManifestPath: string;
   wasmModulePath: string;
   wasmBinaryPath: string;
+  nodeWasmModulePath: string;
+  nodeWasmBinaryPath: string;
 }
 
 export interface LocalRuntimeOptions {
@@ -66,7 +71,7 @@ export interface LocalRuntimeOptions {
   emailAuthEnabled?: boolean;
   publicOrigin?: string;
   installSignalHandlers?: boolean;
-  replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath">>;
+  replaySupervisorOptions?: Partial<Omit<ReplaySupervisorOptions, "executablePath" | "executor">>;
   /** Test seam; production startup uses ReplaySupervisor directly. */
   replaySupervisorFactory?: (service: LocalDomainService, options: ReplaySupervisorOptions) => Pick<ReplaySupervisor, "start" | "stop">;
 }
@@ -86,7 +91,7 @@ function resolveFromRoot(projectRoot: string, value: string): string {
 export function parseEvaluatorManifest(value: unknown): EvaluatorManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError("evaluator manifest must be an object");
   const object = value as Record<string, unknown>;
-  if (object.version !== 1 || typeof object.campaignId !== "string" || object.campaignId.length === 0 ||
+  if (object.version !== 2 || typeof object.campaignId !== "string" || object.campaignId.length === 0 ||
       !Number.isSafeInteger(object.length) || (object.length as number) < 1 || (object.length as number) > 16 ||
       typeof object.semanticsRevision !== "string" || object.semanticsRevision.length === 0 ||
       typeof object.buildId !== "string" || object.buildId.length === 0 ||
@@ -97,7 +102,7 @@ export function parseEvaluatorManifest(value: unknown): EvaluatorManifest {
   for (const path of [object.wasmModule, object.wasmBinary]) {
     if (path.startsWith("/") || path.split(/[\\/]/).includes("..")) throw new TypeError("manifest asset paths must be relative and stay inside static assets");
   }
-  for (const key of ["nativeWorker", "wasmModule", "wasmBinary"] as const) {
+  for (const key of ["nativeWorker", "wasmModule", "wasmBinary", "nodeWasmModule", "nodeWasmBinary"] as const) {
     const artifact = (object.artifacts as Record<string, unknown>)[key];
     if (!artifact || typeof artifact !== "object" || !/^[a-f0-9]{64}$/.test(String((artifact as Record<string, unknown>).sha256)) ||
         !Number.isSafeInteger((artifact as Record<string, unknown>).bytes) || ((artifact as Record<string, unknown>).bytes as number) < 1) {
@@ -172,8 +177,12 @@ async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
   }
   await ensureReadableFile(paths.wasmModulePath, "WASM module");
   await ensureReadableFile(paths.wasmBinaryPath, "WASM binary");
+  await ensureReadableFile(paths.nodeWasmModulePath, "Node WASM module");
+  await ensureReadableFile(paths.nodeWasmBinaryPath, "Node WASM binary");
   await verifyArtifact(paths.wasmModulePath, manifest.artifacts.wasmModule, "WASM module");
   await verifyArtifact(paths.wasmBinaryPath, manifest.artifacts.wasmBinary, "WASM binary");
+  await verifyArtifact(paths.nodeWasmModulePath, manifest.artifacts.nodeWasmModule, "Node WASM module");
+  await verifyArtifact(paths.nodeWasmBinaryPath, manifest.artifacts.nodeWasmBinary, "Node WASM binary");
   try { await access(paths.nativeWorkerPath, constants.R_OK | constants.X_OK); }
   catch { throw new Error(`required executable native replay worker is missing or not executable: ${paths.nativeWorkerPath}`); }
   await verifyArtifact(paths.nativeWorkerPath, manifest.artifacts.nativeWorker, "native replay worker");
@@ -200,6 +209,8 @@ export function resolveLocalRuntimePaths(options: LocalRuntimeOptions = {}): Loc
     evaluatorManifestPath: resolveFromRoot(projectRoot, options.evaluatorManifestPath ?? "build/native-proposal18/evaluator-manifest.json"),
     wasmModulePath: join(staticDirectory, "wasm", "machine.js"),
     wasmBinaryPath: join(staticDirectory, "wasm", "machine.wasm"),
+    nodeWasmModulePath: join(projectRoot, "web", "local", "wasm", "machine.js"),
+    nodeWasmBinaryPath: join(projectRoot, "web", "local", "wasm", "machine.wasm"),
   };
 }
 
@@ -254,7 +265,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
       const devMagicLinksEnabled = process.env.P18_PROFILE === "local" &&
         process.env.P18_DEV_MAGIC_LINKS_ENABLED !== "false" && !process.env.AWS_LAMBDA_FUNCTION_NAME &&
         !process.env.AWS_EXECUTION_ENV && process.env.NODE_ENV !== "production";
-      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, guests: service, devMagicLinksEnabled });
+      emailAuth = await createLocalEmailAuth({ databasePath: paths.databasePath, accounts, devMagicLinksEnabled });
     }
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
@@ -269,7 +280,11 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     address = await listenLocalApi(server, port);
     for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
     if (startupInterrupted) throw new Error("startup interrupted by shutdown signal");
-    const replayOptions = { executablePath: paths.nativeWorkerPath, ...options.replaySupervisorOptions };
+    const replayOptions = { executablePath: paths.nativeWorkerPath,
+      ...options.replaySupervisorOptions,
+      executor: new WasmReplayExecutor({ modulePath: paths.nodeWasmModulePath, binaryPath: paths.nodeWasmBinaryPath,
+        buildId: manifest.buildId, semanticsRevision: manifest.semanticsRevision,
+        instructionBudget: options.replaySupervisorOptions?.instructionBudget }) };
     replay = options.replaySupervisorFactory
       ? options.replaySupervisorFactory(service, replayOptions)
       : new ReplaySupervisor(service, replayOptions);

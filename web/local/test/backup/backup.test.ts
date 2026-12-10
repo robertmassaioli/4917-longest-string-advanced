@@ -23,8 +23,7 @@ async function fixture(context: TestContext): Promise<Fixture> {
 
 function seed(service: LocalDomainService): void {
   service.createCampaign({ campaignId: "c1", length: 16, evaluator: { semanticsRevision: "sem-1", buildId: "build-1" } });
-  service.createGuest("g1");
-  service.createRun({ runId: "r1", guestId: "g1", campaignId: "c1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  service.createRun({ runId: "r1", accountId: "g1", campaignId: "c1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
   service.lease({ runId: "r1", requestId: "lease-1", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
 }
 
