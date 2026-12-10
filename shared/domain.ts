@@ -1,12 +1,14 @@
 /** Shared, versioned domain wire types for assigned search intervals. */
 
-export const DOMAIN_PROTOCOL_VERSION = 1 as const;
+export const DOMAIN_PROTOCOL_VERSION = 3 as const;
 export const UINT64_MAX = (1n << 64n) - 1n;
 export const UINT64_EXCLUSIVE_END = 1n << 64n;
 export const CANDIDATE_PREFIX_NIBBLES = 7;
 export const CANDIDATE_SUFFIX_NIBBLES = 16 - CANDIDATE_PREFIX_NIBBLES;
 /** The full nine-nibble suffix range assigned to one length-16 client. */
 export const CANDIDATE_RANGE_SIZE = 1n << BigInt(CANDIDATE_SUFFIX_NIBBLES * 4);
+/** Every complete nine-nibble candidate range has the same one-day lease. */
+export const CANDIDATE_RANGE_LEASE_DURATION_MS = 24 * 60 * 60 * 1000;
 
 export type DecimalUint = string;
 
@@ -48,8 +50,6 @@ export interface CanonicalUnitResult {
   jobId: string;
   campaignId: string;
   runId: string;
-  length: number;
-  interval: { startId: DecimalUint; endId: DecimalUint };
   leaseGeneration: DecimalUint;
   evaluator: { semanticsRevision: string; buildId: string };
   outcomes: {
@@ -58,10 +58,12 @@ export interface CanonicalUnitResult {
     pruned: DecimalUint;
     errors: DecimalUint;
   };
-  /** Null means the interval reported no halting candidates. */
-  bestScore: DecimalUint | null;
-  /** Complete claimed tie set, sorted by candidate ID; never a first/count-only summary. */
-  winners: Array<{ id: DecimalUint; score: DecimalUint }>;
+  /** Best score and complete tied winners, grouped by each candidate's effective program length. */
+  winnersByLength: Record<string, {
+    bestScore: DecimalUint;
+    /** Complete claimed tie set, sorted by candidate ID; never a first/count-only summary. */
+    winners: Array<{ id: DecimalUint }>;
+  }>;
   validation: {
     report: "reported";
     winnerReplay: "pending" | "validated" | "rejected";
@@ -70,21 +72,22 @@ export interface CanonicalUnitResult {
 }
 
 /**
- * Exact v1 content-hash bytes: UTF-8 JSON for this fixed-order array. The
- * worker and coordinator implement the same array in plain browser JS. The
- * coordinator-only validation state is deliberately excluded.
+ * Exact v3 internal digest bytes: UTF-8 JSON for this fixed-order array. The
+ * assigned range and fixed campaign length come from the assignment; the
+ * worker does not transmit a digest. The server uses this for idempotency.
+ * Coordinator-only validation state is deliberately excluded.
  */
-export function canonicalUnitResultBytes(result: CanonicalUnitResult): string {
+export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignmentValue: unknown): string {
+  const assignment = parseAssignedInterval(assignmentValue);
   return JSON.stringify([
-    "proposal18-unit-result-v1",
+    "proposal18-unit-result-v3",
     result.protocolVersion,
     result.kind,
     result.jobId,
     result.campaignId,
     result.runId,
-    result.length,
-    result.interval.startId,
-    result.interval.endId,
+    assignment.interval.startId,
+    assignment.interval.endId,
     result.leaseGeneration,
     result.evaluator.semanticsRevision,
     result.evaluator.buildId,
@@ -92,9 +95,55 @@ export function canonicalUnitResultBytes(result: CanonicalUnitResult): string {
     result.outcomes.cycled,
     result.outcomes.pruned,
     result.outcomes.errors,
-    result.bestScore,
-    result.winners.map(winner => [winner.id, winner.score]),
+    Object.keys(result.winnersByLength).sort((a, b) => Number(a) - Number(b)).map(length => [
+      length,
+      result.winnersByLength[length]!.bestScore,
+      result.winnersByLength[length]!.winners.map(winner => winner.id),
+    ]),
   ]);
+}
+
+/**
+ * Canonical content used to decide whether two independently assigned jobs
+ * found the same range result. Unlike the per-submission digest above, this
+ * omits job, run, and lease identity while retaining the campaign, assigned
+ * range, evaluator version, every outcome count, every best score, and every
+ * tied winner ID. Parsing first validates each result against its own
+ * assignment and normalizes decimal values and winner ordering.
+ */
+export function canonicalRangeFindingBytes(resultValue: unknown, assignmentValue: unknown): string {
+  const assignment = parseAssignedInterval(assignmentValue);
+  const result = parseCanonicalUnitResult(resultValue, assignment);
+  return JSON.stringify([
+    "proposal29-range-finding-v1",
+    result.protocolVersion,
+    result.campaignId,
+    assignment.length,
+    assignment.interval.startId,
+    assignment.interval.endId,
+    result.evaluator.semanticsRevision,
+    result.evaluator.buildId,
+    result.outcomes.halted,
+    result.outcomes.cycled,
+    result.outcomes.pruned,
+    result.outcomes.errors,
+    Object.keys(result.winnersByLength).sort((a, b) => Number(a) - Number(b)).map(length => [
+      length,
+      result.winnersByLength[length]!.bestScore,
+      result.winnersByLength[length]!.winners.map(winner => winner.id),
+    ]),
+  ]);
+}
+
+/** Effective length trims zero padding at the end of a fixed-width program. */
+export function effectiveProgramLength(candidateId: bigint, declaredLength: number): number {
+  let length = declaredLength;
+  let remaining = candidateId;
+  while (length > 1 && remaining % 16n === 0n) {
+    length -= 1;
+    remaining >>= 4n;
+  }
+  return length;
 }
 
 const UINT_DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -213,8 +262,8 @@ export function parseAssignedInterval(value: unknown): AssignedInterval {
 export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknown): CanonicalUnitResult {
   const assignment = parseAssignedInterval(assignmentValue);
   const wire = object(value, "unit result", [
-    "protocolVersion", "kind", "jobId", "campaignId", "runId", "length", "interval", "leaseGeneration",
-    "evaluator", "outcomes", "bestScore", "winners",
+    "protocolVersion", "kind", "jobId", "campaignId", "runId", "leaseGeneration",
+    "evaluator", "outcomes", "winnersByLength",
   ]);
   if (wire.protocolVersion !== DOMAIN_PROTOCOL_VERSION) throw new RangeError("unsupported protocolVersion");
   if (wire.kind !== "unit-result") throw new TypeError("kind must be unit-result");
@@ -224,14 +273,8 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
   if (jobId !== assignment.jobId || campaignId !== assignment.campaignId || runId !== assignment.runId) {
     throw new RangeError("unit result identity does not match its assignment");
   }
-  if (wire.length !== assignment.length) throw new RangeError("unit result length does not match its assignment");
-
-  const interval = object(wire.interval, "interval", ["startId", "endId"]);
-  const start = parseDecimalUint(interval.startId, "interval.startId", UINT64_MAX);
-  const end = parseDecimalUint(interval.endId, "interval.endId", candidateSpaceSize(assignment.length));
-  if (start.toString() !== assignment.interval.startId || end.toString() !== assignment.interval.endId) {
-    throw new RangeError("unit result interval does not match its assignment");
-  }
+  const start = BigInt(assignment.interval.startId);
+  const end = BigInt(assignment.interval.endId);
   const leaseGeneration = parseDecimalUint(wire.leaseGeneration, "leaseGeneration", UINT64_MAX);
   if (leaseGeneration.toString() !== assignment.lease.generation) {
     throw new RangeError("unit result lease generation does not match its assignment");
@@ -257,33 +300,37 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
     throw new RangeError("terminal outcome counts must exactly cover the assigned interval");
   }
 
-  let bestScore: string | null;
-  if (wire.bestScore === null) bestScore = null;
-  else bestScore = parseDecimalUint(wire.bestScore, "bestScore").toString();
-  if (!Array.isArray(wire.winners)) throw new TypeError("winners must be an array");
-  if (bestScore === null && wire.winners.length !== 0) {
-    throw new RangeError("bestScore must be null exactly when the reported winner set is empty");
+  if (wire.winnersByLength === null || typeof wire.winnersByLength !== "object" || Array.isArray(wire.winnersByLength))
+    throw new TypeError("winnersByLength must be an object keyed by effective program length");
+  const winnersByLength: CanonicalUnitResult["winnersByLength"] = {};
+  const seenWinnerIds = new Set<string>();
+  let winnerCount = 0n;
+  for (const [key, rawBucket] of Object.entries(wire.winnersByLength).sort(([a], [b]) => Number(a) - Number(b))) {
+    if (!/^(?:[1-9]|1[0-6])$/.test(key) || Number(key) > assignment.length)
+      throw new RangeError(`winnersByLength key ${key} is outside the assigned program lengths`);
+    const bucket = object(rawBucket, `winnersByLength.${key}`, ["bestScore", "winners"]);
+    const bestScore = parseDecimalUint(bucket.bestScore, `winnersByLength.${key}.bestScore`).toString();
+    if (!Array.isArray(bucket.winners)) throw new TypeError(`winnersByLength.${key}.winners must be an array`);
+    if (bucket.winners.length === 0)
+      throw new RangeError(`winnersByLength.${key} must be omitted when its winner set is empty`);
+    const winners = bucket.winners.map((item, index) => {
+      const winner = object(item, `winnersByLength.${key}.winners[${index}]`, ["id"]);
+      const id = parseDecimalUint(winner.id, `winnersByLength.${key}.winners[${index}].id`, UINT64_MAX);
+      if (id < start || id >= end) throw new RangeError(`winnersByLength.${key} contains an ID outside the assigned interval`);
+      if (effectiveProgramLength(id, assignment.length) !== Number(key))
+        throw new RangeError(`winner ${id} does not have effective program length ${key}`);
+      const normalizedId = id.toString();
+      if (seenWinnerIds.has(normalizedId)) throw new RangeError("winnersByLength contains duplicate IDs");
+      seenWinnerIds.add(normalizedId);
+      return { id: normalizedId };
+    });
+    winners.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
+    winnerCount += BigInt(winners.length);
+    winnersByLength[key] = { bestScore, winners };
   }
-  const winners = wire.winners.map((item, index) => {
-    const winner = object(item, `winners[${index}]`, ["id", "score"]);
-    const id = parseDecimalUint(winner.id, `winners[${index}].id`, UINT64_MAX);
-    const score = parseDecimalUint(winner.score, `winners[${index}].score`, UINT64_MAX);
-    if (id < start || id >= end) throw new RangeError(`winners[${index}].id is outside the assigned interval`);
-    if (bestScore === null || score.toString() !== bestScore) {
-      throw new RangeError(`winners[${index}].score does not equal bestScore`);
-    }
-    return { id: id.toString(), score: score.toString() };
-  });
-  winners.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
-  for (let index = 1; index < winners.length; index += 1) {
-    if (winners[index - 1]!.id === winners[index]!.id) throw new RangeError("winners contains duplicate IDs");
-  }
-  if (BigInt(winners.length) > counts.halted) {
-    throw new RangeError("reported winner set cannot exceed the halted candidate count");
-  }
-  if ((bestScore === null) !== (winners.length === 0)) {
-    throw new RangeError("bestScore must be null exactly when the reported winner set is empty");
-  }
+  if (winnerCount > counts.halted) throw new RangeError("reported winner set cannot exceed the halted candidate count");
+  if ((counts.halted === 0n) !== (winnerCount === 0n))
+    throw new RangeError("winnersByLength must be empty exactly when no candidate halted");
 
   return {
     protocolVersion: DOMAIN_PROTOCOL_VERSION,
@@ -291,8 +338,6 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
     jobId,
     campaignId,
     runId,
-    length: assignment.length,
-    interval: { startId: start.toString(), endId: end.toString() },
     leaseGeneration: leaseGeneration.toString(),
     evaluator: { semanticsRevision, buildId },
     outcomes: {
@@ -301,8 +346,7 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
       pruned: counts.pruned.toString(),
       errors: counts.errors.toString(),
     },
-    bestScore,
-    winners,
+    winnersByLength,
     // These are coordinator-maintained states, never worker claims.
     validation: { report: "reported", winnerReplay: "pending", assurance: "unselected" },
   };

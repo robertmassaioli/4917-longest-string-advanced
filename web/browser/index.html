@@ -25,7 +25,7 @@
         <form action="/api/account/google/start" method="post"><button type="submit">Sign in with Google</button></form>
         <form action="/api/account/github/start" method="post"><button type="submit">Sign in with GitHub</button></form>
       </div>
-      <form id="account-logout" action="/api/account/logout" method="post" hidden>
+      <form id="account-logout" action="/api/v1/account/logout" method="post" hidden>
         <button type="submit">Sign out</button>
       </form>
     </section>
@@ -87,22 +87,23 @@
     </section>
     <script type="module" src="./ui.js"></script>
     <script type="module">
+      import { AccountSessionResponse } from "./protobuf-api.js";
       const status = document.querySelector("#account-status");
       const signIn = document.querySelector("#account-sign-in");
       const logout = document.querySelector("#account-logout");
       async function refreshAccountState() {
         status.textContent = "Checking sign-in status…";
         try {
-          const response = await fetch("/api/account/session", { credentials: "same-origin", cache: "no-store" });
-          if (response.status === 401) {
+          const response = await fetch("/api/v1/account/session", { credentials: "same-origin", cache: "no-store",
+            headers: { Accept: "application/protobuf" } });
+          if (response.status !== 200 && response.status !== 401) throw new Error(`Server returned ${response.status}`);
+          const session = AccountSessionResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+          if (response.status === 401 || session.authenticated !== true) {
             status.textContent = "Not signed in. Create an account or sign in before requesting a candidate range.";
             signIn.hidden = false;
             logout.hidden = true;
             return;
           }
-          if (!response.ok) throw new Error(`Server returned ${response.status}`);
-          const session = await response.json();
-          if (session?.authenticated !== true) throw new Error("Unexpected account session response");
           status.textContent = "Signed in. Your account is ready to participate.";
           signIn.hidden = true;
           logout.hidden = false;
@@ -119,7 +120,7 @@
         try {
           const response = await fetch(logout.action, {
             method: "POST", credentials: "same-origin", cache: "no-store",
-            headers: { "Content-Type": "application/json" }, body: "{}",
+            headers: { Accept: "application/protobuf" },
           });
           if (!response.ok) throw new Error(`Server returned ${response.status}`);
           await refreshAccountState();
@@ -130,6 +131,7 @@
       refreshAccountState();
     </script>
     <script type="module">
+      import { ContributionLeaderboardResponse } from "./protobuf-api.js";
       const status = document.querySelector("#credits-status");
       const table = document.querySelector("#credits-table");
       const rows = document.querySelector("#credits-rows");
@@ -140,18 +142,21 @@
         status.textContent = message;
       }
       try {
-        const response = await fetch("/api/leaderboard/contributions?limit=20", { credentials: "same-origin", cache: "no-store" });
+        const response = await fetch("/api/v1/leaderboard/contributions?limit=20", { credentials: "same-origin", cache: "no-store",
+          headers: { Accept: "application/protobuf" } });
         if (!response.ok) {
           showUnavailable("The public contribution snapshot is temporarily unavailable.");
         } else {
-          const snapshot = await response.json();
-          if (!Number.isSafeInteger(snapshot?.refreshedAtMs) || snapshot.refreshedAtMs < 0 || !Array.isArray(snapshot?.rows))
+          if (response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase() !== "application/protobuf") throw new Error("Invalid media type");
+          const snapshot = ContributionLeaderboardResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+          const refreshedAtMs = Number(snapshot?.refreshedAtMs);
+          if (!Number.isSafeInteger(refreshedAtMs) || refreshedAtMs < 0 || !Array.isArray(snapshot?.rowsList))
             throw new Error("Invalid contribution snapshot");
-          if (snapshot.refreshedAtMs === 0 && snapshot.rows.length === 0) {
+          if (refreshedAtMs === 0 && snapshot.rowsList.length === 0) {
             showUnavailable("No public contribution snapshot is available yet.");
             return;
           }
-          const rendered = snapshot.rows.map(entry => {
+          const rendered = snapshot.rowsList.map(entry => {
             const amounts = [entry?.lifetime?.search, entry?.lifetime?.validation, entry?.lifetime?.total,
               entry?.last30Days?.total];
             if (!Number.isSafeInteger(entry?.rank) || entry.rank < 1 || typeof entry.alias !== "string" ||

@@ -1,10 +1,32 @@
 import { expect, test } from "@playwright/test";
+import { AccountSessionResponse, ApiError, CampaignListResponse, CandidateRange, ContributionLeaderboardResponse, PersonalWinnersResponse,
+  ValidatedWinner, WinnerLeaderboardResponse } from "../../protobuf-api.js";
+
+const bytes = message => Buffer.from(message.serializeBinary());
+const fulfillProto = (route, message, status = 200) => route.fulfill({ status, contentType: "application/protobuf", body: bytes(message) });
+const accountSession = authenticated => new AccountSessionResponse().setAuthenticated(authenticated);
+const campaignList = () => new CampaignListResponse();
+const contributions = refreshedAtMs => new ContributionLeaderboardResponse().setRefreshedAtMs(String(refreshedAtMs));
+const apiError = message => new ApiError().setMessage(message);
+const winner = value => {
+  const row = new ValidatedWinner().setProgramLength(value.programLength).setProgram(value.program)
+    .setCandidateId(value.candidateId).setOutputLength(value.outputLength).setSemanticsRevision(value.semanticsRevision)
+    .setCandidateRange(new CandidateRange().setStartId(value.candidateRange.startId).setEndId(value.candidateRange.endId));
+  if (value.alias !== undefined) row.setAlias(value.alias).setAliasSelected(value.aliasSelected)
+    .setRobohashId(value.robohashId).setContributionRank(value.contributionRank);
+  return row;
+};
+const winnerList = (Type, refreshedAtMs, rows) => {
+  const message = Type === WinnerLeaderboardResponse ? new Type().setRefreshedAtMs(String(refreshedAtMs)) : new Type();
+  message.setRowsList(rows.map(winner));
+  return message;
+};
 
 test("guest can load, step and inspect a custom program and local debug history", async ({ page }) => {
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", contributionRank: 1, programLength: 4, program: "8F30", candidateId: "4", outputLength: "18", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 1, [{ alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", contributionRank: 1, programLength: 4, program: "8F30", candidateId: "4", outputLength: "18", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }])));
   await page.goto("/emulator");
   await expect(page.getByRole("heading", { name: "Program emulator" })).toBeVisible();
   await page.getByText("Load example", { exact: true }).click();
@@ -49,11 +71,11 @@ test("guest can load, step and inspect a custom program and local debug history"
 
 test("personal winner examples are fetched only for a signed-in account", async ({ page }) => {
   let personalReads=0;
-  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [] }) }));
-  await page.route("**/api/account/winners", route => { personalReads++; return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ rows: [{ programLength: 2, program: "8A", candidateId: "5", outputLength: "44", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) }); });
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 1, [])));
+  await page.route("**/api/v1/account/winners", route => { personalReads++; return fulfillProto(route, winnerList(PersonalWinnersResponse, 0, [{ programLength: 2, program: "8A", candidateId: "5", outputLength: "44", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }])); });
   await page.goto("/emulator");
   await page.getByText("Load example", { exact: true }).click();
   await expect(page.getByRole("button", { name: /8A · 2 nibbles · score 44 · candidates 0–16/ })).toBeVisible();
@@ -69,10 +91,10 @@ test("custom input validates nibbles and keeps only the latest 100 debugged prog
     }));
     localStorage.setItem("p18-debugged-programs-v1", JSON.stringify(old));
   });
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
 
   await page.goto("/emulator");
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -108,10 +130,10 @@ test("run, pause, and reset controls preserve a responsive emulator state", asyn
       get onmessage() { return super.onmessage; }
     };
   });
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
   await page.goto("/emulator");
   await page.getByLabel("Program nibbles").fill("3D00");
   await page.getByRole("button", { name: "Load program" }).click();
@@ -131,10 +153,10 @@ test("run, pause, and reset controls preserve a responsive emulator state", asyn
 });
 
 test("emulator inspector and trace text meet WCAG AA contrast", async ({ page }) => {
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
   await page.goto("/emulator");
   await page.getByLabel("Program nibbles").fill("38F0");
   await page.getByRole("button", { name: "Load program" }).click();
@@ -181,10 +203,10 @@ test("emulator inspector and trace text meet WCAG AA contrast", async ({ page })
 
 test("emulator inspector stays usable on a narrow mobile viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
   await page.goto("/emulator");
   await page.getByLabel("Program nibbles").fill("38F0");
   await page.getByRole("button", { name: "Load program" }).click();
@@ -195,10 +217,10 @@ test("emulator inspector stays usable on a narrow mobile viewport", async ({ pag
 });
 
 test("trace selection explains PC advances and jumps and restores the matching machine snapshot", async ({ page }) => {
-  await page.route("**/api/account/session", route => route.fulfill({ status: 401, contentType: "application/json", body: "{}" }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
   await page.goto("/emulator");
 
   await page.getByLabel("Program nibbles").fill("38F0");
@@ -229,18 +251,18 @@ test("trace selection explains PC advances and jumps and restores the matching m
 test("public and personal example errors recover through their retry controls", async ({ page }) => {
   let publicReads = 0;
   let personalReads = 0;
-  await page.route("**/api/account/session", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ authenticated: true }) }));
-  await page.route("**/api/campaigns", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
-  await page.route("**/api/leaderboard/contributions?limit=20", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 0, rows: [] }) }));
-  await page.route("**/api/leaderboard/winners?limit=20", route => {
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => {
     publicReads++;
-    if (publicReads === 1) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ refreshedAtMs: 1, rows: [{ alias: "MintFox", contributionRank: 1, programLength: 2, program: "8F", candidateId: "4", outputLength: "22", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) });
+    if (publicReads === 1) return fulfillProto(route, apiError("offline"), 500);
+    return fulfillProto(route, winnerList(WinnerLeaderboardResponse, 1, [{ alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", contributionRank: 1, programLength: 2, program: "8F", candidateId: "4", outputLength: "22", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }]));
   });
-  await page.route("**/api/account/winners", route => {
+  await page.route("**/api/v1/account/winners", route => {
     personalReads++;
-    if (personalReads === 1) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ rows: [{ programLength: 2, program: "9A", candidateId: "8", outputLength: "31", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }] }) });
+    if (personalReads === 1) return fulfillProto(route, apiError("offline"), 500);
+    return fulfillProto(route, winnerList(PersonalWinnersResponse, 0, [{ programLength: 2, program: "9A", candidateId: "8", outputLength: "31", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "16" } }]));
   });
   await page.goto("/emulator");
   await page.getByText("Load example", { exact: true }).click();

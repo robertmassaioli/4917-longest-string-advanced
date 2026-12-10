@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { AccountService } from "../../../../shared/account.ts";
 import { accountSessionTokenHash } from "../../../../shared/account-login.ts";
-import { CANDIDATE_RANGE_SIZE } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, DOMAIN_PROTOCOL_VERSION, effectiveProgramLength } from "../../../../shared/domain.ts";
+import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
 import { hashUnitResult, LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteAccountStore } from "../../src/auth/account-store.ts";
 import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
@@ -78,10 +79,10 @@ test("administrator overview reports campaign-scoped persisted lease and ingesti
   assert.ok(leased);
   const submitted = domain.lease({ runId: run.runId, requestId: "metrics-lease-2", requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(submitted);
-  const result = { protocolVersion: 1, kind: "unit-result", jobId: submitted.jobId, campaignId: submitted.campaignId,
-    runId: submitted.runId, length: submitted.length, interval: submitted.interval, leaseGeneration: submitted.lease.generation,
+  const result = { protocolVersion: DOMAIN_PROTOCOL_VERSION, kind: "unit-result", jobId: submitted.jobId, campaignId: submitted.campaignId,
+    runId: submitted.runId, leaseGeneration: submitted.lease.generation,
     evaluator: submitted.evaluator, outcomes: { halted: "0", cycled: CANDIDATE_RANGE_SIZE.toString(), pruned: "0", errors: "0" },
-    bestScore: null, winners: [] };
+    winnersByLength: {} };
   domain.submit({ submissionId: "metrics-submission", assignment: submitted, result, contentHash: hashUnitResult(result, submitted) });
 
   const overview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.admin } });
@@ -111,10 +112,11 @@ test("pending validation metrics follow replay claims back to their source campa
   const assignment = domain.lease({ runId: run.runId, requestId: "validation-lease",
     requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
   assert.ok(assignment);
-  const result = { protocolVersion: 1, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
-    runId: assignment.runId, length: assignment.length, interval: assignment.interval, leaseGeneration: assignment.lease.generation,
+  const result = { protocolVersion: DOMAIN_PROTOCOL_VERSION, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+    runId: assignment.runId, leaseGeneration: assignment.lease.generation,
     evaluator: assignment.evaluator, outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
-    bestScore: "1", winners: [{ id: assignment.interval.startId, score: "1" }] };
+    winnersByLength: { [String(effectiveProgramLength(BigInt(assignment.interval.startId), assignment.length))]:
+      { bestScore: "1", winners: [{ id: assignment.interval.startId }] } } };
   domain.submit({ submissionId: "validation-submission", assignment, result, contentHash: hashUnitResult(result, assignment) });
   domain.ingestOne("validation-submission");
 
@@ -185,39 +187,39 @@ test("validation reads require the validation capability and validate bounded pa
   assert.equal((await missingRun.json() as { error: string }).error, "run not found");
 });
 
-test("blocking candidate access leaves run creation and existing lease renewal available, but prevents another lease", async t => {
+test("blocking candidate access leaves run creation and existing leases readable, but prevents another lease", async t => {
   const fixture = await setup();
   t.after(fixture.close);
   const { baseUrl, domain, accounts, store, cookies } = fixture;
-  const guest = await fetch(`${baseUrl}/api/guest-session`, { method: "POST", headers: { "Content-Type": "application/json", Origin: baseUrl }, body: "{}" });
-  assert.equal(guest.status, 201);
-  const guestCookie = guest.headers.get("set-cookie")!.split(";", 1)[0]!;
-  const guestToken = guestCookie.slice("p18_guest=".length);
-  const guestId = await domain.guestForTokenHash(createHash("sha256").update(guestToken).digest("hex"));
-  assert.ok(guestId);
-  await accounts.claimCurrentGuest(guestId, "regular");
-  const userCookie = `${guestCookie}; ${cookies.regular}`;
-  const runResponse = await fetch(`${baseUrl}/api/runs`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl, "Content-Type": "application/json" },
-    body: JSON.stringify({ campaignId: "campaign-1", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() }) });
+  const guestToken = "blocked-user-guest-session-token";
+  const guest = domain.createGuestSession(createHash("sha256").update(guestToken).digest("hex"), "blocked-guest");
+  await accounts.claimCurrentGuest(guest.guestId, "regular");
+  const userCookie = `p18_guest=${guestToken}; ${cookies.regular}`;
+  const createRequest = new RunsProtobuf.CreateRunRequest().setCampaignId("campaign-1")
+    .setCandidateAllowance(CANDIDATE_RANGE_SIZE.toString());
+  const runResponse = await fetch(`${baseUrl}/api/v1/runs`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: createRequest.serializeBinary() });
   assert.equal(runResponse.status, 201, await runResponse.clone().text());
-  const runId = (await runResponse.json() as { run: { runId: string } }).run.runId;
-  const leaseResponse = await fetch(`${baseUrl}/api/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
-    "Content-Type": "application/json", "Idempotency-Key": "initial-lease" }, body: JSON.stringify({ requestedRanges: 1 }) });
+  const runResult = RunsProtobuf.CreateRunResponse.deserializeBinary(new Uint8Array(await runResponse.arrayBuffer())).toObject();
+  const runId = runResult.run!.runId;
+  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestedRanges(1);
+  const leaseResponse = await fetch(`${baseUrl}/api/v1/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: leaseRequest.serializeBinary() });
   assert.equal(leaseResponse.status, 200);
-  const lease = await leaseResponse.json() as { assignment: { runId: string; jobId: string; generation: string; lease: { token: string; expiresAt: string }; interval: unknown };
-    assignments?: Array<{ runId: string; jobId: string; generation: string; lease: { token: string; expiresAt: string }; interval: unknown }> };
-  const assignment = lease.assignment ?? lease.assignments?.[0];
-  assert.ok(assignment);
+  const leaseResult = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(new Uint8Array(await leaseResponse.arrayBuffer())).toObject();
+  assert.equal(leaseResult.assignmentsList.length, 1);
 
   const authorization = await store.authorizationForAccount("regular");
   await store.setCandidateAccess({ actorAccountId: "admin", targetAccountId: "regular", reason: "pause new leasing", requestId: "block-user",
     expectedVersion: authorization.authorizationVersion, candidateAccess: "blocked" });
-  const secondLease = await fetch(`${baseUrl}/api/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
-    "Content-Type": "application/json", "Idempotency-Key": "blocked-lease" }, body: JSON.stringify({ requestedRanges: 1 }) });
+  const secondLeaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestedRanges(1);
+  const secondLease = await fetch(`${baseUrl}/api/v1/runs/${runId}/lease`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
+    Accept: "application/protobuf", "Content-Type": "application/protobuf" }, body: secondLeaseRequest.serializeBinary() });
   assert.equal(secondLease.status, 403);
-  const renewed = await fetch(`${baseUrl}/api/runs/${runId}/renew`, { method: "POST", headers: { Cookie: userCookie, Origin: baseUrl,
-    "Content-Type": "application/json" }, body: JSON.stringify({ requestId: "renew-existing", assignment }) });
-  assert.equal(renewed.status, 200, await renewed.clone().text());
+  const stillReadable = await fetch(`${baseUrl}/api/v1/runs/${runId}`, { headers: { Cookie: userCookie, Accept: "application/protobuf" } });
+  assert.equal(stillReadable.status, 200, "blocking future leases leaves the active run readable");
+  const status = RunsProtobuf.ReadRunResponse.deserializeBinary(new Uint8Array(await stillReadable.arrayBuffer())).toObject();
+  assert.equal(status.outstandingLeasesList.length, 1, "the existing lease remains outstanding");
 });
 
 async function setup() {

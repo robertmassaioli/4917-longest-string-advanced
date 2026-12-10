@@ -3,8 +3,9 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
 import { AppStyles } from "./app-styles.jsx";
-import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, ProgramEmulatorPageView } from "./views.jsx";
+import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, RunPreflightView, ProgramEmulatorPageView } from "./views.jsx";
 import { AdminPageView, loadAdminOverview } from "./admin-pages.jsx";
+import { planCandidateBatch } from "../../candidate-batch-planner.js";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -19,12 +20,53 @@ function RoutedApp() {
   const state = useSiteController(controller);
   const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
   const [adminOverview, setAdminOverview] = useState(null);
+  const [runPreflight, setRunPreflight] = useState({ state: "idle" });
+  const preflightDecision = useRef(null);
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
     const onNavigateLiveRun = () => navigateRef.current("/live-run");
+    const onRunPreflight = async event => {
+      const request = { resolve: event.detail.resolve, reject: event.detail.reject };
+      preflightDecision.current = request;
+      const savedSpeedTest = event.detail.speedTest;
+      setRunPreflight({ state: "testing" });
+      try {
+        const result = savedSpeedTest ?? await controller.runSpeedTest();
+        if (preflightDecision.current !== request) return;
+        if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
+        if (!savedSpeedTest) {
+          try { localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
+          catch { /* The result remains available for this run if browser storage is unavailable. */ }
+        }
+        const plan = planCandidateBatch({ ...event.detail.planOptions, speedTest: result });
+        setRunPreflight({ state: "ready", plan, progress: null, reusedSavedSpeedTest: Boolean(savedSpeedTest) });
+        preflightDecision.current = { ...request, result, plan };
+      } catch (error) {
+        if (preflightDecision.current !== request) return;
+        setRunPreflight({ state: "error", error: error.message });
+        request.reject(error);
+        preflightDecision.current = null;
+      }
+    };
+    const onCancelRunPreflight = () => {
+      preflightDecision.current?.reject(new Error("Run start cancelled."));
+      preflightDecision.current = null;
+      controller.cancelSpeedTest();
+      setRunPreflight({ state: "idle" });
+    };
+    const onContinueRunPreflight = () => {
+      const decision = preflightDecision.current;
+      if (!decision || decision.plan.batchSize < 1) return;
+      decision.resolve({ result: decision.result, plan: decision.plan });
+      preflightDecision.current = null;
+      setRunPreflight({ state: "idle" });
+    };
     window.addEventListener("p18:live-run-state", onLiveRunState);
     window.addEventListener("p18:navigate-live-run", onNavigateLiveRun);
+    window.addEventListener("p18:run-preflight", onRunPreflight);
+    window.addEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
+    window.addEventListener("p18:continue-run-preflight", onContinueRunPreflight);
     // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
     // It binds only after React has committed the matching controls to the document.
     // This module is served by the local service (and proxied by Vite during
@@ -34,6 +76,9 @@ function RoutedApp() {
     return () => {
       window.removeEventListener("p18:live-run-state", onLiveRunState);
       window.removeEventListener("p18:navigate-live-run", onNavigateLiveRun);
+      window.removeEventListener("p18:run-preflight", onRunPreflight);
+      window.removeEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
+      window.removeEventListener("p18:continue-run-preflight", onContinueRunPreflight);
       controller.dispose();
     };
   }, [controller]);
@@ -55,7 +100,7 @@ function RoutedApp() {
     navigate("/run-configuration");
   };
   const onSignOut = () => void controller.signOut();
-  return <AppShell account={state.account} onSignOut={onSignOut} liveRun={liveRun} adminOverview={adminOverview}>
+  return <AppShell account={state.account} leaderboard={state.leaderboard} personalWinners={state.personalWinners} onSignOut={onSignOut} liveRun={liveRun} adminOverview={adminOverview}>
     <div hidden={location.pathname !== "/"}>
       <CampaignPageView
         account={state.account}
@@ -89,13 +134,16 @@ function RoutedApp() {
       <Route path="/run-configuration" element={null} />
       <Route path="/generalize" element={null} />
       <Route path="/emulator" element={null} />
-      <Route path="/account" element={<AccountPageView account={state.account} />} />
+      <Route path="/account" element={<AccountPageView account={state.account} onSaveAlias={(alias, optedIn) => controller.saveAlias(alias, optedIn)} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
       <Route path="/admin/campaign-operations" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
+      onCancel={() => window.dispatchEvent(new Event("p18:cancel-run-preflight"))}
+      onContinue={() => window.dispatchEvent(new Event("p18:continue-run-preflight"))}/>
   </AppShell>;
 }
 

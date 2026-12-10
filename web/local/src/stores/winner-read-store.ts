@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { NO_ALIAS_SELECTED } from "../../../../shared/contribution.ts";
 
 export interface ValidatedWinner {
   programLength: number;
@@ -8,11 +9,10 @@ export interface ValidatedWinner {
   semanticsRevision: string;
   candidateRange: { startId: string; endId: string };
 }
-export interface PublicValidatedWinner extends ValidatedWinner { alias: string; contributionRank: number; }
+export interface PublicValidatedWinner extends ValidatedWinner { alias: string; aliasSelected: boolean; robohashId: string; contributionRank: number; }
 
 type WinnerSource = {
-  account_id: string; guest_id: string; alias: string | null; opted_in: number; deleted: number;
-  rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
+  account_id: string; guest_id: string; rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
   start_id: string; end_id: string;
 };
 
@@ -32,10 +32,15 @@ export class SqliteWinnerReadStore {
     const cap = Math.min(20, Math.max(0, Math.floor(limit)));
     const rows: PublicValidatedWinner[] = [];
     for (const member of memberships.slice(0, 20)) {
-      const current = this.#db.prepare(`SELECT alias FROM contribution_aliases WHERE account_id=? AND opted_in=1 AND deleted=0 AND alias IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed WHERE identity_key='account:'||? LIMIT 1)`).get(member.accountId, member.accountId) as {alias:string}|undefined;
-      if (!current) continue;
-      for (const winner of bestByLength(this.#readAccount(member.accountId, member.rank))) rows.push({ ...winner, alias: current.alias, contributionRank: member.rank });
+      const current = this.#db.prepare(`SELECT a.robohash_id, x.alias, x.opted_in, x.deleted FROM accounts a
+        LEFT JOIN contribution_aliases x ON x.account_id=a.account_id
+        WHERE a.account_id=? AND NOT EXISTS (SELECT 1 FROM contribution_suppressed WHERE identity_key='account:'||? LIMIT 1)`)
+        .get(member.accountId, member.accountId) as {robohash_id:string;alias:string|null;opted_in:number|null;deleted:number|null}|undefined;
+      if (!current?.robohash_id) continue;
+      const aliasSelected = current.alias !== null && current.opted_in === 1 && current.deleted === 0;
+      const alias = aliasSelected ? current.alias! : NO_ALIAS_SELECTED;
+      for (const winner of bestByLength(this.#readAccount(member.accountId, member.rank)))
+        rows.push({ ...winner, alias, aliasSelected, robohashId: current.robohash_id, contributionRank: member.rank });
     }
     rows.sort(compareWinners);
     return rows.slice(0, cap);
@@ -51,7 +56,7 @@ export class SqliteWinnerReadStore {
   }
 
   #readAccount(accountId: string, rank: number): ValidatedWinner[] {
-    const source = this.#db.prepare(`SELECT ? AS account_id, r.guest_id, a.alias, a.opted_in, a.deleted, ? AS rank,
+    const source = this.#db.prepare(`SELECT ? AS account_id, r.guest_id, ? AS rank,
         j.length, c.candidate_id, p.actual_score AS score, j.semantics_revision, j.start_id, j.end_id
       FROM contribution_identity_links l
       JOIN runs r ON l.identity_key='guest:'||r.guest_id AND l.account_id=?

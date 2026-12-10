@@ -18,8 +18,7 @@ import { ContributionService } from "../../../../shared/contribution.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
-  "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
-  "lease-renewal-controller.js",
+  "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js",
   "solver.wgsl", "solver-search.wgsl",
 ];
@@ -61,8 +60,8 @@ export interface LocalRuntimeOptions {
   port?: number;
   shutdownDeadlineMs?: number;
   contributionSnapshotRefreshIntervalMs?: number;
-  apiOptions?: Pick<LocalApiOptions, "maxCandidatesPerUnit" | "maxOutstandingUnitsPerRun" |
-    "maxOutstandingCandidatesPerRun" | "leaseDurationMs" | "leaseRenewalIntervalMs">;
+  apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerRun" |
+    "maxOutstandingCandidatesPerRun">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
   emailAuthEnabled?: boolean;
   publicOrigin?: string;
@@ -262,10 +261,10 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
     server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
-      staticDirectory: paths.staticDirectory, maxCandidatesPerUnit: "68719476736",
+      staticDirectory: paths.staticDirectory,
       maxOutstandingUnitsPerRun: 10,
       maxOutstandingCandidatesPerRun: "687194767360",
-      leaseDurationMs: 120_000, ...options.apiOptions });
+      ...options.apiOptions });
     for (const [signal, handler] of startupSignalHandlers) process.once(signal, handler);
     address = await listenLocalApi(server, port);
     for (const [signal, handler] of startupSignalHandlers) process.off(signal, handler);
@@ -375,8 +374,6 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     ...(process.env.P18_PUBLIC_ORIGIN ? { publicOrigin: process.env.P18_PUBLIC_ORIGIN } : {}),
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
     apiOptions: {
-      ...(process.env.P18_LEASE_DURATION_MS ? { leaseDurationMs: Number(process.env.P18_LEASE_DURATION_MS) } : {}),
-      ...(process.env.P18_LEASE_RENEWAL_INTERVAL_MS ? { leaseRenewalIntervalMs: Number(process.env.P18_LEASE_RENEWAL_INTERVAL_MS) } : {}),
       ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerRun: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
       ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerRun: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),
     },

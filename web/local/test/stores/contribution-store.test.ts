@@ -30,8 +30,10 @@ test("ledger keeps work pending without accepted Q2 policy and awards idempotent
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("snapshots are opt-in, bounded, split categories and suppress deleted identities", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const store = new SqliteContributionStore(join(dir, "db.sqlite"));
+test("snapshots include anonymous contributors, split categories and suppress deleted identities", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
+  seedAccount(path, "acct-1", "00000000-0000-4000-8000-000000000001");
+  const store = new SqliteContributionStore(path);
   const service = new ContributionService(store, { acceptedAssurancePolicyVersions: ["assurance-v2"] });
   try {
     const at = 1_800_000_000_000;
@@ -40,15 +42,18 @@ test("snapshots are opt-in, bounded, split categories and suppress deleted ident
     await service.setAlias("acct-1", "  Cobalt  ", true);
     await (store as any).linkGuestToAccount("guest-1", "acct-1");
     const snapshot = await service.refreshSnapshot({ nowMs: at + 1000, limit: 1 });
-    assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", lifetime: { search: "10", validation: "3", total: "13" },
+    assert.deepEqual(snapshot.rows, [{ rank: 1, alias: "Cobalt", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", lifetime: { search: "10", validation: "3", total: "13" },
       last30Days: { search: "10", validation: "3", total: "13" } }]);
     assert.equal(JSON.stringify(snapshot).includes("guest-1"), false);
     await service.setAlias("acct-1", "Cobalt", false);
-    assert.equal(await service.readSnapshot(), undefined, "opt-out removes the published alias immediately");
+    assert.equal(await service.readSnapshot(), undefined, "alias change invalidates the published snapshot");
+    const anonymous = await service.refreshSnapshot({ nowMs: at + 1500 });
+    assert.equal(anonymous.rows[0]?.alias, "No alias selected");
+    assert.equal(anonymous.rows[0]?.aliasSelected, false);
     await service.setAlias("acct-2", "Hidden", false);
     await service.suppressContributor({ kind: "account", accountId: "acct-1" });
     assert.deepEqual((await service.refreshSnapshot({ nowMs: at + 2000 })).rows, []);
-    await service.setAlias("acct-1", "Cobalt", true);
+    await assert.rejects(service.setAlias("acct-1", "Cobalt", true), /suppressed/i, "suppressed accounts cannot reclaim an alias through profile editing");
     assert.deepEqual((await service.refreshSnapshot({ nowMs: at + 3000 })).rows, [], "deletion suppression cannot be undone by alias opt-in");
     assert.deepEqual(await service.readSnapshot(), { refreshedAtMs: at + 3000, rows: [] });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -60,10 +65,19 @@ function sample(eventId: string, patch: Partial<ContributionEvidence> = {}): Con
     assurancePolicyVersion: "assurance-v2", assuranceEvidenceRefs: ["replay:proof-1"], ...patch };
 }
 
+function seedAccount(path: string, accountId: string, robohashId: string): void {
+  const db = new Database(path);
+  db.exec("CREATE TABLE accounts (account_id TEXT PRIMARY KEY, created_at_ms INTEGER NOT NULL, robohash_id TEXT NOT NULL UNIQUE)");
+  db.prepare("INSERT INTO accounts VALUES (?, ?, ?)").run(accountId, 1, robohashId);
+  db.close();
+}
+
 test("snapshot refresh resumes across bounded batches and publishes exact bigint totals only when complete", async () => {
   const dir = mkdtempSync(join(tmpdir(), "contribution-ledger-")); const path = join(dir, "db.sqlite");
+  seedAccount(path, "acct", "00000000-0000-4000-8000-000000000002");
   let store = new SqliteContributionStore(path); await new ContributionService(store).setAlias("acct", "Big Int", true); store.close();
-  const db = new Database(path); const insert = db.prepare(`INSERT INTO contribution_ledger
+  const db = new Database(path);
+  const insert = db.prepare(`INSERT INTO contribution_ledger
     (ledger_event_id,source_event_id,identity_key,identity_kind,category,amount,occurred_at_ms,policy_version,evidence_refs_json)
     VALUES(?,?,?,'account','search','9007199254740993',1800000000000,'assurance-v2','[]')`);
   const add = db.transaction(() => { for (let i=0;i<10_001;i++) insert.run(`l-${i}`,`e-${i}`,"account:acct"); }); add(); db.close();

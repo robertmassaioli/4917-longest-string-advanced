@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { ADMIN_CAPABILITIES, AccountService } from "../../../../shared/account.ts";
 import { SqliteAccountStore } from "../auth/account-store.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
+import { LocalDomainService } from "../server/local-service.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const databasePath = resolve(root, process.env.P18_DATABASE_PATH ?? "web/local/data/campaign.sqlite");
@@ -20,14 +21,19 @@ const fixtures = [
   { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
   { name: "Development Administrator", email: "admin@example.test", role: "administrator" as const },
 ];
+// Account storage references the local service's guests table. Initialize the
+// domain schema first, matching the normal runtime startup order, so this also
+// works against a brand-new development database.
+const service = new LocalDomainService(databasePath);
 const store = new SqliteAccountStore(databasePath);
 const accounts = new AccountService(store);
 const database = new Database(databasePath);
 const captures: Array<{ to: string; subject: string; url: string }> = [];
-const emailAuth = await createLocalEmailAuth({ databasePath, accounts, guests: { guestForTokenHash: () => undefined },
-  captureEmail: message => { captures.push(message); } });
+let emailAuth: Awaited<ReturnType<typeof createLocalEmailAuth>> | undefined;
 
 try {
+  emailAuth = await createLocalEmailAuth({ databasePath, accounts, guests: { guestForTokenHash: () => undefined },
+    captureEmail: message => { captures.push(message); } });
   for (const fixture of fixtures) {
     const captureStart = captures.length;
     const origin = process.env.BETTER_AUTH_BASE_URL?.trim() || process.env.P18_PUBLIC_ORIGIN?.trim() || "http://127.0.0.1:8000";
@@ -46,7 +52,8 @@ try {
     console.log(`${fixture.email}: ready for magic-link sign-in (account ${accountId}, role ${authorization.role})`);
   }
 } finally {
-  emailAuth.close();
+  emailAuth?.close();
   store.close();
   database.close();
+  service.close();
 }

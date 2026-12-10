@@ -3,7 +3,7 @@ import { magicLink } from "better-auth/plugins";
 import Database from "better-sqlite3";
 import nodemailer from "nodemailer";
 import { ADMIN_CAPABILITIES, type AccountService } from "../../../../shared/account.ts";
-import type { ApplicationPort } from "../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
 
 export interface LocalEmailAuthOptions {
   databasePath: string;
@@ -19,13 +19,8 @@ function guestToken(headers: Headers): string | undefined {
   return value?.slice("p18_guest=".length) || undefined;
 }
 
-async function accountAndClaim(userId: string, email: string, headers: Headers | undefined, options: LocalEmailAuthOptions): Promise<void> {
+async function accountAndClaim(userId: string, headers: Headers | undefined, options: LocalEmailAuthOptions): Promise<void> {
   const accountId = await options.accounts.ensureBetterAuthAccount(userId);
-  // Bootstrap only from Better Auth's successfully verified magic-link session.
-  // Do not normalize provider aliases: this is an exact verified-email rule.
-  if (email.trim().toLowerCase() === "robertmassaioli@gmail.com") {
-    await options.accounts.ensureAuthorization(accountId, { role: "administrator", capabilities: [...ADMIN_CAPABILITIES] });
-  }
   const token = headers && guestToken(headers);
   if (!token) return;
   const { createHash } = await import("node:crypto");
@@ -77,7 +72,7 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
       after: async context => {
         if (context.path === "/magic-link/verify") {
           const session = context.context.newSession;
-          if (session?.user.emailVerified) await accountAndClaim(session.user.id, session.user.email, context.request?.headers, options);
+          if (session?.user.emailVerified) await accountAndClaim(session.user.id, context.request?.headers, options);
         }
         return {};
       },
@@ -110,7 +105,7 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     requestDevelopmentMagicLink: async (email: string, callbackURL: string, headers: Headers) => {
       if (!options.devMagicLinksEnabled) throw new Error("development sign-in links are disabled");
       const normalizedEmail = email.trim().toLowerCase();
-      if (!["new-volunteer@example.test", "returning-volunteer@example.test", "admin@example.test"].includes(normalizedEmail))
+      if (!["new-volunteer@example.test", "returning-volunteer@example.test"].includes(normalizedEmail))
         throw new TypeError("Choose one of the seeded development accounts.");
       devLinks.delete(normalizedEmail);
       captureDevelopmentLinkFor = normalizedEmail;

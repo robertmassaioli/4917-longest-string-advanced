@@ -1,6 +1,7 @@
 import type { HttpBindings } from "@hono/node-server";
 import type { Hono } from "hono";
-import type { ApplicationPort, Campaign } from "../../../../../coordinator/core/contracts.ts";
+import type { ApplicationPort } from "../../../../../coordinator/core/application-port.ts";
+import type { Campaign, SubmissionReceipt } from "../../../../../coordinator/core/contracts.ts";
 import type { AccountService } from "../../../../../shared/account.ts";
 import type { AccountLoginService } from "../../../../../shared/account-login.ts";
 import type { ContributionService } from "../../../../../shared/contribution.ts";
@@ -8,11 +9,8 @@ import type { SqliteWinnerReadStore } from "../../stores/winner-read-store.ts";
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
-  maxCandidatesPerUnit?: string;
   maxOutstandingUnitsPerRun?: number;
   maxOutstandingCandidatesPerRun?: string;
-  leaseDurationMs?: number;
-  leaseRenewalIntervalMs?: number;
   idFactory?: () => string;
   tokenFactory?: () => string;
   staticDirectory?: string;
@@ -27,7 +25,8 @@ export interface LocalApiOptions {
     devMagicLinksEnabled?: boolean;
     requestDevelopmentMagicLink?(email: string, callbackURL: string, headers: Headers): Promise<string>;
   };
-  contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership">;
+  contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership"> &
+    Partial<Pick<ContributionService, "readAlias" | "setAlias">>;
   winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
 }
 
@@ -60,14 +59,14 @@ export type LocalApiApp = Hono<LocalApiEnvironment>;
 
 export interface RunRouteOptions {
   maxRequestBytes: number;
-  maxUnitSize: bigint;
   maxOutstandingUnits: number;
   maxOutstandingCandidates: bigint;
-  leaseDurationMs: number;
   idFactory: () => string;
   campaigns?: Campaign[];
   accountAuth?: LocalApiOptions["accountAuth"];
   emailAuth?: LocalApiOptions["emailAuth"];
 }
 
-export type RunRouteService = LocalApiService;
+export type RunRouteService = LocalApiService & {
+  getReceipt?(submissionId: string): SubmissionReceipt | undefined | Promise<SubmissionReceipt | undefined>;
+};

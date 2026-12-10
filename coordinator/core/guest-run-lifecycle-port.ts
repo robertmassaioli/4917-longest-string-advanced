@@ -1,4 +1,4 @@
-import type { LeaseRenewalOutcome, LeaseRenewalRequest, Run, RunStatus, RunStatusOptions } from "./contracts.ts";
+import type { Run, RunStatus, RunStatusOptions } from "./contracts.ts";
 
 export interface RunLifecyclePage {
   run: Run;
@@ -12,5 +12,4 @@ export interface GuestRunLifecyclePort {
   pauseRun(runId: string, ownerId: string): Promise<Run>;
   resumeRun(runId: string, ownerId: string): Promise<RunLifecyclePage>;
   stopRun(runId: string, ownerId: string, limit?: number, cursor?: string): Promise<RunLifecyclePage>;
-  renewLease(input: LeaseRenewalRequest, ownerId: string): Promise<LeaseRenewalOutcome>;
 }

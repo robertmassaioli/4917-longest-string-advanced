@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { GuestSessionRequest } from "../../protobuf-api.js";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const email = process.env.P18_E2E_EMAIL ?? "new-volunteer@example.test";
@@ -27,10 +28,13 @@ test("magic-link volunteer can complete one candidate run", async ({ page }) => 
   await page.goto("/login");
   await page.getByLabel("Email", { exact: true }).fill(email);
   const guestSessionCreated = page.waitForResponse(response =>
-    response.url().endsWith("/api/guest-session") && response.request().method() === "POST" && response.ok(),
+    response.url().endsWith("/api/v1/guest-session") && response.request().method() === "POST" && response.ok(),
   );
   await page.getByRole("button", { name: "Email me a sign-in link" }).click();
-  await guestSessionCreated;
+  const guestSessionResponse = await guestSessionCreated;
+  expect(guestSessionResponse.headers()["content-type"]).toContain("application/protobuf");
+  expect(guestSessionResponse.request().headers()["content-type"]).toContain("application/protobuf");
+  expect(guestSessionResponse.request().postDataBuffer()).toEqual(Buffer.from(new GuestSessionRequest().serializeBinary()));
   await expect(page.locator(".auth-notice")).toContainText("a sign-in link is on its way");
 
   const magicLinkOutput = runLocalAuthCommand("web/local/src/dev/magic-link-cli.ts", ["--email", email]);

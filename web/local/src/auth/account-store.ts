@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import type { Account, AccountAuthorization, AccountAuthorizationListItem, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AccountSession, AuthorizationChange, CandidateAccess, GuestMembershipPage, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
 
@@ -13,21 +14,16 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     this.#db.pragma("journal_mode = WAL");
     this.#db.pragma("foreign_keys = ON");
     this.#db.pragma("busy_timeout = 5000");
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+      account_id TEXT PRIMARY KEY,
+      created_at_ms INTEGER NOT NULL,
+      robohash_id TEXT NOT NULL
+    )`);
+    this.#migrateCanonicalAccounts();
+    this.#migrateAccountRoboHashIds();
     this.#db.exec(`
-      CREATE TABLE IF NOT EXISTS accounts (
-        account_id TEXT PRIMARY KEY,
-        provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
-        issuer TEXT NOT NULL,
-        subject TEXT NOT NULL,
-        created_at_ms INTEGER NOT NULL,
-        UNIQUE (provider, issuer, subject)
-      );
-      CREATE TABLE IF NOT EXISTS app_accounts (
-        account_id TEXT PRIMARY KEY,
-        created_at_ms INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS account_authorization (
-        account_id TEXT PRIMARY KEY REFERENCES app_accounts(account_id),
+        account_id TEXT PRIMARY KEY REFERENCES accounts(account_id),
         role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'administrator')),
         trust_status TEXT NOT NULL DEFAULT 'untrusted' CHECK (trust_status IN ('untrusted', 'trusted')),
         candidate_access TEXT NOT NULL DEFAULT 'allowed' CHECK (candidate_access IN ('allowed', 'blocked')),
@@ -37,31 +33,32 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
         trust_reason TEXT
       );
       CREATE TABLE IF NOT EXISTS account_admin_capabilities (
-        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
-        capability TEXT NOT NULL,
-        granted_at_ms INTEGER NOT NULL,
-        granted_by_account_id TEXT NOT NULL,
+        account_id TEXT NOT NULL REFERENCES accounts(account_id), capability TEXT NOT NULL,
+        granted_at_ms INTEGER NOT NULL, granted_by_account_id TEXT NOT NULL,
         PRIMARY KEY (account_id, capability)
       );
       CREATE TABLE IF NOT EXISTS admin_audit_events (
-        event_id TEXT PRIMARY KEY,
-        actor_account_id TEXT NOT NULL,
-        target_account_id TEXT NOT NULL,
-        action TEXT NOT NULL,
-        old_value_json TEXT NOT NULL,
-        new_value_json TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        request_id TEXT NOT NULL,
-        created_at_ms INTEGER NOT NULL
+        event_id TEXT PRIMARY KEY, actor_account_id TEXT NOT NULL, target_account_id TEXT NOT NULL,
+        action TEXT NOT NULL, old_value_json TEXT NOT NULL, new_value_json TEXT NOT NULL,
+        reason TEXT NOT NULL, request_id TEXT NOT NULL, created_at_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS admin_audit_events_by_target ON admin_audit_events(target_account_id, created_at_ms DESC);
       CREATE TRIGGER IF NOT EXISTS admin_audit_events_no_update BEFORE UPDATE ON admin_audit_events
         BEGIN SELECT RAISE(ABORT, 'administrator audit events are append-only'); END;
       CREATE TRIGGER IF NOT EXISTS admin_audit_events_no_delete BEFORE DELETE ON admin_audit_events
         BEGIN SELECT RAISE(ABORT, 'administrator audit events are append-only'); END;
+      CREATE TABLE IF NOT EXISTS account_identities (
+        provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+        issuer TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
+        linked_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (provider, issuer, subject)
+      );
+      CREATE INDEX IF NOT EXISTS account_identities_by_account ON account_identities(account_id);
       CREATE TABLE IF NOT EXISTS better_auth_account_mappings (
         better_auth_user_id TEXT PRIMARY KEY,
-        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
         created_at_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS better_auth_account_mappings_by_account
@@ -88,7 +85,7 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
         ON guest_account_memberships(account_id, guest_id);
       CREATE TABLE IF NOT EXISTS app_guest_account_memberships (
         guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
-        account_id TEXT NOT NULL REFERENCES app_accounts(account_id),
+        account_id TEXT NOT NULL REFERENCES accounts(account_id),
         claimed_at_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS app_guest_account_memberships_by_account
@@ -110,9 +107,8 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
         identity_key TEXT PRIMARY KEY, identity_kind TEXT NOT NULL CHECK(identity_kind = 'guest'), account_id TEXT NOT NULL
       );
     `);
-    this.#db.exec(`INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms)
-      SELECT account_id, created_at_ms FROM accounts`);
-    this.#db.exec(`INSERT OR IGNORE INTO account_authorization(account_id) SELECT account_id FROM app_accounts`);
+    this.#db.exec(`INSERT OR IGNORE INTO account_authorization(account_id) SELECT account_id FROM accounts`);
+    this.#assertCanonicalForeignKeys();
     // Additively migrate the original one-to-one claim rows into many-to-one memberships.
     this.#db.exec(`INSERT OR IGNORE INTO guest_account_memberships (guest_id, account_id, claimed_at_ms)
       SELECT guest_id, account_id, claimed_at_ms FROM guest_account_claims`);
@@ -297,10 +293,141 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
       JSON.stringify(event.oldValue), JSON.stringify(event.newValue), event.reason, event.requestId, event.createdAtMs);
   }
 
+
+  #migrateCanonicalAccounts(): void {
+    const columns = this.#db.pragma("table_info(accounts)") as Array<{ name: string }>;
+    const hasRoboHashId = columns.some(column => column.name === "robohash_id");
+    const legacyProviderColumns = columns.some(column => column.name === "provider");
+    const hasAppAccounts = this.#tableExists("app_accounts");
+    const mappingUsesAppAccounts = this.#foreignKeyTarget("better_auth_account_mappings").includes("app_accounts");
+    const guestMembershipUsesAppAccounts = this.#foreignKeyTarget("app_guest_account_memberships").includes("app_accounts");
+    if (!legacyProviderColumns && !hasAppAccounts && !mappingUsesAppAccounts && !guestMembershipUsesAppAccounts) return;
+
+    // Refuse to retire the old principal table if existing mappings point to
+    // accounts that cannot be migrated. With FK enforcement disabled during
+    // SQLite table replacement, validate these references explicitly first.
+    if (hasAppAccounts) {
+      const missingMappings = this.#tableExists("better_auth_account_mappings")
+        ? this.#db.prepare(`SELECT m.better_auth_user_id FROM better_auth_account_mappings m
+            LEFT JOIN app_accounts a ON a.account_id = m.account_id
+            WHERE a.account_id IS NULL LIMIT 1`).get()
+        : undefined;
+      const missingMemberships = guestMembershipUsesAppAccounts
+        ? this.#db.prepare(`SELECT m.guest_id FROM app_guest_account_memberships m
+            LEFT JOIN app_accounts a ON a.account_id = m.account_id
+            WHERE a.account_id IS NULL LIMIT 1`).get()
+        : undefined;
+      if (missingMappings || missingMemberships) {
+        throw new Error("cannot migrate app_accounts: dependent Better Auth mappings or guest memberships reference missing account IDs");
+      }
+    }
+
+    this.#db.pragma("foreign_keys = OFF");
+    try {
+      this.#db.transaction(() => {
+        this.#db.exec(`CREATE TABLE accounts_canonical_migration (
+          account_id TEXT PRIMARY KEY,
+          created_at_ms INTEGER NOT NULL,
+          robohash_id TEXT NOT NULL
+        )`);
+        const legacyAccounts = this.#db.prepare("SELECT account_id, created_at_ms" + (hasRoboHashId ? ", robohash_id" : "") + " FROM accounts").all() as Array<{account_id:string;created_at_ms:number;robohash_id?:string|null}>;
+        const insertMigratedAccount = this.#db.prepare("INSERT INTO accounts_canonical_migration (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)");
+        for (const row of legacyAccounts) insertMigratedAccount.run(row.account_id, row.created_at_ms, row.robohash_id || randomUUID());
+        if (hasAppAccounts) {
+          const appAccounts = this.#db.prepare("SELECT account_id, created_at_ms FROM app_accounts").all() as Array<{account_id:string;created_at_ms:number}>;
+          const insertAppAccount = this.#db.prepare("INSERT OR IGNORE INTO accounts_canonical_migration (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)");
+          for (const row of appAccounts) insertAppAccount.run(row.account_id, row.created_at_ms, randomUUID());
+        }
+
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS account_identities (
+          provider TEXT NOT NULL CHECK (provider IN ('google', 'github')),
+          issuer TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          account_id TEXT NOT NULL REFERENCES accounts(account_id),
+          linked_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (provider, issuer, subject)
+        )`);
+        if (legacyProviderColumns) this.#db.exec(`INSERT INTO account_identities (provider, issuer, subject, account_id, linked_at_ms)
+          SELECT provider, issuer, subject, account_id, created_at_ms FROM accounts`);
+
+        if (this.#tableExists("better_auth_account_mappings")) {
+          this.#db.exec(`CREATE TABLE better_auth_account_mappings_canonical (
+            better_auth_user_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL REFERENCES accounts(account_id),
+            created_at_ms INTEGER NOT NULL
+          )`);
+          this.#db.exec(`INSERT INTO better_auth_account_mappings_canonical
+            SELECT better_auth_user_id, account_id, created_at_ms FROM better_auth_account_mappings`);
+          this.#db.exec("DROP TABLE better_auth_account_mappings");
+          this.#db.exec("ALTER TABLE better_auth_account_mappings_canonical RENAME TO better_auth_account_mappings");
+        }
+
+        if (this.#tableExists("app_guest_account_memberships") && guestMembershipUsesAppAccounts) {
+          this.#db.exec(`CREATE TABLE app_guest_account_memberships_canonical (
+            guest_id TEXT PRIMARY KEY REFERENCES guests(guest_id),
+            account_id TEXT NOT NULL REFERENCES accounts(account_id),
+            claimed_at_ms INTEGER NOT NULL
+          )`);
+          this.#db.exec(`INSERT INTO app_guest_account_memberships_canonical
+            SELECT guest_id, account_id, claimed_at_ms FROM app_guest_account_memberships`);
+          this.#db.exec("DROP TABLE app_guest_account_memberships");
+          this.#db.exec("ALTER TABLE app_guest_account_memberships_canonical RENAME TO app_guest_account_memberships");
+        }
+
+        // Validate the replacement rows before dropping either old principal.
+        const mappingCount = this.#tableExists("better_auth_account_mappings")
+          ? (this.#db.prepare("SELECT COUNT(*) AS count FROM better_auth_account_mappings").get() as {count:number}).count : 0;
+        const migratedMappingCount = this.#tableExists("better_auth_account_mappings")
+          ? (this.#db.prepare(`SELECT COUNT(*) AS count FROM better_auth_account_mappings m
+              JOIN accounts_canonical_migration a ON a.account_id=m.account_id`).get() as {count:number}).count : 0;
+        if (mappingCount !== migratedMappingCount) throw new Error("cannot retire app_accounts: Better Auth mapping migration validation failed");
+        const membershipCount = this.#tableExists("app_guest_account_memberships")
+          ? (this.#db.prepare("SELECT COUNT(*) AS count FROM app_guest_account_memberships").get() as {count:number}).count : 0;
+        const migratedMembershipCount = this.#tableExists("app_guest_account_memberships")
+          ? (this.#db.prepare(`SELECT COUNT(*) AS count FROM app_guest_account_memberships m
+              JOIN accounts_canonical_migration a ON a.account_id=m.account_id`).get() as {count:number}).count : 0;
+        if (membershipCount !== migratedMembershipCount) throw new Error("cannot retire app_accounts: guest membership migration validation failed");
+
+        this.#db.exec("DROP TABLE accounts");
+        this.#db.exec("ALTER TABLE accounts_canonical_migration RENAME TO accounts");
+        if (hasAppAccounts) this.#db.exec("DROP TABLE app_accounts");
+        this.#db.exec("CREATE INDEX IF NOT EXISTS account_identities_by_account ON account_identities(account_id)");
+      }).immediate();
+    } finally {
+      this.#db.pragma("foreign_keys = ON");
+    }
+  }
+
+  #migrateAccountRoboHashIds(): void {
+    const columns = this.#db.pragma("table_info(accounts)") as Array<{name:string}>;
+    if (!columns.some(column => column.name === "robohash_id")) this.#db.exec("ALTER TABLE accounts ADD COLUMN robohash_id TEXT");
+    this.#db.transaction(() => {
+      const missing = this.#db.prepare("SELECT account_id FROM accounts WHERE robohash_id IS NULL OR robohash_id=''").all() as Array<{account_id:string}>;
+      const update = this.#db.prepare("UPDATE accounts SET robohash_id=? WHERE account_id=?");
+      for (const row of missing) update.run(randomUUID(), row.account_id);
+      this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS accounts_robohash_id_unique ON accounts(robohash_id)");
+    }).immediate();
+  }
+
+  #assertCanonicalForeignKeys(): void {
+    const violations = this.#db.pragma("foreign_key_check") as unknown[];
+    if (violations.length > 0) throw new Error("account schema migration left foreign-key violations");
+  }
+
+  #tableExists(name: string): boolean {
+    return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  }
+
+  #foreignKeyTarget(table: string): string[] {
+    if (!this.#tableExists(table)) return [];
+    return (this.#db.pragma(`foreign_key_list(${table})`) as Array<{ table: string }>).map(key => key.table);
+  }
+
   async accountForProvider(identity: ProviderIdentity): Promise<Account | undefined> {
     validateIdentity(identity);
-    const row = this.#db.prepare(`SELECT account_id, provider, issuer, subject, created_at_ms FROM accounts
-      WHERE provider = ? AND issuer = ? AND subject = ?`).get(identity.provider, identity.issuer, identity.subject) as AccountRow | undefined;
+    const row = this.#db.prepare(`SELECT a.account_id, i.provider, i.issuer, i.subject, a.created_at_ms, a.robohash_id
+      FROM account_identities i JOIN accounts a ON a.account_id = i.account_id
+      WHERE i.provider = ? AND i.issuer = ? AND i.subject = ?`).get(identity.provider, identity.issuer, identity.subject) as AccountRow | undefined;
     return row ? account(row) : undefined;
   }
 
@@ -308,19 +435,20 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     validateIdentity(identity);
     text(accountId, "accountId");
     const now = checkedNow(this.#clock());
+    const robohashId = randomUUID();
     try {
       this.#db.transaction(() => {
-        this.#db.prepare("INSERT OR IGNORE INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
-        this.#db.prepare("INSERT OR IGNORE INTO account_authorization (account_id) VALUES (?)").run(accountId);
-        this.#db.prepare("INSERT INTO accounts (account_id, provider, issuer, subject, created_at_ms) VALUES (?, ?, ?, ?, ?)")
-          .run(accountId, identity.provider, identity.issuer, identity.subject, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)").run(accountId, now, robohashId);
+        this.#db.prepare(`INSERT INTO account_identities (provider, issuer, subject, account_id, linked_at_ms)
+          VALUES (?, ?, ?, ?, ?)`).run(identity.provider, identity.issuer, identity.subject, accountId, now);
+        this.#db.prepare("INSERT INTO account_authorization (account_id) VALUES (?)").run(accountId);
       }).immediate();
     } catch (error) {
       const existing = await this.accountForProvider(identity);
       if (existing) return existing;
       throw error;
     }
-    return { accountId, identity: structuredClone(identity), createdAt: new Date(now).toISOString() };
+    return { accountId, robohashId, identity: structuredClone(identity), createdAt: new Date(now).toISOString() };
   }
 
   async ensureBetterAuthAccount(userId: string, accountId: string): Promise<string> {
@@ -331,7 +459,7 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
         const prior = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
           .get(userId) as { account_id: string } | undefined;
         if (prior) return prior.account_id;
-        this.#db.prepare("INSERT INTO app_accounts (account_id, created_at_ms) VALUES (?, ?)").run(accountId, now);
+        this.#db.prepare("INSERT INTO accounts (account_id, created_at_ms, robohash_id) VALUES (?, ?, ?)").run(accountId, now, randomUUID());
         this.#db.prepare("INSERT INTO account_authorization (account_id) VALUES (?)").run(accountId);
         this.#db.prepare("INSERT INTO better_auth_account_mappings (better_auth_user_id, account_id, created_at_ms) VALUES (?, ?, ?)")
           .run(userId, accountId, now);
@@ -350,6 +478,13 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     const row = this.#db.prepare("SELECT account_id FROM better_auth_account_mappings WHERE better_auth_user_id = ?")
       .get(userId) as { account_id: string } | undefined;
     return row?.account_id;
+  }
+
+  async robohashIdForAccount(accountId: string): Promise<string | undefined> {
+    text(accountId, "accountId");
+    const row = this.#db.prepare("SELECT robohash_id FROM accounts WHERE account_id=?")
+      .get(accountId) as {robohash_id:string}|undefined;
+    return row?.robohash_id;
   }
 
   async createAccountSession(tokenHash: string, accountId: string, expiresAtMs: number): Promise<AccountSession> {
@@ -510,17 +645,22 @@ function oauthAttempt(row: OAuthAttemptRow): OAuthLoginAttempt {
     expiresAtMs: row.expires_at_ms, consumedAtMs: row.consumed_at_ms };
 }
 
-interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; }
-interface AuthorizationRow { account_id: string; role: string; trust_status: string; candidate_access: string; authorization_version: number;
-  trust_changed_at_ms: number | null; trust_changed_by_account_id: string | null; trust_reason: string | null; email: string | null; }
-interface AuditRow { event_id: string; actor_account_id: string; target_account_id: string; action: string; old_value_json: string; new_value_json: string;
-  reason: string; request_id: string; created_at_ms: number; }
+interface AccountRow { account_id: string; provider: string; issuer: string; subject: string; created_at_ms: number; robohash_id: string; }
 interface SessionRow { account_id: string; created_at_ms: number; expires_at_ms: number; revoked_at_ms: number | null; }
 interface OAuthAttemptRow { state_hash: string; provider: "google" | "github"; expected_origin: string; guest_id: string | null;
   guest_session_token_hash: string | null; code_verifier: string; nonce: string | null; expires_at_ms: number; consumed_at_ms: number | null; }
 function account(row: AccountRow): Account {
-  return { accountId: row.account_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
+  return { accountId: row.account_id, robohashId: row.robohash_id, identity: { provider: row.provider as ProviderIdentity["provider"], issuer: row.issuer, subject: row.subject }, createdAt: iso(row.created_at_ms) };
 }
+function session(row: SessionRow): AccountSession {
+  return { accountId: row.account_id, createdAt: iso(row.created_at_ms), expiresAt: iso(row.expires_at_ms),
+    revokedAt: row.revoked_at_ms === null ? null : iso(row.revoked_at_ms) };
+}
+
+interface AuthorizationRow { account_id: string; role: string; trust_status: string; candidate_access: string; authorization_version: number;
+  trust_changed_at_ms: number | null; trust_changed_by_account_id: string | null; trust_reason: string | null; email: string | null; }
+interface AuditRow { event_id: string; actor_account_id: string; target_account_id: string; action: string; old_value_json: string; new_value_json: string;
+  reason: string; request_id: string; created_at_ms: number; }
 function authorization(row: AuthorizationRow, capabilities: AdminCapability[]): AccountAuthorization {
   if (!(row.role === "user" || row.role === "administrator") || !(row.trust_status === "untrusted" || row.trust_status === "trusted") ||
       !(row.candidate_access === "allowed" || row.candidate_access === "blocked")) throw new TypeError("stored authorization state is invalid");
@@ -549,10 +689,7 @@ function valueFor(state: AccountAuthorization, action: AdminAuditEvent["action"]
     default: return null;
   }
 }
-function session(row: SessionRow): AccountSession {
-  return { accountId: row.account_id, createdAt: iso(row.created_at_ms), expiresAt: iso(row.expires_at_ms),
-    revokedAt: row.revoked_at_ms === null ? null : iso(row.revoked_at_ms) };
-}
+
 function iso(value: number): string { return new Date(checkedNow(value)).toISOString(); }
 function text(value: string, name: string): void {
   if (typeof value !== "string" || !value || value.length > 2048) throw new TypeError(`${name} must be a non-empty bounded string`);

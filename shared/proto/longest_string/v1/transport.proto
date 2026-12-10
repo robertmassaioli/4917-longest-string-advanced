@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package longest_string.v1;
+
+// Binary API errors are used for non-empty responses from /api/v1/.
+message FieldViolation {
+  string field = 1;
+  string description = 2;
+}
+
+message ApiError {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+  repeated FieldViolation violations = 4;
+}
+
+message Campaign {
+  string campaign_id = 1;
+  uint32 length = 2;
+  Evaluator evaluator = 3;
+}
+
+message Evaluator {
+  string semantics_revision = 1;
+  string build_id = 2;
+}
+
+message CampaignListResponse {
+  repeated Campaign items = 1;
+}
+
+message ConfigurationResponse {
+  uint64 max_lease_duration_ms = 1 [jstype = JS_STRING];
+  uint32 max_outstanding_units = 2;
+  uint64 max_outstanding_candidates = 3 [jstype = JS_STRING];
+}
+
+message GuestSessionRequest {}
+
+message GuestSessionResponse {
+  uint64 created_at_ms = 1 [jstype = JS_STRING];
+}
+
+message DevMagicLinkRequest { string email = 1; }
+
+message DevMagicLinkResponse { string url = 1; }
+
+message SessionUser {
+  string name = 1;
+  string email = 2;
+}
+
+message AccountSessionResponse {
+  bool authenticated = 1;
+  optional string robohash_id = 2;
+  optional string alias = 3;
+  bool alias_selected = 4;
+  optional SessionUser user = 5;
+  bool email_auth_enabled = 6;
+  bool dev_magic_links_enabled = 7;
+}
+
+message ContributionTotals {
+  uint64 search = 1 [jstype = JS_STRING];
+  uint64 validation = 2 [jstype = JS_STRING];
+  uint64 total = 3 [jstype = JS_STRING];
+}
+message ContributionRow {
+  uint32 rank = 1;
+  string alias = 2;
+  bool alias_selected = 3;
+  string robohash_id = 4;
+  ContributionTotals lifetime = 5;
+  ContributionTotals last_30_days = 6;
+  optional uint64 processed_ranges = 7 [jstype = JS_STRING];
+  optional uint32 max_program_length = 8;
+}
+message ContributionLeaderboardResponse {
+  uint64 refreshed_at_ms = 1 [jstype = JS_STRING];
+  repeated ContributionRow rows = 2;
+}
+
+message CandidateRange {
+  uint64 start_id = 1 [jstype = JS_STRING];
+  string end_id = 2;
+}
+message ValidatedWinner {
+  uint32 program_length = 1;
+  string program = 2;
+  uint64 candidate_id = 3 [jstype = JS_STRING];
+  uint64 output_length = 4 [jstype = JS_STRING];
+  string semantics_revision = 5;
+  CandidateRange candidate_range = 6;
+  optional string alias = 7;
+  optional bool alias_selected = 8;
+  optional string robohash_id = 9;
+  optional uint32 contribution_rank = 10;
+}
+message WinnerLeaderboardResponse {
+  uint64 refreshed_at_ms = 1 [jstype = JS_STRING];
+  repeated ValidatedWinner rows = 2;
+}
+message PersonalWinnersResponse { repeated ValidatedWinner rows = 1; }
+message SetAliasRequest {
+  optional string alias = 1;
+  bool opted_in = 2;
+}
+message SetAliasResponse {
+  optional string alias = 1;
+  bool alias_selected = 2;
+}
