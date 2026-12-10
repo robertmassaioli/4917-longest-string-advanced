@@ -261,9 +261,9 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 ### Improvement 3 — Compute certified suffix skips without storing each range
 
-**Implementation status:** Proposed; not implemented. The allocation path still writes rows to `certified_suffix_ranges` ([`local-service.ts`](../web/local/src/server/local-service.ts#L803)).
+**Implementation status:** Implemented. Allocation derives certified skips from `campaigns.next_id` and advances that cursor inside the existing immediate allocation transaction. New databases do not create `certified_suffix_ranges`; startup validates that every legacy certificate end is at or before its campaign cursor, then drops the obsolete table.
 
-**Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserts a row into `certified_suffix_ranges` and advances the campaign cursor. The row stores the range bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp. The allocation path does not read these rows later; the skip decision is recomputed from the campaign cursor and the generalizer. The table therefore adds one persistent row for each range skipped without participating in allocation or recovery. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
+**Problem today:** When candidate allocation reaches a suffix range covered by a checked halt proof, the server inserted a row into `certified_suffix_ranges` and advanced the campaign cursor. The row stored bounds, representative candidate, candidate count, proof ID, outcome, score, and timestamp, but allocation never read it; the skip decision is derived from the cursor and generalizer. See [`local-service.ts`](../web/local/src/server/local-service.ts#L803) and [`certified-suffix-generalizer.ts`](../coordinator/core/certified-suffix-generalizer.ts#L15).
 
 **Goal:** Keep only the state needed to resume allocation and recover work. Do not persist one certificate row per deterministically skipped range.
 
@@ -278,11 +278,11 @@ Migration must be additive and preserve the existing ability to sign in during r
 
 **Migration outline:**
 
-1. Confirm with a repository-wide query and operational review that `certified_suffix_ranges` is not consumed by a report, audit, or restore path.
-2. Verify existing `campaigns.next_id` values already point beyond every certified range recorded for that campaign.
-3. Preserve a read-only export only if historical certificate records are required for audit; otherwise retire the table through an additive forward migration after any required backup.
-4. Remove the per-range insert and retain the generalizer and transactional cursor advance.
-5. Verify that restart, concurrent allocation, and unsupported-range fallback all continue from the durable campaign cursor while active and returned assignments remain recoverable.
+1. Confirm with a repository-wide query and operational review that `certified_suffix_ranges` is not consumed by a report, audit, backup, or restore path.
+2. At startup, verify every legacy certificate end is at or before the campaign's durable `next_id`; if any cursor is behind a recorded skip, abort startup without dropping the table.
+3. Drop the obsolete table after validation because no certificate-history export is required for this deterministic skip policy.
+4. Derive skips with the checked generalizer and update `next_id` in the allocation transaction without inserting per-range rows.
+5. Verify that restart, concurrent allocation, and unsupported-range fallback continue from the durable cursor while active and returned assignments remain recoverable.
 
 **Acceptance criteria:**
 

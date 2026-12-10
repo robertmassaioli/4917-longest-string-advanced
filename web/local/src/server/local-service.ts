@@ -310,18 +310,6 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
         ON ready_intervals(campaign_id, created_at_ms, ready_id);
-      CREATE TABLE IF NOT EXISTS certified_suffix_ranges (
-        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
-        start_id TEXT NOT NULL,
-        end_id TEXT NOT NULL,
-        representative_id TEXT NOT NULL,
-        candidate_count TEXT NOT NULL,
-        proof_id TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        score TEXT NOT NULL,
-        recorded_at_ms INTEGER NOT NULL,
-        PRIMARY KEY (campaign_id, start_id)
-      );
       CREATE TABLE IF NOT EXISTS lease_requests (
         run_id TEXT NOT NULL REFERENCES runs(run_id),
         request_id TEXT NOT NULL,
@@ -445,6 +433,24 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare("UPDATE replay_schedule SET next_order = MAX(next_order, ?) WHERE singleton = 1").run(maxReadyOrder.value + 1);
     this.#db.exec("CREATE INDEX IF NOT EXISTS replay_jobs_fair_ready ON replay_jobs(state, next_attempt_at_ms, ready_order, replay_id)");
     this.#db.exec("CREATE INDEX IF NOT EXISTS outbox_ingestion_due ON outbox(kind, dispatched_at_ms, next_attempt_at_ms, created_at_ms)");
+    // Legacy certificate rows are redundant with the durable campaign cursor.
+    // Validate that every persisted skip is already behind that cursor before
+    // retiring the table, so a corrupt/incomplete legacy migration fails safe.
+    const hasCertifiedSuffixRanges = this.#db.prepare(`SELECT 1 FROM sqlite_master
+      WHERE type = 'table' AND name = 'certified_suffix_ranges'`).get();
+    if (hasCertifiedSuffixRanges) {
+      this.#db.transaction(() => {
+        const legacyCertificates = this.#db.prepare(`SELECT c.campaign_id, c.end_id, p.next_id
+          FROM certified_suffix_ranges c LEFT JOIN campaigns p ON p.campaign_id = c.campaign_id`).all() as
+          Array<{ campaign_id: string; end_id: string; next_id: string | null }>;
+        for (const certificate of legacyCertificates) {
+          if (certificate.next_id === null || BigInt(certificate.next_id) < BigInt(certificate.end_id)) {
+            throw new Error(`campaign ${certificate.campaign_id} cursor precedes a persisted certified suffix range`);
+          }
+        }
+        this.#db.exec("DROP TABLE certified_suffix_ranges");
+      }).immediate();
+    }
     const lifecycleColumns = this.#db.prepare("PRAGMA table_info(run_lifecycle)").all() as Array<{ name: string }>;
     let outstandingCountersAdded = false;
     if (!lifecycleColumns.some(column => column.name === "outstanding_units")) {
@@ -833,17 +839,12 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       let campaignCursor = BigInt(campaign.next_id);
       let intervalStart = ready ? BigInt(ready.start_id) : campaignCursor;
 
-      // Walk past ranges covered by a checked generalisation before dispatching
-      // the next range. Unsupported shapes fall through to ordinary work.
+      // Derive proof-based skips from the durable cursor. The enclosing
+      // immediate transaction makes cursor advancement atomic with allocation;
+      // unsupported shapes fall through to ordinary work.
       while (!ready && intervalStart < campaignEnd) {
         const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
         if (!certificate) break;
-        this.#db.prepare(`INSERT INTO certified_suffix_ranges
-          (campaign_id, start_id, end_id, representative_id, candidate_count, proof_id, outcome, score, recorded_at_ms)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(campaign.campaign_id, certificate.rangeStart.toString(), certificate.rangeEnd.toString(),
-            certificate.representativeId.toString(), certificate.candidateCount.toString(), certificate.proofId,
-            certificate.outcome, certificate.score, now);
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")
           .run(certificate.rangeEnd.toString(), campaign.campaign_id, campaignCursor.toString());
         campaignCursor = certificate.rangeEnd;
