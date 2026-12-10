@@ -1,9 +1,17 @@
 # 035: Product data retained after candidate-range job cleanup
 
-**Status:** Proposed  
+**Status:** Implemented in the local SQLite runtime
 **Created:** 2026-12-10
 
 ## Summary
+
+The local runtime now finalizes accepted ranges by projecting the selected
+result into the bounded product tables, applying account effects, and deleting
+all operational attempts and receipts for that range in one SQLite
+transaction. Contributor rows include only credited accepted jobs; a selected
+result with no credited contributor can still retain its winning program
+without attributing it to an account. Admin selection is connected through
+the domain port; this change does not add an admin HTTP or UI screen.
 
 Delete operational jobs and their receipts after the candidate range is fully
 adjudicated, required winner replay and ingestion finish, and all credit and
