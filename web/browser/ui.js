@@ -678,7 +678,6 @@ function publishLiveRunState(state = solveRunInfo?.state ?? "idle") {
   window.dispatchEvent(new CustomEvent("p18:live-run-state", { detail: {
     available, state: displayState,
     message: solveOutput.textContent,
-    uploadMessage: solveUploadStatus.textContent,
   } }));
 }
 
