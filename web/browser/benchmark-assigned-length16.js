@@ -3,10 +3,12 @@ import { chromium } from "@playwright/test";
 
 const countValue = process.argv.find(argument => argument.startsWith("--count="))?.split("=", 2)[1] ?? "65536";
 const prefix = process.argv.find(argument => argument.startsWith("--prefix="))?.split("=", 2)[1] ?? "18ae41f";
+const intensity = process.argv.find(argument => argument.startsWith("--intensity="))?.split("=", 2)[1] ?? "high";
 const count = Number(countValue);
 if (!Number.isSafeInteger(count) || count < 1 || count > 0x1_0000_0000)
   throw new RangeError("--count must be an integer from 1 through 4294967296");
 if (!/^[0-9a-fA-F]{7}$/.test(prefix)) throw new RangeError("--prefix must contain exactly seven hexadecimal nibbles");
+if (!["low", "balanced", "high"].includes(intensity)) throw new RangeError("--intensity must be low, balanced, or high");
 if (BigInt(count) > (1n << 36n)) throw new RangeError("--count cannot exceed one nine-nibble prefix range");
 
 const prefixId = BigInt(`0x${prefix}`);
@@ -77,7 +79,7 @@ try {
         worker.terminate();
         reject(new Error(event.message));
       };
-      worker.postMessage({ type: "solve-unit", assignment, backend, intensity: "balanced",
+      worker.postMessage({ type: "solve-unit", assignment, backend, intensity,
         remainingMs: null, deadlineEpochMs: null });
     }), { assignment, backend });
   }
@@ -94,6 +96,7 @@ try {
     interval: { startId: startId.toString(), endId: endId.toString() },
     candidates: count,
     batchSize: 8192,
+    intensity,
     gpu: {
       elapsedSeconds: Number(gpu.elapsedSeconds.toFixed(6)),
       candidatesPerSecond,
