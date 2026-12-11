@@ -15,7 +15,7 @@
   and the final domain endpoint.
 - [x] Add a repeatable CPU/WebGPU benchmark with configurable prefix, size, and
   GPU budget; report GPU and fallback counts separately.
-- [x] Send a five-second heartbeat during long GPU batches and WASM fallback
+- [x] Send a ten-second heartbeat during long GPU batches and WASM fallback
   processing, and show the active phase in the live-run progress card.
 - [ ] Add a signed-in browser journey that obtains a real length-16 lease,
   reports progress, submits the receipt, and verifies server acceptance.
@@ -137,13 +137,15 @@ compile or run the length-16 kernel, use the exact WASM fallback and report that
 GPU search is unavailable for this campaign. Do not select WebGPU based only
 on a short single-candidate capability check.
 
-### 5. Report progress at batch boundaries
+### 5. Report progress during long ranges
 
-Return progress updates after each completed batch: candidates evaluated,
-candidates resolved on GPU, candidates sent to CPU fallback, candidates
-remaining, observed throughput, and estimated completion time. Send an initial
-heartbeat before a long batch or fallback phase so the live-run screen does
-not appear stalled. Progress is advisory; the final receipt is authoritative.
+Return progress updates at most once every ten seconds while a range is
+running, plus a final update when it completes. Each update includes candidates
+evaluated, candidates resolved on GPU, candidates sent to CPU fallback,
+candidates remaining, observed throughput, and estimated completion time. The
+worker yields to pause and stop messages on a short time budget independently
+of the reporting interval. Progress is advisory; the final receipt is
+authoritative.
 
 ## Web sequence
 

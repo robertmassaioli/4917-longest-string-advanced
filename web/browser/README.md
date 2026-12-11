@@ -13,7 +13,7 @@ parallel `solver-search-wide.wgsl` kernel with split 64-bit candidate IDs;
 candidates that exceed the GPU instruction budget complete through the exact
 resumable WASM evaluator. Device speed checks exercise this same length-16
 assigned-range path rather than extrapolating from the short full-space search.
-Length-16 range workers publish batch progress and send five-second heartbeat
+Length-16 range workers publish batch progress and send ten-second heartbeat
 updates while a GPU batch or exact WASM fallback is still running; the live-run
 panel labels the active phase and keeps the last confirmed candidate count.
 The React client connects this evaluator surface to
@@ -137,11 +137,23 @@ npm run playwright:ui:browser  # Same test tree in a browser at the printed URL
 ```
 
 The assigned length-16 benchmark accepts `--count=`, `--prefix=` (seven hex
-nibbles), and `--intensity=low|balanced|high`. For example,
+nibbles), `--intensity=low|balanced|high`, `--cpu-count=`, `--repeats=`,
+`--progress-interval-ms=`, and `--batch-size=`. Each run constructs the same length-16 assignment
+used by the service: a seven-nibble prefix and an exclusive interval within its
+remaining nine nibbles (2^36 candidates). `--count` sets the measured prefix
+of that suffix interval; it defaults to 65,536 and can cover the full suffix
+range. WebGPU dispatches up to 65,536 candidates per batch by default. For example,
 `npm run benchmark:gpu:length16 -- --count=8192 --prefix=8000000` compares an
-8,192-candidate prefix interval. It reports GPU-completed and exact-WASM
-fallback counts separately; end-to-end rate includes worker startup,
-initialization, and shader compilation.
+8,192-candidate assigned interval. Results report repeated median search-only
+rate separately from end-to-end rate, which includes worker startup,
+initialization, and shader compilation. GPU-completed and exact-WASM fallback
+counts are separate, and a CPU run over the same initial interval verifies
+that result summaries match. To exercise a long WebGPU run and its 10-second
+heartbeats without an hours-long CPU comparison, use a small `--cpu-count=`,
+for example `--count=33554432 --cpu-count=8192 --prefix=deadbee`. The default
+prefix has a mix of direct GPU results and exact-WASM fallbacks; `8000000` is a
+useful GPU-only microbenchmark but yields the same winning score for every
+candidate and can consume substantial memory on large samples.
 
 `test:all` runs browser controller/helper `node:test` cases, then
 `web/local`'s service/evaluator suite, then the ordinary Playwright `app` and
