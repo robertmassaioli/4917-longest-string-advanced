@@ -1329,7 +1329,9 @@ test("length-16 range reports partial progress while unresolved GPU candidates u
   // halting. Low intensity stops the GPU after eight instructions, so every
   // candidate requires exact WASM completion. Small batches make progress
   // observable between real GPU dispatches without waiting on a fixed delay.
-  const start = 0x8032_f3f2_0000_0000n;
+  // Nibble order is [8,0,3,F,2,3,F,2,0,...]: output, nested counters,
+  // then HALT. Keeping the branch at nibble 3 makes the full loop execute.
+  const start = 0x803f_23f2_0000_0000n;
   const assignment = syntheticAssignment(16, start, start + 16_384n);
   const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
   expect(result.backendUsed).toBe("webgpu");
