@@ -56,3 +56,19 @@ All three candidates start independently from the unchanged `a34d29d` code basel
 - Correctness: `node --test wide-gpu-reduction.test.js` passed 11/11; `npm run test:gpu` passed 5/5 under the repository GPU lock; runtime build and diff check passed.
 - Fixed evaluator x3: median search rate **107.782M/s** (range **103.734–108.167M/s**), median end-to-end **0.9399s**, zero CPU fallback. Outcomes exactly matched baseline: 24,657,685 halted; 75,342,315 cycled; two length-16 winners; best score 178.
 - Verdict: reject 64 lanes; it is about 5.7% slower than the initial x3 baseline. The smaller workgroup increased overhead without offsetting tail waste on this GPU/prefix. Candidate retained as a branch.
+
+### R2-C3 initial measurement: 8-step prologue
+
+- Branch/commit: `codex/webgpu-10x-r2-prologue-2026-12-12` / `0d83a61b70ddf7941c956b7c9a6c532eb0a47ce3`.
+- Correctness: wide-GPU reduction tests passed 10/10; targeted prologue parity passed 1/1; GPU Playwright passed 6/6 under the repository lock. Fixtures cover halts around the handoff boundary, output totals, cycles, and self-modifying code.
+- Fixed evaluator x3: median search rate **120.773M/s** (range **120.019–121.847M/s**), median end-to-end **0.8404s**, zero CPU fallback. Outcomes and both winner IDs exactly matched baseline.
+- Verdict: no meaningful improvement. The rate is about 0.95% above a matched x5 baseline from Round 1 and is within benchmark variance; do not promote.
+
+### R2-C2 initial measurement: permuted full-batch candidate mapping
+
+- Branch/commit: `codex/webgpu-10x-r2-lane-map-2026-12-12` / `e569e2e8a1bcb0c41acf66451c39309270ba58c9`.
+- Correctness: wide GPU unit tests passed 11/11; locked GPU test for a complete 1,048,576-candidate mapped batch plus a 257-candidate partial batch passed. It verified exact outcome accounting, winner score/ID against WASM, stable IDs and no fallback.
+- Fixed evaluator x3: median search rate **211.999M/s** (range **198.649–212.902M/s**), median end-to-end **0.4833s**, zero CPU fallback. Outcomes matched baseline exactly: 24,657,685 halted; 75,342,315 cycled; two winners (same IDs); best score 178.
+- Matched x5 follow-up: candidate median **213.083M/s** (range **196.734–215.564M/s**) versus same-session baseline **121.256M/s** (range **119.589–122.850M/s**), a **75.7%** gain. Candidate and baseline outcome totals and both winner IDs matched exactly.
+- Prefix robustness checks (one 100M sample each, GPU-only): `8888888` measured 574.053M/s search, with 100M halted and zero winners; `7777777` measured 633.714M/s search, with 71,243,298 halted, 28,756,702 pruned and zero winners. These outcomes agree with prior records. The speedup is largest on the hard `deadbee` workload; simple halting-heavy prefixes already run faster.
+- Verdict: accept as the Round 2 winner for promotion, subject to full 68,719,476,736-candidate confirmation. The permutation is only active for complete sequential 1,048,576 batches; it is a bijection, and it writes packed results to their logical candidate slots so stable compaction returns the original candidate IDs.

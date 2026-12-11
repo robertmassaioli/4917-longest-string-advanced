@@ -24,6 +24,70 @@
         "phaseMilliseconds": { "firstPass": 722.8, "summaryMerge": 23.2, "compaction": 200.9, "exactWasmFallback": 0 }
       },
       "verdict": "rejected; 5.7 percent slower than initial x3 baseline"
+    },
+    {
+      "candidate": "R2-C3 8-step prologue",
+      "branch": "codex/webgpu-10x-r2-prologue-2026-12-12",
+      "commit": "0d83a61b70ddf7941c956b7c9a6c532eb0a47ce3",
+      "correctness": {
+        "wideGpuReduction": "10 passed",
+        "targetedPrologueParity": "1 passed",
+        "gpuPlaywright": "6 passed under repository-wide lock",
+        "fallbackCandidates": 0,
+        "outcomes": { "halted": "24657685", "cycled": "75342315", "pruned": "0", "errors": "0" },
+        "reportedWinners": 2,
+        "bestScore": "178"
+      },
+      "measurement": {
+        "medianEndToEndSeconds": 0.8404,
+        "medianEndToEndCandidatesPerSecond": 118990957,
+        "medianSearchElapsedSeconds": 0.828,
+        "medianSearchCandidatesPerSecond": 120772947,
+        "searchRangeCandidatesPerSecond": { "min": 120019203, "max": 121847204 },
+        "phaseMilliseconds": { "firstPass": 717.8, "summaryMerge": 7.4, "compaction": 98.2, "exactWasmFallback": 0 }
+      },
+      "verdict": "rejected; about 0.95 percent above matched x5 baseline, within variance"
+    },
+    {
+      "candidate": "R2-C2 permuted full-batch candidate mapping",
+      "branch": "codex/webgpu-10x-r2-lane-map-2026-12-12",
+      "commit": "e569e2e8a1bcb0c41acf66451c39309270ba58c9",
+      "correctness": {
+        "wideGpuReduction": "11 passed",
+        "lockedGpuFullPlusPartialBatchParity": "1 passed",
+        "fallbackCandidates": 0,
+        "deadbeeOutcomes": { "halted": "24657685", "cycled": "75342315", "pruned": "0", "errors": "0" },
+        "deadbeeReportedWinners": 2,
+        "deadbeeWinnerIds": ["16045690916696761880", "16045690916713539096"],
+        "deadbeeBestScore": "178"
+      },
+      "matchedX5": {
+        "candidate": {
+          "medianSearchCandidatesPerSecond": 213083316,
+          "searchRangeCandidatesPerSecond": [196734212, 215563699],
+          "medianEndToEndSeconds": 0.4856,
+          "fallbackCandidates": 0
+        },
+        "baseline": {
+          "medianSearchCandidatesPerSecond": 121256214,
+          "searchRangeCandidatesPerSecond": [119588615, 122850123],
+          "medianEndToEndSeconds": 0.8363
+        },
+        "gainPercent": 75.7
+      },
+      "additionalPrefixes": {
+        "8888888": {
+          "searchCandidatesPerSecond": 574052813,
+          "outcomes": { "halted": "100000000", "cycled": "0", "pruned": "0", "errors": "0" },
+          "reportedWinners": 0
+        },
+        "7777777": {
+          "searchCandidatesPerSecond": 633713562,
+          "outcomes": { "halted": "71243298", "cycled": "0", "pruned": "28756702", "errors": "0" },
+          "reportedWinners": 0
+        }
+      },
+      "verdict": "accepted for promotion, pending exhaustive full 7/9 comparison"
     }
   ]
 }
