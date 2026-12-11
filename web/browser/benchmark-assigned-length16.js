@@ -3,6 +3,7 @@ import { chromium } from "@playwright/test";
 
 const countValue = process.argv.find(argument => argument.startsWith("--count="))?.split("=", 2)[1] ?? "65536";
 const prefix = process.argv.find(argument => argument.startsWith("--prefix="))?.split("=", 2)[1] ?? "deadbee";
+const backend = process.argv.find(argument => argument.startsWith("--backend="))?.split("=", 2)[1] ?? "gpu";
 const intensity = process.argv.find(argument => argument.startsWith("--intensity="))?.split("=", 2)[1] ?? "high";
 const repeatsValue = process.argv.find(argument => argument.startsWith("--repeats="))?.split("=", 2)[1] ?? "3";
 const progressIntervalValue = process.argv.find(argument => argument.startsWith("--progress-interval-ms="))?.split("=", 2)[1] ?? "10000";
@@ -20,6 +21,7 @@ if (!Number.isInteger(progressIntervalMs) || progressIntervalMs < 10 || progress
 if (!Number.isInteger(batchSize) || batchSize < 1024 || batchSize > 1_048_576)
   throw new RangeError("--batch-size must be an integer from 1024 through 1048576");
 if (!/^[0-9a-fA-F]{7}$/.test(prefix)) throw new RangeError("--prefix must contain exactly seven hexadecimal nibbles");
+if (!["cpu", "gpu"].includes(backend)) throw new RangeError("--backend must be cpu or gpu");
 if (!["low", "balanced", "high"].includes(intensity)) throw new RangeError("--intensity must be low, balanced, or high");
 
 const prefixId = BigInt(`0x${prefix}`);
@@ -56,8 +58,10 @@ try {
     }
   }
   if (!ready) throw new Error("local browser benchmark server did not start");
-  const adapterAvailable = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
-  if (!adapterAvailable) throw new Error("Chromium did not expose a WebGPU adapter; length-16 GPU benchmark cannot run");
+  if (backend === "gpu") {
+    const adapterAvailable = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+    if (!adapterAvailable) throw new Error("Chromium did not expose a WebGPU adapter; length-16 GPU benchmark cannot run");
+  }
 
   async function measure(backend, assignmentForRun) {
     return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, batchSize }) => new Promise((resolve, reject) => {
@@ -103,20 +107,20 @@ try {
     }), { assignment: assignmentForRun, backend, intensity, progressIntervalMs, batchSize });
   }
 
-  const gpuRuns = [];
-  for (let index = 0; index < repeats; ++index) gpuRuns.push(await measure("gpu", assignment));
+  const runs = [];
+  for (let index = 0; index < repeats; ++index) runs.push(await measure(backend, assignment));
   const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const searchRates = gpuRuns.map(run => run.benchmarkCandidatesPerSecond);
-  const searchTimes = gpuRuns.map(run => run.benchmarkElapsedSeconds);
-  const endToEndTimes = gpuRuns.map(run => run.elapsedSeconds);
-  const lastGpuResult = gpuRuns.at(-1).result;
-  const reportedWinners = Object.values(lastGpuResult.winnerCountsByLength ?? {})
+  const searchRates = runs.map(run => run.benchmarkCandidatesPerSecond ?? Math.round(count / run.elapsedSeconds));
+  const searchTimes = runs.map(run => run.benchmarkElapsedSeconds ?? run.elapsedSeconds);
+  const endToEndTimes = runs.map(run => run.elapsedSeconds);
+  const lastResult = runs.at(-1).result;
+  const reportedWinners = Object.values(lastResult.winnerCountsByLength ?? {})
     .reduce((total, winnerCount) => total + winnerCount, 0);
   const searchElapsedSeconds = median(searchTimes);
   const endToEndElapsedSeconds = median(endToEndTimes);
-  const heartbeatMessages = gpuRuns.at(-1).progressMessages.filter(message => message.heartbeat).length;
+  const heartbeatMessages = runs.at(-1).progressMessages.filter(message => message.heartbeat).length;
   console.log(JSON.stringify({
-    schema: "4917-webgpu-length16-benchmark-v2",
+    schema: "4917-length16-assigned-benchmark-v3",
     prefix: prefix.toLowerCase(),
     assignmentShape: { programLengthNibbles: 16, assignedPrefixNibbles: 7, searchedSuffixNibbles: 9,
       suffixCandidates: (1n << 36n).toString(), sampledCandidates: count,
@@ -127,29 +131,31 @@ try {
     progressIntervalMs,
     batchSize,
     intensity,
-    gpu: {
+    backend,
+    measurement: {
       medianEndToEndElapsedSeconds: Number(endToEndElapsedSeconds.toFixed(6)),
       medianEndToEndCandidatesPerSecond: Math.round(count / endToEndElapsedSeconds),
       medianSearchElapsedSeconds: Number(searchElapsedSeconds.toFixed(6)),
       medianSearchCandidatesPerSecond: median(searchRates),
       searchRateRange: { min: Math.min(...searchRates), max: Math.max(...searchRates) },
       endToEndElapsedRangeSeconds: { min: Number(Math.min(...endToEndTimes).toFixed(6)), max: Number(Math.max(...endToEndTimes).toFixed(6)) },
-      cpuFallbackCandidates: gpuRuns.at(-1).gpuFallbackCandidates,
-      gpuCandidates: gpuRuns.at(-1).gpuCandidates,
-      phaseMilliseconds: {
-        firstPass: gpuRuns.at(-1).gpuFirstPassMs,
-        secondPass: gpuRuns.at(-1).gpuSecondPassMs,
-        summaryMerge: gpuRuns.at(-1).gpuSummaryMs,
-        compaction: gpuRuns.at(-1).gpuCompactionMs,
-        exactWasmFallback: gpuRuns.at(-1).wasmFallbackMs,
-      },
+      cpuFallbackCandidates: runs.at(-1).gpuFallbackCandidates ?? 0,
+      gpuCandidates: runs.at(-1).gpuCandidates ?? 0,
+      phaseMilliseconds: backend === "gpu" ? {
+        firstPass: runs.at(-1).gpuFirstPassMs,
+        secondPass: runs.at(-1).gpuSecondPassMs,
+        summaryMerge: runs.at(-1).gpuSummaryMs,
+        compaction: runs.at(-1).gpuCompactionMs,
+        exactWasmFallback: runs.at(-1).wasmFallbackMs,
+      } : null,
       heartbeatMessages,
-      progressMessages: gpuRuns.at(-1).progressMessages.length,
-      outcomes: lastGpuResult.outcomes,
+      progressMessages: runs.at(-1).progressMessages.length,
+      outcomes: lastResult.outcomes,
       reportedWinners,
     },
-    correctnessCheckedBySeparateGpuTests: true,
-    endToEndIncludesWorkerStartupShaderCompilationAndWasmInitialization: true,
+    correctnessCoveredBySeparateAssignedBackendParityTests: true,
+    endToEndIncludesWorkerStartupAndWasmInitialization: true,
+    endToEndIncludesGpuShaderCompilation: backend === "gpu",
   }));
 } finally {
   await browser?.close();
