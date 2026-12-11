@@ -6,7 +6,7 @@ import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { shouldReportAssignedCpuProgress, shouldYieldAssignedCpu } from "./assigned-cpu-progress.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
-  shouldRecordWideWinner, canSkipWideGpuCompaction } from "./wide-gpu-reduction.js";
+  shouldRecordWideWinner, canSkipWideGpuCompaction, minimumWideGpuEffectiveLength } from "./wide-gpu-reduction.js";
 
 let machinePromise;
 let cancelled = false;
@@ -543,6 +543,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   const prefixEnd = prefixStart + suffixSize;
   if (start < prefixStart || end > prefixEnd)
     throw new RangeError("assigned interval crosses its seven-nibble prefix range");
+  const minimumEffectiveLength = minimumWideGpuEffectiveLength(start, end);
   if (!self.navigator?.gpu) throw new Error("WebGPU is unavailable in this worker");
 
   const adapter = await gpuTimeout(self.navigator.gpu.requestAdapter(), "adapter request");
@@ -739,7 +740,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       // score filter), IDs cannot affect the response, so avoid the full
       // count/scan/scatter/readback sequence for this batch.
       let combined;
-      if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength)) {
+      if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength, minimumEffectiveLength)) {
         combined = { terminalCounts: result.counts.slice(0, 4), winners: [] };
       } else {
         const compactedResult = await compactBatch(count, result);

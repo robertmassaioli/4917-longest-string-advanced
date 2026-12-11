@@ -23,6 +23,24 @@ export function shouldRecordWideWinner(outputScore, effectiveLength) {
   return effectiveLength < 7 || score > 15n;
 }
 
+/** Find the shortest effective length represented by any ID in a half-open interval. */
+export function minimumWideGpuEffectiveLength(startId, endId) {
+  const start = BigInt(startId);
+  const end = BigInt(endId);
+  if (start < 0n || end <= start || end > (1n << 64n))
+    throw new RangeError("wide GPU interval must be a non-empty uint64 range");
+  if (start === 0n) return 1;
+  // A candidate has effective length 16-k exactly when its ID has at least k
+  // trailing zero nibbles. The first multiple of 16^k in the interval proves
+  // whether that length or a shorter one can occur. Check the largest k first.
+  for (let zeroNibbles = 15; zeroNibbles >= 1; zeroNibbles--) {
+    const stride = 1n << BigInt(4 * zeroNibbles);
+    const firstMultiple = ((start + stride - 1n) / stride) * stride;
+    if (firstMultiple < end) return 16 - zeroNibbles;
+  }
+  return 16;
+}
+
 /**
  * Return true only when a batch cannot add or tie any retained per-length
  * winner. Tile maxima are exact maxima over halted scores for each effective
@@ -30,15 +48,17 @@ export function shouldRecordWideWinner(outputScore, effectiveLength) {
  * Long programs with scores <= 15 are intentionally omitted by the existing
  * winner policy and are safe to ignore even when no bucket exists yet.
  */
-export function canSkipWideGpuCompaction(bestByLength, winnersByLength) {
+export function canSkipWideGpuCompaction(bestByLength, winnersByLength, minimumEffectiveLength = 1) {
   if (!bestByLength || bestByLength.length < 16 || !winnersByLength ||
-      typeof winnersByLength !== "object" || Array.isArray(winnersByLength))
-    throw new TypeError("wide GPU compaction skip check requires sixteen maxima and winner buckets");
+      typeof winnersByLength !== "object" || Array.isArray(winnersByLength) ||
+      !Number.isInteger(minimumEffectiveLength) || minimumEffectiveLength < 1 || minimumEffectiveLength > 16)
+    throw new TypeError("wide GPU compaction skip check requires sixteen maxima, winner buckets, and a valid minimum length");
   for (let index = 0; index < 16; index++) {
     const score = bestByLength[index];
     if (!Number.isInteger(score) || score < 0 || score > 16383)
       throw new RangeError("wide GPU score maxima must be packed output scores");
     const effectiveLength = index + 1;
+    if (effectiveLength < minimumEffectiveLength) continue;
     if (effectiveLength >= 7 && score <= 15) continue;
     const bucket = winnersByLength[String(effectiveLength)];
     if (!bucket || bucket.bestScore === null || bucket.bestScore === undefined ||

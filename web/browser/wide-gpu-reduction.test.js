@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { WIDE_GPU_SECOND_PASS_BUDGET, combineWideGpuPasses, decodeWideGpuCompactRecord,
   encodeWideGpuCandidateIds, mergeWideGpuTileSummaries, runWideGpuSecondPass,
   splitWideGpuCompactedRows, shouldRecordWideWinner, canSkipWideGpuCompaction, wideGpuBatchLayout,
-  wideGpuLogicalCandidateIndex, WIDE_GPU_MAX_BATCH_SIZE } from './wide-gpu-reduction.js';
+  minimumWideGpuEffectiveLength, wideGpuLogicalCandidateIndex, WIDE_GPU_MAX_BATCH_SIZE } from './wide-gpu-reduction.js';
 
 test('long programs only retain winners with more than 15 output characters', () => {
   assert.equal(shouldRecordWideWinner(15, 7), false);
@@ -49,7 +49,32 @@ test('wide GPU compaction skips only when every retained score strictly loses', 
     5: { bestScore: '0', winners: [{ id: '16' }] },
     6: { bestScore: '0', winners: [{ id: '17' }] },
   }), false); // Equal zero scores may contribute additional tied IDs.
+
+  // A deadbee prefix cannot contain programs shorter than seven nibbles, so
+  // absent short-length buckets do not make its all-zero score summary ambiguous.
+  assert.equal(canSkipWideGpuCompaction(zeroMaxima, {}, 7), true);
+  // Effective length six remains possible under a prefix ending in zero. Even
+  // with all shorter buckets established, a zero-score length-six halt can tie.
+  assert.equal(canSkipWideGpuCompaction(zeroMaxima, {
+    1: { bestScore: '1' }, 2: { bestScore: '1' }, 3: { bestScore: '1' },
+    4: { bestScore: '1' }, 5: { bestScore: '1' },
+  }, 6), false);
+  assert.throws(() => canSkipWideGpuCompaction(zeroMaxima, {}, 0), TypeError);
+  assert.throws(() => canSkipWideGpuCompaction(zeroMaxima, {}, 17), TypeError);
   assert.throws(() => canSkipWideGpuCompaction(new Uint32Array(15), {}), TypeError);
+});
+
+test('wide GPU interval minimum effective length respects prefix and range boundaries', () => {
+  const suffixSize = 1n << 36n;
+  const deadbee = 0xdead_bee0_0000_0000n;
+  assert.equal(minimumWideGpuEffectiveLength(deadbee, deadbee + suffixSize), 7);
+  const prefixEndingInZero = 0x1234_5600_0000_0000n;
+  assert.equal(minimumWideGpuEffectiveLength(prefixEndingInZero, prefixEndingInZero + suffixSize), 6);
+  assert.equal(minimumWideGpuEffectiveLength(0n, 1n), 1);
+  assert.equal(minimumWideGpuEffectiveLength(1n, 16n), 16);
+  assert.equal(minimumWideGpuEffectiveLength(16n, 17n), 15);
+  assert.throws(() => minimumWideGpuEffectiveLength(1n, 1n), RangeError);
+  assert.throws(() => minimumWideGpuEffectiveLength(0n, (1n << 64n) + 1n), RangeError);
 });
 
 test('wide GPU batch scratch layout is bounded and accounts for partial tiles', () => {
