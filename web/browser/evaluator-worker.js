@@ -519,7 +519,8 @@ async function waitForGpuReadback(readbackPromise) {
   }
 }
 
-async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs = 10_000, requestedBatchSize = 1_048_576) {
+async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs = 10_000,
+  requestedBatchSize = 1_048_576, testSecondPassBudget = null) {
   const length = assignment.length;
   if (length !== 16) throw new RangeError("wide WebGPU assigned-range search requires length 16");
   const start = BigInt(assignment.interval.startId);
@@ -545,6 +546,8 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   const totals = createUnitTotals();
   const gpuBudgets = { low: 8, balanced: 64, high: 256 };
   const budget = gpuBudgets[intensity] ?? gpuBudgets.balanced;
+  const secondPassBudget = Number.isInteger(testSecondPassBudget) && testSecondPassBudget >= 1 &&
+    testSecondPassBudget <= WIDE_GPU_SECOND_PASS_BUDGET ? testSecondPassBudget : WIDE_GPU_SECOND_PASS_BUDGET;
   const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
   const maxBatchLayout = wideGpuBatchLayout(batchSize);
   const summaryBytes = maxBatchLayout.summaryBytes;
@@ -737,7 +740,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         phase = "webgpu-second-pass";
         const secondDispatch = await runWideGpuSecondPass({ pendingCount: unresolvedIds.length, stopCheck,
           dispatch: () => dispatchSearch(batchStart, unresolvedIds.length,
-            { ids: unresolvedIds, stepBudget: WIDE_GPU_SECOND_PASS_BUDGET }) });
+            { ids: unresolvedIds, stepBudget: secondPassBudget }) });
         if (secondDispatch.stop) return { [secondDispatch.stop]: true };
         const secondResult = secondDispatch.result;
         if (secondResult.stop) return { [secondResult.stop]: true };
@@ -806,8 +809,9 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   }
 }
 
-async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize) {
-  if (assignment.length === 16) return solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize);
+async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, testSecondPassBudget) {
+  if (assignment.length === 16) return solveAssignedUnitGpuWide(assignment, stopCheck, intensity,
+    progressIntervalMs, gpuBatchSize, testSecondPassBudget);
   const length = assignment.length;
   if (!Number.isInteger(length) || length < 1 || length > 8)
     throw new RangeError("assigned-unit WebGPU supports lengths 1 through 8");
@@ -918,14 +922,15 @@ async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIn
   }
 }
 
-async function solveAssignedUnit(assignment, remainingMs, deadlineEpochMs, backend, intensity, progressIntervalMs, gpuBatchSize) {
+async function solveAssignedUnit(assignment, remainingMs, deadlineEpochMs, backend, intensity, progressIntervalMs,
+  gpuBatchSize, testSecondPassBudget) {
   const stopCheck = makeUnitStopCheck(remainingMs, deadlineEpochMs);
   const stopReason = () => {
     const reason = stopCheck();
     return reason ? { [reason]: true } : null;
   };
   return evaluateAssignedUnitBackend({ backend,
-    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize),
+    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, testSecondPassBudget),
     cpu: () => solveAssignedUnitCpu(assignment, stopCheck, intensity),
     stopReason });
 }
@@ -954,7 +959,8 @@ self.onmessage = async ({ data }) => {
     }
     if (data.type === "solve-unit") {
       const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs,
-        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize);
+        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize,
+        data.testGpuSecondPassBudget);
       if (result.cancelled)
         self.postMessage({ type: "solve-cancelled", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });
       else if (result.expired) self.postMessage({ type: "solve-time-expired", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });

@@ -185,8 +185,9 @@ async function evaluate(page, { length, id, backend }) {
   return JSON.parse(await page.locator("#output").textContent());
 }
 
-async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs, gpuBatchSize) {
-  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize }) => new Promise((resolve, reject) => {
+async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs,
+  gpuBatchSize, testGpuSecondPassBudget) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
     const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
@@ -203,8 +204,8 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
     worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
-      gpuBatchSize, remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize });
+      gpuBatchSize, testGpuSecondPassBudget, remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -257,14 +258,15 @@ async function searchRange(page, length, backend) {
 }
 
 const nativeSearchGoldens = [
-  // Exact totals from c-impl/tests/test_search_aggregate.cpp and the native CLI.
-  { length: 1, searchSpaceSize: "15", skippedZeroLeadingIds: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
+  // Native CLI search_space_count is the full domain; visited IDs omit the
+  // first-cell-zero prefix, which is reported separately as skipped.
+  { length: 1, searchSpaceSize: "16", skippedZeroLeadingIds: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
     errors: 0, bestOutputCharacters: "1", winnerCount: 1, firstWinnerProgram: [8] },
-  { length: 2, searchSpaceSize: "240", skippedZeroLeadingIds: 16, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
+  { length: 2, searchSpaceSize: "256", skippedZeroLeadingIds: 16, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
     errors: 0, bestOutputCharacters: "2", winnerCount: 6, firstWinnerProgram: [8, 10] },
-  { length: 3, searchSpaceSize: "3840", skippedZeroLeadingIds: 256, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
+  { length: 3, searchSpaceSize: "4096", skippedZeroLeadingIds: 256, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
     errors: 0, bestOutputCharacters: "3", winnerCount: 6, firstWinnerProgram: [8, 10, 8] },
-  { length: 4, searchSpaceSize: "61440", skippedZeroLeadingIds: 4096, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
+  { length: 4, searchSpaceSize: "65536", skippedZeroLeadingIds: 4096, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
     errors: 0, bestOutputCharacters: "32", winnerCount: 24, firstWinnerProgram: [3, 8, 10, 15] },
 ];
 
@@ -1273,7 +1275,8 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
   const cases = [
     { length: 1, start: 8n, end: 10n },
-    { length: 2, start: 128n, end: 130n }, // two tied winners
+    { length: 2, start: 128n, end: 130n }, // equal scores at effective lengths 1 and 2
+    { length: 2, start: 129n, end: 131n, sameLengthTie: true }, // tied length-2 winners
     { length: 4, start: 0x8000n, end: 0x8001n },
     { length: 8, start: 0x8000_0000n, end: 0x8000_0001n },
     { length: 8, start: 0x8097_54f4n, end: 0x8097_54f5n, intensity: "low" }, // loop exceeds the 8-step GPU budget
@@ -1287,7 +1290,13 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (fixture.start === 128n) expect(gpu.result.winnersByLength["2"].winners).toHaveLength(1);
+    if (fixture.start === 128n) expect(gpu.result.winnersByLength).toEqual({
+      "1": { bestScore: "1", winners: [{ id: "128" }] },
+      "2": { bestScore: "1", winners: [{ id: "129" }] },
+    });
+    if (fixture.sameLengthTie) expect(gpu.result.winnersByLength["2"]).toEqual({
+      bestScore: "1", winners: [{ id: "129" }, { id: "130" }],
+    });
   }
 });
 
@@ -1328,18 +1337,23 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
   }
 });
 
-test("length-16 range sends timed progress while exact fallback is still processing @webgpu", async ({ page }) => {
-  test.setTimeout(60_000);
+test("length-16 range reports progress while unresolved GPU candidates use exact fallback @webgpu", async ({ page }) => {
+  test.setTimeout(90_000);
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  const start = 0x18ae_41f0_0000_0000n;
-  const assignment = syntheticAssignment(16, start, start + 8192n);
-  const result = await evaluateAssignedUnit(page, assignment, "gpu", "high", 25);
+  // Keep this test's second pass at eight steps so all candidates remain
+  // unresolved deterministically. Production runs use the normal 4,096-step
+  // budget; the separate seven-plus-nine fixture verifies that real budget.
+  const start = 0x803f_23f2_0000_0000n;
+  const assignment = syntheticAssignment(16, start, start + 16_384n);
+  const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024, 8);
   expect(result.backendUsed).toBe("webgpu");
-  expect(result.gpuFallbackCandidates).toBeGreaterThan(0);
+  expect(result.gpuFallbackCandidates).toBe(16_384);
+  expect(result.result.outcomes).toEqual({ halted: "0", cycled: "16384", pruned: "0", errors: "0" });
   expect(result.progressMessages.some(message => message.heartbeat && message.phase === "wasm-fallback" &&
-    BigInt(message.completed) < BigInt(message.total))).toBe(true);
+    BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
+    message.gpuFallbackCandidates > 0)).toBe(true);
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {
@@ -1350,6 +1364,7 @@ test("WebGPU exhaustive range totals match native C goldens for lengths one thro
   for (const expected of nativeSearchGoldens) {
     const result = await searchRange(page, expected.length, "webgpu");
     expect(result).toMatchObject({ backend: "webgpu+wasm-completion", ...expected });
+    expect(result.searchSpaceSize).toBe(String(result.candidateIdsVisited + result.skippedZeroLeadingIds));
     expect(result.gpuCandidates + result.gpuFallbackCandidates).toBe(expected.candidateIdsVisited);
   }
 });
