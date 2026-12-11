@@ -81,8 +81,18 @@ let rangeProgressTimer = null;
 
 function publishRangeProgress(assignment, completed, total, backend, phase = "searching", force = false, extra = {}) {
   const rangeKey = `${assignment.runId ?? solveRunInfo?.runId ?? "run"}:${assignment.jobId ?? "range"}:${assignment.lease?.generation ?? assignment.lease?.leaseId ?? "0"}`;
+  const pendingRanges = (solveRunInfo?.pendingAssignments ?? []).filter(next => Date.parse(next.lease?.expiresAt) > Date.now()).length;
+  const isComplete = phase === "complete";
+  const hasCurrentRange = Boolean(solveRunInfo?.activeAssignment) && !isComplete;
+  const rangesRemaining = pendingRanges + Number(hasCurrentRange);
+  const allocatedRanges = Number(solveRunInfo?.activeBatchAllocated ?? (pendingRanges + Number(Boolean(solveRunInfo?.activeAssignment))));
+  const prefix = assignment.prefix ?? (assignment.length === 16
+    ? (BigInt(assignment.interval.startId) >> 36n).toString(16).padStart(7, "0") : undefined);
   pendingRangeProgress = {
     rangeKey,
+    ...(prefix ? { prefix } : {}),
+    allocatedRanges,
+    rangesRemaining,
     completed: String(completed ?? "0"),
     total: String(total ?? "0"),
     backend: String(backend ?? "unknown"),
@@ -115,7 +125,8 @@ function assignmentFromWire(value) {
   if (!/^[0-9a-f]{7}$/.test(value.prefix)) throw new Error("Server returned an invalid seven-nibble candidate prefix.");
   const start = BigInt(`0x${value.prefix}`) << 36n;
   const { prefix: _prefix, ...identity } = value;
-  return { ...identity, length: 16, interval: { startId: start.toString(), endId: (start + FIXED_CANDIDATE_RANGE_SIZE).toString() } };
+  return { ...identity, prefix: (start >> 36n).toString(16).padStart(7, "0"), length: 16,
+    interval: { startId: start.toString(), endId: (start + FIXED_CANDIDATE_RANGE_SIZE).toString() } };
 }
 
 function assignmentToWire(value) {
@@ -1154,6 +1165,7 @@ async function solveLoop(config) {
           delete solveRunInfo.activeRequestId;
           delete solveRunInfo.activeRequestedRanges;
           solveRunInfo.pendingAssignments = lease.assignments.map(value => ({ ...assignmentFromWire(value), runId: solveRunInfo.runId }));
+          solveRunInfo.activeBatchAllocated = solveRunInfo.pendingAssignments.length;
           solveRunInfo.activeBatchUploadEligible = requestPayload.batchUploadEligible === true;
           solveRunInfo.activeBatchStartedAt = Date.now();
           assignment = solveRunInfo.pendingAssignments.shift();
