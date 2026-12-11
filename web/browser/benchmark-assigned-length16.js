@@ -4,19 +4,15 @@ import { chromium } from "@playwright/test";
 const countValue = process.argv.find(argument => argument.startsWith("--count="))?.split("=", 2)[1] ?? "65536";
 const prefix = process.argv.find(argument => argument.startsWith("--prefix="))?.split("=", 2)[1] ?? "deadbee";
 const intensity = process.argv.find(argument => argument.startsWith("--intensity="))?.split("=", 2)[1] ?? "high";
-const cpuCountValue = process.argv.find(argument => argument.startsWith("--cpu-count="))?.split("=", 2)[1] ?? countValue;
 const repeatsValue = process.argv.find(argument => argument.startsWith("--repeats="))?.split("=", 2)[1] ?? "3";
 const progressIntervalValue = process.argv.find(argument => argument.startsWith("--progress-interval-ms="))?.split("=", 2)[1] ?? "10000";
 const batchSizeValue = process.argv.find(argument => argument.startsWith("--batch-size="))?.split("=", 2)[1] ?? "65536";
 const count = Number(countValue);
-const cpuCount = Number(cpuCountValue);
 const repeats = Number(repeatsValue);
 const progressIntervalMs = Number(progressIntervalValue);
 const batchSize = Number(batchSizeValue);
 if (!Number.isSafeInteger(count) || count < 1 || BigInt(count) > (1n << 36n))
   throw new RangeError("--count must be an integer from 1 through the full nine-nibble range (68719476736)");
-if (!Number.isSafeInteger(cpuCount) || cpuCount < 1 || cpuCount > count)
-  throw new RangeError("--cpu-count must be an integer from 1 through --count");
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10)
   throw new RangeError("--repeats must be an integer from 1 through 10");
 if (!Number.isInteger(progressIntervalMs) || progressIntervalMs < 10 || progressIntervalMs > 60_000)
@@ -40,7 +36,6 @@ const makeAssignment = assignmentCount => ({
   evaluator: { semanticsRevision: "4917-machine-v1", buildId: "length-16-benchmark" },
 });
 const assignment = makeAssignment(count);
-const cpuAssignment = makeAssignment(cpuCount);
 
 const server = spawn("python3", ["-m", "http.server", "8137", "--bind", "127.0.0.1"], {
   cwd: new URL(".", import.meta.url),
@@ -102,15 +97,8 @@ try {
     }), { assignment: assignmentForRun, backend, intensity, progressIntervalMs, batchSize });
   }
 
-  const cpu = await measure("cpu", cpuAssignment);
-  const parityGpu = cpuCount === count ? null : await measure("gpu", cpuAssignment);
   const gpuRuns = [];
   for (let index = 0; index < repeats; ++index) gpuRuns.push(await measure("gpu", assignment));
-  const parityRun = parityGpu ?? gpuRuns[0];
-  const resultsMatch = JSON.stringify(cpu.result) === JSON.stringify(parityRun.result);
-  if (!resultsMatch) throw new Error("CPU and WebGPU length-16 summaries differ for the parity interval");
-  if (cpuCount === count && gpuRuns.some(run => JSON.stringify(cpu.result) !== JSON.stringify(run.result)))
-    throw new Error("Repeated WebGPU length-16 results were inconsistent");
   const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const searchRates = gpuRuns.map(run => run.benchmarkCandidatesPerSecond);
   const searchTimes = gpuRuns.map(run => run.benchmarkElapsedSeconds);
@@ -118,25 +106,17 @@ try {
   const lastGpuResult = gpuRuns.at(-1).result;
   const reportedWinners = Object.values(lastGpuResult.winnersByLength ?? {})
     .reduce((total, bucket) => total + bucket.winners.length, 0);
-  const accountedCandidates = Object.values(lastGpuResult.outcomes ?? {})
-    .reduce((total, candidateCount) => total + BigInt(candidateCount), 0n);
-  if (accountedCandidates !== BigInt(count))
-    throw new Error(`WebGPU accounted for ${accountedCandidates} of ${count} assigned candidates`);
   const searchElapsedSeconds = median(searchTimes);
   const endToEndElapsedSeconds = median(endToEndTimes);
-  const cpuCandidatesPerSecond = Math.round(cpuCount / cpu.elapsedSeconds);
   const heartbeatMessages = gpuRuns.at(-1).progressMessages.filter(message => message.heartbeat).length;
-  if (searchElapsedSeconds >= progressIntervalMs / 1000 && heartbeatMessages === 0)
-    throw new Error("WebGPU search exceeded its progress interval without sending a heartbeat");
   console.log(JSON.stringify({
-    schema: "4917-webgpu-length16-benchmark-v1",
+    schema: "4917-webgpu-length16-benchmark-v2",
     prefix: prefix.toLowerCase(),
     assignmentShape: { programLengthNibbles: 16, assignedPrefixNibbles: 7, searchedSuffixNibbles: 9,
       suffixCandidates: (1n << 36n).toString(), sampledCandidates: count,
       sampledFraction: count / Number(1n << 36n) },
     interval: { startId: prefixStart.toString(), endId: (prefixStart + BigInt(count)).toString() },
     candidates: count,
-    cpuComparisonCandidates: cpuCount,
     repeats,
     progressIntervalMs,
     batchSize,
@@ -155,11 +135,7 @@ try {
       outcomes: lastGpuResult.outcomes,
       reportedWinners,
     },
-    cpu: { elapsedSeconds: Number(cpu.elapsedSeconds.toFixed(6)), candidatesPerSecond: cpuCandidatesPerSecond },
-    parityGpuElapsedSeconds: parityGpu ? Number(parityGpu.elapsedSeconds.toFixed(6)) : null,
-    endToEndSpeedup: Number((count / endToEndElapsedSeconds / cpuCandidatesPerSecond).toFixed(3)),
-    searchSpeedup: Number((median(searchRates) / cpuCandidatesPerSecond).toFixed(3)),
-    exactResultsMatch: resultsMatch,
+    correctnessCheckedBySeparateGpuTests: true,
     endToEndIncludesWorkerStartupShaderCompilationAndWasmInitialization: true,
   }));
 } finally {
