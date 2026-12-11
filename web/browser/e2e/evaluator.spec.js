@@ -1300,9 +1300,10 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0008n },
     // Crosses the low-word carry boundary within the same seven-nibble prefix.
     { start: 0x8000_0000_ffff_fffen, end: 0x8000_0001_0000_0006n },
-    // Nine NOPs before OUTPUT exceeds the low-intensity GPU budget and must
-    // finish through exact WASM continuation.
-    { start: 0x7777_7777_7800_0000n, end: 0x7777_7777_7800_0001n, intensity: "low", fallback: true },
+    // This exact seven-nibble prefix plus nine-nibble suffix candidate reaches
+    // OUTPUT just beyond the first-pass budget and must resolve in pass two.
+    { start: 0x7777_7777_8000_0000n, end: 0x7777_7777_8000_0001n,
+      intensity: "low", secondPass: true },
     // Crosses the 256-lane tile boundary and checks stable compaction of tied
     // best programs mixed with pruned programs in a partial second tile.
     { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0104n, batchSize: 1024 },
@@ -1311,7 +1312,7 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     // Exercises the inclusive final candidate and exclusive endpoint 2^64.
     { start: (1n << 64n) - 4n, end: 1n << 64n },
   ];
-  for (const { start, end, intensity, fallback, batchSize } of cases) {
+  for (const { start, end, intensity, fallback, secondPass, batchSize } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const selectedIntensity = intensity ?? "high";
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", selectedIntensity);
@@ -1319,6 +1320,10 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
+    if (secondPass) {
+      expect(gpu.gpuFallbackCandidates).toBe(0);
+      expect(gpu.gpuSecondPassMs).toBeGreaterThan(0);
+    }
     else expect(gpu.gpuCandidates).toBeGreaterThan(0);
   }
 });

@@ -1,6 +1,7 @@
 export const WIDE_GPU_TILE_SIZE = 256;
 export const WIDE_GPU_SUMMARY_WORDS_PER_TILE = 21;
 export const WIDE_GPU_MAX_BATCH_SIZE = 1_048_576;
+export const WIDE_GPU_SECOND_PASS_BUDGET = 4096;
 const WORD_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 
 /** Calculate the maximum scratch allocations for one bounded candidate batch. */
@@ -39,8 +40,8 @@ export function decodeWideGpuCompactRecord(encodedIndex, packedResult, batchStar
   const candidateIndex = encodedIndex & 0x7fff_ffff;
   const fallback = (encodedIndex >>> 31) !== 0;
   const status = packedResult & 7;
-  const outputScore = (packedResult >>> 3) & 1023;
-  const effectiveLength = ((packedResult >>> 13) & 15) + 1;
+  const outputScore = (packedResult >>> 3) & 16383;
+  const effectiveLength = ((packedResult >>> 17) & 15) + 1;
   if (fallback ? status !== 2 : status !== 0)
     throw new Error(`wide GPU compacted ${fallback ? "fallback" : "winner"} with status ${status}`);
   return {
@@ -50,4 +51,80 @@ export function decodeWideGpuCompactRecord(encodedIndex, packedResult, batchStar
     outputScore,
     effectiveLength,
   };
+}
+
+/** Split a stable compaction into first-pass winners and unresolved IDs. */
+export function splitWideGpuCompactedRows(words, outputCount, batchStart) {
+  if (!Number.isInteger(outputCount) || outputCount < 0 || words.length < outputCount * 2)
+    throw new RangeError("wide GPU compacted buffer is shorter than its declared row count");
+  const winners = [];
+  const unresolved = [];
+  let previousId = BigInt(batchStart) - 1n;
+  for (let row = 0; row < outputCount; row++) {
+    const item = decodeWideGpuCompactRecord(words[row * 2], words[row * 2 + 1], batchStart);
+    if (item.candidateId <= previousId)
+      throw new Error("WebGPU stable compaction returned candidate IDs out of order");
+    previousId = item.candidateId;
+    (item.fallback ? unresolved : winners).push(item);
+  }
+  return { winners, unresolved };
+}
+
+/** Merge independent per-effective-length maxima from bounded GPU passes. */
+export function mergeWideGpuBestScores(...bestByLengthValues) {
+  const bestByLength = new Uint32Array(16);
+  for (const values of bestByLengthValues) {
+    if (!values || values.length < 16) throw new RangeError("wide GPU maxima must contain sixteen lengths");
+    for (let length = 0; length < 16; length++) bestByLength[length] = Math.max(bestByLength[length], values[length]);
+  }
+  return bestByLength;
+}
+
+/** Pack arbitrary 64-bit IDs for the indirect-ID GPU search binding. */
+export function encodeWideGpuCandidateIds(ids) {
+  const packed = new Uint32Array(ids.length * 2);
+  for (let index = 0; index < ids.length; index++) {
+    const id = BigInt(ids[index]);
+    if (id < 0n || id >= (1n << 64n)) throw new RangeError("wide GPU candidate ID is outside uint64");
+    packed[index * 2] = Number(id & 0xffff_ffffn);
+    packed[index * 2 + 1] = Number(id >> 32n);
+  }
+  return packed;
+}
+
+/** Combine compacted result sets while carrying unresolved candidates forward. */
+export function combineWideGpuPasses({ first, firstRows, second = null, secondRows = null, secondIds = [] }) {
+  if (!first || first.counts?.length !== 5 || firstRows?.unresolved?.length !== first.pendingCount)
+    throw new Error("wide GPU first pass has inconsistent unresolved accounting");
+  let bestByLength = first.bestByLength;
+  let terminalCounts = first.counts.slice(0, 4);
+  let winners = [...firstRows.winners];
+  let fallbacks = [];
+  if (second) {
+    if (!secondRows || second.counts?.length !== 5 || secondRows.unresolved.length !== second.pendingCount ||
+        secondIds.length !== first.pendingCount)
+      throw new Error("wide GPU second pass has inconsistent unresolved accounting");
+    bestByLength = mergeWideGpuBestScores(first.bestByLength, second.bestByLength);
+    terminalCounts = terminalCounts.map((count, index) => count + second.counts[index]);
+    const remap = item => {
+      if (!Number.isInteger(item.candidateIndex) || item.candidateIndex < 0 || item.candidateIndex >= secondIds.length)
+        throw new RangeError("wide GPU second-pass compact index is outside the ID list");
+      return { ...item, candidateId: BigInt(secondIds[item.candidateIndex]) };
+    };
+    winners.push(...secondRows.winners.map(remap));
+    fallbacks = secondRows.unresolved.map(remap);
+  } else if (first.pendingCount !== 0) {
+    throw new Error("wide GPU unresolved candidates require a second pass or exact fallback");
+  }
+  winners = winners.filter(item => item.outputScore === bestByLength[item.effectiveLength - 1])
+    .sort((left, right) => left.candidateId < right.candidateId ? -1 : left.candidateId > right.candidateId ? 1 : 0);
+  return { bestByLength, terminalCounts, winners, fallbacks, pendingCount: fallbacks.length };
+}
+
+/** Check cancellation at the pass boundary before submitting more GPU work. */
+export async function runWideGpuSecondPass({ pendingCount, stopCheck, dispatch }) {
+  if (pendingCount === 0) return { skipped: true };
+  const stop = stopCheck();
+  if (stop) return { stop };
+  return { result: await dispatch() };
 }

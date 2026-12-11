@@ -1,13 +1,15 @@
 struct State { lo: u32, hi: u32, r0: u32, r1: u32, pc: u32 };
-struct SearchParams { start_lo: u32, start_hi: u32, count: u32, length: u32, budget: u32 };
+struct SearchParams { start_lo: u32, start_hi: u32, count: u32, length: u32, budget: u32, id_mode: u32 };
 struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
 
 @group(0) @binding(0) var<uniform> search_params: SearchParams;
-// One packed word per candidate: status in bits 0..2, output score in bits 3..12.
+// One packed word per candidate: status in bits 0..2, 14-bit score in bits 3..16,
+// and effective length in bits 17..20 (enough for a 4,096-step pass).
 @group(0) @binding(1) var<storage, read_write> candidate_results: array<u32>;
 // Twenty-one words per 256-candidate tile: four outcome counts, one fallback
 // count, and sixteen effective-length best scores.
 @group(0) @binding(2) var<storage, read_write> tile_summaries: array<u32>;
+@group(0) @binding(3) var<storage, read> candidate_ids: array<vec2<u32>>;
 
 @group(1) @binding(0) var<uniform> tile_params: TileParams;
 @group(1) @binding(1) var<storage, read> classify_results: array<u32>;
@@ -95,7 +97,7 @@ fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
   var output_hi = 0u;
   var power = 1u;
   var distance = 0u;
-  let budget = min(search_params.budget, 256u);
+  let budget = min(search_params.budget, 4096u);
   for (var i = 0u; i < budget; i += 1u) {
     let terminal = advance(&state, &output_lo, &output_hi);
     if (terminal != 0u) { return vec2<u32>(select(0u, 3u, terminal == 3u), output_lo); }
@@ -115,13 +117,17 @@ fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id)
   workgroupBarrier();
   let index = invocation.x;
   if (index < search_params.count) {
-    let id_lo = search_params.start_lo + index;
-    let id_hi = search_params.start_hi + select(0u, 1u, id_lo < search_params.start_lo);
+    var id_lo = search_params.start_lo + index;
+    var id_hi = search_params.start_hi + select(0u, 1u, id_lo < search_params.start_lo);
+    if (search_params.id_mode != 0u) {
+      id_lo = candidate_ids[index].x;
+      id_hi = candidate_ids[index].y;
+    }
     let value = evaluate(id_lo, id_hi);
     let status = value.x;
     let score = select(value.y, 0u, status != 0u);
     let length_index = effective_length(id_lo, id_hi) - 1u;
-    candidate_results[index] = status | (score << 3u) | (length_index << 13u);
+    candidate_results[index] = status | (score << 3u) | (length_index << 17u);
     if (status == 4u) { atomicAdd(&local_summary[0], 1u); }
     else if (status == 0u) { atomicAdd(&local_summary[1], 1u); }
     else if (status == 1u) { atomicAdd(&local_summary[2], 1u); }
@@ -140,8 +146,8 @@ fn is_kept(index: u32) -> vec2<u32> {
   let status = record & 7u;
   if (status == 2u) { return vec2<u32>(1u, 1u); }
   if (status != 0u) { return vec2<u32>(0u, 0u); }
-  let length_index = (record >> 13u) & 15u;
-  let winner = select(0u, 1u, ((record >> 3u) & 1023u) == best_scores[length_index]);
+  let length_index = (record >> 17u) & 15u;
+  let winner = select(0u, 1u, ((record >> 3u) & 16383u) == best_scores[length_index]);
   return vec2<u32>(winner, 0u);
 }
 

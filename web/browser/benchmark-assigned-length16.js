@@ -136,6 +136,13 @@ try {
       endToEndElapsedRangeSeconds: { min: Number(Math.min(...endToEndTimes).toFixed(6)), max: Number(Math.max(...endToEndTimes).toFixed(6)) },
       cpuFallbackCandidates: gpuRuns.at(-1).gpuFallbackCandidates,
       gpuCandidates: gpuRuns.at(-1).gpuCandidates,
+      phaseMilliseconds: {
+        firstPass: gpuRuns.at(-1).gpuFirstPassMs,
+        secondPass: gpuRuns.at(-1).gpuSecondPassMs,
+        summaryMerge: gpuRuns.at(-1).gpuSummaryMs,
+        compaction: gpuRuns.at(-1).gpuCompactionMs,
+        exactWasmFallback: gpuRuns.at(-1).wasmFallbackMs,
+      },
       heartbeatMessages,
       progressMessages: gpuRuns.at(-1).progressMessages.length,
       outcomes: lastGpuResult.outcomes,

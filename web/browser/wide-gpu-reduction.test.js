@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeWideGpuCompactRecord, mergeWideGpuTileSummaries, wideGpuBatchLayout } from './wide-gpu-reduction.js';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { WIDE_GPU_SECOND_PASS_BUDGET, combineWideGpuPasses, decodeWideGpuCompactRecord,
+  encodeWideGpuCandidateIds, mergeWideGpuTileSummaries, runWideGpuSecondPass,
+  splitWideGpuCompactedRows, wideGpuBatchLayout } from './wide-gpu-reduction.js';
 
 test('wide GPU batch scratch layout is bounded and accounts for partial tiles', () => {
   assert.deepEqual(wideGpuBatchLayout(1), {
@@ -39,7 +43,7 @@ test('wide GPU tile summary merges all outcomes and sixteen independent maxima',
 
 test('wide GPU compact records preserve stable local offsets and unsigned 64-bit IDs', () => {
   const base = 0x8000_0000_ffff_fffen;
-  const winner = decodeWideGpuCompactRecord(3, 0 | (42 << 3) | (15 << 13), base);
+  const winner = decodeWideGpuCompactRecord(3, 0 | (42 << 3) | (15 << 17), base);
   assert.deepEqual(winner, {
     candidateIndex: 3,
     candidateId: 0x8000_0001_0000_0001n,
@@ -47,11 +51,97 @@ test('wide GPU compact records preserve stable local offsets and unsigned 64-bit
     outputScore: 42,
     effectiveLength: 16,
   });
-  const fallback = decodeWideGpuCompactRecord((1 << 31) | 255, 2 | (7 << 13), base);
+  const fallback = decodeWideGpuCompactRecord((1 << 31) | 255, 2 | (7 << 17), base);
   assert.equal(fallback.candidateIndex, 255);
   assert.equal(fallback.candidateId, 0x8000_0001_0000_00fdn);
   assert.equal(fallback.fallback, true);
   assert.equal(fallback.effectiveLength, 8);
   assert.throws(() => decodeWideGpuCompactRecord(1 << 31, 0, base), /fallback with status/);
   assert.throws(() => decodeWideGpuCompactRecord(1, 1, base), /winner with status/);
+  const last = decodeWideGpuCompactRecord(3, 0 | (1 << 3) | (15 << 17), (1n << 64n) - 4n);
+  assert.equal(last.candidateId, (1n << 64n) - 1n);
+});
+
+test('wide GPU second-pass budget and packed score range cover 4,096 steps', () => {
+  assert.equal(WIDE_GPU_SECOND_PASS_BUDGET, 4096);
+  const packed = 0 | (8192 << 3) | (15 << 17);
+  assert.deepEqual(decodeWideGpuCompactRecord(0, packed, 0n), {
+    candidateIndex: 0, candidateId: 0n, fallback: false, outputScore: 8192, effectiveLength: 16,
+  });
+});
+
+test('wide GPU shader admits the configured second-pass budget above the first-pass cap', async () => {
+  const shader = await readFile(fileURLToPath(new URL('./solver-search-wide-tiled.wgsl', import.meta.url)), 'utf8');
+  assert.match(shader, /min\(search_params\.budget, 4096u\)/);
+  assert.match(shader, /search_params\.id_mode != 0u/);
+  assert.match(shader, /let budget = min\(search_params\.budget, 4096u\)/);
+  assert.ok(WIDE_GPU_SECOND_PASS_BUDGET > 256);
+});
+
+test('second pass resolves only compacted IDs, retains exact fallback, and preserves 64-bit carry', () => {
+  const base = 0x8000_0000_ffff_fffen;
+  const firstWords = new Uint32Array([
+    (1 << 31) | 1, 2 | (5 << 17),
+    (1 << 31) | 3, 2 | (6 << 17),
+  ]);
+  const firstRows = splitWideGpuCompactedRows(firstWords, 2, base);
+  assert.deepEqual(firstRows.unresolved.map(row => row.candidateId), [
+    0x8000_0000_ffff_ffffn, 0x8000_0001_0000_0001n,
+  ]);
+  const secondIds = firstRows.unresolved.map(row => row.candidateId);
+  const secondSummary = {
+    counts: [0, 1, 0, 0, 1], pendingCount: 1,
+    bestByLength: new Uint32Array(16),
+  };
+  secondSummary.bestByLength[15] = 8192;
+  const secondRows = splitWideGpuCompactedRows(new Uint32Array([
+    0, 0 | (8192 << 3) | (15 << 17),
+    (1 << 31) | 1, 2 | (15 << 17),
+  ]), 2, 0n);
+  const combined = combineWideGpuPasses({
+    first: { counts: [0, 0, 0, 0, 2], pendingCount: 2, bestByLength: new Uint32Array(16) },
+    firstRows, second: secondSummary, secondRows, secondIds,
+  });
+  assert.deepEqual(combined.terminalCounts, [0, 1, 0, 0]);
+  assert.equal(combined.winners.length, 1);
+  assert.equal(combined.winners[0].candidateId, secondIds[0]);
+  assert.equal(combined.winners[0].outputScore, 8192);
+  assert.deepEqual(combined.fallbacks.map(row => row.candidateId), [secondIds[1]]);
+  const packedIds = encodeWideGpuCandidateIds([0xffff_ffff_ffff_ffffn, 0x8000_0001_0000_0001n]);
+  assert.deepEqual(Array.from(packedIds), [0xffff_ffff, 0xffff_ffff, 1, 0x8000_0001]);
+  assert.throws(() => encodeWideGpuCandidateIds([1n << 64n]), RangeError);
+});
+
+test('ties across passes and batches remain winners at their effective lengths', () => {
+  const firstRows = { winners: [
+    { candidateIndex: 2, candidateId: 100n, fallback: false, outputScore: 12, effectiveLength: 8 },
+    { candidateIndex: 3, candidateId: 101n, fallback: false, outputScore: 9, effectiveLength: 9 },
+  ], unresolved: [
+    { candidateIndex: 4, candidateId: 102n, fallback: true, outputScore: 0, effectiveLength: 8 },
+  ] };
+  const secondRows = { winners: [
+    { candidateIndex: 0, candidateId: 0n, fallback: false, outputScore: 12, effectiveLength: 8 },
+  ], unresolved: [] };
+  const firstBest = new Uint32Array(16); firstBest[7] = 12; firstBest[8] = 9;
+  const secondBest = new Uint32Array(16); secondBest[7] = 12;
+  const combined = combineWideGpuPasses({
+    first: { counts: [0, 2, 0, 0, 1], pendingCount: 1, bestByLength: firstBest }, firstRows,
+    second: { counts: [0, 1, 0, 0, 0], pendingCount: 0, bestByLength: secondBest },
+    secondRows, secondIds: [102n],
+  });
+  assert.deepEqual(combined.winners.map(row => row.candidateId), [100n, 101n, 102n]);
+  assert.equal(combined.pendingCount, 0);
+  assert.deepEqual(Array.from(combined.bestByLength.slice(7, 9)), [12, 9]);
+});
+
+test('cancellation at the pass boundary prevents the second GPU dispatch', async () => {
+  let dispatched = false;
+  const result = await runWideGpuSecondPass({ pendingCount: 2, stopCheck: () => 'cancelled',
+    dispatch: async () => { dispatched = true; return {}; } });
+  assert.deepEqual(result, { stop: 'cancelled' });
+  assert.equal(dispatched, false);
+  const skipped = await runWideGpuSecondPass({ pendingCount: 0, stopCheck: () => null,
+    dispatch: async () => { dispatched = true; } });
+  assert.deepEqual(skipped, { skipped: true });
+  assert.equal(dispatched, false);
 });
