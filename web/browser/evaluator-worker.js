@@ -6,7 +6,7 @@ import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { shouldReportAssignedCpuProgress, shouldYieldAssignedCpu } from "./assigned-cpu-progress.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
-  shouldRecordWideWinner } from "./wide-gpu-reduction.js";
+  shouldRecordWideWinner, canSkipWideGpuCompaction } from "./wide-gpu-reduction.js";
 
 let machinePromise;
 let cancelled = false;
@@ -733,14 +733,24 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (result.pendingCount !== 0)
         throw new Error(`WebGPU exact Floyd cycle detection left ${result.pendingCount} unresolved candidates`);
       gpuCandidates += count;
-      const compactedResult = await compactBatch(count, result);
-      if (compactedResult.stop) return { [compactedResult.stop]: true };
-      const firstRows = splitWideGpuCompactedRows(compactedResult.compacted, compactedResult.outputCount, batchStart);
-      if (firstRows.unresolved.length !== result.pendingCount)
-        throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
-      if (firstRows.unresolved.length !== 0)
-        throw new Error(`WebGPU exact Floyd cycle detection compacted ${firstRows.unresolved.length} unresolved candidates`);
-      const combined = combineWideGpuPasses({ first: result, firstRows });
+      // The tile summaries include exact per-effective-length maxima and the
+      // terminal counts. When every retained candidate is strictly below an
+      // already-recorded winner (or falls under the established long-program
+      // score filter), IDs cannot affect the response, so avoid the full
+      // count/scan/scatter/readback sequence for this batch.
+      let combined;
+      if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength)) {
+        combined = { terminalCounts: result.counts.slice(0, 4), winners: [] };
+      } else {
+        const compactedResult = await compactBatch(count, result);
+        if (compactedResult.stop) return { [compactedResult.stop]: true };
+        const firstRows = splitWideGpuCompactedRows(compactedResult.compacted, compactedResult.outputCount, batchStart);
+        if (firstRows.unresolved.length !== result.pendingCount)
+          throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
+        if (firstRows.unresolved.length !== 0)
+          throw new Error(`WebGPU exact Floyd cycle detection compacted ${firstRows.unresolved.length} unresolved candidates`);
+        combined = combineWideGpuPasses({ first: result, firstRows });
+      }
       totals.pruned += BigInt(combined.terminalCounts[0]);
       totals.halted += BigInt(combined.terminalCounts[1]);
       totals.cycled += BigInt(combined.terminalCounts[2]);

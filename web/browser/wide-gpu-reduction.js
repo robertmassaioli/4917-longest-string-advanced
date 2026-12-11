@@ -23,6 +23,30 @@ export function shouldRecordWideWinner(outputScore, effectiveLength) {
   return effectiveLength < 7 || score > 15n;
 }
 
+/**
+ * Return true only when a batch cannot add or tie any retained per-length
+ * winner. Tile maxima are exact maxima over halted scores for each effective
+ * length, so a strict loss to an existing winner proves every candidate loses.
+ * Long programs with scores <= 15 are intentionally omitted by the existing
+ * winner policy and are safe to ignore even when no bucket exists yet.
+ */
+export function canSkipWideGpuCompaction(bestByLength, winnersByLength) {
+  if (!bestByLength || bestByLength.length < 16 || !winnersByLength ||
+      typeof winnersByLength !== "object" || Array.isArray(winnersByLength))
+    throw new TypeError("wide GPU compaction skip check requires sixteen maxima and winner buckets");
+  for (let index = 0; index < 16; index++) {
+    const score = bestByLength[index];
+    if (!Number.isInteger(score) || score < 0 || score > 16383)
+      throw new RangeError("wide GPU score maxima must be packed output scores");
+    const effectiveLength = index + 1;
+    if (effectiveLength >= 7 && score <= 15) continue;
+    const bucket = winnersByLength[String(effectiveLength)];
+    if (!bucket || bucket.bestScore === null || bucket.bestScore === undefined ||
+        BigInt(score) >= BigInt(bucket.bestScore)) return false;
+  }
+  return true;
+}
+
 /** Calculate the maximum scratch allocations for one bounded candidate batch. */
 export function wideGpuBatchLayout(count) {
   if (!Number.isInteger(count) || count < 1 || count > WIDE_GPU_MAX_BATCH_SIZE)

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { WIDE_GPU_SECOND_PASS_BUDGET, combineWideGpuPasses, decodeWideGpuCompactRecord,
   encodeWideGpuCandidateIds, mergeWideGpuTileSummaries, runWideGpuSecondPass,
-  splitWideGpuCompactedRows, shouldRecordWideWinner, wideGpuBatchLayout,
+  splitWideGpuCompactedRows, shouldRecordWideWinner, canSkipWideGpuCompaction, wideGpuBatchLayout,
   wideGpuLogicalCandidateIndex, WIDE_GPU_MAX_BATCH_SIZE } from './wide-gpu-reduction.js';
 
 test('long programs only retain winners with more than 15 output characters', () => {
@@ -15,6 +15,41 @@ test('long programs only retain winners with more than 15 output characters', ()
   assert.equal(shouldRecordWideWinner(16n, 16), true);
   assert.equal(shouldRecordWideWinner(15, 6), true);
   assert.throws(() => shouldRecordWideWinner(-1, 7), RangeError);
+});
+
+test('wide GPU compaction skips only when every retained score strictly loses', () => {
+  const maxima = new Uint32Array(16);
+  maxima[0] = 0;
+  maxima[1] = 8;
+  maxima[6] = 15; // Excluded by the established long-program retention rule.
+  const winners = {
+    1: { bestScore: '1', winners: [{ id: '10' }] },
+    2: { bestScore: '9', winners: [{ id: '11' }] },
+    3: { bestScore: '1', winners: [{ id: '12' }] },
+    4: { bestScore: '1', winners: [{ id: '13' }] },
+    5: { bestScore: '1', winners: [{ id: '14' }] },
+    6: { bestScore: '1', winners: [{ id: '15' }] },
+  };
+  assert.equal(canSkipWideGpuCompaction(maxima, winners), true);
+
+  maxima[1] = 9; // Equal scores may add tied IDs and must be compacted.
+  assert.equal(canSkipWideGpuCompaction(maxima, winners), false);
+  maxima[1] = 10;
+  assert.equal(canSkipWideGpuCompaction(maxima, winners), false);
+
+  // A short effective-length zero-score halt is a reportable winner when its
+  // bucket is absent, so an all-zero summary cannot be skipped initially.
+  const zeroMaxima = new Uint32Array(16);
+  assert.equal(canSkipWideGpuCompaction(zeroMaxima, {}), false);
+  assert.equal(canSkipWideGpuCompaction(zeroMaxima, {
+    1: { bestScore: '0', winners: [{ id: '12' }] },
+    2: { bestScore: '0', winners: [{ id: '13' }] },
+    3: { bestScore: '0', winners: [{ id: '14' }] },
+    4: { bestScore: '0', winners: [{ id: '15' }] },
+    5: { bestScore: '0', winners: [{ id: '16' }] },
+    6: { bestScore: '0', winners: [{ id: '17' }] },
+  }), false); // Equal zero scores may contribute additional tied IDs.
+  assert.throws(() => canSkipWideGpuCompaction(new Uint32Array(15), {}), TypeError);
 });
 
 test('wide GPU batch scratch layout is bounded and accounts for partial tiles', () => {
