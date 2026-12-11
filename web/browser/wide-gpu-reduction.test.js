@@ -4,7 +4,17 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { WIDE_GPU_SECOND_PASS_BUDGET, combineWideGpuPasses, decodeWideGpuCompactRecord,
   encodeWideGpuCandidateIds, mergeWideGpuTileSummaries, runWideGpuSecondPass,
-  splitWideGpuCompactedRows, wideGpuBatchLayout } from './wide-gpu-reduction.js';
+  splitWideGpuCompactedRows, shouldRecordWideWinner, wideGpuBatchLayout } from './wide-gpu-reduction.js';
+
+test('long programs only retain winners with more than 15 output characters', () => {
+  assert.equal(shouldRecordWideWinner(15, 7), false);
+  assert.equal(shouldRecordWideWinner(16, 7), true);
+  assert.equal(shouldRecordWideWinner(0n, 16), false);
+  assert.equal(shouldRecordWideWinner(15n, 16), false);
+  assert.equal(shouldRecordWideWinner(16n, 16), true);
+  assert.equal(shouldRecordWideWinner(15, 6), true);
+  assert.throws(() => shouldRecordWideWinner(-1, 7), RangeError);
+});
 
 test('wide GPU batch scratch layout is bounded and accounts for partial tiles', () => {
   assert.deepEqual(wideGpuBatchLayout(1), {
@@ -75,6 +85,7 @@ test('wide GPU shader admits the configured second-pass budget above the first-p
   assert.match(shader, /min\(search_params\.budget, 4096u\)/);
   assert.match(shader, /search_params\.id_mode != 0u/);
   assert.match(shader, /let budget = min\(search_params\.budget, 4096u\)/);
+  assert.match(shader, /length_index >= 6u && output_score <= 15u/);
   assert.ok(WIDE_GPU_SECOND_PASS_BUDGET > 256);
 });
 
@@ -114,16 +125,16 @@ test('second pass resolves only compacted IDs, retains exact fallback, and prese
 
 test('ties across passes and batches remain winners at their effective lengths', () => {
   const firstRows = { winners: [
-    { candidateIndex: 2, candidateId: 100n, fallback: false, outputScore: 12, effectiveLength: 8 },
-    { candidateIndex: 3, candidateId: 101n, fallback: false, outputScore: 9, effectiveLength: 9 },
+    { candidateIndex: 2, candidateId: 100n, fallback: false, outputScore: 16, effectiveLength: 8 },
+    { candidateIndex: 3, candidateId: 101n, fallback: false, outputScore: 16, effectiveLength: 9 },
   ], unresolved: [
     { candidateIndex: 4, candidateId: 102n, fallback: true, outputScore: 0, effectiveLength: 8 },
   ] };
   const secondRows = { winners: [
-    { candidateIndex: 0, candidateId: 0n, fallback: false, outputScore: 12, effectiveLength: 8 },
+    { candidateIndex: 0, candidateId: 0n, fallback: false, outputScore: 16, effectiveLength: 8 },
   ], unresolved: [] };
-  const firstBest = new Uint32Array(16); firstBest[7] = 12; firstBest[8] = 9;
-  const secondBest = new Uint32Array(16); secondBest[7] = 12;
+  const firstBest = new Uint32Array(16); firstBest[7] = 16; firstBest[8] = 16;
+  const secondBest = new Uint32Array(16); secondBest[7] = 16;
   const combined = combineWideGpuPasses({
     first: { counts: [0, 2, 0, 0, 1], pendingCount: 1, bestByLength: firstBest }, firstRows,
     second: { counts: [0, 1, 0, 0, 0], pendingCount: 0, bestByLength: secondBest },
@@ -131,7 +142,22 @@ test('ties across passes and batches remain winners at their effective lengths',
   });
   assert.deepEqual(combined.winners.map(row => row.candidateId), [100n, 101n, 102n]);
   assert.equal(combined.pendingCount, 0);
-  assert.deepEqual(Array.from(combined.bestByLength.slice(7, 9)), [12, 9]);
+  assert.deepEqual(Array.from(combined.bestByLength.slice(7, 9)), [16, 16]);
+});
+
+test('GPU winner merge omits short-output long-program rows but keeps shorter-program winners', () => {
+  const winners = [
+    { candidateIndex: 0, candidateId: 10n, fallback: false, outputScore: 15, effectiveLength: 7 },
+    { candidateIndex: 1, candidateId: 11n, fallback: false, outputScore: 16, effectiveLength: 7 },
+    { candidateIndex: 2, candidateId: 12n, fallback: false, outputScore: 1, effectiveLength: 6 },
+  ];
+  const best = new Uint32Array(16); best[5] = 1; best[6] = 16;
+  const merged = combineWideGpuPasses({
+    first: { counts: [0, 3, 0, 0, 0], pendingCount: 0, bestByLength: best },
+    firstRows: { winners, unresolved: [] },
+  });
+  assert.deepEqual(merged.winners.map(row => row.candidateId), [11n, 12n]);
+  assert.deepEqual(merged.terminalCounts, [0, 3, 0, 0]);
 });
 
 test('cancellation at the pass boundary prevents the second GPU dispatch', async () => {

@@ -6,7 +6,7 @@ import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries,
   WIDE_GPU_SECOND_PASS_BUDGET, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
-  runWideGpuSecondPass } from "./wide-gpu-reduction.js";
+  runWideGpuSecondPass, shouldRecordWideWinner } from "./wide-gpu-reduction.js";
 
 let machinePromise;
 let cancelled = false;
@@ -417,7 +417,9 @@ function recordUnitCandidate(totals, id, declaredLength, status, score = 0n) {
 // GPU winners only need to populate winner buckets; incrementing `halted`
 // again here would count every retained winner twice.
 function recordUnitWinner(totals, id, declaredLength, score) {
-  const key = String(effectiveLengthForId(id, declaredLength));
+  const effectiveLength = effectiveLengthForId(id, declaredLength);
+  if (!shouldRecordWideWinner(Number(score), effectiveLength)) return;
+  const key = String(effectiveLength);
   const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [] };
   if (bucket.bestScore === null || score > bucket.bestScore) {
     bucket.bestScore = score;

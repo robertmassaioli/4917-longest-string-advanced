@@ -147,7 +147,11 @@ fn is_kept(index: u32) -> vec2<u32> {
   if (status == 2u) { return vec2<u32>(1u, 1u); }
   if (status != 0u) { return vec2<u32>(0u, 0u); }
   let length_index = (record >> 17u) & 15u;
-  let winner = select(0u, 1u, ((record >> 3u) & 16383u) == best_scores[length_index]);
+  let output_score = (record >> 3u) & 16383u;
+  // Programs of effective length seven or more only produce useful winners
+  // when they beat the maximum output length already covered by shorter work.
+  let useful = select(1u, 0u, length_index >= 6u && output_score <= 15u);
+  let winner = select(0u, 1u, output_score == best_scores[length_index] && useful != 0u);
   return vec2<u32>(winner, 0u);
 }
 

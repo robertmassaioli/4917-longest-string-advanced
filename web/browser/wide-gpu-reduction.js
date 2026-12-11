@@ -4,6 +4,14 @@ export const WIDE_GPU_MAX_BATCH_SIZE = 1_048_576;
 export const WIDE_GPU_SECOND_PASS_BUDGET = 4096;
 const WORD_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 
+/** Only retain useful long-program winners; outcome totals remain exhaustive. */
+export function shouldRecordWideWinner(outputScore, effectiveLength) {
+  const score = typeof outputScore === "bigint" ? outputScore : BigInt(outputScore);
+  if (score < 0n || !Number.isInteger(effectiveLength) || effectiveLength < 1 || effectiveLength > 16)
+    throw new RangeError("wide winner score or effective length is invalid");
+  return effectiveLength < 7 || score > 15n;
+}
+
 /** Calculate the maximum scratch allocations for one bounded candidate batch. */
 export function wideGpuBatchLayout(count) {
   if (!Number.isInteger(count) || count < 1 || count > WIDE_GPU_MAX_BATCH_SIZE)
@@ -116,7 +124,8 @@ export function combineWideGpuPasses({ first, firstRows, second = null, secondRo
   } else if (first.pendingCount !== 0) {
     throw new Error("wide GPU unresolved candidates require a second pass or exact fallback");
   }
-  winners = winners.filter(item => item.outputScore === bestByLength[item.effectiveLength - 1])
+  winners = winners.filter(item => shouldRecordWideWinner(item.outputScore, item.effectiveLength) &&
+      item.outputScore === bestByLength[item.effectiveLength - 1])
     .sort((left, right) => left.candidateId < right.candidateId ? -1 : left.candidateId > right.candidateId ? 1 : 0);
   return { bestByLength, terminalCounts, winners, fallbacks, pendingCount: fallbacks.length };
 }
