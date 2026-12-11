@@ -1,0 +1,641 @@
+{
+  "schema": "full-8-nibble-suffix-benchmark-v1",
+  "prefix": "88888888",
+  "startId": "9838263503687778304",
+  "endId": "9838263507982745600",
+  "candidates": "4294967296",
+  "sampledFraction": 1,
+  "exactEightNibbleSuffixDomain": true,
+  "expectedLoopCandidateSuffix": "8F3F8000",
+  "measurement": {
+    "elapsedSeconds": 1064.7582999999522,
+    "benchmarkElapsedSeconds": 1064.7188000000715,
+    "benchmarkCandidatesPerSecond": 4033898,
+    "gpuCandidates": 4290193737,
+    "gpuFallbackCandidates": 4773559,
+    "gpuFirstPassMs": 28107.5,
+    "gpuSecondPassMs": 32745.200001001358,
+    "gpuSummaryMs": 327.30000162124634,
+    "gpuCompactionMs": 7991.600000739098,
+    "wasmFallbackMs": 599112.5000668764,
+    "outcomes": {
+      "halted": "1768314453",
+      "cycled": "2526652843",
+      "pruned": "0",
+      "errors": "0"
+    },
+    "winnersByLength": {
+      "10": {
+        "bestScore": "64",
+        "count": 2,
+        "winners": [
+          {
+            "id": "9838263504744742912",
+            "program": "888888883F000000",
+            "effectiveLength": 10,
+            "outputCharacters": "64",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              3,
+              15,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263505281613824",
+            "program": "888888885F000000",
+            "effectiveLength": 10,
+            "outputCharacters": "64",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              5,
+              15,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "11": {
+        "bestScore": "128",
+        "count": 1,
+        "winners": [
+          {
+            "id": "9838263507243499520",
+            "program": "88888888D3F00000",
+            "effectiveLength": 11,
+            "outputCharacters": "128",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              3,
+              15,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "12": {
+        "bestScore": "144",
+        "count": 2,
+        "winners": [
+          {
+            "id": "9838263507198345216",
+            "program": "88888888D13F0000",
+            "effectiveLength": 12,
+            "outputCharacters": "144",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              3,
+              15,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263507200442368",
+            "program": "88888888D15F0000",
+            "effectiveLength": 12,
+            "outputCharacters": "144",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              5,
+              15,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "13": {
+        "bestScore": "279",
+        "count": 4,
+        "winners": [
+          {
+            "id": "9838263507197685760",
+            "program": "88888888D134F000",
+            "effectiveLength": 13,
+            "outputCharacters": "279",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              3,
+              4,
+              15,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263507198668800",
+            "program": "88888888D143F000",
+            "effectiveLength": 13,
+            "outputCharacters": "279",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              4,
+              3,
+              15,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263507199913984",
+            "program": "88888888D156F000",
+            "effectiveLength": 13,
+            "outputCharacters": "279",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              5,
+              6,
+              15,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263507200897024",
+            "program": "88888888D165F000",
+            "effectiveLength": 13,
+            "outputCharacters": "279",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              13,
+              1,
+              6,
+              5,
+              15,
+              0,
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "14": {
+        "bestScore": "624",
+        "count": 8,
+        "winners": [
+          {
+            "id": "9838263504208142080",
+            "program": "888888881F041F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              1,
+              15,
+              0,
+              4,
+              1,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504208273152",
+            "program": "888888881F061F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              1,
+              15,
+              0,
+              6,
+              1,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504221773568",
+            "program": "888888881FD41F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              1,
+              15,
+              13,
+              4,
+              1,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504221904640",
+            "program": "888888881FD61F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              1,
+              15,
+              13,
+              6,
+              1,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504476581632",
+            "program": "888888882F042F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              2,
+              15,
+              0,
+              4,
+              2,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504476712704",
+            "program": "888888882F062F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              2,
+              15,
+              0,
+              6,
+              2,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504490213120",
+            "program": "888888882FD42F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              2,
+              15,
+              13,
+              4,
+              2,
+              15,
+              0,
+              0
+            ]
+          },
+          {
+            "id": "9838263504490344192",
+            "program": "888888882FD62F00",
+            "effectiveLength": 14,
+            "outputCharacters": "624",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              2,
+              15,
+              13,
+              6,
+              2,
+              15,
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "15": {
+        "bestScore": "866",
+        "count": 2,
+        "winners": [
+          {
+            "id": "9838263507162976016",
+            "program": "88888888CF234F10",
+            "effectiveLength": 15,
+            "outputCharacters": "866",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              12,
+              15,
+              2,
+              3,
+              4,
+              15,
+              1,
+              0
+            ]
+          },
+          {
+            "id": "9838263507163037456",
+            "program": "88888888CF243F10",
+            "effectiveLength": 15,
+            "outputCharacters": "866",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              12,
+              15,
+              2,
+              4,
+              3,
+              15,
+              1,
+              0
+            ]
+          }
+        ]
+      },
+      "16": {
+        "bestScore": "1750",
+        "count": 4,
+        "winners": [
+          {
+            "id": "9838263506021843999",
+            "program": "888888888B1F041F",
+            "effectiveLength": 16,
+            "outputCharacters": "1750",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              11,
+              1,
+              15,
+              0,
+              4,
+              1,
+              15
+            ]
+          },
+          {
+            "id": "9838263506021844511",
+            "program": "888888888B1F061F",
+            "effectiveLength": 16,
+            "outputCharacters": "1750",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              11,
+              1,
+              15,
+              0,
+              6,
+              1,
+              15
+            ]
+          },
+          {
+            "id": "9838263506038621215",
+            "program": "888888888C1F041F",
+            "effectiveLength": 16,
+            "outputCharacters": "1750",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              12,
+              1,
+              15,
+              0,
+              4,
+              1,
+              15
+            ]
+          },
+          {
+            "id": "9838263506038621727",
+            "program": "888888888C1F061F",
+            "effectiveLength": 16,
+            "outputCharacters": "1750",
+            "programNibbles": [
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              8,
+              12,
+              1,
+              15,
+              0,
+              6,
+              1,
+              15
+            ]
+          }
+        ]
+      }
+    },
+    "progressMessages": 104
+  },
+  "browserErrors": [
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)",
+    "Failed to load resource: the server responded with a status of 404 (File not found)"
+  ],
+  "source": {
+    "worktree": "metal-range-comparison-harness-browser-base",
+    "gpu": "Apple M4 Pro via Chromium WebGPU/Metal",
+    "intensity": "high",
+    "batchSize": 1048576,
+    "firstPassStepBudget": 256,
+    "secondPassStepBudget": 4096,
+    "fallback": "exact WASM evaluator"
+  }
+}
