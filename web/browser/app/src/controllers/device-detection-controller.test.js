@@ -4,7 +4,13 @@ import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.
 
 class ResultWorker {
   constructor(url) { this.url = url; this.terminated = false; }
-  postMessage({ backend }) {
+  postMessage(message) {
+    const { backend } = message;
+    if (message.type === "solve-unit") {
+      setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+        benchmarkCandidatesPerSecond: 1000, benchmarkElapsedSeconds: 2, benchmarkCandidateCount: 2000 } }));
+      return;
+    }
     setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
       backend: backend === "cpu" ? "wasm-cpu-packed-aggregate" : "webgpu",
       candidateIdsPerSecond: backend === "cpu" ? 100 : 1000,
@@ -23,8 +29,8 @@ test("device check reports evaluator availability without returning speed measur
   assert.deepEqual(result.cpu, { available: true });
   assert.deepEqual(result.gpu, { available: true });
   assert.equal("rate" in result.cpu, false);
-  assert.deepEqual(requests.map(request => request.backend), ["cpu", "webgpu"]);
-  assert.ok(requests.every(request => request.length === 4));
+  assert.deepEqual(requests.map(request => request.backend), ["cpu", "gpu"]);
+  assert.deepEqual(requests.map(request => request.assignment?.length ?? request.length), [4, 16]);
 });
 
 test("device detection cancellation terminates its active worker", async () => {
@@ -78,6 +84,11 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
     postMessage(message) {
       searches.push(message);
       const rate = message.backend === "cpu" ? 1000 : 900;
+      if (message.type === "solve-unit") {
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: 2, benchmarkCandidateCount: rate * 2 } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
         backend: message.backend, candidateIdsPerSecond: rate,
         elapsedSeconds: 2, candidateIdsVisited: rate * 2,
@@ -86,10 +97,10 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
   }
   const result = await runSpeedTest({ WorkerImpl: SpeedWorker, durationSeconds: 3, cpuWorkerSetting: "1",
     onProgress: progress => liveHistories[progress.backend].push(progress.history) });
-  assert.deepEqual([...new Set(searches.map(search => search.backend))], ["cpu", "webgpu"]);
+  assert.deepEqual([...new Set(searches.map(search => search.backend))], ["cpu", "gpu"]);
   assert.ok(searches.filter(search => search.length === 6).length > 0);
   assert.ok(searches.some(search => search.backend === "cpu" && search.length === 7));
-  assert.ok(searches.some(search => search.backend === "webgpu" && search.length === 7));
+  assert.ok(searches.some(search => search.backend === "gpu" && search.assignment?.length === 16));
   assert.ok(searches.some(search => search.length === 1));
   assert.equal(result.cpu.elapsedSeconds, 3);
   assert.equal(result.gpu.elapsedSeconds, 3);
@@ -97,7 +108,7 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
   assert.equal(result.gpu.rate, 900);
   assert.equal(result.recommendedBackend, "cpu");
   assert.equal(result.cpu.length, 7);
-  assert.equal(result.gpu.length, 7);
+  assert.equal(result.gpu.length, 16);
   for (const backend of ["cpu", "gpu"]) {
     const history = result[backend].history;
     assert.equal(history.length, 30, "three seconds produces thirty fixed 100 ms samples");
@@ -121,9 +132,14 @@ test("speed test recommends the fastest measured evaluator, including multicore 
     postMessage(message) {
       requests.push(message);
       const multicore = message.range !== undefined;
-      const rate = message.backend === "webgpu" ? 500 : multicore ? 2000 : 1000;
+      const rate = message.backend === "gpu" ? 500 : multicore ? 2000 : 1000;
+      if (message.type === "solve-unit") {
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: 1, benchmarkCandidateCount: rate } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
-        backend: message.backend === "webgpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
+        backend: message.backend === "gpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
         candidateIdsPerSecond: rate, elapsedSeconds: 1, candidateIdsVisited: rate,
       } } }));
     }
@@ -147,11 +163,16 @@ test("speed test recommends the fastest measured evaluator, including multicore 
   assert.equal(result.fastestBackend, "cpu");
 });
 
-test("speed test escalates completed quick ranges through length eight", async () => {
+test("speed test escalates CPU quick ranges through length eight and measures the assigned GPU path", async () => {
   const searches = [];
   class FastRangeWorker {
     postMessage(message) {
       searches.push(message);
+      if (message.type === "solve-unit") {
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: 1000, benchmarkElapsedSeconds: 1, benchmarkCandidateCount: 1000 } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
         backend: message.backend, candidateIdsPerSecond: 1000,
         elapsedSeconds: 1, candidateIdsVisited: 1000,
@@ -160,10 +181,10 @@ test("speed test escalates completed quick ranges through length eight", async (
     terminate() {}
   }
   const result = await runSpeedTest({ WorkerImpl: FastRangeWorker, durationSeconds: 3, cpuWorkerSetting: "1" });
-  for (const backend of ["cpu", "webgpu"]) {
-    assert.deepEqual(searches.filter(item => item.backend === backend).map(item => item.length), [1, 6, 7, 8]);
-    assert.equal(result[backend === "cpu" ? "cpu" : "gpu"].length, 8);
-  }
+  assert.deepEqual(searches.filter(item => item.backend === "cpu").map(item => item.length), [1, 6, 7, 8]);
+  assert.deepEqual(searches.filter(item => item.backend === "gpu").map(item => item.assignment?.length), [16, 16, 16, 16]);
+  assert.equal(result.cpu.length, 8);
+  assert.equal(result.gpu.length, 16);
 });
 
 test("speed test continues to WebGPU after CPU fails and recommends the only available evaluator", async () => {
@@ -179,7 +200,7 @@ test("speed test continues to WebGPU after CPU fails and recommends the only ava
     }
   }
   const result = await runSpeedTest({ WorkerImpl: CpuUnavailableWorker, durationSeconds: 2, cpuWorkerSetting: "1" });
-  assert.deepEqual(requested.slice(0, 2), ["cpu", "webgpu"]);
+  assert.deepEqual(requested.slice(0, 2), ["cpu", "gpu"]);
   assert.equal(result.cpu.rate, undefined);
   assert.equal(result.gpu.rate, 1000);
   assert.equal(result.recommendedBackend, "gpu");
@@ -188,7 +209,7 @@ test("speed test continues to WebGPU after CPU fails and recommends the only ava
 test("speed test continues to WebGPU and recommends CPU when GPU is unavailable", async () => {
   class GpuUnavailableWorker extends ResultWorker {
     postMessage({ backend }) {
-      if (backend === "webgpu") {
+      if (backend === "gpu") {
         setImmediate(() => this.onmessage?.({ data: { type: "error", message: "WebGPU unavailable in this worker" } }));
         return;
       }
@@ -207,6 +228,13 @@ test("speed test handles the exact 30-second production configuration", async ()
   class ThirtySecondWorker {
     postMessage(message) {
       requests.push(message.backend);
+      if (message.type === "solve-unit") {
+        const elapsedSeconds = message.warmup ? 1 : 30;
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: 100, benchmarkElapsedSeconds: elapsedSeconds,
+          benchmarkCandidateCount: elapsedSeconds * 100 } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
         backend: message.backend, candidateIdsPerSecond: 100, elapsedSeconds: message.length === 1 ? 1 : 30,
         candidateIdsVisited: message.length === 1 ? 100 : 3000,
@@ -215,7 +243,7 @@ test("speed test handles the exact 30-second production configuration", async ()
     terminate() {}
   }
   const result = await runSpeedTest({ WorkerImpl: ThirtySecondWorker, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["cpu", "cpu", "webgpu", "webgpu"]);
+  assert.deepEqual(requests, ["cpu", "cpu", "gpu", "gpu"]);
   assert.equal(result.cpu.elapsedSeconds, 30);
   assert.equal(result.gpu.elapsedSeconds, 30);
 });
@@ -223,8 +251,21 @@ test("speed test handles the exact 30-second production configuration", async ()
 test("speed test progress interrupts a long sample at the per-backend duration", async () => {
   const requests = [];
   class LongRunningWorker {
-    postMessage({ backend, length }) {
+    postMessage(message) {
+      const { backend, length } = message;
       requests.push(backend);
+      if (message.type === "solve-unit") {
+        if (message.warmup) {
+          setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+            benchmarkCandidatesPerSecond: 1, benchmarkElapsedSeconds: 1, benchmarkCandidateCount: 1 } }));
+        } else {
+          setImmediate(() => this.onmessage?.({ data: { type: "solve-progress", backend: "webgpu", completed: "1500",
+            total: "100000", elapsedSeconds: 1.5, rate: 1000 } }));
+          setTimeout(() => this.onmessage?.({ data: { type: "solve-progress", backend: "webgpu", completed: "3000",
+            total: "100000", elapsedSeconds: 3, rate: 1000 } }), 1);
+        }
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: length === 1 ? { type: "search-result", result: {
         backend, candidateIdsPerSecond: 1, elapsedSeconds: 1, candidateIdsVisited: 1,
       } } : { type: "search-progress", backend, elapsedSeconds: 1.5, processed: 1500, rate: 1000 } }));
@@ -235,7 +276,7 @@ test("speed test progress interrupts a long sample at the per-backend duration",
     terminate() {}
   }
   const result = await runSpeedTest({ WorkerImpl: LongRunningWorker, durationSeconds: 3, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["cpu", "cpu", "webgpu", "webgpu"]);
+  assert.deepEqual(requests, ["cpu", "cpu", "gpu", "gpu"]);
   assert.equal(result.cpu.elapsedSeconds, 3);
   assert.equal(result.gpu.elapsedSeconds, 3);
   assert.equal(result.cpu.rate, 1000);
@@ -248,7 +289,23 @@ test("speed test progress interrupts a long sample at the per-backend duration",
 
 test("speed-test graph keeps the full timeline and smooths interval throughput", async () => {
   class NoisyLongRunWorker {
-    postMessage({ backend, length }) {
+    postMessage(message) {
+      const { backend, length } = message;
+      if (message.type === "solve-unit") {
+        if (message.warmup) {
+          setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+            benchmarkCandidatesPerSecond: 1, benchmarkElapsedSeconds: 1, benchmarkCandidateCount: 1 } }));
+        } else {
+          setImmediate(() => {
+            for (let index = 1; index <= 400; index++) {
+              const elapsedSeconds = index * 0.075;
+              this.onmessage?.({ data: { type: "solve-progress", backend: "webgpu", completed: String(index * 75_000),
+                total: "50000000", elapsedSeconds, rate: index === 1 ? 100_000_000 : 1_000_000 } });
+            }
+          });
+        }
+        return;
+      }
       if (length === 1) {
         setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
           backend, candidateIdsPerSecond: 1, elapsedSeconds: 1, candidateIdsVisited: 1,

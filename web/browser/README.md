@@ -8,7 +8,12 @@ dedicated Web Worker. The candidate evaluator can also try WebGPU with
 full-space range search can use the parallel WGSL kernel in
 `solver-search.wgsl`; candidates exceeding its 256-instruction slice complete
 through the exact packed WASM aggregate evaluator. CPU-only search remains
-available for comparison. The React client connects this evaluator surface to
+available for comparison. Assigned length-16 campaign ranges use the separate
+parallel `solver-search-wide.wgsl` kernel with split 64-bit candidate IDs;
+candidates that exceed the GPU instruction budget complete through the exact
+resumable WASM evaluator. Device speed checks exercise this same length-16
+assigned-range path rather than extrapolating from the short full-space search.
+The React client connects this evaluator surface to
 the local campaign service without starting compute on page load.
 
 Run configuration supports Auto or an explicit CPU worker count from one to
@@ -121,6 +126,7 @@ npm run test:controllers       # Browser controller/helper node:test cases
 npm run test:app               # App Playwright project
 npm run test:e2e               # App and isolated local-service Playwright projects
 npm run test:gpu               # WebGPU project; needs supported GPU/browser setup
+npm run benchmark:gpu:length16 # bounded CPU/WebGPU comparison for assigned length-16 ranges
 npm run test:e2e:local         # Seeded live journey against an explicit local origin
 npm run test:all               # Controller, service, and ordinary browser checks
 npm run playwright:ui:desktop  # Unified test tree in a desktop window

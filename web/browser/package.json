@@ -27,6 +27,7 @@
     "test:all": "npm run test:controllers && npm --prefix ../local test && npm test",
     "benchmark": "node benchmark-search.js",
     "benchmark:gpu": "node benchmark-search.js --backend=webgpu",
+    "benchmark:gpu:length16": "node benchmark-assigned-length16.js",
     "pretest:e2e": "npm --prefix ../../shared run generate",
     "test:e2e": "node scripts/playwright-run.js --project=app --project=service",
     "pretest:headed": "npm --prefix ../../shared run generate",

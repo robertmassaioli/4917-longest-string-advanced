@@ -508,7 +508,141 @@ async function waitForGpuReadback(readbackPromise) {
   }
 }
 
+async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity) {
+  const length = assignment.length;
+  if (length !== 16) throw new RangeError("wide WebGPU assigned-range search requires length 16");
+  const start = BigInt(assignment.interval.startId);
+  const end = BigInt(assignment.interval.endId);
+  const domainEnd = 1n << 64n;
+  const suffixSize = 1n << 36n;
+  if (start < 0n || end <= start || end > domainEnd) throw new RangeError("invalid assigned interval");
+  const prefixStart = (start >> 36n) << 36n;
+  const prefixEnd = prefixStart + suffixSize;
+  if (start < prefixStart || end > prefixEnd)
+    throw new RangeError("assigned interval crosses its seven-nibble prefix range");
+  if (!self.navigator?.gpu) throw new Error("WebGPU is unavailable in this worker");
+
+  const adapter = await gpuTimeout(self.navigator.gpu.requestAdapter(), "adapter request");
+  if (!adapter) throw new Error("No usable WebGPU adapter");
+  const device = await gpuTimeout(adapter.requestDevice(), "device request");
+  const batchSize = 8192;
+  const totals = createUnitTotals();
+  const gpuBudgets = { low: 8, balanced: 64, high: 256 };
+  const budget = gpuBudgets[intensity] ?? gpuBudgets.balanced;
+  const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
+  const batchBytes = batchSize * 3 * Uint32Array.BYTES_PER_ELEMENT;
+  let uniform, output, readback, mapped = false, Module, outPtr;
+  let gpuCandidates = 0;
+  let gpuFallbackCandidates = 0;
+  let started = 0;
+  try {
+    const shaderText = await gpuTimeout(fetch(new URL("./solver-search-wide.wgsl", import.meta.url)).then(response => {
+      if (!response.ok) throw new Error(`could not load solver-search-wide.wgsl (${response.status})`);
+      return response.text();
+    }), "shader load");
+    const shader = device.createShaderModule({ code: shaderText });
+    const info = await gpuTimeout(shader.getCompilationInfo(), "shader compilation");
+    const errors = info.messages.filter(message => message.type === "error");
+    if (errors.length) throw new Error(`WGSL compilation failed: ${errors.map(error => error.message).join("; ")}`);
+    const pipeline = device.createComputePipeline({ layout: "auto", compute: { module: shader, entryPoint: "search" } });
+    uniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    output = device.createBuffer({ size: batchBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    readback = device.createBuffer({ size: batchBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const bind = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: output } },
+    ] });
+    Module = await machine();
+    outPtr = Module._malloc(24);
+
+    const dispatch = async (batchStart, count) => {
+      const reason = stopCheck();
+      if (reason) return { stop: reason };
+      const { lo, hi } = splitU64(batchStart.toString());
+      device.queue.writeBuffer(uniform, 0, new Uint32Array([lo, hi, count, 16, budget]));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bind);
+      pass.dispatchWorkgroups(Math.ceil(count / 64));
+      pass.end();
+      encoder.copyBufferToBuffer(output, 0, readback, 0, count * 3 * Uint32Array.BYTES_PER_ELEMENT);
+      device.queue.submit([encoder.finish()]);
+      const mappedSuccessfully = await waitForGpuReadback(readback.mapAsync(GPUMapMode.READ).then(() => true));
+      if (!mappedSuccessfully) return { stop: "cancelled" };
+      mapped = true;
+      const values = new Uint32Array(readback.getMappedRange().slice(0));
+      readback.unmap();
+      mapped = false;
+      return { values };
+    };
+
+    // Confirm 64-bit nibble decoding and readback against the exact evaluator
+    // before using any GPU outcome for campaign work.
+    const fixtureId = 0x8000_0000_0000_0000n;
+    const fixtureProgram = decodeProgramId(fixtureId.toString(), 16).slice(0, 2);
+    const wasmFixture = await evaluateWasmCandidate(Module, fixtureProgram, outPtr, stopCheck, instructionsPerSlice);
+    if (typeof wasmFixture === "string") return { [wasmFixture]: true };
+    if (wasmFixture.status !== 0 || wasmFixture.score !== 1n)
+      throw new Error("WASM length-16 known-fixture self-test did not halt with score 1");
+    const gpuFixture = await dispatch(fixtureId, 1);
+    if (gpuFixture.stop) return { [gpuFixture.stop]: true };
+    if (gpuFixture.values[0] !== 0 || gpuFixture.values[1] !== 1 || gpuFixture.values[2] !== 0)
+      throw new Error("WebGPU length-16 known-fixture self-test disagreed with exact WASM");
+
+    const total = end - start;
+    started = performance.now();
+    let completed = 0n;
+    for (let batchStart = start; batchStart < end;) {
+      const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
+      const result = await dispatch(batchStart, count);
+      if (result.stop) return { [result.stop]: true };
+      const values = result.values;
+      for (let index = 0; index < count; index++) {
+        const id = batchStart + BigInt(index);
+        const offset = index * 3;
+        const status = values[offset];
+        const score = (BigInt(values[offset + 2]) << 32n) | BigInt(values[offset + 1]);
+        if (status === 4) {
+          totals.pruned++;
+        } else if (status === 2) {
+          gpuFallbackCandidates++;
+          const program = decodeProgramId(id.toString(), 16);
+          const exact = await evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice);
+          if (typeof exact === "string") return { [exact]: true };
+          recordUnitCandidate(totals, id, length, exact.status, exact.score);
+        } else if (status === 0 || status === 1) {
+          gpuCandidates++;
+          recordUnitCandidate(totals, id, length, status, score);
+        } else if (status === 3) {
+          totals.errors++;
+        } else {
+          throw new Error(`WebGPU returned unknown candidate status ${status}`);
+        }
+      }
+      completed += BigInt(count);
+      batchStart += BigInt(count);
+      const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
+      self.postMessage({ type: "solve-progress", completed: completed.toString(), total: total.toString(),
+        backend: "webgpu", elapsedSeconds, rate: Math.round(Number(completed) / elapsedSeconds),
+        gpuCandidates, gpuFallbackCandidates });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    const reason = stopCheck();
+    if (reason) return { [reason]: true };
+    const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
+    return { ...(await makeUnitResponse(assignment, totals, "webgpu")), gpuCandidates, gpuFallbackCandidates,
+      benchmarkElapsedSeconds: elapsedSeconds, benchmarkCandidateCount: Number(total),
+      benchmarkCandidatesPerSecond: Math.round(Number(total) / elapsedSeconds) };
+  } finally {
+    if (mapped) { try { readback.unmap(); } catch { /* The device may already be lost. */ } }
+    if (outPtr !== undefined) Module._free(outPtr);
+    uniform?.destroy(); output?.destroy(); readback?.destroy();
+    device.destroy();
+  }
+}
+
 async function solveAssignedUnitGpu(assignment, stopCheck, intensity) {
+  if (assignment.length === 16) return solveAssignedUnitGpuWide(assignment, stopCheck, intensity);
   const length = assignment.length;
   if (!Number.isInteger(length) || length < 1 || length > 8)
     throw new RangeError("assigned-unit WebGPU supports lengths 1 through 8");

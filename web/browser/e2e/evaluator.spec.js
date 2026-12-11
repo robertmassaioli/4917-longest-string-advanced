@@ -1234,19 +1234,30 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
   }
 });
 
-test("WebGPU worker rejects unsupported length-16 campaign ranges @webgpu", async ({ page }) => {
+test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate IDs @webgpu", async ({ page }) => {
+  test.setTimeout(120_000);
   await page.goto("/");
-  const assignment = syntheticAssignment(16, 1n << 60n, (1n << 60n) + CANDIDATE_RANGE_SIZE);
-  const errorMessage = await page.evaluate(assignment => new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
-    const timeout = setTimeout(() => { worker.terminate(); reject(new Error("GPU length guard timed out")); }, 10_000);
-    worker.onmessage = ({ data }) => {
-      if (data.type === "error") { clearTimeout(timeout); worker.terminate(); resolve(data.message); }
-      else if (data.type === "solve-result") { clearTimeout(timeout); worker.terminate(); resolve("unexpected success"); }
-    };
-    worker.postMessage({ type: "solve-unit", assignment, backend: "gpu", intensity: "balanced" });
-  }), assignment);
-  expect(errorMessage).toContain("WebGPU supports lengths 1 through 8");
+  const cases = [
+    // Contains [OUTPUT, HALT] at the 64-bit domain start and exercises the
+    // full length-16 decode while the candidate IDs stay above 2^63.
+    { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0008n },
+    // Crosses the low-word carry boundary within the same seven-nibble prefix.
+    { start: 0x8000_0000_ffff_fffen, end: 0x8000_0001_0000_0006n },
+    // Nine NOPs before OUTPUT exceeds the low-intensity GPU budget and must
+    // finish through exact WASM continuation.
+    { start: 0x7777_7777_7800_0000n, end: 0x7777_7777_7800_0001n, intensity: "low", fallback: true },
+    // Exercises the inclusive final candidate and exclusive endpoint 2^64.
+    { start: (1n << 64n) - 4n, end: 1n << 64n },
+  ];
+  for (const { start, end, intensity, fallback } of cases) {
+    const assignment = syntheticAssignment(16, start, end);
+    const selectedIntensity = intensity ?? "high";
+    const cpu = await evaluateAssignedUnit(page, assignment, "cpu", selectedIntensity);
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity);
+    expect(gpu.backendUsed).toBe("webgpu");
+    expect(gpu.result).toEqual(cpu.result);
+    if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
+  }
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {

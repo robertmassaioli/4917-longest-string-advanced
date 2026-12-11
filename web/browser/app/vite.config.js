@@ -24,6 +24,7 @@ const backendAssets = [
   "/wasm-completion-worker.js",
   "/solver.wgsl",
   "/solver-search.wgsl",
+  "/solver-search-wide.wgsl",
   "/wasm",
 ];
 
