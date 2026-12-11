@@ -5,16 +5,16 @@ export interface CertifiedSuffixRange {
   rangeEnd: bigint;
   representativeId: bigint;
   candidateCount: bigint;
-  proofId: "entry-halt-pattern-sound-v1" | "silent-opcode-halt-pattern-sound-v1";
+  proofId: "entry-halt-pattern-sound-v1" | "silent-opcode-halt-pattern-sound-v1" | "print-zero-halt-pattern-sound-v1";
   outcome: "halted";
-  score: "0";
+  score: "0" | "1";
 }
 
 /**
- * Apply only the suffix-generalisation shapes backed by the checked Lean rules
- * `entryHaltPattern_sound` and `silentThenHaltPattern_sound`. These families
- * score zero, below the known one-character candidate `8,0,...`, so they
- * cannot contain a winner. Unsupported representatives stay dispatchable;
+ * Apply only suffix-generalisation shapes backed by checked Lean rules. The
+ * zero-score families are below the known one-character candidate `8,0,...`;
+ * the `8000000` family scores one and is below the known two-character
+ * candidate `8,F,0,...`. Unsupported representatives stay dispatchable;
  * observed access alone never certifies a range.
  */
 export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigint): CertifiedSuffixRange | undefined {
@@ -40,6 +40,13 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
     // The silent-opcode/HALT proof constrains only cells 0 and 1. Certify the
     // rest of this leading-byte family at once (2^20 candidate ranges).
     rangeEnd = ((rangeStart >> 56n) + 1n) << 56n;
+  } else if (candidate.startsWith("8000000")) {
+    proofId = "print-zero-halt-pattern-sound-v1";
+    // PRINT at cell 0 reads the fixed zero in cell 1; cell 2 halts. This
+    // entire seven-nibble prefix therefore emits one character regardless
+    // of the nine cells leased to a client. A known 8,F,0 candidate scores
+    // two characters, so no member of this family can win.
+    rangeEnd = rangeStart + candidateRangeSize;
   } else return undefined;
   if (!proofId) return undefined;
 

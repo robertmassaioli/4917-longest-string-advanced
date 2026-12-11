@@ -74,6 +74,19 @@ Long mixed-outcome run on prefix `deadbee`, high intensity, batch size 65,536,
   fallback. The outcome totals account for all 41,943,040 candidates.
 - The first 8,192 candidates matched the exact CPU result summary.
 
+## Allocator eligibility correction
+
+The benchmark builds assignments directly and does not call the server
+allocator. The `8000000` sample therefore measured a GPU input that the server
+would still have leased before this correction. The local allocator now
+applies a Lean-proved certificate for this prefix: `[8,0,0]` prints one
+character and halts for every suffix value, while the known `[8,F,0]`
+candidate scores two. The full `8000000` nine-nibble range is now skipped
+server-side, and the regression test verifies that the next lease starts at
+prefix `8000001`. Use `deadbee` for performance measurements representative of
+currently dispatchable ranges; keep `8000000` only as a synthetic kernel
+stress case.
+
 ## Guardrails and verification
 
 - `npm run test:gpu -- --grep="assigned-unit WebGPU searches length-16|length-16 range sends timed progress"` — **2 passed**.

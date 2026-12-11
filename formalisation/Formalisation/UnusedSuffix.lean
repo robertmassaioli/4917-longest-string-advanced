@@ -47,6 +47,13 @@ def silentThenHaltPattern : MemoryPattern := fun cell =>
   else if cell.val = 1 then .oneOf [0]
   else .wildcard
 
+/-- PRINT 0 followed by HALT; all memory from cell 3 onward is irrelevant. -/
+def printZeroThenHaltPattern : MemoryPattern := fun cell =>
+  if cell.val = 0 then .oneOf [8]
+  else if cell.val = 1 then .oneOf [0]
+  else if cell.val = 2 then .oneOf [0]
+  else .wildcard
+
 /-- The historical Haskell pattern observed for the all-zero tail example:
 it also allows two-cell LOAD opcodes 9 and 10 in cell 0. -/
 def historicalHaskellPattern : MemoryPattern := fun cell =>
@@ -155,6 +162,32 @@ theorem silentThenHaltPattern_sound (memory : Memory) (fuel : Nat)
           rw [runFuel]
           simp only [hStep.2.1, hStep.1]
           exact hHalted
+
+/-- The PRINT-zero/HALT family emits exactly one character for every choice
+of cells 3 through 15. -/
+theorem printZeroThenHaltPattern_sound (memory : Memory)
+    (hPattern : matchesMemoryPattern printZeroThenHaltPattern memory) :
+    ∃ finalState, runMemory 3 memory = .halted finalState [0] := by
+  have h0 : memory 0 = (8 : Nibble) := by
+    have h := hPattern 0
+    simpa [matchesMemoryPattern, printZeroThenHaltPattern] using h
+  have h1 : memory 1 = (0 : Nibble) := by
+    have h := hPattern 1
+    simpa [matchesMemoryPattern, printZeroThenHaltPattern] using h
+  have h2 : memory 2 = (0 : Nibble) := by
+    have h := hPattern 2
+    simpa [matchesMemoryPattern, printZeroThenHaltPattern] using h
+  have h0v : (memory (0 : PC)).val = 8 := by rw [h0]; decide
+  let initial : MachineState := { memory := memory, r0 := 0, r1 := 0, pc := 0 }
+  have hPrint : step initial = ⟨{ initial with pc := 2 }, false, some 0⟩ := by
+    simp [initial, step, pcAdd, h0v, h1]
+  have hHaltedTail : runFuel 2 ({ initial with pc := 2 } : MachineState) [0] =
+      .halted ({ initial with pc := 3 } : MachineState) [0] := by
+    simp [runFuel, step, pcAdd, initial, h2]
+  refine ⟨{ initial with pc := 3 }, ?_⟩
+  change runFuel 3 initial [] = .halted { initial with pc := 3 } [0]
+  rw [runFuel, hPrint]
+  exact hHaltedTail
 
 /-- LOAD R0 and LOAD R1 are sound substitutes in this observed shape: each
 consumes the same two cells, the loaded register is never read, PRINT emits

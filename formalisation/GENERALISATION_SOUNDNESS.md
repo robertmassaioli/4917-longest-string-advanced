@@ -33,7 +33,13 @@ equivalence relation and needs its own proof.
    before any register can be observed.
 3. **ADD followed by HALT.** This is the specific `{1}, {0}, *, …, *` instance
    of the broader rule above.
-4. **Same-width LOAD register swap in the observed LOAD/PRINT/HALT shape.**
+4. **PRINT 0 followed by HALT.** If cells 0–2 are `[8,0,0]`, the machine
+   emits the single character `0` and halts. Cells 3–15 can vary freely.
+   `printZeroThenHaltPattern_sound` proves the exact output and termination
+   for every matching memory. The server uses this certificate for the
+   `8000000` seven-nibble prefix: its nine-nibble suffix cannot affect that
+   trace, and the family is below the known two-character candidate `[8,F,0]`.
+5. **Same-width LOAD register swap in the observed LOAD/PRINT/HALT shape.**
    In `[9 or 10, 0, 8, x, 0, …]` for `x ∈ {10,…,15}`, either LOAD opcode
    reaches the same PRINT and HALT, and every suffix after cell 4 is unused.
    Lean proves the exact emitted value is `x` and the character score is 2.

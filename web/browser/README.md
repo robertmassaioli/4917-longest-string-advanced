@@ -151,9 +151,12 @@ counts are separate, and a CPU run over the same initial interval verifies
 that result summaries match. To exercise a long WebGPU run and its 10-second
 heartbeats without an hours-long CPU comparison, use a small `--cpu-count=`,
 for example `--count=33554432 --cpu-count=8192 --prefix=deadbee`. The default
-prefix has a mix of direct GPU results and exact-WASM fallbacks; `8000000` is a
-useful GPU-only microbenchmark but yields the same winning score for every
-candidate and can consume substantial memory on large samples.
+prefix has a mix of direct GPU results and exact-WASM fallbacks. `8000000`
+remains useful as a synthetic GPU-only kernel benchmark, but the local server
+now certifies and skips that prefix because every suffix member prints only
+`0` and halts; the benchmark constructs its assignment directly and bypasses
+the server allocator. Large samples on this prefix also return one tied result
+per candidate and can consume substantial browser memory.
 
 `test:all` runs browser controller/helper `node:test` cases, then
 `web/local`'s service/evaluator suite, then the ordinary Playwright `app` and

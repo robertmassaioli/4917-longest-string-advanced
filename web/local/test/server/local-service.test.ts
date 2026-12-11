@@ -270,6 +270,22 @@ test("certified suffixes are derived from the cursor and leave no per-range rows
   db.close();
 });
 
+test("the 8000000 PRINT-zero family is generalized server-side and never leased", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const familyStart = 0x8000000n << 36n;
+  const db = new Database(h.databasePath);
+  db.prepare("UPDATE campaigns SET next_id=? WHERE campaign_id=?").run(familyStart.toString(), "campaign-1");
+  db.close();
+
+  const result = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1",
+    requestId: "skip-print-zero-family", requestedRanges: 1 });
+  assert.equal(result.status, "leased");
+  if (result.status !== "leased") return;
+  assert.equal(BigInt(result.assignment.interval.startId), familyStart + RANGE,
+    "the 8000000 prefix range is accounted for by its representative certificate, not sent to the client");
+  assert.equal((BigInt(result.assignment.interval.startId) >> 36n).toString(16), "8000001");
+});
+
 test("length-16 campaign cursor can allocate the final range to exclusive endpoint 2^64", async context => {
   const h = await harness(context), service = h.makeService(); setup(service);
   const db = new Database(h.databasePath);
