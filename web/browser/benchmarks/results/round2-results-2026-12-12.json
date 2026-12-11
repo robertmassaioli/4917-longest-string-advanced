@@ -87,7 +87,21 @@
           "reportedWinners": 0
         }
       },
-      "verdict": "accepted for promotion, pending exhaustive full 7/9 comparison"
+      "fullRangeConfirmation": {
+        "artifact": "full-7-nibble-suffix-deadbee-lane-mapped-gpu-only-2026-12-12.json",
+        "candidates": "68719476736",
+        "elapsedSeconds": 350.0101,
+        "searchCandidatesPerSecond": 196344784,
+        "endToEndCandidatesPerSecond": 196335696,
+        "fallbackCandidates": 0,
+        "heartbeatMessages": 34,
+        "outcomes": { "halted": "14484670665", "cycled": "54234806071", "pruned": "0", "errors": "0" },
+        "reportedWinners": 3,
+        "bestScore": "1314",
+        "exactlyMatchesOriginalFullRangeTotalsAndWinnerIds": true,
+        "speedupOverOriginalFullRange": 1.7702
+      },
+      "verdict": "accepted and promoted; exhaustive full 7/9 confirmation matched exact outcomes and winners"
     }
   ]
 }

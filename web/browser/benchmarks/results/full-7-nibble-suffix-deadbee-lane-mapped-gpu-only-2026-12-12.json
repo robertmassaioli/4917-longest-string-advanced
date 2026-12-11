@@ -1,0 +1,75 @@
+{
+  "schema": "4917-length16-assigned-benchmark-v3",
+  "prefix": "deadbee",
+  "assignmentShape": {
+    "programLengthNibbles": 16,
+    "assignedPrefixNibbles": 7,
+    "searchedSuffixNibbles": 9,
+    "suffixCandidates": "68719476736",
+    "sampledCandidates": 68719476736,
+    "sampledFraction": 1
+  },
+  "interval": {
+    "startId": "16045690916672897024",
+    "endId": "16045690985392373760"
+  },
+  "candidates": 68719476736,
+  "repeats": 1,
+  "progressIntervalMs": 10000,
+  "batchSize": 1048576,
+  "intensity": "high",
+  "backend": "gpu",
+  "measurement": {
+    "medianEndToEndElapsedSeconds": 350.0101,
+    "medianEndToEndCandidatesPerSecond": 196335696,
+    "medianSearchElapsedSeconds": 349.9939,
+    "medianSearchCandidatesPerSecond": 196344784,
+    "searchRateRange": {
+      "min": 196344784,
+      "max": 196344784
+    },
+    "endToEndElapsedRangeSeconds": {
+      "min": 350.0101,
+      "max": 350.0101
+    },
+    "cpuFallbackCandidates": 0,
+    "gpuCandidates": 68719476736,
+    "phaseMilliseconds": {
+      "firstPass": 282196.5999929905,
+      "secondPass": 0,
+      "summaryMerge": 6870.699974536896,
+      "compaction": 66536.50000238419,
+      "exactWasmFallback": 0
+    },
+    "heartbeatMessages": 34,
+    "progressMessages": 35,
+    "outcomes": {
+      "halted": "14484670665",
+      "cycled": "54234806071",
+      "pruned": "0",
+      "errors": "0"
+    },
+    "reportedWinners": 3,
+    "winnersByLength": {
+      "16": {
+        "bestScore": "1314",
+        "winnerIds": [
+          "16045690964564195352",
+          "16045690964564195368",
+          "16045690964564195448"
+        ]
+      }
+    }
+  },
+  "correctnessCoveredBySeparateAssignedBackendParityTests": true,
+  "endToEndIncludesWorkerStartup": true,
+  "endToEndIncludesWasmInitialization": false,
+  "endToEndIncludesGpuShaderCompilation": true,
+  "baselineComparison": {
+    "source": "full-7-nibble-suffix-deadbee-floyd-gpu-only-2026-12-12.json",
+    "baselineSeconds": 619.5098,
+    "baselineCandidatesPerSecond": 110925568,
+    "speedup": 1.7702,
+    "outcomesAndAllThreeWinnerIdsMatch": true
+  }
+}
