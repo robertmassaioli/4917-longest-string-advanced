@@ -770,8 +770,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
           throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
         recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
       }
+      completedCandidates += BigInt(count - combined.fallbacks.length);
       phase = "wasm-fallback";
-      for (const item of combined.fallbacks) {
+      for (let fallbackIndex = 0; fallbackIndex < combined.fallbacks.length; fallbackIndex++) {
+        const item = combined.fallbacks[fallbackIndex];
         const candidateId = item.candidateId;
         if (item.effectiveLength !== effectiveLengthForId(candidateId, length))
           throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
@@ -781,8 +783,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         wasmFallbackMs += performance.now() - fallbackStarted;
         if (typeof exact === "string") return { [exact]: true };
         recordUnitCandidate(totals, candidateId, length, exact.status, exact.score);
+        completedCandidates++;
+        if ((fallbackIndex + 1) % 64 === 0)
+          await new Promise(resolve => setTimeout(resolve, 0));
       }
-      completedCandidates += BigInt(count);
       batchStart += BigInt(count);
       phase = "webgpu-batch";
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
