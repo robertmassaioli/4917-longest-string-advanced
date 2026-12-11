@@ -26,5 +26,6 @@
 - GPU-exclusive lock was acquired and released by the existing runner for each benchmark.
 - Fresh-worktree setup initially lacked WASM artifacts; after installing browser/local/shared dependencies and building WASM, the fixed evaluator completed successfully.
 - The previous campaign's exhaustive seven/nine benchmark is the reference exact outcome/winner set. Repeated evaluator's aggregate outcomes/winners matched the stored 100M sample artifact.
+- The repeated baseline output is stored in `results/baseline-7-prefix-deadbee-100m-floyd-gpu-only-2026-12-12.json`.
 
 Candidates are pending implementation and isolated measurement. No candidate is accepted until its correctness checks pass.
