@@ -406,14 +406,21 @@ function effectiveLengthForId(id, declaredLength) {
 function recordUnitCandidate(totals, id, declaredLength, status, score = 0n) {
   if (status === 0) {
     totals.halted++;
-    const key = String(effectiveLengthForId(id, declaredLength));
-    const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [] };
-    if (bucket.bestScore === null || score > bucket.bestScore) {
-      bucket.bestScore = score;
-      bucket.winners = [{ id: id.toString() }];
-    } else if (score === bucket.bestScore) bucket.winners.push({ id: id.toString() });
+    recordUnitWinner(totals, id, declaredLength, score);
   } else if (status === 1) totals.cycled++;
   else totals.errors++;
+}
+
+// GPU tile summaries account for all terminal outcomes in bulk. Compacted
+// GPU winners only need to populate winner buckets; incrementing `halted`
+// again here would count every retained winner twice.
+function recordUnitWinner(totals, id, declaredLength, score) {
+  const key = String(effectiveLengthForId(id, declaredLength));
+  const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [] };
+  if (bucket.bestScore === null || score > bucket.bestScore) {
+    bucket.bestScore = score;
+    bucket.winners = [{ id: id.toString() }];
+  } else if (score === bucket.bestScore) bucket.winners.push({ id: id.toString() });
 }
 
 async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason = null) {
@@ -725,7 +732,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         } else {
           if (item.outputScore !== result.bestByLength[item.effectiveLength - 1])
             throw new Error(`WebGPU compacted non-maximum score for effective length ${item.effectiveLength}`);
-          recordUnitCandidate(totals, candidateId, length, 0, BigInt(item.outputScore));
+          recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
         }
       }
       if (compactedFallbacks !== result.pendingCount)

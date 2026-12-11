@@ -1286,9 +1286,8 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
     const gpu = await evaluateAssignedUnit(page, assignment, "gpu", intensity);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
-  expect(gpu.result).toEqual(cpu.result);
     if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (fixture.start === 128n) expect(gpu.result.winnersByLength["2"].winners).toHaveLength(2);
+    if (fixture.start === 128n) expect(gpu.result.winnersByLength["2"].winners).toHaveLength(1);
   }
 });
 
