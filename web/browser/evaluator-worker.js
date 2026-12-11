@@ -3,6 +3,7 @@ import { decodeProgramId, splitU64 } from "./candidate-range.js";
 import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
   mergeWasmCompletion } from "./wasm-completion-pool.js";
 import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
+import { shouldReportAssignedCpuProgress, shouldYieldAssignedCpu } from "./assigned-cpu-progress.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries,
   WIDE_GPU_SECOND_PASS_BUDGET, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
@@ -475,6 +476,8 @@ async function solveAssignedUnitCpu(assignment, stopCheck, intensity) {
   const outPtr = Module._malloc(24);
   const totals = createUnitTotals();
   const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
+  let lastYieldAt = performance.now();
+  let lastProgressAt = lastYieldAt;
   try {
     let id = start;
     while (id < end) {
@@ -490,9 +493,16 @@ async function solveAssignedUnitCpu(assignment, stopCheck, intensity) {
         recordUnitCandidate(totals, id, length, evaluated.status, evaluated.score);
       }
       id++;
-      if ((id - start) % 10n === 0n || id === end) {
-        self.postMessage({ type: "solve-progress", completed: (id - start).toString(), total: (end - start).toString() });
+      const completed = id - start;
+      const total = end - start;
+      const now = performance.now();
+      if (shouldReportAssignedCpuProgress(completed, total, now, lastProgressAt)) {
+        self.postMessage({ type: "solve-progress", completed: completed.toString(), total: total.toString() });
+        lastProgressAt = now;
+      }
+      if (shouldYieldAssignedCpu(completed, total, now, lastYieldAt)) {
         await new Promise(resolve => setTimeout(resolve, 0));
+        lastYieldAt = performance.now();
       }
     }
     const reason = stopCheck();
