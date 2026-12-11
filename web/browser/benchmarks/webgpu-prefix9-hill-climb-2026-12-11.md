@@ -41,7 +41,8 @@ Round 1 will compare candidates 1–3 independently from the same baseline. Only
 | R1-C1 GPU summary | `codex/webgpu-prefix9-r1-gpu-summary` / `28b4e66` (+ uncommitted static-asset fix) | GPU-side reductions and sparse result compaction reduce readback/JS work | 100M high-intensity sample exceeded the benchmark's 30s limit | targeted assigned-range GPU E2E passed; 29 unit tests passed; full app suite 62 passed / 2 failed in unrelated device-speed and volunteer UI expectations | no score; timed out | rejected: summary and compaction each use a single invocation that scans the full batch |
 | R1-C2 packed result | `codex/webgpu-prefix9-r1-packed-result` / `c26a369` | Compress per-candidate status/score output | fixed 100M; 23.969s | targeted GPU E2E passed; 8 result/backend unit tests passed | 4.172M/s end-to-end | rejected: +0.18% versus baseline, within noise |
 | R1-C3 host ID loop | `codex/webgpu-prefix9-r1-host-id-loop` / `84f2fa6` | Remove BigInt/string work from every host-side candidate record | fixed 100M; 21.6025s | targeted GPU E2E passed; 26 pure unit tests passed | **4.629M/s end-to-end**, +11.2% versus baseline | keep as current best candidate; still 21.6x below target |
-| R2-C1 tiled parallel summary | `codex/webgpu-prefix9-r2-tiled-summary-2026-12-11` / pending | Parallel per-tile outcome counts and score maxima, then hierarchical reduction and ordered sparse compaction | pending | pending | pending | in implementation; GPU lane reserved for orchestrated tests |
+| R2-C1 tiled parallel summary | `codex/webgpu-prefix9-r2-tiled-summary-2026-12-11` / `2b4266e` | Parallel per-tile outcome counts and score maxima, then hierarchical reduction and ordered sparse compaction | GPU differential run failed: wide-prefix fixture returned 16 halted vs exact WASM 8; no benchmark | failed GPU differential; legacy tie assertion also corrected in follow-up | no score | fix requested; not eligible until serialized GPU checks pass |
+| R2-C2 direct storage + packed init | `codex/webgpu-prefix9-r2-direct-storage-2026-12-11` / `b9d2608` + `44736fd` | Plain unique-slot stores, direct packed memory initialization, shared-prefix runnable-op fast path | fixed 100M; 24.0585s | 2 assigned-unit GPU differential tests passed after correcting the all-pruned fixture assertion | 4.157M/s end-to-end; 4.354M/s in-worker | rejected: 10.2% slower than R1-C3 best; fixed benchmark prefix contains a runnable op, so prefix pruning did not help this sample |
 
 ### Round 1 interpretation
 
@@ -52,3 +53,9 @@ The R1-C1 full application test run had two failures unrelated to the candidate 
 ## Candidate reports
 
 Detailed round notes and exact results will be added here as each candidate is implemented and evaluated.
+
+### Round 2 interim results
+
+R2-C2's shader was correct on the assigned-unit WebGPU checks. The first run found a test assertion that contradicted its all-statically-pruned fixture; the fixture now expects zero dynamically evaluated candidates, while still comparing the entire result against exact WASM. The fixed 100M benchmark completed in 24.0585s, slower than both baseline and R1-C3. The direct-store/prefix optimization is therefore rejected for the campaign's fixed real-range sample.
+
+R2-C1 compiled and executed, but the GPU differential found duplicate counted outcomes in the tiled summary path (16 halted versus 8 from WASM for one wide-ID fixture). No speed result is valid until that correctness defect is fixed and the serialized GPU checks pass.
