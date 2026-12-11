@@ -1,0 +1,68 @@
+{
+  "schema": "4917-length16-assigned-benchmark-v3",
+  "prefix": "deadbee",
+  "assignmentShape": {
+    "programLengthNibbles": 16,
+    "assignedPrefixNibbles": 7,
+    "searchedSuffixNibbles": 9,
+    "suffixCandidates": "68719476736",
+    "sampledCandidates": 68719476736,
+    "sampledFraction": 1
+  },
+  "interval": {
+    "startId": "16045690916672897024",
+    "endId": "16045690985392373760"
+  },
+  "candidates": 68719476736,
+  "repeats": 1,
+  "progressIntervalMs": 10000,
+  "batchSize": 1048576,
+  "intensity": "high",
+  "backend": "gpu",
+  "measurement": {
+    "medianEndToEndElapsedSeconds": 619.5098,
+    "medianEndToEndCandidatesPerSecond": 110925568,
+    "medianSearchElapsedSeconds": 619.4601,
+    "medianSearchCandidatesPerSecond": 110934468,
+    "searchRateRange": {
+      "min": 110934468,
+      "max": 110934468
+    },
+    "endToEndElapsedRangeSeconds": {
+      "min": 619.5098,
+      "max": 619.5098
+    },
+    "cpuFallbackCandidates": 0,
+    "gpuCandidates": 68719476736,
+    "phaseMilliseconds": {
+      "firstPass": 546685.8000127077,
+      "secondPass": 0,
+      "summaryMerge": 8226.600011348724,
+      "compaction": 71236.1999913454,
+      "exactWasmFallback": 0
+    },
+    "heartbeatMessages": 61,
+    "progressMessages": 62,
+    "outcomes": {
+      "halted": "14484670665",
+      "cycled": "54234806071",
+      "pruned": "0",
+      "errors": "0"
+    },
+    "reportedWinners": 3,
+    "winnersByLength": {
+      "16": {
+        "bestScore": "1314",
+        "winnerIds": [
+          "16045690964564195352",
+          "16045690964564195368",
+          "16045690964564195448"
+        ]
+      }
+    }
+  },
+  "correctnessCoveredBySeparateAssignedBackendParityTests": true,
+  "endToEndIncludesWorkerStartup": true,
+  "endToEndIncludesWasmInitialization": false,
+  "endToEndIncludesGpuShaderCompilation": true
+}

@@ -59,3 +59,7 @@ A GPU-only 100,000,000-candidate sample for prefix `DEADBEE` completed in **0.88
 ### Decision
 
 The experiment succeeds: exact Floyd detection removes the long serial WASM tail and improves the tested exhaustive range by more than 22× while preserving outcomes and winners. This remains on the isolated experiment branch; it has not been merged into another worktree.
+
+### Exhaustive seven/nine assignment
+
+The full nine-nibble suffix for prefix `DEADBEE` completed on GPU in **619.5098 s** (**110.93M/s end-to-end**, **110.93M/s search-only**). All **68,719,476,736** candidates were processed with zero CPU fallback, zero pruned candidates, and zero errors. Outcomes were 14,484,670,665 halted and 54,234,806,071 cycled. The run reported three length-16 winners (best score 1,314); their IDs and all timing/progress metrics are stored in `results/full-7-nibble-suffix-deadbee-floyd-gpu-only-2026-12-12.json`. It emitted 61 heartbeat messages during the exhaustive search.
