@@ -4,10 +4,11 @@ struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
 
 @group(0) @binding(0) var<uniform> search_params: SearchParams;
 // One packed word per candidate: status in bits 0..2, 14-bit score in bits 3..16,
-// and effective length in bits 17..20 (enough for a 4,096-step pass).
+// and effective length in bits 17..20.
 @group(0) @binding(1) var<storage, read_write> candidate_results: array<u32>;
-// Twenty-one words per 256-candidate tile: four outcome counts, one fallback
-// count, and sixteen effective-length best scores.
+// Twenty-one words per 256-candidate tile: four outcome counts, one unresolved
+// count (which must remain zero with exact cycle detection), and sixteen
+// effective-length best scores.
 @group(0) @binding(2) var<storage, read_write> tile_summaries: array<u32>;
 @group(0) @binding(3) var<storage, read> candidate_ids: array<vec2<u32>>;
 
@@ -84,28 +85,38 @@ fn effective_length(id_lo: u32, id_hi: u32) -> u32 {
   return length;
 }
 fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
-  var state = State(0u, 0u, 0u, 0u, 0u);
+  var initial = State(0u, 0u, 0u, 0u, 0u);
   var has_output_or_store = false;
   for (var i = 0u; i < 16u; i += 1u) {
     let digit = nibble(id_lo, id_hi, i);
-    write_cell(&state, i, digit);
+    write_cell(&initial, i, digit);
     has_output_or_store = has_output_or_store || digit == 8u || digit == 11u || digit == 12u;
   }
   if (!has_output_or_store) { return vec2<u32>(4u, 0u); }
-  var tortoise = state;
-  var output_lo = 0u;
-  var output_hi = 0u;
-  var power = 1u;
-  var distance = 0u;
-  let budget = min(search_params.budget, 4096u);
-  for (var i = 0u; i < budget; i += 1u) {
-    let terminal = advance(&state, &output_lo, &output_hi);
-    if (terminal != 0u) { return vec2<u32>(select(0u, 3u, terminal == 3u), output_lo); }
-    distance += 1u;
-    if (same(tortoise, state)) { return vec2<u32>(1u, 0u); }
-    if (distance == power) { tortoise = state; power *= 2u; distance = 0u; }
+  var tortoise = initial;
+  var hare = initial;
+  var tortoise_output_lo = 0u;
+  var tortoise_output_hi = 0u;
+  var hare_output_lo = 0u;
+  var hare_output_hi = 0u;
+  // Exact Floyd detection: advance the tortoise once and hare twice per round.
+  // Track output alongside both paths so a halt reports its exact score without
+  // a second evaluator or a CPU/WASM completion pass.
+  loop {
+    let tortoise_terminal = advance(&tortoise, &tortoise_output_lo, &tortoise_output_hi);
+    if (tortoise_terminal != 0u) {
+      return vec2<u32>(select(0u, 3u, tortoise_terminal == 3u), tortoise_output_lo);
+    }
+    let hare_first_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
+    if (hare_first_terminal != 0u) {
+      return vec2<u32>(select(0u, 3u, hare_first_terminal == 3u), hare_output_lo);
+    }
+    let hare_second_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
+    if (hare_second_terminal != 0u) {
+      return vec2<u32>(select(0u, 3u, hare_second_terminal == 3u), hare_output_lo);
+    }
+    if (same(tortoise, hare)) { return vec2<u32>(1u, 0u); }
   }
-  return vec2<u32>(2u, output_lo);
 }
 
 @compute @workgroup_size(256)

@@ -8,24 +8,30 @@ const intensity = process.argv.find(argument => argument.startsWith("--intensity
 const repeatsValue = process.argv.find(argument => argument.startsWith("--repeats="))?.split("=", 2)[1] ?? "3";
 const progressIntervalValue = process.argv.find(argument => argument.startsWith("--progress-interval-ms="))?.split("=", 2)[1] ?? "10000";
 const batchSizeValue = process.argv.find(argument => argument.startsWith("--batch-size="))?.split("=", 2)[1] ?? "1048576";
+const timeoutValue = process.argv.find(argument => argument.startsWith("--timeout-ms="))?.split("=", 2)[1] ?? "30000";
 const count = Number(countValue);
 const repeats = Number(repeatsValue);
 const progressIntervalMs = Number(progressIntervalValue);
 const batchSize = Number(batchSizeValue);
-if (!Number.isSafeInteger(count) || count < 1 || BigInt(count) > (1n << 36n))
-  throw new RangeError("--count must be an integer from 1 through the full nine-nibble range (68719476736)");
+const timeoutMs = Number(timeoutValue);
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10)
   throw new RangeError("--repeats must be an integer from 1 through 10");
 if (!Number.isInteger(progressIntervalMs) || progressIntervalMs < 10 || progressIntervalMs > 60_000)
   throw new RangeError("--progress-interval-ms must be an integer from 10 through 60000");
 if (!Number.isInteger(batchSize) || batchSize < 1024 || batchSize > 1_048_576)
   throw new RangeError("--batch-size must be an integer from 1024 through 1048576");
-if (!/^[0-9a-fA-F]{7}$/.test(prefix)) throw new RangeError("--prefix must contain exactly seven hexadecimal nibbles");
+if (!Number.isInteger(timeoutMs) || timeoutMs < 30_000 || timeoutMs > 1_800_000)
+  throw new RangeError("--timeout-ms must be an integer from 30000 through 1800000");
+if (!/^[0-9a-fA-F]{7,8}$/.test(prefix)) throw new RangeError("--prefix must contain seven or eight hexadecimal nibbles");
 if (!["cpu", "gpu"].includes(backend)) throw new RangeError("--backend must be cpu or gpu");
 if (!["low", "balanced", "high"].includes(intensity)) throw new RangeError("--intensity must be low, balanced, or high");
 
+const suffixNibbles = 16 - prefix.length;
+const suffixCandidateCount = 1n << BigInt(4 * suffixNibbles);
+if (!Number.isSafeInteger(count) || count < 1 || BigInt(count) > suffixCandidateCount)
+  throw new RangeError(`--count must be from 1 through this prefix's full ${suffixNibbles}-nibble range (${suffixCandidateCount})`);
 const prefixId = BigInt(`0x${prefix}`);
-const prefixStart = prefixId << 36n;
+const prefixStart = prefixId << BigInt(4 * suffixNibbles);
 const makeAssignment = assignmentCount => ({
   protocolVersion: 3,
   kind: "assigned-interval",
@@ -44,6 +50,7 @@ const server = spawn("python3", ["-m", "http.server", "8137", "--bind", "127.0.0
   stdio: "ignore",
 });
 let browser;
+let progressTimer;
 try {
   browser = await chromium.launch({ headless: true,
     args: ["--enable-unsafe-webgpu", "--use-angle=metal"] });
@@ -64,14 +71,14 @@ try {
   }
 
   async function measure(backend, assignmentForRun) {
-    return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, batchSize }) => new Promise((resolve, reject) => {
+    return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, batchSize, timeoutMs }) => new Promise((resolve, reject) => {
       const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
       const started = performance.now();
       const progressMessages = [];
       const timeout = setTimeout(() => {
         worker.terminate();
         reject(new Error(`${backend} length-16 benchmark timed out`));
-      }, 30_000);
+      }, timeoutMs);
       worker.onmessage = ({ data }) => {
         if (data.type === "solve-progress") {
           window.__length16BenchmarkProgress = data;
@@ -104,11 +111,16 @@ try {
       };
       worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs, gpuBatchSize: batchSize,
         remainingMs: null, deadlineEpochMs: null });
-    }), { assignment: assignmentForRun, backend, intensity, progressIntervalMs, batchSize });
+    }), { assignment: assignmentForRun, backend, intensity, progressIntervalMs, batchSize, timeoutMs });
   }
 
   const runs = [];
+  progressTimer = setInterval(async () => {
+    const progress = await page.evaluate(() => window.__length16BenchmarkProgress ?? null).catch(() => null);
+    if (progress) console.log(JSON.stringify({ type: "progress", progress }));
+  }, 30_000);
   for (let index = 0; index < repeats; ++index) runs.push(await measure(backend, assignment));
+  clearInterval(progressTimer);
   const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const searchRates = runs.map(run => run.benchmarkCandidatesPerSecond ?? Math.round(count / run.elapsedSeconds));
   const searchTimes = runs.map(run => run.benchmarkElapsedSeconds ?? run.elapsedSeconds);
@@ -122,9 +134,9 @@ try {
   console.log(JSON.stringify({
     schema: "4917-length16-assigned-benchmark-v3",
     prefix: prefix.toLowerCase(),
-    assignmentShape: { programLengthNibbles: 16, assignedPrefixNibbles: 7, searchedSuffixNibbles: 9,
-      suffixCandidates: (1n << 36n).toString(), sampledCandidates: count,
-      sampledFraction: count / Number(1n << 36n) },
+    assignmentShape: { programLengthNibbles: 16, assignedPrefixNibbles: prefix.length, searchedSuffixNibbles: suffixNibbles,
+      suffixCandidates: suffixCandidateCount.toString(), sampledCandidates: count,
+      sampledFraction: count / Number(suffixCandidateCount) },
     interval: { startId: prefixStart.toString(), endId: (prefixStart + BigInt(count)).toString() },
     candidates: count,
     repeats,
@@ -158,6 +170,7 @@ try {
     endToEndIncludesGpuShaderCompilation: backend === "gpu",
   }));
 } finally {
+  if (progressTimer !== undefined) clearInterval(progressTimer);
   await browser?.close();
   server.kill("SIGTERM");
 }

@@ -80,13 +80,21 @@ test('wide GPU second-pass budget and packed score range cover 4,096 steps', () 
   });
 });
 
-test('wide GPU shader admits the configured second-pass budget above the first-pass cap', async () => {
+test('wide GPU shader uses exact tortoise-hare cycle detection without a step budget', async () => {
   const shader = await readFile(fileURLToPath(new URL('./solver-search-wide-tiled.wgsl', import.meta.url)), 'utf8');
-  assert.match(shader, /min\(search_params\.budget, 4096u\)/);
+  assert.match(shader, /var tortoise = initial/);
+  assert.match(shader, /var hare = initial/);
+  assert.match(shader, /advance\(&tortoise/);
+  assert.match(shader, /advance\(&hare/);
+  assert.match(shader, /same\(tortoise, hare\)/);
+  assert.doesNotMatch(shader, /budget = min\(search_params\.budget/);
   assert.match(shader, /search_params\.id_mode != 0u/);
-  assert.match(shader, /let budget = min\(search_params\.budget, 4096u\)/);
   assert.match(shader, /length_index >= 6u && output_score <= 15u/);
-  assert.ok(WIDE_GPU_SECOND_PASS_BUDGET > 256);
+  const worker = await readFile(fileURLToPath(new URL('./evaluator-worker.js', import.meta.url)), 'utf8');
+  const wideWorker = worker.slice(worker.indexOf('async function solveAssignedUnitGpuWide'),
+    worker.indexOf('async function solveAssignedUnitGpu('));
+  assert.doesNotMatch(wideWorker, /evaluateWasmCandidate/);
+  assert.match(wideWorker, /pendingCount !== 0/);
 });
 
 test('second pass resolves only compacted IDs, retains exact fallback, and preserves 64-bit carry', () => {

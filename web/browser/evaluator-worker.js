@@ -4,10 +4,9 @@ import { COMPLETION_BATCH_SIZE, COMPLETION_MAX_OUTSTANDING, WasmCompletionPool,
   mergeWasmCompletion } from "./wasm-completion-pool.js";
 import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { shouldReportAssignedCpuProgress, shouldYieldAssignedCpu } from "./assigned-cpu-progress.js";
-import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries,
-  WIDE_GPU_SECOND_PASS_BUDGET, wideGpuBatchLayout,
+import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
-  runWideGpuSecondPass, shouldRecordWideWinner } from "./wide-gpu-reduction.js";
+  shouldRecordWideWinner } from "./wide-gpu-reduction.js";
 
 let machinePromise;
 let cancelled = false;
@@ -532,7 +531,7 @@ async function waitForGpuReadback(readbackPromise) {
 }
 
 async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs = 10_000,
-  requestedBatchSize = 1_048_576, testSecondPassBudget = null) {
+  requestedBatchSize = 1_048_576) {
   const length = assignment.length;
   if (length !== 16) throw new RangeError("wide WebGPU assigned-range search requires length 16");
   const start = BigInt(assignment.interval.startId);
@@ -556,18 +555,13 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   const batchSize = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
     Math.floor(Number(requestedBatchSize) || WIDE_GPU_MAX_BATCH_SIZE)));
   const totals = createUnitTotals();
-  const gpuBudgets = { low: 8, balanced: 64, high: 256 };
-  const budget = gpuBudgets[intensity] ?? gpuBudgets.balanced;
-  const secondPassBudget = Number.isInteger(testSecondPassBudget) && testSecondPassBudget >= 1 &&
-    testSecondPassBudget <= WIDE_GPU_SECOND_PASS_BUDGET ? testSecondPassBudget : WIDE_GPU_SECOND_PASS_BUDGET;
-  const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
   const maxBatchLayout = wideGpuBatchLayout(batchSize);
   const summaryBytes = maxBatchLayout.summaryBytes;
   const scanBytes = maxBatchLayout.scanBytes;
   let searchUniform, tileUniform, candidateResults, candidateIds, tileSummaries, summaryReadback;
   let bestScores, scanData, compactRecords, compactReadback, scanReadback;
   let summaryMapped = false, compactMapped = false, scanMapped = false;
-  let Module, outPtr, heartbeatTimer;
+  let heartbeatTimer;
   let gpuCandidates = 0;
   let gpuFallbackCandidates = 0;
   let gpuFirstPassMs = 0;
@@ -632,16 +626,13 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       { binding: 3, resource: { buffer: scanData } },
       { binding: 4, resource: { buffer: compactRecords } },
     ] });
-    Module = await machine();
-    outPtr = Module._malloc(24);
-
-    const dispatchSearch = async (batchStart, count, { ids, stepBudget = budget } = {}) => {
+    const dispatchSearch = async (batchStart, count, { ids } = {}) => {
       const reason = stopCheck();
       if (reason) return { stop: reason };
       if (ids) device.queue.writeBuffer(candidateIds, 0, encodeWideGpuCandidateIds(ids));
       const { lo, hi } = splitU64(batchStart.toString());
       const { tileCount: groupCount, summaryBytes: batchSummaryBytes } = wideGpuBatchLayout(count);
-      device.queue.writeBuffer(searchUniform, 0, new Uint32Array([lo, hi, count, 16, stepBudget, ids ? 1 : 0]));
+      device.queue.writeBuffer(searchUniform, 0, new Uint32Array([lo, hi, count, 16, 0, ids ? 1 : 0]));
       const passStarted = performance.now();
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginComputePass();
@@ -709,18 +700,17 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       return { compacted, outputCount };
     };
 
-    // Confirm 64-bit nibble decoding and readback against the exact evaluator
-    // before using any GPU outcome for campaign work.
+    // Confirm both terminal classes and 64-bit nibble decoding directly on the
+    // GPU before using any GPU outcome for campaign work.
     const fixtureId = 0x8000_0000_0000_0000n;
-    const fixtureProgram = decodeProgramId(fixtureId.toString(), 16).slice(0, 2);
-    const wasmFixture = await evaluateWasmCandidate(Module, fixtureProgram, outPtr, stopCheck, instructionsPerSlice);
-    if (typeof wasmFixture === "string") return { [wasmFixture]: true };
-    if (wasmFixture.status !== 0 || wasmFixture.score !== 1n)
-      throw new Error("WASM length-16 known-fixture self-test did not halt with score 1");
     const gpuFixture = await dispatchSearch(fixtureId, 1);
     if (gpuFixture.stop) return { [gpuFixture.stop]: true };
     if (gpuFixture.counts[1] !== 1 || gpuFixture.bestByLength[0] !== 1)
-      throw new Error("WebGPU length-16 known-fixture self-test disagreed with exact WASM");
+      throw new Error("WebGPU Floyd length-16 halt fixture did not halt with score 1");
+    const cycleFixture = await dispatchSearch(0x80d2_0000_0000_0000n, 1);
+    if (cycleFixture.stop) return { [cycleFixture.stop]: true };
+    if (cycleFixture.counts[2] !== 1)
+      throw new Error("WebGPU Floyd length-16 fixed-point fixture was not classified as a cycle");
     gpuFirstPassMs = 0;
     gpuSummaryMs = 0;
 
@@ -740,38 +730,17 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         throw new Error(`WebGPU tile summary accounted for ${result.counts.reduce((sum, outcome) => sum + outcome, 0)} of ${count} candidates`);
       if (result.counts[4] !== result.pendingCount)
         throw new Error(`WebGPU tile summary reported ${result.counts[4]} unresolved candidates, expected ${result.pendingCount}`);
-      gpuCandidates += count - result.pendingCount;
+      if (result.pendingCount !== 0)
+        throw new Error(`WebGPU exact Floyd cycle detection left ${result.pendingCount} unresolved candidates`);
+      gpuCandidates += count;
       const compactedResult = await compactBatch(count, result);
       if (compactedResult.stop) return { [compactedResult.stop]: true };
       const firstRows = splitWideGpuCompactedRows(compactedResult.compacted, compactedResult.outputCount, batchStart);
       if (firstRows.unresolved.length !== result.pendingCount)
         throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
-      let combined;
-      if (firstRows.unresolved.length > 0) {
-        const unresolvedIds = firstRows.unresolved.map(item => item.candidateId);
-        phase = "webgpu-second-pass";
-        const secondDispatch = await runWideGpuSecondPass({ pendingCount: unresolvedIds.length, stopCheck,
-          dispatch: () => dispatchSearch(batchStart, unresolvedIds.length,
-            { ids: unresolvedIds, stepBudget: secondPassBudget }) });
-        if (secondDispatch.stop) return { [secondDispatch.stop]: true };
-        const secondResult = secondDispatch.result;
-        if (secondResult.stop) return { [secondResult.stop]: true };
-        if (secondResult.counts.reduce((sum, outcome) => sum + outcome, 0) !== unresolvedIds.length)
-          throw new Error(`WebGPU second pass accounted for ${secondResult.counts.reduce((sum, outcome) => sum + outcome, 0)} of ${unresolvedIds.length} candidates`);
-        if (secondResult.counts[4] !== secondResult.pendingCount)
-          throw new Error(`WebGPU second pass reported ${secondResult.counts[4]} unresolved candidates, expected ${secondResult.pendingCount}`);
-        gpuCandidates += unresolvedIds.length - secondResult.pendingCount;
-        gpuFallbackCandidates += secondResult.pendingCount;
-        const secondCompacted = await compactBatch(unresolvedIds.length,
-          secondResult);
-        if (secondCompacted.stop) return { [secondCompacted.stop]: true };
-        const secondRows = splitWideGpuCompactedRows(secondCompacted.compacted,
-          secondCompacted.outputCount, 0n);
-        combined = combineWideGpuPasses({ first: result, firstRows, second: secondResult,
-          secondRows, secondIds: unresolvedIds });
-      } else {
-        combined = combineWideGpuPasses({ first: result, firstRows });
-      }
+      if (firstRows.unresolved.length !== 0)
+        throw new Error(`WebGPU exact Floyd cycle detection compacted ${firstRows.unresolved.length} unresolved candidates`);
+      const combined = combineWideGpuPasses({ first: result, firstRows });
       totals.pruned += BigInt(combined.terminalCounts[0]);
       totals.halted += BigInt(combined.terminalCounts[1]);
       totals.cycled += BigInt(combined.terminalCounts[2]);
@@ -782,23 +751,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
           throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
         recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
       }
-      completedCandidates += BigInt(count - combined.fallbacks.length);
-      phase = "wasm-fallback";
-      for (let fallbackIndex = 0; fallbackIndex < combined.fallbacks.length; fallbackIndex++) {
-        const item = combined.fallbacks[fallbackIndex];
-        const candidateId = item.candidateId;
-        if (item.effectiveLength !== effectiveLengthForId(candidateId, length))
-          throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
-        const fallbackStarted = performance.now();
-        const program = decodeProgramId(candidateId.toString(), 16);
-        const exact = await evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice);
-        wasmFallbackMs += performance.now() - fallbackStarted;
-        if (typeof exact === "string") return { [exact]: true };
-        recordUnitCandidate(totals, candidateId, length, exact.status, exact.score);
-        completedCandidates++;
-        if ((fallbackIndex + 1) % 64 === 0)
-          await new Promise(resolve => setTimeout(resolve, 0));
-      }
+      completedCandidates += BigInt(count);
       batchStart += BigInt(count);
       phase = "webgpu-batch";
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
@@ -817,7 +770,6 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     if (summaryMapped) { try { summaryReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (compactMapped) { try { compactReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (scanMapped) { try { scanReadback.unmap(); } catch { /* The device may already be lost. */ } }
-    if (outPtr !== undefined) Module._free(outPtr);
     searchUniform?.destroy(); tileUniform?.destroy(); candidateResults?.destroy(); candidateIds?.destroy(); tileSummaries?.destroy();
     summaryReadback?.destroy(); bestScores?.destroy(); scanData?.destroy(); compactRecords?.destroy();
     compactReadback?.destroy(); scanReadback?.destroy();
@@ -825,9 +777,9 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   }
 }
 
-async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, testSecondPassBudget) {
+async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize) {
   if (assignment.length === 16) return solveAssignedUnitGpuWide(assignment, stopCheck, intensity,
-    progressIntervalMs, gpuBatchSize, testSecondPassBudget);
+    progressIntervalMs, gpuBatchSize);
   const length = assignment.length;
   if (!Number.isInteger(length) || length < 1 || length > 8)
     throw new RangeError("assigned-unit WebGPU supports lengths 1 through 8");
@@ -939,14 +891,14 @@ async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIn
 }
 
 async function solveAssignedUnit(assignment, remainingMs, deadlineEpochMs, backend, intensity, progressIntervalMs,
-  gpuBatchSize, testSecondPassBudget) {
+  gpuBatchSize) {
   const stopCheck = makeUnitStopCheck(remainingMs, deadlineEpochMs);
   const stopReason = () => {
     const reason = stopCheck();
     return reason ? { [reason]: true } : null;
   };
   return evaluateAssignedUnitBackend({ backend,
-    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, testSecondPassBudget),
+    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize),
     cpu: () => solveAssignedUnitCpu(assignment, stopCheck, intensity),
     stopReason });
 }
@@ -975,8 +927,7 @@ self.onmessage = async ({ data }) => {
     }
     if (data.type === "solve-unit") {
       const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs,
-        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize,
-        data.testGpuSecondPassBudget);
+        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize);
       if (result.cancelled)
         self.postMessage({ type: "solve-cancelled", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });
       else if (result.expired) self.postMessage({ type: "solve-time-expired", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });

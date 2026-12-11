@@ -17,4 +17,22 @@ The exact fallback found that every unresolved candidate in this all-eight range
 
 ## Result
 
-Pending implementation and serialized GPU evaluation.
+### Candidate implementation
+
+- Replaced bounded per-candidate Brent detection with unbounded Floyd tortoise/hare detection over the complete machine state (both memory words, registers, and program counter).
+- Tracks output counts along both runners so halts still return the exact output count. Cycles terminate when the two complete states match.
+- Removed the length-16 WASM completion path. Any unresolved count now fails the GPU run instead of being evaluated by WASM. GPU-only mode is used for the benchmark.
+- Added GPU self-check fixtures for a one-character halt and a fixed-point cycle.
+- Updated the length-16 Playwright coverage to require zero fallback, and to check CPU parity for the existing fixtures.
+- Extended `benchmark-assigned-length16.js` to support an eight-nibble prefix and an explicit long-run timeout.
+
+### Validation before exhaustive run
+
+- `npm run test:gpu -- --grep='assigned-unit WebGPU searches length-16|length-16 Floyd range'`: **2 passed**.
+- `npm run test:gpu`: **5 passed** (full WebGPU project).
+- `node --test wide-gpu-reduction.test.js assigned-cpu-progress.test.js`: **13 passed**.
+- 16,384 fixed-point cycle sample (`80d20000`, batch 1,024): **1.591M candidates/s** search-path; 16,384 cycles; zero WASM completions. This small-run rate is dominated by per-batch dispatch overhead and is not comparable to the full-range result.
+
+### Exhaustive benchmark
+
+Pending the serialized full 8/8 `88888888` run.

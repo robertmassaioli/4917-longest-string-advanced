@@ -186,8 +186,8 @@ async function evaluate(page, { length, id, backend }) {
 }
 
 async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs,
-  gpuBatchSize, testGpuSecondPassBudget) {
-  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget }) => new Promise((resolve, reject) => {
+  gpuBatchSize) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
     const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
@@ -204,8 +204,8 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
     worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
-      gpuBatchSize, testGpuSecondPassBudget, remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget });
+      gpuBatchSize, remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -1309,10 +1309,10 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0008n },
     // Crosses the low-word carry boundary within the same seven-nibble prefix.
     { start: 0x8000_0000_ffff_fffen, end: 0x8000_0001_0000_0006n },
-    // This exact seven-nibble prefix plus nine-nibble suffix candidate reaches
-    // OUTPUT just beyond the first-pass budget and must resolve in pass two.
+    // This exact seven-nibble prefix plus nine-nibble suffix candidate takes
+    // multiple machine steps and exercises exact GPU cycle detection.
     { start: 0x7777_7777_8000_0000n, end: 0x7777_7777_8000_0001n,
-      intensity: "low", secondPass: true },
+      intensity: "low" },
     // Crosses the 256-lane tile boundary and checks stable compaction of tied
     // best programs mixed with pruned programs in a partial second tile.
     { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0104n, batchSize: 1024 },
@@ -1321,39 +1321,36 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     // Exercises the inclusive final candidate and exclusive endpoint 2^64.
     { start: (1n << 64n) - 4n, end: 1n << 64n },
   ];
-  for (const { start, end, intensity, fallback, secondPass, batchSize } of cases) {
+  for (const { start, end, intensity, batchSize } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const selectedIntensity = intensity ?? "high";
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", selectedIntensity);
     const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity, undefined, batchSize);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
-    if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (secondPass) {
-      expect(gpu.gpuFallbackCandidates).toBe(0);
-      expect(gpu.gpuSecondPassMs).toBeGreaterThan(0);
-    }
-    else expect(gpu.gpuCandidates).toBeGreaterThan(0);
+    expect(gpu.gpuFallbackCandidates).toBe(0);
+    expect(gpu.wasmFallbackMs).toBe(0);
+    expect(gpu.gpuCandidates).toBe(Number(end - start));
   }
 });
 
-test("length-16 range reports progress while unresolved GPU candidates use exact fallback @webgpu", async ({ page }) => {
+test("length-16 Floyd range reports progress without a WASM completion phase @webgpu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  // Keep this test's second pass at eight steps so all candidates remain
-  // unresolved deterministically. Production runs use the normal 4,096-step
-  // budget; the separate seven-plus-nine fixture verifies that real budget.
-  const start = 0x803f_23f2_0000_0000n;
-  const assignment = syntheticAssignment(16, start, start + 16_384n);
-  const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024, 8);
+  // A multi-batch interval verifies progress during exact GPU cycle detection.
+  const start = 0x80d2_0000_0000_0000n;
+  const assignment = syntheticAssignment(16, start, start + 131_072n);
+  const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
   expect(result.backendUsed).toBe("webgpu");
-  expect(result.gpuFallbackCandidates).toBe(16_384);
-  expect(result.result.outcomes).toEqual({ halted: "0", cycled: "16384", pruned: "0", errors: "0" });
-  expect(result.progressMessages.some(message => message.heartbeat && message.phase === "wasm-fallback" &&
+  expect(result.gpuFallbackCandidates).toBe(0);
+  expect(result.wasmFallbackMs).toBe(0);
+  expect(result.gpuCandidates).toBe(131_072);
+  expect(result.result.outcomes).toEqual({ halted: "0", cycled: "131072", pruned: "0", errors: "0" });
+  expect(result.progressMessages.some(message => message.heartbeat && message.phase === "webgpu-batch" &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
-    message.gpuFallbackCandidates > 0)).toBe(true);
+    message.gpuFallbackCandidates === 0)).toBe(true);
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {
