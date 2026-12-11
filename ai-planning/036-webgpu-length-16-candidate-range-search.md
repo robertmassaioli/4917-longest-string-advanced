@@ -1,7 +1,28 @@
 # 036: WebGPU search for length-16 campaign ranges
 
-**Status:** Proposed  
+**Status:** In progress
 **Created:** 2026-12-11
+
+## Implementation progress
+
+- [x] Add a length-16 batched WebGPU kernel with split 64-bit candidate IDs.
+- [x] Validate that assigned intervals stay inside one seven-nibble prefix,
+  including the exclusive `2^64` endpoint.
+- [x] Use exact WASM continuation for GPU-budget-exhausted candidates and keep
+  bounded batch buffers.
+- [x] Calibrate the length-16 assigned-range path and label its sample length.
+- [x] Add GPU/WASM differential coverage for high IDs, low-word carry, fallback,
+  and the final domain endpoint.
+- [x] Add a repeatable CPU/WebGPU benchmark with configurable prefix, size, and
+  GPU budget; report GPU and fallback counts separately.
+- [ ] Add a signed-in browser journey that obtains a real length-16 lease,
+  reports progress, submits the receipt, and verifies server acceptance.
+- [ ] Extend length-16 tests to cover pause/stop, device/readback failure, and
+  multi-batch aggregate ties and winner IDs.
+
+The focused WebGPU differential test and the browser controller suite pass.
+The remaining items cover the real campaign integration and lifecycle/error
+paths that are not exercised by the bounded evaluator benchmark.
 
 ## Goal
 
