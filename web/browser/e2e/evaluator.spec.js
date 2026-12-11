@@ -185,8 +185,8 @@ async function evaluate(page, { length, id, backend }) {
   return JSON.parse(await page.locator("#output").textContent());
 }
 
-async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs) {
-  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs }) => new Promise((resolve, reject) => {
+async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs, gpuBatchSize) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
     const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
@@ -203,8 +203,8 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
     worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
-      remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity, progressIntervalMs });
+      gpuBatchSize, remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -1304,14 +1304,19 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     // Nine NOPs before OUTPUT exceeds the low-intensity GPU budget and must
     // finish through exact WASM continuation.
     { start: 0x7777_7777_7800_0000n, end: 0x7777_7777_7800_0001n, intensity: "low", fallback: true },
+    // Crosses the 256-lane tile boundary and checks stable compaction of tied
+    // best programs mixed with pruned programs in a partial second tile.
+    { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0104n, batchSize: 1024 },
+    // Two full tiles plus a partial tile containing only static-prune records.
+    { start: 0x1000_0000_0000_0000n, end: 0x1000_0000_0000_0101n, batchSize: 1024 },
     // Exercises the inclusive final candidate and exclusive endpoint 2^64.
     { start: (1n << 64n) - 4n, end: 1n << 64n },
   ];
-  for (const { start, end, intensity, fallback } of cases) {
+  for (const { start, end, intensity, fallback, batchSize } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const selectedIntensity = intensity ?? "high";
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", selectedIntensity);
-    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity);
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity, undefined, batchSize);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);

@@ -6,7 +6,7 @@ const prefix = process.argv.find(argument => argument.startsWith("--prefix="))?.
 const intensity = process.argv.find(argument => argument.startsWith("--intensity="))?.split("=", 2)[1] ?? "high";
 const repeatsValue = process.argv.find(argument => argument.startsWith("--repeats="))?.split("=", 2)[1] ?? "3";
 const progressIntervalValue = process.argv.find(argument => argument.startsWith("--progress-interval-ms="))?.split("=", 2)[1] ?? "10000";
-const batchSizeValue = process.argv.find(argument => argument.startsWith("--batch-size="))?.split("=", 2)[1] ?? "65536";
+const batchSizeValue = process.argv.find(argument => argument.startsWith("--batch-size="))?.split("=", 2)[1] ?? "1048576";
 const count = Number(countValue);
 const repeats = Number(repeatsValue);
 const progressIntervalMs = Number(progressIntervalValue);
@@ -17,8 +17,8 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10)
   throw new RangeError("--repeats must be an integer from 1 through 10");
 if (!Number.isInteger(progressIntervalMs) || progressIntervalMs < 10 || progressIntervalMs > 60_000)
   throw new RangeError("--progress-interval-ms must be an integer from 10 through 60000");
-if (!Number.isInteger(batchSize) || batchSize < 1024 || batchSize > 65_536)
-  throw new RangeError("--batch-size must be an integer from 1024 through 65536");
+if (!Number.isInteger(batchSize) || batchSize < 1024 || batchSize > 1_048_576)
+  throw new RangeError("--batch-size must be an integer from 1024 through 1048576");
 if (!/^[0-9a-fA-F]{7}$/.test(prefix)) throw new RangeError("--prefix must contain exactly seven hexadecimal nibbles");
 if (!["low", "balanced", "high"].includes(intensity)) throw new RangeError("--intensity must be low, balanced, or high");
 
