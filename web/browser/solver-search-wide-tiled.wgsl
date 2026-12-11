@@ -84,6 +84,14 @@ fn effective_length(id_lo: u32, id_hi: u32) -> u32 {
   }
   return length;
 }
+// Map adjacent invocations onto candidates with a shared high-order program
+// prefix. A workgroup's 256 lanes vary logical bits 12..19 while the workgroup
+// ID fixes logical bits 0..11, keeping the first three program nibbles alike.
+fn permute_full_batch_index(physical_index: u32) -> u32 {
+  return (physical_index & 0x00f00u) |
+    ((physical_index & 0x000ffu) << 12u) |
+    ((physical_index >> 12u) & 0x000ffu);
+}
 fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
   var initial = State(0u, 0u, 0u, 0u, 0u);
   var has_output_or_store = false;
@@ -128,7 +136,14 @@ fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id)
   workgroupBarrier();
   let index = invocation.x;
   if (index < search_params.count) {
-    var id_lo = search_params.start_lo + index;
+    // Only permute complete, sequential 2^20-candidate batches. Partial
+    // batches keep their direct indexing; explicit-ID searches must preserve
+    // the caller's candidate_ids order as well.
+    var candidate_index = index;
+    if (search_params.count == 1048576u && search_params.id_mode == 0u) {
+      candidate_index = permute_full_batch_index(index);
+    }
+    var id_lo = search_params.start_lo + candidate_index;
     var id_hi = search_params.start_hi + select(0u, 1u, id_lo < search_params.start_lo);
     if (search_params.id_mode != 0u) {
       id_lo = candidate_ids[index].x;
@@ -138,7 +153,7 @@ fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id)
     let status = value.x;
     let score = select(value.y, 0u, status != 0u);
     let length_index = effective_length(id_lo, id_hi) - 1u;
-    candidate_results[index] = status | (score << 3u) | (length_index << 17u);
+    candidate_results[candidate_index] = status | (score << 3u) | (length_index << 17u);
     if (status == 4u) { atomicAdd(&local_summary[0], 1u); }
     else if (status == 0u) { atomicAdd(&local_summary[1], 1u); }
     else if (status == 1u) { atomicAdd(&local_summary[2], 1u); }

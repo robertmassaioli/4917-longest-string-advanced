@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { WIDE_GPU_SECOND_PASS_BUDGET, combineWideGpuPasses, decodeWideGpuCompactRecord,
   encodeWideGpuCandidateIds, mergeWideGpuTileSummaries, runWideGpuSecondPass,
-  splitWideGpuCompactedRows, shouldRecordWideWinner, wideGpuBatchLayout } from './wide-gpu-reduction.js';
+  splitWideGpuCompactedRows, shouldRecordWideWinner, wideGpuBatchLayout,
+  wideGpuLogicalCandidateIndex, WIDE_GPU_MAX_BATCH_SIZE } from './wide-gpu-reduction.js';
 
 test('long programs only retain winners with more than 15 output characters', () => {
   assert.equal(shouldRecordWideWinner(15, 7), false);
@@ -30,6 +31,36 @@ test('wide GPU batch scratch layout is bounded and accounts for partial tiles', 
   assert.equal(max.compactBytes, 8 * 1024 * 1024);
   assert.throws(() => wideGpuBatchLayout(0), RangeError);
   assert.throws(() => wideGpuBatchLayout(1_048_577), RangeError);
+});
+
+test('full wide GPU lane permutation is bijective, covers every candidate, and preserves stable IDs', async () => {
+  const count = WIDE_GPU_MAX_BATCH_SIZE;
+  const seen = new Uint8Array(count);
+  const startId = 0xdead_bee0_1234_0000n;
+  const ids = new Set();
+  for (let physical = 0; physical < count; physical++) {
+    const logical = wideGpuLogicalCandidateIndex(physical, count);
+    assert.ok(logical >= 0 && logical < count);
+    assert.equal(seen[logical], 0, `logical candidate ${logical} is mapped more than once`);
+    seen[logical] = 1;
+    ids.add((startId + BigInt(logical)).toString());
+  }
+  assert.equal(seen.reduce((sum, value) => sum + value, 0), count);
+  assert.equal(ids.size, count);
+  assert.ok(ids.has(startId.toString()));
+  assert.ok(ids.has((startId + BigInt(count - 1)).toString()));
+
+  // A partial batch and explicit-ID mode retain physical order exactly.
+  for (const physical of [0, 1, 255, 256, 1023])
+    assert.equal(wideGpuLogicalCandidateIndex(physical, 1024), physical);
+  for (const physical of [0, 1, 255, 256, count - 1])
+    assert.equal(wideGpuLogicalCandidateIndex(physical, count, true), physical);
+  assert.throws(() => wideGpuLogicalCandidateIndex(count, count), RangeError);
+
+  const shader = await readFile(fileURLToPath(new URL('./solver-search-wide-tiled.wgsl', import.meta.url)), 'utf8');
+  assert.match(shader, /search_params\.count == 1048576u && search_params\.id_mode == 0u/);
+  assert.match(shader, /candidate_index = permute_full_batch_index\(index\)/);
+  assert.match(shader, /candidate_results\[candidate_index\]/);
 });
 
 test('wide GPU tile summary merges all outcomes and sixteen independent maxima', () => {

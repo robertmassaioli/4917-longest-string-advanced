@@ -1334,6 +1334,39 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
   }
 });
 
+test("length-16 WebGPU full lane-mapped batches preserve candidate IDs and match WASM @webgpu", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  // The first batch is exactly 2^20 and activates the lane permutation. The
+  // final 257 candidates exercise ordinary indexing in the partial next batch.
+  // This was a length-16 winner in the recorded exhaustive-prefix benchmark.
+  // Putting it first makes the full-batch check verify stable candidate IDs,
+  // not just aggregate outcome counts.
+  const winnerId = 16_045_690_916_696_761_880n;
+  const count = 1_048_833;
+  expect(winnerId >> 36n).toBe(0xdeadbeen);
+  const winnerAssignment = syntheticAssignment(16, winnerId, winnerId + 1n);
+  const cpuWinner = await evaluateAssignedUnit(page, winnerAssignment, "cpu", "high");
+  const start = winnerId;
+  const assignment = syntheticAssignment(16, start, start + BigInt(count));
+  const gpu = await evaluateAssignedUnit(page, assignment, "gpu", "high");
+  expect(gpu.backendUsed).toBe("webgpu");
+  expect(gpu.gpuFallbackCandidates).toBe(0);
+  expect(gpu.wasmFallbackMs).toBe(0);
+  expect(gpu.gpuCandidates).toBe(count);
+  expect(Object.values(gpu.result.outcomes).reduce((sum, value) => sum + BigInt(value), 0n)).toBe(BigInt(count));
+  expect(gpu.result.winnersByLength["16"].bestScore).toBe("178");
+  expect(gpu.result.winnersByLength["16"].winners).toContainEqual({ id: winnerId.toString() });
+  expect(cpuWinner.result.winnersByLength["16"].bestScore).toBe("178");
+  expect(cpuWinner.result.winnersByLength["16"].winners).toContainEqual({ id: winnerId.toString() });
+  const reportedWinners = Object.values(gpu.result.winnersByLength)
+    .flatMap(row => row.winners.map(winner => BigInt(winner.id)));
+  expect(reportedWinners.every(id => id >= start && id < start + BigInt(count))).toBe(true);
+  expect(reportedWinners).toEqual([...reportedWinners].sort((left, right) => left < right ? -1 : left > right ? 1 : 0));
+});
+
 test("length-16 Floyd searches a seven-nibble prefix's nine-nibble suffix without WASM completion @webgpu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");

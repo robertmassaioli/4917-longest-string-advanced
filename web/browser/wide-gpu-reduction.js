@@ -4,6 +4,17 @@ export const WIDE_GPU_MAX_BATCH_SIZE = 1_048_576;
 export const WIDE_GPU_SECOND_PASS_BUDGET = 4096;
 const WORD_BYTES = Uint32Array.BYTES_PER_ELEMENT;
 
+/** Mirror the full-batch WGSL lane permutation for its coverage and ID tests. */
+export function wideGpuLogicalCandidateIndex(physicalIndex, count, idMode = false) {
+  if (!Number.isInteger(count) || count < 1 || count > WIDE_GPU_MAX_BATCH_SIZE ||
+      !Number.isInteger(physicalIndex) || physicalIndex < 0 || physicalIndex >= count)
+    throw new RangeError("wide GPU physical candidate index is outside its batch");
+  if (idMode || count !== WIDE_GPU_MAX_BATCH_SIZE) return physicalIndex;
+  return (physicalIndex & 0x00f00) |
+    ((physicalIndex & 0x000ff) << 12) |
+    ((physicalIndex >> 12) & 0x000ff);
+}
+
 /** Only retain useful long-program winners; outcome totals remain exhaustive. */
 export function shouldRecordWideWinner(outputScore, effectiveLength) {
   const score = typeof outputScore === "bigint" ? outputScore : BigInt(outputScore);
