@@ -951,7 +951,8 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
     }
     const evaluated = completed + inFlight;
     solveOutput.textContent = `CPU WASM · ${workers.size} workers · ${evaluated} / ${total} IDs evaluated locally (not yet submitted)…\n${solveRunInfo.state}`;
-    publishRangeProgress(assignment, evaluated, total, "cpu", evaluated >= total ? "complete" : "searching", evaluated >= total);
+    publishRangeProgress(assignment, evaluated, total, maxWorkers > 1 ? "cpu-multicore" : "cpu",
+      evaluated >= total ? "complete" : "searching", evaluated >= total, { workerCount: workers.size });
   };
   const dispatch = current => {
     if (settled || stopRequested()) { maybeFinish(); return; }

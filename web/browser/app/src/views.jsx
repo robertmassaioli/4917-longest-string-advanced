@@ -631,10 +631,16 @@ function LiveRangeProgress({ state, progress }) {
   const prefix = /^[0-9a-f]{7}$/i.test(progress?.prefix ?? "") ? progress.prefix.toUpperCase() : null;
   const allocatedRanges = Number.isSafeInteger(progress?.allocatedRanges) ? progress.allocatedRanges : null;
   const rangesRemaining = Number.isSafeInteger(progress?.rangesRemaining) ? progress.rangesRemaining : null;
+  const computeMethod = progress?.phase === "received" ? "Starting evaluator…"
+    : progress?.backend === "webgpu" && progress?.phase === "wasm-fallback" ? "WebGPU · exact WASM fallback"
+      : progress?.backend === "webgpu" ? "WebGPU"
+        : progress?.backend === "cpu-multicore" ? `WASM · ${progress.workerCount ?? "multiple"} ${progress.workerCount === 1 ? "core" : "cores"}`
+          : progress?.backend === "cpu" ? `WASM · ${progress.workerCount ?? 1} ${progress.workerCount === 1 || progress.workerCount === undefined ? "core" : "cores"}`
+            : "Waiting for evaluator";
   return <section className="live-progress-card" aria-label="Current candidate range progress">
     <div className="live-progress-top"><div><p className="eyebrow">CURRENT CANDIDATE RANGE</p><h3>{waiting ? "Your browser received work" : "Your browser is searching"}</h3><p>{waiting ? "Waiting for the first progress update from your browser." : activity}</p></div><span className={`live-progress-badge ${state === "paused" ? "paused" : state === "uploading" ? "sending" : waiting ? "waiting" : ""}`}><i/>{label}</span></div>
     <div className="live-range-identity" aria-label={prefix ? `Current seven-nibble prefix ${prefix}` : "Waiting for the candidate range prefix"}>
-      <div className="live-prefix-block"><span className="eyebrow">SEVEN-NIBBLE RANGE PREFIX</span><code>{prefix ?? "Waiting…"}</code><small>The remaining nine nibbles are being searched by your browser.</small></div>
+      <div className="live-prefix-block"><span className="eyebrow">SEVEN-NIBBLE RANGE PREFIX</span><code>{prefix ?? "Waiting…"}</code><small>The remaining nine nibbles are being searched by your browser.</small><span className="live-compute-method"><i/>Using {computeMethod}</span></div>
       <div className="live-allocation-block" aria-label="Candidate range allocation">
         <div><strong>{allocatedRanges === null ? "—" : allocatedRanges.toLocaleString()}</strong><span>ranges allocated</span></div>
         <div><strong>{rangesRemaining === null ? "—" : rangesRemaining.toLocaleString()}</strong><span>left to do</span></div>
