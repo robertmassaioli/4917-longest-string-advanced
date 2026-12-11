@@ -69,3 +69,36 @@ The fallback-progress test now uses a deterministic length-16 looping program an
 ### Round 3
 
 R3-C replaced per-candidate JavaScript reduction with a packed GPU result buffer and a C/WASM batch reducer. It passed all five WebGPU Playwright tests and the reducer contract/ABI tests, including 64-bit carry, the exclusive 2^64 endpoint, count conservation, fallback, and interleaved winner ordering. Its 100M run completed in 21.1059s (4.738M/s), versus R2-C1's 20.294s (4.928M/s). The GPU search/reduction path alone consumed 20.0238s, so this design did not improve the end-to-end bottleneck. It is rejected for performance, while its comprehensive reducer tests remain valuable. The remaining R3 experiment targets per-candidate GPU instruction execution and branch divergence.
+
+### Final R3 result: useful-winner filtering
+
+The decisive change applies the requested result policy consistently: for a candidate whose **effective program length is at least 7**, output scores of 15 characters or less are omitted from winner records. Candidate classifications and aggregate halted/cycled/pruned counts remain exhaustive. The filter runs before GPU winner compaction and again at the shared CPU/fallback winner-recording boundary, so exact fallback cannot reintroduce discarded rows.
+
+The same-contiguous-interval comparison used prefix `deadbee`, start ID `16045690916672897024`, count 100,000,000, high intensity, and a 256-instruction GPU first pass:
+
+| Runner | End-to-end rate | Search rate / native time | Results |
+|---|---:|---:|---|
+| WebGPU 7/9 | 116.14M candidates/s (0.861s) | 133.53M/s | 24,657,685 halted, 75,342,315 cycled, 0 exact fallbacks, 2 retained winners |
+| C++/Metal 7/9 | 289.37M candidates/s (0.345578s) | Same elapsed interval | 24,657,685 halted, 75,342,315 cycled, 528,628 exact CPU fallbacks, 2 winners |
+
+The native result is about 2.5× faster end to end on this host and exact interval. Metal’s default generalized length-8 benchmark is not comparable to this assigned length-16 range, so it is not used for the ratio. The GPU run was repeated after adding the filter; the one-repeat end-to-end result varied from the earlier three-repeat median, but remained above the 100M/s target.
+
+Three prefix fixtures guard against unusually easy or pathological early prefixes. For 7/9 contiguous 100M intervals, the post-filter measurements were: `deadbee` 134.95M/s median end to end across three repeats (a fresh single run was 116.14M/s); `8888888` 588.24M/s; and `7777777` 581.40M/s. The latter two were one-repeat samples. `8888888` halted all 100M candidates and retained no winners; `7777777` halted 71,243,298, statically pruned 28,756,702, and retained no winners. This also resolved the earlier all-winner browser crash: the 100M `8888888` run now completes.
+
+The 8/8 experiment reused one loaded page and one sequential worker session for 16 assignments per prefix, with 100M candidates divided evenly (6.25M per assignment):
+
+| Prefix | 8/8 end-to-end rate | Search rate | Outcome notes |
+|---|---:|---:|---|
+| `deadbee` | 109.27M/s | 119.40M/s | 375 exact fallbacks; 25,875,932 halted / 74,124,068 cycled; 93 retained winners |
+| `8888888` | 435.54M/s | 659.20M/s | 100M halted; zero retained winners |
+| `7777777` | 431.59M/s | 626.57M/s | 63,167,406 halted / 8,075,892 cycled / 28,756,702 pruned; zero retained winners |
+
+The 8/8 sample spreads those 100M candidates over the first 6.25M suffix IDs in each of the 16 extended-prefix partitions. The 7/9 sample is one contiguous 100M interval at the beginning of the seven-prefix range, so the candidate mix differs; treat this as a throughput/partition-overhead comparison, not an exact same-ID A/B. Even across 16 sequential assignments, all three 8/8 samples exceeded 100M/s end to end. The difficult `deadbee` sample is only modestly faster in 7/9 than its 8/8 distributed sample; the other two prefixes benefit strongly from sampling all 16 nibble partitions rather than only the first contiguous segment.
+
+The CPU backend received a separate responsiveness improvement: progress messages are throttled to 200ms, while cancellation yields occur every 128 candidates or 100ms. In the same assigned-range CPU harness, 4,000-candidate, three-repeat samples measured 23.7K/s (`deadbee`), 24.1K/s (`8888888`), and 25.0K/s (`7777777`). These are actual assigned-worker rates, including per-candidate WASM execution and cooperative scheduling; they should not be compared with the raw device calibration test.
+
+**Target status:** achieved. The 100M/s end-to-end target passed for each 7/9 fixture, including the difficult `deadbee` prefix, and for each sampled 8/8 fixture. No further performance candidates are warranted in this three-round campaign.
+
+**Verification:** all 5 WebGPU Playwright tests pass, including length-16 GPU/WASM parity, wide IDs, unresolved-candidate fallback progress, and native C goldens. The Node suite passes 39/39. A broader `npm test` run finished with 60 Playwright tests passing and 4 failing: two pre-existing UI speed/preflight expectations (missing “Fastest measured” in one path; a fixture expected WebGPU but received WASM CPU), the length-1 exhaustive golden expected a search-space count of 16 while the service reports 15 visited IDs plus one skipped zero-leading ID, and a pause/resume lease-count assertion observed five requests rather than four. The GPU-specific suite passed after the new CPU helper was added to both build output and the local service static-asset allowlist; before that fix, the worker failed on a 404 for the helper module.
+
+Implementation commits on the R3 candidate branch: `63f3614` (bounded second pass), `7a5c46d` (fallback/golden stabilization), `bc1cb21` (fallback yielding), `d3f25ec` (CPU/GPU benchmark mode), `2f3babc` (short-output winner filter), `664acc8` (batched CPU progress), and `dfd5d13` (serve the new helper asset). The bounded Metal range/8/8 harness is on `codex/metal-range-comparison-harness-browser-base`; this campaign report does not merge it into the implementation branch.
