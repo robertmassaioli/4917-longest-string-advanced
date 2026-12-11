@@ -6,6 +6,13 @@ test("program input normalizes hex and rejects invalid or out of range input", (
   assert.equal(parseProgram("a 8 f").nibbles, "A8F");
   assert.equal(parseProgram("A8F").length, 3);
   assert.equal(parseProgram("A8F").memory.length, 16);
+  const decimalCsv = parseProgram("1, 8, 10, 14, 4, 2, 4, 15");
+  assert.equal(decimalCsv.nibbles, "18AE424F");
+  assert.deepEqual(decimalCsv.memory.slice(0, 8), [1, 8, 10, 14, 4, 2, 4, 15]);
+  assert.equal(parseProgram("1, 8, A, E, 4, 2, 4, F").nibbles, "18AE424F");
+  assert.ok(parseProgram("1,,10").error);
+  assert.ok(parseProgram("1, 16").error);
+  assert.ok(parseProgram("1, 1.0").error);
   assert.ok(parseProgram("").error);
   assert.ok(parseProgram("GG").error);
   assert.ok(parseProgram("12345678901234567").error);

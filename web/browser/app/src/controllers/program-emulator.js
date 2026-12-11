@@ -4,8 +4,23 @@ export const DEBUG_HISTORY_KEY = "p18-debugged-programs-v1";
 const hex = "0123456789ABCDEF";
 
 export function parseProgram(text) {
-  if (typeof text !== "string" || !/^[\da-fA-F ]+$/.test(text)) return { error: "Enter 1–16 hexadecimal nibbles (0–F), with optional spaces." };
-  const nibbles = text.replaceAll(" ", "").toUpperCase();
+  if (typeof text !== "string") return { error: "Enter 1–16 hexadecimal nibbles (0–F), with optional spaces." };
+  let nibbles;
+  if (text.includes(",")) {
+    const tokens = text.split(",").map(token => token.trim());
+    if (tokens.some(token => !token)) return { error: "Enter comma-separated nibble values from 0 to 15 (0–F)." };
+    const values = tokens.map(token => {
+      if (/^[0-9]$/.test(token)) return Number(token);
+      if (/^(?:1[0-5])$/.test(token)) return Number(token);
+      if (/^[a-f]$/i.test(token)) return hex.indexOf(token.toUpperCase());
+      return -1;
+    });
+    if (values.some(value => value < 0)) return { error: "Each comma-separated value must be a nibble from 0 to 15 (0–F)." };
+    nibbles = values.map(value => hex[value]).join("");
+  } else {
+    if (!/^[\da-fA-F ]+$/.test(text)) return { error: "Enter 1–16 hexadecimal nibbles (0–F), with optional spaces, or comma-separated values from 0 to 15." };
+    nibbles = text.replaceAll(" ", "").toUpperCase();
+  }
   if (!nibbles.length || nibbles.length > 16) return { error: "Enter between 1 and 16 hexadecimal nibbles." };
   return { nibbles, length: nibbles.length, memory: [...nibbles].map(c => hex.indexOf(c)).concat(Array(16 - nibbles.length).fill(0)) };
 }

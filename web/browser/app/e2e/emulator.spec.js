@@ -105,6 +105,10 @@ test("custom input validates nibbles and keeps only the latest 100 debugged prog
   await program.fill("1234567890ABCDEF0");
   await expect(page.getByRole("alert")).toContainText("between 1 and 16");
   await expect(page.getByRole("button", { name: "Load program" })).toBeDisabled();
+  await program.fill("1, 8, 10, 14, 4, 2, 4, 15");
+  await expect(page.getByText("8 nibbles · 18AE424F")).toBeVisible();
+  await page.getByRole("button", { name: "Load program" }).click();
+  await expect(page.getByText("Custom program · 8 nibbles")).toBeVisible();
   await program.fill("8f 30");
   await expect(page.getByText("4 nibbles · 8F30")).toBeVisible();
   await page.getByRole("button", { name: "Load program" }).click();
