@@ -1,0 +1,130 @@
+{
+  "campaign": "webgpu-10x-hill-climb-2026-12-12",
+  "round": 3,
+  "baseline": {
+    "branch": "codex/webgpu-10x-hill-climb-2026-12-12",
+    "commit": "9d6acbc",
+    "implementation": "permuted candidate lane mapping",
+    "matchedX5": {
+      "medianSearchCandidatesPerSecond": 215192597,
+      "searchRateRange": {
+        "min": 213766567,
+        "max": 221827862
+      },
+      "medianEndToEndCandidatesPerSecond": 209687566,
+      "compactionMilliseconds": 97.4
+    }
+  },
+  "candidates": [
+    {
+      "id": "R3-C1",
+      "name": "representative early-halt proof",
+      "branch": "codex/webgpu-10x-r3-representative-2026-12-12",
+      "commit": "9cedb271d93ce99fb7b5e4171213af1b6571a98e",
+      "correctness": {
+        "wideGpuReductionTests": "11/11 passed",
+        "gpuPlaywrightTests": "7/7 passed",
+        "fullBatch": true,
+        "outcomesAndWinnersMatch": true,
+        "cpuFallbackCandidates": 0
+      },
+      "benchmark": {
+        "repeats": 3,
+        "medianSearchCandidatesPerSecond": 215842866,
+        "searchRateRange": {
+          "min": 197941409,
+          "max": 217108120
+        },
+        "endToEndElapsedSeconds": 0.4756,
+        "endToEndCandidatesPerSecond": 210260723,
+        "phaseMilliseconds": {
+          "firstPass": 368.8,
+          "summaryMerge": 6.2,
+          "compaction": 91.5
+        },
+        "outcomes": {
+          "halted": "24657685",
+          "cycled": "75342315"
+        },
+        "reportedWinners": 2
+      },
+      "verdict": "rejected",
+      "reason": "No repeatable improvement over the lane-mapped baseline; representative trace bookkeeping adds complexity on this prefix."
+    },
+    {
+      "id": "R3-C2",
+      "name": "skip irrelevant winner compaction",
+      "branch": "codex/webgpu-10x-r3-skip-compaction-2026-12-12",
+      "originalCommit": "fd59d6cc04b8d6d54fd0b4e9b08350257a8eda1f",
+      "finalCommit": "6c50e694f270a34037cbac5f0fa70574941246a5",
+      "campaignCherryPickCommits": [
+        "cb0b724",
+        "378fdf0"
+      ],
+      "correctness": {
+        "unitTests": "13/13 passed",
+        "gpuPlaywrightTests": "6/6 passed",
+        "exactOutcomeAndWinnerParity": true,
+        "cpuFallbackCandidates": 0
+      },
+      "initialBenchmark": {
+        "repeats": 3,
+        "medianSearchCandidatesPerSecond": 212449543,
+        "endToEndCandidatesPerSecond": 206910000,
+        "compactionMilliseconds": 101.5,
+        "note": "Initial conservative gate was refined to account for the minimum effective program length present in the assigned interval."
+      },
+      "refinedBenchmark": {
+        "repeats": 5,
+        "medianSearchCandidatesPerSecond": 264200793,
+        "searchRateRange": {
+          "min": 238492726,
+          "max": 267881061
+        },
+        "medianEndToEndElapsedSeconds": 0.3904,
+        "medianEndToEndCandidatesPerSecond": 256147541,
+        "compactionMilliseconds": 9.3,
+        "outcomes": {
+          "halted": "24657685",
+          "cycled": "75342315"
+        },
+        "reportedWinners": 2,
+        "cpuFallbackCandidates": 0
+      },
+      "matchedBaselineGain": {
+        "searchRateFraction": 0.2278,
+        "endToEndRateFraction": 0.2219
+      },
+      "verdict": "accepted and promoted"
+    },
+    {
+      "id": "R3-C3",
+      "name": "bit-based effective-length calculation",
+      "branch": "codex/webgpu-10x-r3-length-count-2026-12-12",
+      "commit": "a9494be26f9340b27fb7c1607d13b212ad80551c",
+      "correctness": {
+        "boundaryUnitTests": "12/12 passed",
+        "gpuPlaywrightTests": "6/6 passed",
+        "outcomesAndWinnersMatch": true,
+        "cpuFallbackCandidates": 0
+      },
+      "benchmark": {
+        "repeats": 3,
+        "medianSearchCandidatesPerSecond": 204290092,
+        "searchRateRange": {
+          "min": 197199763,
+          "max": 208507089
+        },
+        "endToEndElapsedSeconds": 0.5153,
+        "endToEndCandidatesPerSecond": 194061712,
+        "outcomes": {
+          "halted": "24657685",
+          "cycled": "75342315"
+        },
+        "reportedWinners": 2
+      },
+      "verdict": "rejected",
+      "reason": "About 4.1% below the lane-mapped x3 search median."
+    }
+  ]
+}
