@@ -38,9 +38,16 @@ Round 1 will compare candidates 1–3 independently from the same baseline. Only
 | Candidate | Branch / commit | Hypothesis | Trial | Correctness | Score | Verdict |
 |---|---|---|---|---|---|---|
 | Baseline | `codex/webgpu-prefix9-hill-climb-2026-12-11` / `75e3437` | Per-candidate readback plus JS aggregation limits completed range rate | fixed 100M; 24.0114s | passed (1 GPU E2E, 4 backend unit tests) | 4.165M/s end-to-end | baseline |
-| R1-C1 GPU summary | `codex/webgpu-prefix9-r1-gpu-summary` / pending | GPU-side reductions and sparse result compaction reduce readback/JS work | pending | pending | pending | pending |
-| R1-C2 packed result | `codex/webgpu-prefix9-r1-packed-result` / pending | Compress per-candidate status/score output | pending | pending | pending | pending |
-| R1-C3 host ID loop | `codex/webgpu-prefix9-r1-host-id-loop` / pending | Remove BigInt/string work from every host-side candidate record | pending | pending | pending | pending |
+| R1-C1 GPU summary | `codex/webgpu-prefix9-r1-gpu-summary` / `28b4e66` (+ uncommitted static-asset fix) | GPU-side reductions and sparse result compaction reduce readback/JS work | 100M high-intensity sample exceeded the benchmark's 30s limit | targeted assigned-range GPU E2E passed; 29 unit tests passed; full app suite 62 passed / 2 failed in unrelated device-speed and volunteer UI expectations | no score; timed out | rejected: summary and compaction each use a single invocation that scans the full batch |
+| R1-C2 packed result | `codex/webgpu-prefix9-r1-packed-result` / `c26a369` | Compress per-candidate status/score output | fixed 100M; 23.969s | targeted GPU E2E passed; 8 result/backend unit tests passed | 4.172M/s end-to-end | rejected: +0.18% versus baseline, within noise |
+| R1-C3 host ID loop | `codex/webgpu-prefix9-r1-host-id-loop` / `84f2fa6` | Remove BigInt/string work from every host-side candidate record | fixed 100M; 21.6025s | targeted GPU E2E passed; 26 pure unit tests passed | **4.629M/s end-to-end**, +11.2% versus baseline | keep as current best candidate; still 21.6x below target |
+| R2-C1 tiled parallel summary | `codex/webgpu-prefix9-r2-tiled-summary-2026-12-11` / pending | Parallel per-tile outcome counts and score maxima, then hierarchical reduction and ordered sparse compaction | pending | pending | pending | in implementation; GPU lane reserved for orchestrated tests |
+
+### Round 1 interpretation
+
+The first parallel-summary implementation moved an O(N) scan into `workgroup_size(1)` summary/compaction shaders, making the GPU do serial work and exceed 30 seconds. Packing the existing per-candidate output reduced neither dispatch nor JavaScript aggregation enough to matter. Avoiding per-candidate BigInt/string allocation produced a repeatable 11.2% gain, but the measured 4.63M/s remains far from 100M/s. Sol's next recommendation is genuinely parallel tiled reductions and ordered sparse compaction, which is the R2-C1 direction.
+
+The R1-C1 full application test run had two failures unrelated to the candidate worker path: the device-speed page expected `Fastest measured:` without a speed result, and a volunteer UI fixture expected the WebGPU label but got its mocked WASM speed text. The targeted assigned-range GPU correctness test passed. These UI suite failures remain recorded rather than being attributed to the candidate.
 
 ## Candidate reports
 
