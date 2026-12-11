@@ -606,8 +606,6 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     heartbeatTimer = setInterval(() => {
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
     }, Math.min(1_000, heartbeatMs));
-    let lastYieldAt = performance.now();
-    const yieldIntervalMs = 50;
     for (let batchStart = start; batchStart < end;) {
       const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
       phase = "webgpu-batch";
@@ -640,15 +638,6 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
           throw new Error(`WebGPU returned unknown candidate status ${status}`);
         }
         batchCompleted++;
-        // Yield on a short time budget so heartbeat timers and pause/stop
-        // messages remain responsive without scheduling a task for every
-        // fixed number of cheap GPU-resolved candidates.
-        if (performance.now() - lastYieldAt >= yieldIntervalMs) {
-          completedCandidates += BigInt(batchCompleted);
-          batchCompleted = 0;
-          await new Promise(resolve => setTimeout(resolve, 0));
-          lastYieldAt = performance.now();
-        }
       }
       completedCandidates += BigInt(batchCompleted);
       readback.unmap();
