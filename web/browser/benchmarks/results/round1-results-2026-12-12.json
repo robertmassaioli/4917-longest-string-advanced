@@ -1,0 +1,42 @@
+{
+  "campaign": "WebGPU 7/9 10x hill climb",
+  "date": "2026-12-12",
+  "primaryEvaluator": "npm run benchmark:gpu:length16 -- --prefix=deadbee --count=100000000 --repeats=3 --batch-size=1048576 --timeout-ms=120000",
+  "round1": {
+    "baselineInitialX3": {
+      "medianSearchCandidatesPerSecond": 114246544,
+      "searchRangeCandidatesPerSecond": [111247080, 119260584],
+      "medianEndToEndSeconds": 0.912,
+      "endToEndRangeSeconds": [0.8512, 0.9138],
+      "fallbacks": 0
+    },
+    "brent": {
+      "commit": "8dd359214dcf936239a1604f511f036fe2757886",
+      "medianSearchCandidatesPerSecond": 93694369,
+      "searchRangeCandidatesPerSecond": [92575449, 93887898],
+      "medianEndToEndSeconds": 1.08,
+      "correctness": "passed targeted GPU tests and parity; zero fallback",
+      "verdict": "rejected; about 18 percent slower"
+    },
+    "interpreterHotPath": {
+      "commit": "df43a5a83f23663bac25e6190ce8c1f4fd982be0",
+      "matchedBaselineX5": {
+        "medianSearchCandidatesPerSecond": 119631535,
+        "searchRangeCandidatesPerSecond": [116117046, 119803522],
+        "medianEndToEndSeconds": 0.8513
+      },
+      "candidateX5": {
+        "medianSearchCandidatesPerSecond": 119104335,
+        "searchRangeCandidatesPerSecond": [112359551, 120845921],
+        "medianEndToEndSeconds": 0.8517
+      },
+      "correctness": "passed GPU differential and targeted tests; zero fallback",
+      "verdict": "rejected; no repeatable gain"
+    },
+    "stagedStragglerCompaction": {
+      "commit": "5932a62",
+      "implementation": "incomplete; no code changes",
+      "verdict": "deferred; requires a resumable GPU state pipeline"
+    }
+  }
+}

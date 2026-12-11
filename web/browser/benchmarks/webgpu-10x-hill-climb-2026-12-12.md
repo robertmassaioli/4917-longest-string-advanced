@@ -28,4 +28,24 @@
 - The previous campaign's exhaustive seven/nine benchmark is the reference exact outcome/winner set. Repeated evaluator's aggregate outcomes/winners matched the stored 100M sample artifact.
 - The repeated baseline output is stored in `results/baseline-7-prefix-deadbee-100m-floyd-gpu-only-2026-12-12.json`.
 
-Candidates are pending implementation and isolated measurement. No candidate is accepted until its correctness checks pass.
+## Round 1 results
+
+Candidate runs used the same GPU lock and evaluator, and all correctness runs were serialized. Raw repeated scores are recorded in `results/round1-results-2026-12-12.json`.
+
+| Candidate | Correctness | Search rate | Verdict |
+|---|---|---:|---|
+| R1-C1 exact Brent (`8dd3592`) | GPU parity and targeted shader tests passed; zero fallback | 93.694M/s median across 3 runs (92.575–93.888M/s), versus baseline 114.247M/s initial median | Rejected: exact Brent's more complex bookkeeping regressed throughput by about 18%. |
+| R1-C2 packed interpreter/lazy operands (`df43a5a`) | GPU differential and targeted tests passed; zero fallback | Matched x5 baseline 119.632M/s (116.117–119.804M/s); candidate 119.104M/s (112.360–120.846M/s) | Rejected: no repeatable gain; overlapping ranges show noise-level tie. |
+| R1-C3 staged straggler compaction (`5932a62`) | Not implemented; branch clean | Not measured | Incomplete: it needs resumable machine-state buffers, dual Floyd states and output counters, terminal summaries, ping-pong compaction, and host termination/progress integration. Existing final-result compaction is not enough. Profiling indicates search uses about 88% of runtime and current result compaction 11.5%, limiting compaction-only upside to roughly 1.13×. |
+
+Round 1 accepted no change. The campaign still uses the original Floyd implementation at `a34d29d`; the original baseline remains the best measured code. This is one no-improvement round, so proceed to Round 2.
+
+## Round 2 idea board
+
+All three candidates start independently from the unchanged `a34d29d` code baseline. GPU evaluation is serialized through the repository lock.
+
+| Candidate | Change | Why it may be faster | Main risk | Success signal |
+|---|---|---|---|---|
+| R2-C1 smaller workgroups | Try 64- and 32-lane tiles instead of 256, updating tile math, WGSL workgroups and scan bounds together. | Reduce workgroup tail amplification and improve scheduling/occupancy when one lane runs much longer than its peers. | More tile summaries and CPU merge work can erase saved GPU time; 32 lanes increases summary traffic eightfold. | Exact totals/winners; repeated gain >=10%; compare tile sizes under same evaluator. |
+| R2-C2 permuted candidate mapping | In complete 2^20 batches, swap low and high eight index bits so adjacent lanes share later suffix nibbles; store results at logical indices. | Group similar instruction streams to reduce branch divergence for prefixes whose early execution depends on high suffix nibbles. | Mapping must be bijective; shuffled result writes may hurt memory access; effect may depend on prefix. | Exact coverage and winner IDs for DEADBEE, 8888888 and 7777777; repeated gain >=10%. |
+| R2-C3 short prologue before Floyd | Execute 4/8/16 ordinary VM steps first, terminate short halts early, then initialize both Floyd states and output counters from the reached state. | Avoid duplicate tortoise execution for short halting candidates while retaining exact cycle detection. | Extra prologue work may slow long-running/cyclic candidates, especially DEADBEE. | Exact outcomes/scores/winners, zero fallback, repeated gain >=10%. |
