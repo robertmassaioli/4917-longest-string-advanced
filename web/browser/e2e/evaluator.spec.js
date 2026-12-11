@@ -1257,6 +1257,7 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
+    else expect(gpu.gpuCandidates).toBeGreaterThan(0);
   }
 });
 

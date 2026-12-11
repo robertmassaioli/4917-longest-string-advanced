@@ -133,6 +133,13 @@ npm run playwright:ui:desktop  # Unified test tree in a desktop window
 npm run playwright:ui:browser  # Same test tree in a browser at the printed URL
 ```
 
+The assigned length-16 benchmark accepts `--count=`, `--prefix=` (seven hex
+nibbles), and `--intensity=low|balanced|high`. For example,
+`npm run benchmark:gpu:length16 -- --count=8192 --prefix=8000000` compares an
+8,192-candidate prefix interval. It reports GPU-completed and exact-WASM
+fallback counts separately; end-to-end rate includes worker startup,
+initialization, and shader compilation.
+
 `test:all` runs browser controller/helper `node:test` cases, then
 `web/local`'s service/evaluator suite, then the ordinary Playwright `app` and
 `service` projects. The local suite builds the native replay worker, WASM
