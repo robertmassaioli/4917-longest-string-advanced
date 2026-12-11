@@ -22,9 +22,14 @@ const backendAssets = [
   "/evaluator-worker.js",
   "/wasm-completion-pool.js",
   "/wasm-completion-worker.js",
+  "/wide-gpu-reduction.js",
+  "/assigned-cpu-progress.js",
   "/solver.wgsl",
   "/solver-search.wgsl",
   "/solver-search-wide.wgsl",
+  "/solver-search-wide-tiled.wgsl",
+  "/machine.js",
+  "/machine.wasm",
   "/wasm",
 ];
 
