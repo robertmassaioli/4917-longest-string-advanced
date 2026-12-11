@@ -1325,18 +1325,19 @@ test("length-16 range reports partial progress while unresolved GPU candidates u
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  // This 7-nibble prefix outputs, then loops through a 16x16 counter before
-  // halting. Low intensity stops the GPU after eight instructions, so every
-  // candidate requires exact WASM completion. Small batches make progress
+  // This 7-nibble prefix outputs, then enters a counter loop that the exact
+  // evaluator detects as a cycle. Low intensity stops the GPU after eight
+  // instructions, so every candidate requires exact WASM completion. Small
+  // batches make progress
   // observable between real GPU dispatches without waiting on a fixed delay.
-  // Nibble order is [8,0,3,F,2,3,F,2,0,...]: output, nested counters,
-  // then HALT. Keeping the branch at nibble 3 makes the full loop execute.
+  // Nibble order is [8,0,3,F,2,3,F,2,0,...]: output followed by nested
+  // counter branches. Keeping the branch at nibble 3 makes the loop execute.
   const start = 0x803f_23f2_0000_0000n;
   const assignment = syntheticAssignment(16, start, start + 16_384n);
   const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
   expect(result.backendUsed).toBe("webgpu");
   expect(result.gpuFallbackCandidates).toBe(16_384);
-  expect(result.result.outcomes).toEqual({ halted: "16384", cycled: "0", pruned: "0", errors: "0" });
+  expect(result.result.outcomes).toEqual({ halted: "0", cycled: "16384", pruned: "0", errors: "0" });
   expect(result.progressMessages.some(message => message.heartbeat &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
     message.gpuFallbackCandidates > 0)).toBe(true);
