@@ -6,12 +6,12 @@ async function openDiagnostics(page) {
   await page.locator(".diagnostic-lab > summary").click();
 }
 
-async function setRangeCount(page, count, { backend, intensity, requestRanges = 1 } = {}) {
+async function setRangeCount(page, count, { backend, intensity, requestRanges = 1, cpuWorkers = 1 } = {}) {
   await page.goto("/run-configuration");
   await page.locator('input[name="run-type"][value="count"]').check();
   await page.locator("#solve-count").fill(String(count));
   await page.locator("#solve-requested-ranges").fill(String(requestRanges));
-  await page.locator("#solve-cpu-workers").selectOption("1");
+  await page.locator("#solve-cpu-workers").selectOption(String(cpuWorkers));
   if (backend) await page.locator("#solve-backend").selectOption(backend);
   if (intensity) await page.locator("#solve-intensity").selectOption(intensity);
   await installSavedSpeedTest(page, backend === "gpu" ? "gpu" : "cpu");
@@ -110,6 +110,9 @@ async function mockAssignedSolveWorker(page, { gpuFailure = false, delayMs = 0 }
           setTimeout(() => this.onmessage?.({ data: { type: "error", message: "Injected GPU failure" } }), 0);
           return;
         }
+        const width = (BigInt(message.assignment.interval.endId) - BigInt(message.assignment.interval.startId)).toString();
+        this.onmessage?.({ data: { type: "solve-progress", completed: "0", total: width,
+          ...(message.backend === "gpu" ? { backend: "webgpu" } : {}) } });
         const complete = async () => {
           this.pending = null;
           const { assignment } = active;
@@ -554,6 +557,58 @@ test("CPU completes a full candidate range with a durable pending-validation rec
   expect(pageItems(status.receipts)[0].validation).toBe("pending");
   expect(pageItems(status.evidence)[0].assurance).toBe("unselected");
 });
+
+test("live view shows the current seven-nibble prefix and restores allocation counts after reload", async ({ page }) => {
+  await mockAssignedSolveWorker(page, { delayMs: 15_000 });
+  await signInDevelopmentAccount(page);
+  await page.goto("/");
+  await setRangeCount(page, "2", { backend: "cpu", requestRanges: 2 });
+  await startRun(page);
+  await page.locator('a[href="/live-run"]').first().click();
+
+  await expect(page.locator(".live-prefix-block code")).toHaveText(/^[0-9A-F]{7}$/);
+  const prefix = await page.evaluate(() => JSON.parse(localStorage.getItem("p18-browser-solve-run-v3")).activeAssignment.prefix);
+  await expect(page.locator(".live-prefix-block code")).toHaveText(prefix.toUpperCase());
+  await expect(page.locator(".live-allocation-block strong").nth(0)).toHaveText("2");
+  await expect(page.locator(".live-allocation-block strong").nth(1)).toHaveText("2");
+  await expect(page.locator(".live-compute-method")).toHaveText("Using WASM · 1 core");
+
+  await page.locator("#pause-solve").click();
+  await expect(page.locator(".live-progress-badge")).toContainText("Paused");
+  await page.reload();
+  await expect(page.locator(".live-prefix-block code")).toHaveText(prefix.toUpperCase());
+  await expect(page.locator(".live-allocation-block strong").nth(0)).toHaveText("2");
+  await expect(page.locator(".live-allocation-block strong").nth(1)).toHaveText("2");
+  await expect(page.locator(".live-compute-method")).toHaveText("Using WASM · 1 core");
+});
+
+for (const methodCase of [
+  { name: "multicore WASM", backend: "cpu", cpuWorkers: 2, expected: "Using WASM · 2 cores" },
+  { name: "WebGPU", backend: "gpu", cpuWorkers: 1, expected: "Using WebGPU" },
+]) {
+  test(`live view identifies ${methodCase.name} while processing a range`, async ({ page }) => {
+    await mockAssignedSolveWorker(page, { delayMs: 15_000 });
+    await signInDevelopmentAccount(page);
+    await page.goto("/");
+    await setRangeCount(page, "1", { backend: methodCase.backend, cpuWorkers: methodCase.cpuWorkers });
+    if (methodCase.cpuWorkers > 1) {
+      await page.evaluate(() => {
+        const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v1"));
+        speed.cpuWorkers = 2;
+        speed.cpuMulticore = { rate: 1_000_000, elapsedSeconds: 30 };
+        speed.fastestCpuBackend = "cpu-multicore";
+        speed.fastestBackend = "cpu-multicore";
+        localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(speed));
+      });
+    }
+    await startRun(page);
+    await page.locator('a[href="/live-run"]').first().click();
+    await expect(page.locator(".live-compute-method")).toHaveText(methodCase.expected);
+    await expect(page.locator(".live-prefix-block code")).toHaveText(/^[0-9A-F]{7}$/);
+    await page.locator("#pause-solve").click();
+    await expect(page.locator(".live-progress-badge")).toContainText("Paused");
+  });
+}
 
 test("fast client processes all leased ranges sequentially and uploads one batch", async ({ page }) => {
   await mockAssignedSolveWorker(page);

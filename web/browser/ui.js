@@ -763,6 +763,25 @@ async function loadSavedSolveRun({ quiet = false } = {}) {
     solveCompletedLocal = BigInt(saved.completedLocal ?? "0");
     setLocalDeadlineFromExpiry(saved);
     await refreshSolveStatus();
+    const now = Date.now();
+    const currentAssignment = saved.activeAssignment && Date.parse(saved.activeAssignment.lease?.expiresAt) > now
+      ? saved.activeAssignment
+      : (saved.pendingAssignments ?? []).find(assignment => Date.parse(assignment.lease?.expiresAt) > now);
+    if (currentAssignment) {
+      const outstanding = [saved.activeAssignment, ...(saved.pendingAssignments ?? [])]
+        .filter(assignment => assignment && Date.parse(assignment.lease?.expiresAt) > now).length;
+      const configuredBackend = saved.backend === "cpu"
+        ? resolveCpuWorkerCount(saved.cpuWorkers) > 1 ? "cpu-multicore" : "cpu"
+        : saved.backend === "gpu" ? "webgpu" : saved.backend ?? "auto";
+      const total = BigInt(currentAssignment.interval.endId) - BigInt(currentAssignment.interval.startId);
+      publishRangeProgress(currentAssignment, 0n, total, configuredBackend, "received", true, {
+        workerCount: configuredBackend === "cpu-multicore" ? resolveCpuWorkerCount(saved.cpuWorkers)
+          : configuredBackend === "cpu" ? 1 : undefined,
+        allocatedRanges: Number(saved.activeBatchAllocated ?? outstanding),
+        rangesRemaining: outstanding,
+        restored: true,
+      });
+    }
     if (!quiet) {
       solveOutput.textContent += "\nSaved run restored. No work starts on reload; choose Start / Continue or Resume to retry outstanding work.";
     }

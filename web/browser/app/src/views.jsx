@@ -631,8 +631,9 @@ function LiveRangeProgress({ state, progress }) {
   const prefix = /^[0-9a-f]{7}$/i.test(progress?.prefix ?? "") ? progress.prefix.toUpperCase() : null;
   const allocatedRanges = Number.isSafeInteger(progress?.allocatedRanges) ? progress.allocatedRanges : null;
   const rangesRemaining = Number.isSafeInteger(progress?.rangesRemaining) ? progress.rangesRemaining : null;
-  const computeMethod = progress?.phase === "received" ? "Starting evaluator…"
-    : progress?.backend === "webgpu" && progress?.phase === "wasm-fallback" ? "WebGPU · exact WASM fallback"
+  const computeMethod = progress?.phase === "received" && state !== "paused" ? "Starting evaluator…"
+    : progress?.backend === "auto" ? state === "paused" ? "Automatic · WebGPU, then WASM" : "Selecting evaluator…"
+      : progress?.backend === "webgpu" && progress?.phase === "wasm-fallback" ? "WebGPU · exact WASM fallback"
       : progress?.backend === "webgpu" ? "WebGPU"
         : progress?.backend === "cpu-multicore" ? `WASM · ${progress.workerCount ?? "multiple"} ${progress.workerCount === 1 ? "core" : "cores"}`
           : progress?.backend === "cpu" ? `WASM · ${progress.workerCount ?? 1} ${progress.workerCount === 1 || progress.workerCount === undefined ? "core" : "cores"}`
