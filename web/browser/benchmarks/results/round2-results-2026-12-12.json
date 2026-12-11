@@ -1,0 +1,29 @@
+{
+  "campaign": "WebGPU 7/9 10x hill climb",
+  "date": "2026-12-12",
+  "primaryEvaluator": "npm run benchmark:gpu:length16 -- --prefix=deadbee --count=100000000 --repeats=3 --batch-size=1048576 --timeout-ms=120000",
+  "candidateResults": [
+    {
+      "candidate": "R2-C1 64-lane tile",
+      "branch": "codex/webgpu-10x-r2-workgroups-2026-12-12",
+      "commit": "9a3f4b8a4e41b16e264713d5c511e804acfa23e4",
+      "correctness": {
+        "wideGpuReduction": "11 passed",
+        "gpuPlaywright": "5 passed under repository-wide lock",
+        "fallbackCandidates": 0,
+        "outcomes": { "halted": "24657685", "cycled": "75342315", "pruned": "0", "errors": "0" },
+        "reportedWinners": 2,
+        "bestScore": "178"
+      },
+      "measurement": {
+        "medianEndToEndSeconds": 0.9399,
+        "medianEndToEndCandidatesPerSecond": 106394297,
+        "medianSearchElapsedSeconds": 0.9278,
+        "medianSearchCandidatesPerSecond": 107781850,
+        "searchRangeCandidatesPerSecond": { "min": 103734440, "max": 108166577 },
+        "phaseMilliseconds": { "firstPass": 722.8, "summaryMerge": 23.2, "compaction": 200.9, "exactWasmFallback": 0 }
+      },
+      "verdict": "rejected; 5.7 percent slower than initial x3 baseline"
+    }
+  ]
+}
