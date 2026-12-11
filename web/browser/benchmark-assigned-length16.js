@@ -67,7 +67,7 @@ try {
       const timeout = setTimeout(() => {
         worker.terminate();
         reject(new Error(`${backend} length-16 benchmark timed out`));
-      }, 300_000);
+      }, 30_000);
       worker.onmessage = ({ data }) => {
         if (data.type === "solve-progress") {
           window.__length16BenchmarkProgress = data;
@@ -76,7 +76,13 @@ try {
           clearTimeout(timeout);
           const elapsedSeconds = (performance.now() - started) / 1000;
           worker.terminate();
-          resolve({ ...data, elapsedSeconds, progressMessages });
+          // Keep large winner-ID lists inside the browser. Playwright only
+          // needs aggregate metrics; serializing millions of winner objects
+          // back through the DevTools protocol can exhaust the browser.
+          const result = data.result ?? {};
+          const winnerCountsByLength = Object.fromEntries(Object.entries(result.winnersByLength ?? {})
+            .map(([length, bucket]) => [length, bucket.winners.length]));
+          resolve({ ...data, result: { outcomes: result.outcomes, winnerCountsByLength }, elapsedSeconds, progressMessages });
         } else if (data.type === "error") {
           clearTimeout(timeout);
           worker.terminate();
@@ -104,8 +110,8 @@ try {
   const searchTimes = gpuRuns.map(run => run.benchmarkElapsedSeconds);
   const endToEndTimes = gpuRuns.map(run => run.elapsedSeconds);
   const lastGpuResult = gpuRuns.at(-1).result;
-  const reportedWinners = Object.values(lastGpuResult.winnersByLength ?? {})
-    .reduce((total, bucket) => total + bucket.winners.length, 0);
+  const reportedWinners = Object.values(lastGpuResult.winnerCountsByLength ?? {})
+    .reduce((total, winnerCount) => total + winnerCount, 0);
   const searchElapsedSeconds = median(searchTimes);
   const endToEndElapsedSeconds = median(endToEndTimes);
   const heartbeatMessages = gpuRuns.at(-1).progressMessages.filter(message => message.heartbeat).length;
