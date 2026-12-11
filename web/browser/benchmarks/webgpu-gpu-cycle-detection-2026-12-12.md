@@ -35,4 +35,21 @@ The exact fallback found that every unresolved candidate in this all-eight range
 
 ### Exhaustive benchmark
 
-Pending the serialized full 8/8 `88888888` run.
+Two exhaustive 8/8 `88888888` runs completed over all **4,294,967,296** candidates, using GPU-only mode and 1,048,576-candidate batches:
+
+| Run | End-to-end | Search | End-to-end rate | Search rate | Fallback candidates |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 47.9437 s | 47.8585 s | 89.58M/s | 89.74M/s | 0 |
+| 2 | 47.1561 s | 47.1136 s | 91.08M/s | 91.16M/s | 0 |
+
+The saved baseline took **1,064.7583 s** at **4.034M/s** and completed 4,290,193,737 candidates on GPU, with 4,773,559 exact WASM completions. The Floyd runs were **22.21×** and **22.58×** faster end-to-end. They classified all 4,294,967,296 candidates on GPU with no WASM completion.
+
+Exact comparisons against `results/full-8-nibble-suffix-88888888-2026-12-11.json` passed:
+
+- Outcomes matched: 1,768,314,453 halted; 2,526,652,843 cycled; zero pruned; zero errors.
+- All **23 winner IDs and best scores** matched exactly across effective lengths 10–16.
+- The candidate run’s complete measurements and winner IDs are stored in `results/full-8-nibble-suffix-88888888-floyd-gpu-only-2026-12-12.json`.
+
+### Decision
+
+The experiment succeeds: exact Floyd detection removes the long serial WASM tail and improves the tested exhaustive range by more than 22× while preserving outcomes and winners. This remains on the isolated experiment branch; it has not been merged into another worktree.

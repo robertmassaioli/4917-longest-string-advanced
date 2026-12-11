@@ -1,0 +1,51 @@
+{
+  "schema": "full-8-nibble-suffix-floyd-gpu-only-benchmark-v1",
+  "date": "2026-12-12",
+  "implementationCommit": "7a1a5f3",
+  "prefix": "88888888",
+  "startId": "9838263503687778304",
+  "endId": "9838263507982745600",
+  "candidates": "4294967296",
+  "sampledFraction": 1,
+  "exactEightNibbleSuffixDomain": true,
+  "cycleDetection": "Floyd tortoise/hare on WebGPU; no WASM candidate completion",
+  "batchSize": 1048576,
+  "runs": [
+    {
+      "endToEndSeconds": 47.9437,
+      "searchSeconds": 47.8585,
+      "endToEndCandidatesPerSecond": 89583559,
+      "searchCandidatesPerSecond": 89743040
+    },
+    {
+      "endToEndSeconds": 47.1561,
+      "searchSeconds": 47.1136,
+      "endToEndCandidatesPerSecond": 91079782,
+      "searchCandidatesPerSecond": 91161943
+    }
+  ],
+  "baseline": {
+    "source": "full-8-nibble-suffix-88888888-2026-12-11.json",
+    "endToEndSeconds": 1064.7583,
+    "candidatesPerSecond": 4033898,
+    "wasmFallbackCandidates": 4773559
+  },
+  "endToEndSpeedupRange": [22.21, 22.58],
+  "fallbackCandidates": 0,
+  "gpuCandidates": "4294967296",
+  "outcomes": {
+    "halted": "1768314453",
+    "cycled": "2526652843",
+    "pruned": "0",
+    "errors": "0"
+  },
+  "winnersByLength": {
+    "10": { "bestScore": "64", "winnerIds": ["9838263504744742912", "9838263505281613824"] },
+    "11": { "bestScore": "128", "winnerIds": ["9838263507243499520"] },
+    "12": { "bestScore": "144", "winnerIds": ["9838263507198345216", "9838263507200442368"] },
+    "13": { "bestScore": "279", "winnerIds": ["9838263507197685760", "9838263507198668800", "9838263507199913984", "9838263507200897024"] },
+    "14": { "bestScore": "624", "winnerIds": ["9838263504208142080", "9838263504208273152", "9838263504221773568", "9838263504221904640", "9838263504476581632", "9838263504476712704", "9838263504490213120", "9838263504490344192"] },
+    "15": { "bestScore": "866", "winnerIds": ["9838263507162976016", "9838263507163037456"] },
+    "16": { "bestScore": "1750", "winnerIds": ["9838263506021843999", "9838263506021844511", "9838263506038621215", "9838263506038621727"] }
+  }
+}

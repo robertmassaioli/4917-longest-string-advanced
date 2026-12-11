@@ -93,7 +93,10 @@ try {
           const result = data.result ?? {};
           const winnerCountsByLength = Object.fromEntries(Object.entries(result.winnersByLength ?? {})
             .map(([length, bucket]) => [length, bucket.winners.length]));
-          resolve({ ...data, result: { outcomes: result.outcomes, winnerCountsByLength }, elapsedSeconds, progressMessages });
+          const winnersByLength = Object.fromEntries(Object.entries(result.winnersByLength ?? {})
+            .map(([length, bucket]) => [length, { bestScore: bucket.bestScore,
+              winnerIds: bucket.winners.map(winner => winner.id) }]));
+          resolve({ ...data, result: { outcomes: result.outcomes, winnerCountsByLength, winnersByLength }, elapsedSeconds, progressMessages });
         } else if (data.type === "error") {
           clearTimeout(timeout);
           worker.terminate();
@@ -164,9 +167,11 @@ try {
       progressMessages: runs.at(-1).progressMessages.length,
       outcomes: lastResult.outcomes,
       reportedWinners,
+      winnersByLength: lastResult.winnersByLength,
     },
     correctnessCoveredBySeparateAssignedBackendParityTests: true,
-    endToEndIncludesWorkerStartupAndWasmInitialization: true,
+    endToEndIncludesWorkerStartup: true,
+    endToEndIncludesWasmInitialization: false,
     endToEndIncludesGpuShaderCompilation: backend === "gpu",
   }));
 } finally {
