@@ -89,8 +89,16 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
   Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: () => select } });
   class BenchmarkWorker {
-    postMessage({ backend, length }) {
-      const rate = backend === "webgpu" ? 200 : 100;
+    postMessage(message) {
+      const { backend, length } = message;
+      const rate = backend === "gpu" ? 200 : 100;
+      if (message.type === "solve-unit") {
+        const elapsedSeconds = message.warmup ? 1 : 30;
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: elapsedSeconds,
+          benchmarkCandidateCount: rate * elapsedSeconds } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
         backend, candidateIdsPerSecond: rate, elapsedSeconds: length === 1 ? 1 : 30,
         candidateIdsVisited: rate * (length === 1 ? 1 : 30),
@@ -127,7 +135,14 @@ test("speed test reads configured CPU workers and selects the fastest measured e
   class ConfiguredWorker {
     postMessage(message) {
       requests.push(message);
-      const rate = message.backend === "webgpu" ? 100 : message.range ? 200 : 50;
+      const rate = message.backend === "gpu" ? 100 : message.range ? 200 : 50;
+      if (message.type === "solve-unit") {
+        const elapsedSeconds = message.warmup ? 1 : 30;
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: elapsedSeconds,
+          benchmarkCandidateCount: rate * elapsedSeconds } }));
+        return;
+      }
       setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
         backend: message.backend, candidateIdsPerSecond: rate,
         elapsedSeconds: message.length === 1 ? 1 : 30, candidateIdsVisited: rate * (message.length === 1 ? 1 : 30),
