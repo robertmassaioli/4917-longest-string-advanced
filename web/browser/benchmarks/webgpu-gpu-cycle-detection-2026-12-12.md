@@ -50,6 +50,12 @@ Exact comparisons against `results/full-8-nibble-suffix-88888888-2026-12-11.json
 - All **23 winner IDs and best scores** matched exactly across effective lengths 10–16.
 - The candidate run’s complete measurements and winner IDs are stored in `results/full-8-nibble-suffix-88888888-floyd-gpu-only-2026-12-12.json`.
 
+### Seven/nine assignment check
+
+The same exact length-16 GPU path also handles the production assignment shape: a seven-nibble prefix followed by a nine-nibble suffix. The Playwright regression uses prefix `80D2000`, checks the interval remains inside that prefix's `2^36` suffix range, verifies progress heartbeats, and confirms there is no WASM completion. The targeted GPU test passed.
+
+A GPU-only 100,000,000-candidate sample for prefix `DEADBEE` completed in **0.8871 s end-to-end** (**112.73M/s**) and **0.87 s search time** (**114.94M/s**), with zero CPU fallback. This is 0.1455% of the full 68,719,476,736-candidate suffix, so it confirms the 7/9 path and its observed throughput but is not an exhaustive suffix run. Results and winner IDs are in `results/sample-7-prefix-deadbee-100m-floyd-gpu-only-2026-12-12.json`.
+
 ### Decision
 
 The experiment succeeds: exact Floyd detection removes the long serial WASM tail and improves the tested exhaustive range by more than 22× while preserving outcomes and winners. This remains on the isolated experiment branch; it has not been merged into another worktree.

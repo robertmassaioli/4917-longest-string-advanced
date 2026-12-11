@@ -1334,13 +1334,16 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
   }
 });
 
-test("length-16 Floyd range reports progress without a WASM completion phase @webgpu", async ({ page }) => {
+test("length-16 Floyd searches a seven-nibble prefix's nine-nibble suffix without WASM completion @webgpu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
   // A multi-batch interval verifies progress during exact GPU cycle detection.
+  // Prefix is exactly 0x80d2000 (seven nibbles); the interval stays inside its
+  // 2^36-candidate suffix and contains programs with a fixed-point cycle.
   const start = 0x80d2_0000_0000_0000n;
+  expect(start >> 36n).toBe(0x80d2000n);
   const assignment = syntheticAssignment(16, start, start + 131_072n);
   const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
   expect(result.backendUsed).toBe("webgpu");
