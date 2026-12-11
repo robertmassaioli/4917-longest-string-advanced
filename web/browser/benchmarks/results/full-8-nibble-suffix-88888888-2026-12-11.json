@@ -637,5 +637,15 @@
     "firstPassStepBudget": 256,
     "secondPassStepBudget": 4096,
     "fallback": "exact WASM evaluator"
+  },
+  "fallbackOutcomeVerification": {
+    "elapsedSeconds": 1067.2716999999284,
+    "candidateCount": 4773559,
+    "halted": 0,
+    "cyclesDetected": 4773559,
+    "errors": 0,
+    "wasmFallbackMs": 601339.4000461102,
+    "totalOutcomesMatchOriginalRun": true,
+    "instrumentation": "Counters incremented at the exact WASM terminal status for each candidate in the fallback loop; non-benchmark worker build was restored after the run."
   }
 }
