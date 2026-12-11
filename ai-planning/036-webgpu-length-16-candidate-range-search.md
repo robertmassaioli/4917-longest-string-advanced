@@ -15,6 +15,8 @@
   and the final domain endpoint.
 - [x] Add a repeatable CPU/WebGPU benchmark with configurable prefix, size, and
   GPU budget; report GPU and fallback counts separately.
+- [x] Send a five-second heartbeat during long GPU batches and WASM fallback
+  processing, and show the active phase in the live-run progress card.
 - [ ] Add a signed-in browser journey that obtains a real length-16 lease,
   reports progress, submits the receipt, and verifies server acceptance.
 - [ ] Extend length-16 tests to cover pause/stop, device/readback failure, and

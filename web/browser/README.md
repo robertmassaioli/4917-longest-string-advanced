@@ -13,6 +13,9 @@ parallel `solver-search-wide.wgsl` kernel with split 64-bit candidate IDs;
 candidates that exceed the GPU instruction budget complete through the exact
 resumable WASM evaluator. Device speed checks exercise this same length-16
 assigned-range path rather than extrapolating from the short full-space search.
+Length-16 range workers publish batch progress and send five-second heartbeat
+updates while a GPU batch or exact WASM fallback is still running; the live-run
+panel labels the active phase and keeps the last confirmed candidate count.
 The React client connects this evaluator surface to
 the local campaign service without starting compute on page load.
 

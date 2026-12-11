@@ -79,7 +79,7 @@ let lastRangeProgressPublishedAt = 0;
 let pendingRangeProgress = null;
 let rangeProgressTimer = null;
 
-function publishRangeProgress(assignment, completed, total, backend, phase = "searching", force = false) {
+function publishRangeProgress(assignment, completed, total, backend, phase = "searching", force = false, extra = {}) {
   const rangeKey = `${assignment.runId ?? solveRunInfo?.runId ?? "run"}:${assignment.jobId ?? "range"}:${assignment.lease?.generation ?? assignment.lease?.leaseId ?? "0"}`;
   pendingRangeProgress = {
     rangeKey,
@@ -87,6 +87,7 @@ function publishRangeProgress(assignment, completed, total, backend, phase = "se
     total: String(total ?? "0"),
     backend: String(backend ?? "unknown"),
     phase,
+    ...extra,
     updatedAt: Date.now(),
   };
   const publish = () => {
@@ -1032,8 +1033,15 @@ async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, ba
     const current = solveWorker;
     current.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
-        solveOutput.textContent = `Evaluating ${data.completed} / ${data.total} IDs in the assigned candidate range…\n${solveRunInfo.state}`;
-        publishRangeProgress(assignment, data.completed, data.total, data.backend ?? backend);
+        if (data.heartbeat) {
+          const work = data.phase === "wasm-fallback" ? "Exact CPU checks are still completing this range." : "WebGPU is still processing this range.";
+          solveOutput.textContent = `${work}\n${data.completed} / ${data.total} candidates fully checked.\n${solveRunInfo.state}`;
+        } else {
+          solveOutput.textContent = `Evaluating ${data.completed} / ${data.total} IDs in the assigned candidate range…\n${solveRunInfo.state}`;
+        }
+        publishRangeProgress(assignment, data.completed, data.total, data.backend ?? backend,
+          data.phase ?? "searching", false, { heartbeat: data.heartbeat === true,
+            gpuCandidates: data.gpuCandidates, gpuFallbackCandidates: data.gpuFallbackCandidates });
       } else if (data.type === "solve-result") {
         const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
         publishRangeProgress(assignment, total, total, data.backend ?? backend, "complete", true);

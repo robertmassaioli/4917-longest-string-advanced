@@ -182,13 +182,16 @@ async function evaluate(page, { length, id, backend }) {
   return JSON.parse(await page.locator("#output").textContent());
 }
 
-async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced") {
-  return page.evaluate(({ assignment, backend, intensity }) => new Promise((resolve, reject) => {
+async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
+    const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
     worker.onmessage = ({ data }) => {
       if (data.type === "solve-result") {
-        clearTimeout(timeout); worker.terminate(); resolve(data);
+        clearTimeout(timeout); worker.terminate(); resolve({ ...data, progressMessages });
+      } else if (data.type === "solve-progress") {
+        progressMessages.push(data);
       } else if (data.type === "error") {
         clearTimeout(timeout); worker.terminate(); reject(new Error(data.message));
       } else if (data.type === "solve-cancelled" || data.type === "solve-time-expired") {
@@ -196,9 +199,9 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
       }
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
-    worker.postMessage({ type: "solve-unit", assignment, backend, intensity,
+    worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
       remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity });
+  }), { assignment, backend, intensity, progressIntervalMs });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -1259,6 +1262,20 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
     else expect(gpu.gpuCandidates).toBeGreaterThan(0);
   }
+});
+
+test("length-16 range sends timed progress while exact fallback is still processing @webgpu", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  const start = 0x18ae_41f0_0000_0000n;
+  const assignment = syntheticAssignment(16, start, start + 8192n);
+  const result = await evaluateAssignedUnit(page, assignment, "gpu", "high", 25);
+  expect(result.backendUsed).toBe("webgpu");
+  expect(result.gpuFallbackCandidates).toBeGreaterThan(0);
+  expect(result.progressMessages.some(message => message.heartbeat && message.phase === "wasm-fallback" &&
+    BigInt(message.completed) < BigInt(message.total))).toBe(true);
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {
