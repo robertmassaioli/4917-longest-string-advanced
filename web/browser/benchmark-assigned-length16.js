@@ -49,7 +49,7 @@ try {
   if (!adapterAvailable) throw new Error("Chromium did not expose a WebGPU adapter; length-16 GPU benchmark cannot run");
 
   async function measure(backend) {
-    return page.evaluate(({ assignment, backend }) => new Promise((resolve, reject) => {
+    return page.evaluate(({ assignment, backend, intensity }) => new Promise((resolve, reject) => {
       const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
       const started = performance.now();
       const timeout = setTimeout(() => {
@@ -81,7 +81,7 @@ try {
       };
       worker.postMessage({ type: "solve-unit", assignment, backend, intensity,
         remainingMs: null, deadlineEpochMs: null });
-    }), { assignment, backend });
+    }), { assignment, backend, intensity });
   }
 
   const cpu = await measure("cpu");
