@@ -1274,7 +1274,8 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
   const cases = [
     { length: 1, start: 8n, end: 10n },
-    { length: 2, start: 128n, end: 130n }, // two tied winners
+    { length: 2, start: 128n, end: 130n }, // equal scores at effective lengths 1 and 2
+    { length: 2, start: 129n, end: 131n, sameLengthTie: true }, // tied length-2 winners
     { length: 4, start: 0x8000n, end: 0x8001n },
     { length: 8, start: 0x8000_0000n, end: 0x8000_0001n },
     { length: 8, start: 0x8097_54f4n, end: 0x8097_54f5n, intensity: "low" }, // loop exceeds the 8-step GPU budget
@@ -1287,9 +1288,14 @@ test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and u
     const gpu = await evaluateAssignedUnit(page, assignment, "gpu", intensity);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
-  expect(gpu.result).toEqual(cpu.result);
     if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (fixture.start === 128n) expect(gpu.result.winnersByLength["2"].winners).toHaveLength(2);
+    if (fixture.start === 128n) expect(gpu.result.winnersByLength).toEqual({
+      "1": { bestScore: "1", winners: [{ id: "128" }] },
+      "2": { bestScore: "1", winners: [{ id: "129" }] },
+    });
+    if (fixture.sameLengthTie) expect(gpu.result.winnersByLength["2"]).toEqual({
+      bestScore: "1", winners: [{ id: "129" }, { id: "130" }],
+    });
   }
 });
 
