@@ -185,8 +185,9 @@ async function evaluate(page, { length, id, backend }) {
   return JSON.parse(await page.locator("#output").textContent());
 }
 
-async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs, gpuBatchSize) {
-  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize }) => new Promise((resolve, reject) => {
+async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs,
+  gpuBatchSize, testGpuSecondPassBudget) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
     const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
@@ -202,9 +203,9 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
       }
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
-    worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs, gpuBatchSize,
-      remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize });
+    worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
+      gpuBatchSize, testGpuSecondPassBudget, remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize, testGpuSecondPassBudget });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -1308,43 +1309,49 @@ test("assigned-unit WebGPU searches length-16 prefix ranges with wide candidate 
     { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0008n },
     // Crosses the low-word carry boundary within the same seven-nibble prefix.
     { start: 0x8000_0000_ffff_fffen, end: 0x8000_0001_0000_0006n },
-    // Nine NOPs before OUTPUT exceeds the low-intensity GPU budget and must
-    // finish through exact WASM continuation.
-    { start: 0x7777_7777_7800_0000n, end: 0x7777_7777_7800_0001n, intensity: "low", fallback: true },
+    // This exact seven-nibble prefix plus nine-nibble suffix candidate reaches
+    // OUTPUT just beyond the first-pass budget and must resolve in pass two.
+    { start: 0x7777_7777_8000_0000n, end: 0x7777_7777_8000_0001n,
+      intensity: "low", secondPass: true },
+    // Crosses the 256-lane tile boundary and checks stable compaction of tied
+    // best programs mixed with pruned programs in a partial second tile.
+    { start: 0x8000_0000_0000_0000n, end: 0x8000_0000_0000_0104n, batchSize: 1024 },
+    // Two full tiles plus a partial tile containing only static-prune records.
+    { start: 0x1000_0000_0000_0000n, end: 0x1000_0000_0000_0101n, batchSize: 1024 },
     // Exercises the inclusive final candidate and exclusive endpoint 2^64.
     { start: (1n << 64n) - 4n, end: 1n << 64n },
   ];
-  for (const { start, end, intensity, fallback } of cases) {
+  for (const { start, end, intensity, fallback, secondPass, batchSize } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const selectedIntensity = intensity ?? "high";
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", selectedIntensity);
-    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity);
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", selectedIntensity, undefined, batchSize);
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (fallback) expect(gpu.gpuFallbackCandidates).toBe(1);
+    if (secondPass) {
+      expect(gpu.gpuFallbackCandidates).toBe(0);
+      expect(gpu.gpuSecondPassMs).toBeGreaterThan(0);
+    }
     else expect(gpu.gpuCandidates).toBeGreaterThan(0);
   }
 });
 
-test("length-16 range reports partial progress while unresolved GPU candidates use exact fallback @webgpu", async ({ page }) => {
+test("length-16 range reports progress while unresolved GPU candidates use exact fallback @webgpu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  // This 7-nibble prefix outputs, then enters a counter loop that the exact
-  // evaluator detects as a cycle. Low intensity stops the GPU after eight
-  // instructions, so every candidate requires exact WASM completion. Small
-  // batches make progress
-  // observable between real GPU dispatches without waiting on a fixed delay.
-  // Nibble order is [8,0,3,F,2,3,F,2,0,...]: output followed by nested
-  // counter branches. Keeping the branch at nibble 3 makes the loop execute.
+  // Keep this test's second pass at eight steps so all candidates remain
+  // unresolved deterministically. Production runs use the normal 4,096-step
+  // budget; the separate seven-plus-nine fixture verifies that real budget.
   const start = 0x803f_23f2_0000_0000n;
   const assignment = syntheticAssignment(16, start, start + 16_384n);
-  const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
+  const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024, 8);
   expect(result.backendUsed).toBe("webgpu");
   expect(result.gpuFallbackCandidates).toBe(16_384);
   expect(result.result.outcomes).toEqual({ halted: "0", cycled: "16384", pruned: "0", errors: "0" });
-  expect(result.progressMessages.some(message => message.heartbeat &&
+  expect(result.progressMessages.some(message => message.heartbeat && message.phase === "wasm-fallback" &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
     message.gpuFallbackCandidates > 0)).toBe(true);
 });

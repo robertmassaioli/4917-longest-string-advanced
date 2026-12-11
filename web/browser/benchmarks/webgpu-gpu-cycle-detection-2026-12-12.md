@@ -2,7 +2,7 @@
 
 ## Campaign definition
 
-- **Baseline:** `d1bac1c` on `codex/webgpu-prefix9-hill-climb-2026-12-11`.
+- **Baseline:** `dfd5d13` on `codex/webgpu-prefix9-r3-straggler-kernel-2026-12-11` (merged into this experiment before implementation).
 - **Question:** can the length-16 WebGPU search use the C machine's exact Floyd tortoise/hare method and classify every candidate entirely on GPU, without sending unresolved candidates to WASM?
 - **Candidate:** replace the bounded WebGPU/Brent attempts for length-16 assigned ranges with exact Floyd cycle detection on GPU. The shader must not report a candidate as terminal until it halts, errors, or Floyd proves a repeated execution state. No unresolved candidates may flow to the WASM completion pool.
 - **Evaluator:** repeat the exhaustive `88888888` prefix, full eight-nibble suffix interval `[0, 2^32)`, batch size 1,048,576, high intensity. Compare end-to-end candidates/s to the saved exact baseline: **4.033898M/s** over **4,294,967,296** candidates. The baseline's outcome totals and all 23 exact winner records are in `results/full-8-nibble-suffix-88888888-2026-12-11.json`.
