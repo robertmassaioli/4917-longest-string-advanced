@@ -125,3 +125,49 @@ passed CTest 7/7, and exact parity against exhaustive was rechecked at every
 length from 1 through 7. These new candidates all start from that verified
 campaign commit. Benchmark them serially against the same length-7 exhaustive
 command.
+
+### Round 2 results (baseline `d440232`)
+
+Three separate Release processes per mode, run serially in interleaved order on
+the same Apple M4 Pro. Each candidate matched every semantic aggregate field
+against exhaustive at length 7.
+
+| Mode | Runs (seconds) | Median | Versus exhaustive | Transition work |
+| --- | --- | ---: | ---: | ---: |
+| Exhaustive | 6.415, 6.330, 6.324 | 6.330 | — | — |
+| R1-C1 inline interpreter | 7.917, 7.696, 7.696 | 7.696 | 21.6% slower | 2,700,394,152 |
+| R2-C1 inline interpreter + Brent | 4.732, 4.683, 4.692 | 4.692 | 25.9% faster | 1,198,084,047 |
+| R2-C2 inline interpreter + family accounting | 5.219, 5.223, 5.187 | 5.219 | 17.6% faster | 1,786,855,026 |
+| R2-C3 fused demand interpreter | 6.596, 6.583, 6.596 | 6.596 | 4.2% slower | 2,304,455,157 |
+
+R2-C1 is the accepted winner. It composes the independent per-step cost
+reduction and transition-count reduction without the family-accounting
+overhead. R2-C2 also beats exhaustive but is slower than the winner. R2-C3
+does not beat exhaustive. The target was met; the budget stops here.
+
+### Integrated verification
+
+R2-C1 was cherry-picked into the campaign branch as `db345de`. The integrated
+Release build passed all 7 CTest cases, and exact semantic parity with
+`4917-cpp search --no-generalize` was verified at lengths 1–7. The final
+length-7 comparison, three interleaved process runs per mode, measured:
+
+| Mode | Runs (seconds) | Median |
+| --- | --- | ---: |
+| Exhaustive | 6.270, 6.539, 6.549 | 6.539 |
+| Integrated demand-driven C | 4.683, 4.681, 4.672 | 4.681 |
+
+The integrated implementation is 28.4% faster at length 7 with exact result
+parity. This is a result for length 7 on the recorded Apple M4 Pro setup; no
+larger-length speedup is claimed.
+
+## Campaign closeout
+
+- **Outcome:** target met at length 7; best verified implementation commit is
+  `db345de31671c9e8a62b0907e75b6da379cbac85`.
+- **Accepted:** R1-C1 as a partial best; R2-C1 as the final winner.
+- **Rejected:** standalone R1-C2 and R1-C3; R2-C2 and R2-C3.
+- **Verification:** Release CTest 7/7; exact aggregate parity lengths 1–7;
+  integrated length-7 timing repeated three times.
+- **Next-round budget:** not used because the target was met.
+- **Worktree cleanup and registry closeout:** pending final verification.
