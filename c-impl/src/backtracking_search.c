@@ -71,46 +71,32 @@ static bool same_branch_state(const branch_state *left, const branch_state *righ
            memcmp(left->machine.memory, right->machine.memory, I4917_MEMORY_SIZE) == 0;
 }
 
-static bool next_unresolved_read(const branch_state *state, uint8_t *cell) {
-    const uint8_t pc = state->machine.pc;
-    const uint8_t next = (uint8_t)((pc + 1U) & 15U);
-    const uint16_t pc_bit = (uint16_t)(UINT16_C(1) << pc);
-    if ((state->resolved & pc_bit) == 0) {
-        *cell = pc;
-        return true;
+static bool read_resolved(const branch_state *state, uint8_t cell, uint8_t *value,
+                          uint8_t *missing) {
+    if ((state->resolved & (uint16_t)(UINT16_C(1) << cell)) == 0) {
+        *missing = cell;
+        return false;
     }
-
-    const uint8_t opcode = state->machine.memory[pc];
-    if (opcode < 8U) return false;
-
-    const uint16_t next_bit = (uint16_t)(UINT16_C(1) << next);
-    if ((state->resolved & next_bit) == 0) {
-        *cell = next;
-        return true;
-    }
-
-    if (opcode == 9U || opcode == 10U) {
-        const uint8_t address = state->machine.memory[next];
-        const uint16_t address_bit = (uint16_t)(UINT16_C(1) << address);
-        if ((state->resolved & address_bit) == 0) {
-            *cell = address;
-            return true;
-        }
-    }
-    return false;
+    *value = state->machine.memory[cell];
+    return true;
 }
 
 /* One deterministic transition. The first write to an unresolved destination
    resolves runtime memory without assigning that cell's original nibble. */
 static step_status known_step(branch_state *state, uint8_t *missing) {
-    if (next_unresolved_read(state, missing)) return STEP_NEEDS_VALUE;
     const uint8_t pc = state->machine.pc;
-    const uint8_t opcode = state->machine.memory[pc];
     const uint8_t next = (uint8_t)((pc + 1U) & 15U);
     const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
-    const uint8_t operand = opcode >= 8U ? state->machine.memory[next] : 0U;
-    const uint8_t target = opcode == 9U || opcode == 10U
-        ? state->machine.memory[operand] : 0U;
+    uint8_t opcode = 0U, operand = 0U, target = 0U;
+    if (!read_resolved(state, pc, &opcode, missing)) return STEP_NEEDS_VALUE;
+    bool needs_operand = opcode >= 8U;
+    if (opcode == 14U && state->machine.r0 != 0U) needs_operand = false;
+    if (opcode == 15U && state->machine.r0 == 0U) needs_operand = false;
+    if (needs_operand && !read_resolved(state, next, &operand, missing))
+        return STEP_NEEDS_VALUE;
+    if ((opcode == 9U || opcode == 10U) &&
+        !read_resolved(state, operand, &target, missing))
+        return STEP_NEEDS_VALUE;
     if (opcode == 11U || opcode == 12U) {
         const uint8_t destination = operand;
         state->resolved = (uint16_t)(state->resolved | (uint16_t)(UINT16_C(1) << destination));
