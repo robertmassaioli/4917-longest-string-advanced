@@ -39,9 +39,10 @@ cmake --build --preset release
 ./build/make-release/4917-cpp --help
 ```
 
-The C property-test and standalone benchmark clients require a C compiler as
-well as a C++ compiler. A production-only build needs only C++: disable tests
-with `-DI4917_BUILD_TESTS=OFF` and leave `-DI4917_BUILD_BENCHMARKS=OFF`.
+The C property-test, standalone benchmark, and backtracking search executable
+require a C compiler as well as a C++ compiler. The machine library itself is
+C++17. To build only that library, disable tests and the CLI with
+`-DI4917_BUILD_TESTS=OFF -DI4917_BUILD_CLI=OFF` and leave benchmarks disabled.
 
 ## Commands
 
@@ -53,6 +54,7 @@ validates 1–16 nibble values.
 ./build/make-release/4917-cpp run --program 3,4,1,8,10,0 --max-steps 100
 ./build/make-release/4917-cpp run --program 8,1,13,0 --max-steps 20 --json
 ./build/make-release/4917-cpp search --length 3 --json
+./build/make-release/4917-backtracking-search --length 4
 ./build/make-release/4917-cpp dataset --length 10 --count 1000 --strategy random --seed 41 > candidates.jsonl
 ./build/make-release/4917-cpp dataset --length 15 --count 100 --strategy mutate \
   --program 1,8,15,14,4,2,4,15,0,10,5,5,11,11,14 --seed 41 > mutations.jsonl
@@ -81,6 +83,16 @@ exhaustive if no searched candidate errors. Its JSON schema is
 runner and begins traced cursor generalisation when two adjacent candidates
 share the same termination, output length, and step count. Use `--no-generalize`
 to disable that trigger and run the regular candidate-by-candidate search.
+
+`4917-backtracking-search` is an experimental C implementation of demand-
+driven backtracking. It begins with candidate memory unset, chooses a nibble
+only when execution first reads that initial cell, and lets a store resolve
+runtime memory without constraining the overwritten initial nibble. It stops
+each family at HALT or a cycle and weights aggregate counts by the remaining
+unset initial cells. It emits the common `4917-search-v2` fields plus algorithm
+and search-work diagnostics. See [proposal 039](../ai-planning/039-demand-driven-backtracking-search.md)
+for the algorithm and correctness conditions. Proposal 038 records the earlier
+post-run access-mask prototype, which this command supersedes.
 
 `dataset` emits one JSON object per line with the candidate and its direct
 simulation result. `random` samples uniformly from the declared nibble space
