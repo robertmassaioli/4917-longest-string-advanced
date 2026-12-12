@@ -77,11 +77,33 @@ status, and commit below.
 
 | Candidate | Hypothesis | Outcome |
 | --- | --- | --- |
-| R1-C1 trusted inline interpreter | Replace per-step public `i4917_step()` validation/event setup with a local step using machine invariants. | Pending |
-| R1-C2 online Brent detection | Replace speculative Floyd plus replay with one-pass cycle detection on the actual branch state. | Pending |
-| R1-C3 incremental family accounting | Carry static eligibility and multiplicity, precompute powers, and skip fully assigned static rejects early. | Pending |
+| R1-C1 trusted inline interpreter | Replace per-step public `i4917_step()` validation/event setup with a local step using machine invariants. | Rejected as standalone: 7.705 s, 24.5% slower than exhaustive; exact parity passed. |
+| R1-C2 online Brent detection | Replace speculative Floyd plus replay with one-pass cycle detection on the actual branch state. | Rejected as standalone: 10.481 s, 69.3% slower than exhaustive; exact parity passed. |
+| R1-C3 incremental family accounting | Carry static eligibility and multiplicity, precompute powers, and skip fully assigned static rejects early. | Rejected: 13.224 s, 113.6% slower than exhaustive; exact parity passed. |
 
 ## Results
+
+### Round 1 (baseline `e6309c1`)
+
+Timed serially on the same Apple M4 Pro Release environment as the baseline,
+three process runs per mode, interleaved to reduce order effects. All candidates
+matched every semantic field at length 7: candidate count, search space,
+skipped and statically pruned counts, halt/cycle/error totals, best score,
+winner count, and first winner.
+
+| Mode | Runs (seconds) | Median | Versus exhaustive | Versus backtracking baseline | Transition work |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Exhaustive | 6.069, 6.258, 6.190 | 6.190 | — | — | — |
+| Backtracking baseline | 17.496, 17.256, 19.312 | 17.496 | 2.83× slower | 1.00× | 2,700,394,152 |
+| R1-C1 inline interpreter | 7.705, 7.676, 7.724 | 7.705 | 1.24× slower | 0.44× | 2,700,394,152 |
+| R1-C2 online Brent | 10.481, 9.998, 10.615 | 10.481 | 1.69× slower | 0.60× | 1,198,084,047 |
+| R1-C3 family accounting | 13.224, 12.962, 13.593 | 13.224 | 2.14× slower | 0.76× | 1,786,855,026 |
+
+No candidate met the target of at most 5.91 seconds. C1 and C2 affect
+independent costs (cost per transition and number of transitions) and each
+meaningfully improved the demand-driven baseline, so the Sol recommendation
+is to evaluate their combination as a fresh Round 2 candidate. C3 did not
+show enough promise to carry forward.
 
 Round-by-round candidate measurements, exact parity evidence, and promotion
 decisions will be appended here. Candidate worktree paths and retained branch
