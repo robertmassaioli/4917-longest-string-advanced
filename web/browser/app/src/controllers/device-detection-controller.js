@@ -309,7 +309,12 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
     throw new RangeError("Speed test duration per backend must be between 1 and 30 seconds");
   const results = {};
   const histories = {};
-  const cpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
+  const configuredCpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
+  const automaticCpuWorkers = resolveCpuWorkerCount("auto", hardwareConcurrency);
+  // A previous recommendation can save "1" as the selected run setting. Keep
+  // comparing multicore when the machine supports it, or that saved choice
+  // would permanently hide the multicore result on every later speed test.
+  const cpuWorkers = configuredCpuWorkers > 1 ? configuredCpuWorkers : automaticCpuWorkers;
   const backends = cpuWorkers > 1 ? ["webgpu", "cpu", "cpu-multicore"] : ["webgpu", "cpu"];
   for (const backend of backends) {
     if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
