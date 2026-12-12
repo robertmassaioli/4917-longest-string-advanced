@@ -164,47 +164,6 @@ static void add_class(search_result *result, uint64_t original_values, unsigned 
     }
 }
 
-/* Floyd's detector only follows deterministic transitions. If either pointer
-   reaches an unset read, replay from the segment start to find the earliest
-   branch point in execution order. Output is ignored during speculative steps,
-   as it is not part of cycle identity. */
-static bool find_cycle(branch_state start, uint64_t *prefix_out, uint64_t *period_out,
-                       search_result *result) {
-    branch_state tortoise = start;
-    branch_state hare = start;
-    tortoise.machine.output_characters = 0;
-    hare.machine.output_characters = 0;
-    uint8_t missing = 0;
-    for (;;) {
-        if (known_step(&tortoise, &missing) != STEP_OK) return false;
-        if (known_step(&hare, &missing) != STEP_OK) return false;
-        if (known_step(&hare, &missing) != STEP_OK) return false;
-        if (same_branch_state(&tortoise, &hare, result)) break;
-    }
-
-    uint64_t prefix = 0;
-    tortoise = start;
-    tortoise.machine.output_characters = 0;
-    while (!same_branch_state(&tortoise, &hare, result)) {
-        if (known_step(&tortoise, &missing) != STEP_OK ||
-            known_step(&hare, &missing) != STEP_OK || prefix == UINT64_MAX)
-            return false;
-        ++prefix;
-    }
-
-    uint64_t period = 1;
-    hare = tortoise;
-    if (known_step(&hare, &missing) != STEP_OK) return false;
-    while (!same_branch_state(&tortoise, &hare, result)) {
-        if (known_step(&hare, &missing) != STEP_OK || period == UINT64_MAX)
-            return false;
-        ++period;
-    }
-    *prefix_out = prefix;
-    *period_out = period;
-    return true;
-}
-
 static void search_branch(unsigned length, uint16_t in_length_mask,
                           uint64_t original_values, uint16_t assigned,
                           branch_state start, search_result *result);
@@ -219,63 +178,64 @@ static void close_branch(unsigned length, uint16_t in_length_mask,
     ++result->terminal_families;
 }
 
+/* Output is intentionally absent from cycle identity. If the real transition
+   reports output overflow before Brent's checkpoint meets the current state,
+   replay only that exceptional path to preserve the canonical first-repeat
+   boundary: overflow before the first repeat is an error; otherwise it is a
+   cycle. This path is unreachable for ordinary search lengths. */
+static i4917_termination overflow_termination(branch_state start,
+                                               search_result *result) {
+    branch_state tortoise = start;
+    branch_state hare = start;
+    tortoise.machine.output_characters = 0;
+    hare.machine.output_characters = 0;
+    uint8_t missing = 0;
+    for (;;) {
+        if (known_step(&tortoise, &missing) != STEP_OK ||
+            known_step(&hare, &missing) != STEP_OK ||
+            known_step(&hare, &missing) != STEP_OK)
+            return I4917_RUN_ERROR;
+        if (same_branch_state(&tortoise, &hare, result)) break;
+    }
+
+    uint64_t prefix = 0;
+    tortoise = start;
+    tortoise.machine.output_characters = 0;
+    while (!same_branch_state(&tortoise, &hare, result)) {
+        if (known_step(&tortoise, &missing) != STEP_OK ||
+            known_step(&hare, &missing) != STEP_OK || prefix == UINT64_MAX)
+            return I4917_RUN_ERROR;
+        ++prefix;
+    }
+    uint64_t period = 1;
+    hare = tortoise;
+    if (known_step(&hare, &missing) != STEP_OK) return I4917_RUN_ERROR;
+    while (!same_branch_state(&tortoise, &hare, result)) {
+        if (known_step(&hare, &missing) != STEP_OK || period == UINT64_MAX)
+            return I4917_RUN_ERROR;
+        ++period;
+    }
+    if (prefix > UINT64_MAX - period) return I4917_RUN_ERROR;
+
+    branch_state replay = start;
+    for (uint64_t step = 0; step < prefix + period; ++step) {
+        if (known_step(&replay, &missing) != STEP_OK) return I4917_RUN_ERROR;
+    }
+    return I4917_CYCLE;
+}
+
 static void search_branch(unsigned length, uint16_t in_length_mask,
                           uint64_t original_values, uint16_t assigned,
                           branch_state start, search_result *result) {
-    uint64_t prefix = 0, period = 0;
-    if (find_cycle(start, &prefix, &period, result)) {
-        /* Replay through the first repeated state to preserve output-overflow
-           behavior from the canonical evaluator. */
-        if (prefix <= UINT64_MAX - period) {
-            uint64_t limit = prefix + period;
-            branch_state replay = start;
-            bool completed = false;
-            uint8_t missing = 0;
-            for (uint64_t step = 0; step < limit; ++step) {
-                step_status status = known_step(&replay, &missing);
-                if (status == STEP_NEEDS_VALUE) {
-                    ++result->decision_points;
-                    unsigned depth = bit_count(assigned);
-                    if (depth > result->max_decision_depth)
-                        result->max_decision_depth = depth;
-                    uint16_t bit = (uint16_t)(UINT16_C(1) << missing);
-                    for (unsigned value = 0; value < 16; ++value) {
-                        branch_state child = replay;
-                        child.machine.memory[missing] = (uint8_t)value;
-                        child.resolved = (uint16_t)(child.resolved | bit);
-                        uint64_t child_values = original_values |
-                            ((uint64_t)value << (4U * missing));
-                        ++result->backtracked_regions;
-                        search_branch(length, in_length_mask, child_values,
-                                      (uint16_t)(assigned | bit), child, result);
-                    }
-                    return;
-                }
-                if (status == STEP_ERROR) {
-                    close_branch(length, in_length_mask, original_values, assigned,
-                                 replay, I4917_RUN_ERROR, result);
-                    completed = true;
-                    break;
-                }
-                if (status == STEP_HALTED) {
-                    close_branch(length, in_length_mask, original_values, assigned,
-                                 replay, I4917_HALTED, result);
-                    completed = true;
-                    break;
-                }
-            }
-            if (!completed) {
-                close_branch(length, in_length_mask, original_values, assigned,
-                             replay, I4917_CYCLE, result);
-                return;
-            }
-            return;
-        }
-    }
-
-    /* Either a new initial nibble is needed, or execution halts/errors before
-       any repeated state. This sequential pass finds the first such event. */
+    /* Brent's online detector advances the real execution exactly once. Each
+       recursive child starts with a fresh checkpoint, and known_step checks
+       for unresolved reads before the next transition, so the first read in
+       execution order is always the branch point. Cycle identity deliberately
+       omits output_characters, matching the canonical evaluator. */
     branch_state state = start;
+    branch_state checkpoint = start;
+    uint64_t power = 1;
+    uint64_t distance = 0;
     uint8_t missing = 0;
     for (;;) {
         step_status status = known_step(&state, &missing);
@@ -299,13 +259,25 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
         }
         if (status == STEP_ERROR) {
             close_branch(length, in_length_mask, original_values, assigned,
-                         state, I4917_RUN_ERROR, result);
+                         state, overflow_termination(start, result), result);
             return;
         }
         if (status == STEP_HALTED) {
             close_branch(length, in_length_mask, original_values, assigned,
                          state, I4917_HALTED, result);
             return;
+        }
+
+        ++distance;
+        if (same_branch_state(&checkpoint, &state, result)) {
+            close_branch(length, in_length_mask, original_values, assigned,
+                         state, I4917_CYCLE, result);
+            return;
+        }
+        if (distance == power) {
+            checkpoint = state;
+            power = power <= UINT64_MAX / 2U ? power * 2U : UINT64_MAX;
+            distance = 0;
         }
     }
 }
