@@ -90,7 +90,7 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 5174,
     strictPort: true,
-    allowedHosts: [".ngrok-free.app"],
+    allowedHosts: [".ngrok-free.app", ".rmdev.uk"],
     proxy: localServiceProxy(),
   },
 });
