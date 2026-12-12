@@ -553,10 +553,15 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   // 21-word tile summaries, 8 MiB compacted records, and 4,096 groups.
   // Those sizes fit the WebGPU default storage binding limits while keeping
   // progress/cancellation responsive between batches.
-  const batchSize = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
+  const batchLimit = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
     Math.floor(Number(requestedBatchSize) || WIDE_GPU_MAX_BATCH_SIZE)));
+  // Start with a short calibration batch, then grow toward a 7.5 second
+  // end-to-end batch. This keeps progress responsive without yielding inside
+  // the compute shader. `requestedBatchSize` remains an upper bound.
+  const targetBatchMs = 7_500;
+  let batchSize = Math.min(batchLimit, 1_024);
   const totals = createUnitTotals();
-  const maxBatchLayout = wideGpuBatchLayout(batchSize);
+  const maxBatchLayout = wideGpuBatchLayout(batchLimit);
   const summaryBytes = maxBatchLayout.summaryBytes;
   const scanBytes = maxBatchLayout.scanBytes;
   let searchUniform, tileUniform, candidateResults, candidateIds, tileSummaries, summaryReadback;
@@ -595,14 +600,14 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       [entryPoint, device.createComputePipeline({ layout: "auto", compute: { module: shader, entryPoint } })]));
     searchUniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     tileUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    candidateResults = device.createBuffer({ size: batchSize * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    candidateIds = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    candidateResults = device.createBuffer({ size: batchLimit * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    candidateIds = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     tileSummaries = device.createBuffer({ size: summaryBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     summaryReadback = device.createBuffer({ size: summaryBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     bestScores = device.createBuffer({ size: 16 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     scanData = device.createBuffer({ size: scanBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-    compactRecords = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    compactReadback = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    compactRecords = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    compactReadback = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     scanReadback = device.createBuffer({ size: scanBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const searchBind = device.createBindGroup({ layout: pipelines.search.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: searchUniform } },
@@ -724,6 +729,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     }, Math.min(1_000, heartbeatMs));
     for (let batchStart = start; batchStart < end;) {
       const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
+      const batchStartedAt = performance.now();
       phase = "webgpu-batch";
       const result = await dispatchSearch(batchStart, count);
       if (result.stop) return { [result.stop]: true };
@@ -765,7 +771,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       completedCandidates += BigInt(count);
       batchStart += BigInt(count);
       phase = "webgpu-batch";
-      if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
+      const batchElapsedMs = Math.max(1, performance.now() - batchStartedAt);
+      const growthFactor = Math.max(0.5, Math.min(8, targetBatchMs / batchElapsedMs));
+      batchSize = Math.max(1024, Math.min(batchLimit, Math.floor(count * growthFactor)));
+      reportProgress();
       await new Promise(resolve => setTimeout(resolve, 0));
     }
     const reason = stopCheck();

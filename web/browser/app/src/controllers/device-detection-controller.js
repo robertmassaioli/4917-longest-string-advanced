@@ -152,6 +152,8 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
   await runBenchmark({ backend, workerCount, length: backend === "webgpu" ? 16 : 1,
     timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
   let measuredSeconds = 0;
+  const measurementStartedAt = performance.now();
+  const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
   let targetDurationSeconds = comparisonRate > 0
     ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
   let candidates = 0;
@@ -183,76 +185,105 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
   const report = (extra = {}) => onProgress?.({ backend, evaluator, measuredSeconds,
     durationSeconds: targetDurationSeconds, candidates, rate: latestRate, history: [...graphBuffer], ...extra });
   let smoothedSampleRate = null;
-  while (measuredSeconds < targetDurationSeconds) {
-    if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
-    const sampleAbort = new AbortController();
-    const abortFromCaller = () => sampleAbort.abort();
-    signal?.addEventListener("abort", abortFromCaller, { once: true });
-    let latestProgress = null;
-    let previousProgress = null;
-    let reachedDuration = false;
-    try {
-      highestSearchLength = Math.max(highestSearchLength, searchLength);
-      const sample = await runBenchmark({
-        backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
-        workerCount, WorkerImpl, signal: sampleAbort.signal,
-        onProgress: (_workerBackend, progress) => {
-          latestProgress = progress;
-          if (previousProgress) {
-            const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
-            const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
-            if (elapsedDelta > 0 && candidateDelta >= 0) {
-              const intervalRate = candidateDelta / elapsedDelta;
-              smoothedSampleRate = smoothedSampleRate === null ? intervalRate
-                : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
-              latestRate = Math.round(smoothedSampleRate);
-            }
-          }
-          previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
-          const totalProgressSeconds = measuredSeconds + (progress.elapsedSeconds ?? 0);
-          evaluator = progress.backend ?? evaluator;
-          if (smoothedSampleRate === null) latestRate = Math.round(progress.rate ?? 0);
-          recordPoint(totalProgressSeconds, latestRate);
-          considerWasmDuration(latestRate, totalProgressSeconds);
-          report({ measuredSeconds: Math.min(totalProgressSeconds, targetDurationSeconds),
-            candidates: candidates + (progress.processed ?? 0), rate: latestRate });
-          if (totalProgressSeconds >= targetDurationSeconds) {
-            reachedDuration = true;
-            sampleAbort.abort();
-          }
-        },
-      });
-      evaluator = sample.backend;
-      considerWasmDuration(sample.rate, measuredSeconds + sample.elapsedSeconds);
-      const remaining = targetDurationSeconds - measuredSeconds;
-      const measured = Math.min(sample.elapsedSeconds, remaining);
-      measuredSeconds += measured;
-      candidates += sample.elapsedSeconds > remaining ? Math.round(sample.rate * measured) : sample.candidates;
-      if (!latestProgress) latestRate = sample.rate;
-      recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
-      if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
-        graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
-      }
-      report();
-      if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
-        searchLength++;
-    } catch (error) {
-      if (!reachedDuration) throw error;
-      const remaining = targetDurationSeconds - measuredSeconds;
-      const elapsed = latestProgress?.elapsedSeconds ?? 0;
-      measuredSeconds += Math.min(elapsed, remaining);
-      candidates += elapsed > remaining
-        ? Math.round((latestProgress?.rate ?? 0) * remaining)
-        : latestProgress?.processed ?? 0;
-      evaluator = latestProgress?.backend ?? evaluator;
-      recordPoint(measuredSeconds, latestRate);
-      if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
-        graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestRate });
-      }
-      report();
-    } finally {
-      signal?.removeEventListener("abort", abortFromCaller);
+  let activeSampleAbort = null;
+  let latestSampleCandidates = 0;
+  let activeSampleReachedDuration = false;
+  const clockTimer = setInterval(() => {
+    const elapsed = elapsedSinceStart();
+    considerWasmDuration(latestRate, elapsed);
+    measuredSeconds = Math.min(elapsed, targetDurationSeconds);
+    recordPoint(measuredSeconds, latestRate);
+    report({ measuredSeconds, candidates: candidates + latestSampleCandidates, rate: latestRate });
+    if (elapsed >= targetDurationSeconds) {
+      activeSampleReachedDuration = true;
+      activeSampleAbort?.abort();
     }
+  }, SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000);
+  report();
+  try {
+    while (measuredSeconds < targetDurationSeconds) {
+      if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
+      const sampleAbort = new AbortController();
+      activeSampleAbort = sampleAbort;
+      activeSampleReachedDuration = false;
+      latestSampleCandidates = 0;
+      const sampleStartedAt = elapsedSinceStart();
+      const abortFromCaller = () => sampleAbort.abort();
+      signal?.addEventListener("abort", abortFromCaller, { once: true });
+      let latestProgress = null;
+      let previousProgress = null;
+      try {
+        highestSearchLength = Math.max(highestSearchLength, searchLength);
+        const sample = await runBenchmark({
+          backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
+          workerCount, WorkerImpl, signal: sampleAbort.signal,
+          onProgress: (_workerBackend, progress) => {
+            latestProgress = progress;
+            if (previousProgress) {
+              const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
+              const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
+              if (elapsedDelta > 0 && candidateDelta >= 0) {
+                const intervalRate = candidateDelta / elapsedDelta;
+                smoothedSampleRate = smoothedSampleRate === null ? intervalRate
+                  : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
+                latestRate = Math.round(smoothedSampleRate);
+              }
+            }
+            previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
+            const totalProgressSeconds = elapsedSinceStart();
+            latestSampleCandidates = progress.processed ?? 0;
+            evaluator = progress.backend ?? evaluator;
+            if (smoothedSampleRate === null) latestRate = Math.round(progress.rate ?? 0);
+            recordPoint(totalProgressSeconds, latestRate);
+            considerWasmDuration(latestRate, totalProgressSeconds);
+            report({ measuredSeconds: Math.min(totalProgressSeconds, targetDurationSeconds),
+              candidates: candidates + (progress.processed ?? 0), rate: latestRate });
+            if (totalProgressSeconds >= targetDurationSeconds) {
+              activeSampleReachedDuration = true;
+              sampleAbort.abort();
+            }
+          },
+        });
+        activeSampleAbort = null;
+        evaluator = sample.backend;
+        const elapsed = elapsedSinceStart() - sampleStartedAt;
+        considerWasmDuration(sample.rate, elapsedSinceStart());
+        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
+        const measured = Math.min(elapsed, remaining);
+        measuredSeconds = Math.min(sampleStartedAt + measured, targetDurationSeconds);
+        candidates += elapsed > remaining || measured < sample.elapsedSeconds
+          ? Math.round(sample.rate * measured) : sample.candidates;
+        latestSampleCandidates = 0;
+        if (!latestProgress) latestRate = sample.rate;
+        recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
+        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
+          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
+        }
+        report();
+        if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
+          searchLength++;
+      } catch (error) {
+        if (!activeSampleReachedDuration) throw error;
+        const elapsed = Math.max(0, elapsedSinceStart() - sampleStartedAt);
+        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
+        measuredSeconds = Math.min(sampleStartedAt + elapsed, targetDurationSeconds);
+        candidates += elapsed > remaining
+          ? Math.round((latestProgress?.rate ?? 0) * remaining)
+          : latestProgress?.processed ?? 0;
+        latestSampleCandidates = 0;
+        evaluator = latestProgress?.backend ?? evaluator;
+        recordPoint(measuredSeconds, latestRate);
+        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
+          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestRate });
+        }
+        report();
+      } finally {
+        activeSampleAbort = null;
+        signal?.removeEventListener("abort", abortFromCaller);
+      }
+    }
+  } finally {
+    clearInterval(clockTimer);
   }
   return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
     candidates, length: highestSearchLength,
