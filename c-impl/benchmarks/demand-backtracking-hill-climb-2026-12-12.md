@@ -170,7 +170,9 @@ larger-length speedup is claimed.
 - **Verification:** Release CTest 7/7; exact aggregate parity lengths 1–7;
   integrated length-7 timing repeated three times.
 - **Next-round budget:** not used because the target was met.
-- **Candidate worktrees:** all six removed after confirming clean tracked state;
-  their branch refs are retained.
-- **Campaign worktree:** closing after the final registry verification; the
-  campaign branch and report remain retained and pushed.
+- **Worktree cleanup:** all six candidate worktrees and the campaign worktree
+  were removed after confirming clean tracked state. Their branch refs remain
+  available. The registry row is closed after verifying the recorded paths are
+  absent from `git worktree list`.
+- **Publication:** campaign and candidate branches were pushed to `origin`;
+  nothing was merged into `main`.
