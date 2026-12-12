@@ -77,7 +77,7 @@ test("an insecure page explains HTTPS is required for WebGPU", async () => {
   assert.match(decoded, /INSECURE_CONTEXT/);
 });
 
-test("speed test measures CPU then WebGPU separately for the requested duration", async () => {
+test("speed test measures WebGPU before CPU separately for the requested duration", async () => {
   const searches = [];
   const liveHistories = { cpu: [], webgpu: [] };
   class SpeedWorker extends ResultWorker {
@@ -97,7 +97,7 @@ test("speed test measures CPU then WebGPU separately for the requested duration"
   }
   const result = await runSpeedTest({ WorkerImpl: SpeedWorker, durationSeconds: 3, cpuWorkerSetting: "1",
     onProgress: progress => liveHistories[progress.backend].push(progress.history) });
-  assert.deepEqual([...new Set(searches.map(search => search.backend))], ["cpu", "gpu"]);
+  assert.deepEqual([...new Set(searches.map(search => search.backend))], ["gpu", "cpu"]);
   assert.ok(searches.filter(search => search.length === 6).length > 0);
   assert.ok(searches.some(search => search.backend === "cpu" && search.length === 7));
   assert.ok(searches.some(search => search.backend === "gpu" && search.assignment?.length === 16));
@@ -200,7 +200,7 @@ test("speed test continues to WebGPU after CPU fails and recommends the only ava
     }
   }
   const result = await runSpeedTest({ WorkerImpl: CpuUnavailableWorker, durationSeconds: 2, cpuWorkerSetting: "1" });
-  assert.deepEqual(requested.slice(0, 2), ["cpu", "gpu"]);
+  assert.deepEqual(requested.slice(0, 2), ["gpu", "cpu"]);
   assert.equal(result.cpu.rate, undefined);
   assert.equal(result.gpu.rate, 1000);
   assert.equal(result.recommendedBackend, "gpu");
@@ -243,7 +243,7 @@ test("speed test handles the exact 30-second production configuration", async ()
     terminate() {}
   }
   const result = await runSpeedTest({ WorkerImpl: ThirtySecondWorker, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["cpu", "cpu", "gpu", "gpu"]);
+  assert.deepEqual(requests, ["gpu", "gpu", "cpu", "cpu"]);
   assert.equal(result.cpu.elapsedSeconds, 30);
   assert.equal(result.gpu.elapsedSeconds, 30);
 });
@@ -276,7 +276,7 @@ test("speed test progress interrupts a long sample at the per-backend duration",
     terminate() {}
   }
   const result = await runSpeedTest({ WorkerImpl: LongRunningWorker, durationSeconds: 3, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["cpu", "cpu", "gpu", "gpu"]);
+  assert.deepEqual(requests, ["gpu", "gpu", "cpu", "cpu"]);
   assert.equal(result.cpu.elapsedSeconds, 3);
   assert.equal(result.gpu.elapsedSeconds, 3);
   assert.equal(result.cpu.rate, 1000);
