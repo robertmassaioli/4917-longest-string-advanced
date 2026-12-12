@@ -11,6 +11,7 @@ const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
+const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
 let length16GpuSampleIndex = 0n;
 
 function workerErrorFromMessage(message) {
@@ -25,17 +26,21 @@ function workerErrorFromMessage(message) {
   return error;
 }
 
-function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup = false }) {
+function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup = false, fullRange = false }) {
   return new Promise((resolve, reject) => {
-    const prefixStart = 0x18ae41fn << 36n;
-    const suffixSize = 1n << 36n;
-    const suffixStart = (length16GpuSampleIndex++ * LENGTH16_GPU_SAMPLE_SIZE) % suffixSize;
+    const prefixStart = BigInt("0xdeadbee") << 36n;
+    // The speed comparison runs one real 7/9 assignment so the worker and GPU
+    // stay alive for the timed window and reach the production batch size. The
+    // separate capability check stays short and only verifies initialization.
+    const sampleSize = fullRange ? LENGTH16_GPU_SUFFIX_SIZE : LENGTH16_GPU_SAMPLE_SIZE;
+    const suffixStart = fullRange ? 0n
+      : (length16GpuSampleIndex++ * LENGTH16_GPU_SAMPLE_SIZE) % LENGTH16_GPU_SUFFIX_SIZE;
     const startId = prefixStart + suffixStart;
-    const endId = startId + LENGTH16_GPU_SAMPLE_SIZE;
+    const endId = startId + sampleSize;
     const assignment = {
       protocolVersion: 3,
       kind: "assigned-interval",
-      jobId: `device-check-length16-${length16GpuSampleIndex}`,
+      jobId: `device-check-length16-${fullRange ? "full-range" : length16GpuSampleIndex}`,
       campaignId: "device-check-length16",
       runId: "device-check-length16",
       length: 16,
@@ -61,11 +66,11 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
     worker.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
         onProgress?.("webgpu", { ...data, processed: Number(data.completed), total: Number(data.total),
-          backend: "webgpu", sampleKind: "assigned length-16 range" });
+          backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe" });
       } else if (data.type === "solve-result") {
         const elapsedSeconds = data.benchmarkElapsedSeconds;
         const candidates = data.benchmarkCandidateCount;
-        finish(resolve, { backend: "webgpu", sampleKind: "assigned length-16 range",
+        finish(resolve, { backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe",
           length: 16, rate: data.benchmarkCandidatesPerSecond, elapsedSeconds, candidates });
       } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
       else if (data.type === "solve-cancelled" || data.type === "solve-time-expired")
@@ -81,9 +86,9 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
 }
 
 function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, timeoutMs = CALIBRATION_TIMEOUT_MS,
-  WorkerImpl, onProgress, signal, warmup = false }) {
+  WorkerImpl, onProgress, signal, warmup = false, fullGpuRange = false }) {
   if (backend === "webgpu" && length === 16)
-    return runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup });
+    return runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup, fullRange: fullGpuRange });
   return new Promise((resolve, reject) => {
     const workers = [];
     const progress = new Map();
@@ -148,9 +153,13 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
 
 async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1,
   comparisonRate = null, shortDurationSeconds = SPEED_TEST_WASM_SHORT_SECONDS }) {
-  // Exercise module loading, pipeline setup and the evaluator once before timing.
-  await runBenchmark({ backend, workerCount, length: backend === "webgpu" ? 16 : 1,
-    timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
+  // CPU startup calibration uses a short search. WebGPU instead does its setup
+  // as part of one long assigned-range run, matching real work and avoiding a
+  // second worker/device initialization immediately before measurement.
+  if (backend !== "webgpu") {
+    await runBenchmark({ backend, workerCount, length: 1,
+      timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
+  }
   let measuredSeconds = 0;
   const measurementStartedAt = performance.now();
   const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
@@ -216,7 +225,7 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
         highestSearchLength = Math.max(highestSearchLength, searchLength);
         const sample = await runBenchmark({
           backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
-          workerCount, WorkerImpl, signal: sampleAbort.signal,
+          workerCount, WorkerImpl, signal: sampleAbort.signal, fullGpuRange: backend === "webgpu",
           onProgress: (_workerBackend, progress) => {
             latestProgress = progress;
             if (previousProgress) {
@@ -287,7 +296,7 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
   }
   return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
     candidates, length: highestSearchLength,
-    sampleKind: backend === "webgpu" ? "assigned length-16 range" : `length-${highestSearchLength} full-space sample`,
+    sampleKind: backend === "webgpu" ? "full 9-nibble suffix range" : `length-${highestSearchLength} full-space sample`,
     history: graphBuffer };
 }
 
