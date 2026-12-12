@@ -107,14 +107,83 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
     const uint8_t pc = state->machine.pc;
     const uint8_t opcode = state->machine.memory[pc];
     const uint8_t next = (uint8_t)((pc + 1U) & 15U);
+    const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
+    const uint8_t operand = opcode >= 8U ? state->machine.memory[next] : 0U;
+    const uint8_t target = opcode == 9U || opcode == 10U
+        ? state->machine.memory[operand] : 0U;
     if (opcode == 11U || opcode == 12U) {
-        uint8_t destination = state->machine.memory[next];
+        const uint8_t destination = operand;
         state->resolved = (uint16_t)(state->resolved | (uint16_t)(UINT16_C(1) << destination));
     }
-    i4917_event event;
     ++active_result->transition_work;
-    if (i4917_step(&state->machine, &event) != I4917_OK) return STEP_ERROR;
-    return event.halted ? STEP_HALTED : STEP_OK;
+    switch (opcode) {
+    case 0:
+        state->machine.pc = next;
+        return STEP_HALTED;
+    case 1:
+        state->machine.r0 = (uint8_t)((state->machine.r0 + state->machine.r1) & 15U);
+        state->machine.pc = next;
+        break;
+    case 2:
+        state->machine.r0 = (uint8_t)((state->machine.r0 + 16U - state->machine.r1) & 15U);
+        state->machine.pc = next;
+        break;
+    case 3:
+        state->machine.r0 = (uint8_t)((state->machine.r0 + 1U) & 15U);
+        state->machine.pc = next;
+        break;
+    case 4:
+        state->machine.r1 = (uint8_t)((state->machine.r1 + 1U) & 15U);
+        state->machine.pc = next;
+        break;
+    case 5:
+        state->machine.r0 = (uint8_t)((state->machine.r0 - 1U) & 15U);
+        state->machine.pc = next;
+        break;
+    case 6:
+        state->machine.r1 = (uint8_t)((state->machine.r1 - 1U) & 15U);
+        state->machine.pc = next;
+        break;
+    case 7:
+        state->machine.pc = next;
+        break;
+    case 8: {
+        const uint64_t characters = operand < 10U ? 1U : 2U;
+        if (state->machine.output_characters > UINT64_MAX - characters)
+            return STEP_ERROR;
+        state->machine.output_characters += characters;
+        state->machine.pc = after_operand;
+        break;
+    }
+    case 9:
+        state->machine.r0 = target;
+        state->machine.pc = after_operand;
+        break;
+    case 10:
+        state->machine.r1 = target;
+        state->machine.pc = after_operand;
+        break;
+    case 11:
+        state->machine.memory[operand] = state->machine.r0;
+        state->machine.pc = after_operand;
+        break;
+    case 12:
+        state->machine.memory[operand] = state->machine.r1;
+        state->machine.pc = after_operand;
+        break;
+    case 13:
+        state->machine.pc = operand;
+        break;
+    case 14:
+        state->machine.pc = state->machine.r0 == 0U ? operand : after_operand;
+        break;
+    case 15:
+        state->machine.pc = state->machine.r0 != 0U ? operand : after_operand;
+        break;
+    default:
+        return STEP_ERROR;
+    }
+    return STEP_OK;
 }
 
 static void add_class(search_result *result, uint64_t original_values, unsigned length,
