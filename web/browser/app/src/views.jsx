@@ -453,28 +453,77 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
-  return <section className={`device-card state-${state}`} aria-labelledby="device-heading">
-    <div className="device-copy"><p className="eyebrow">OPTIONAL DEVICE CHECK</p><h2 id="device-heading">See how your browser performs</h2>
-      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. Before a run starts, its speed test selects the fastest measured path and uses that rate to size sequential candidate-range requests.</p>
-      {state === "error" && <div className="device-error" role="alert"><p className="inline-error">{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
-      {checking && <p className="inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
-      {state === "complete" && result && <div className="calibration-results" role="status">
-        <div className="calibration-backend"><span>CPU (WASM)</span><strong>{result.cpu?.available ? "Available" : "Unavailable"}</strong>{!result.cpu?.available && <><p>{result.cpu?.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu?.diagnostic}/></>}</div>
-        <div className="calibration-backend"><span>WebGPU</span><strong>{result.gpu?.available ? "Available" : "Unavailable"}</strong>{!result.gpu?.available && <><p>{result.gpu?.reason || "WebGPU could not start."}</p><ErrorDiagnosticCopy diagnostic={result.gpu?.diagnostic}/></>}</div>
-        {result.environmentNotice && <p className="environment-notice">{result.environmentNotice}</p>}
-      </div>}
-      <div className="speed-test-panel" aria-labelledby="speed-test-heading">
-        <h3 id="speed-test-heading">Compare evaluator speed</h3>
-        <p>WebGPU runs first for up to 30 seconds after warm-up. Each WASM path then runs for 10 seconds; if its measured rate is below half of WebGPU’s, it stops there. Otherwise it continues to 30 seconds. If only one CPU worker is configured, the multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. The fastest measured evaluator is selected for the run.</p>
-        {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.floor(speedTest.progress.measuredSeconds)} of ${speedTest.progress.durationSeconds ?? 30} seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}</div></>}
-        {speedResult && <div className="speed-test-results" role="status">{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. The run will use this evaluator, and its measured rate determines how many candidate ranges are requested sequentially.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
-        {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
-        <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
+  const cpuAvailable = result?.cpu?.available;
+  const gpuAvailable = result?.gpu?.available;
+  const capabilityLabel = available => available === undefined ? "Not checked" : available ? "Ready" : "Unavailable";
+  const currentBackend = speedTest.progress?.backend;
+  const historyFor = backend => speedTest.histories?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.history : backend === "cpu" ? speedResult?.cpu?.history : speedResult?.cpuMulticore?.history) ?? [];
+  const hasHistory = backend => historyFor(backend).length > 0;
+  const phaseLabel = backend => !backend ? "Preparing evaluator" : backend === "webgpu" ? "WebGPU" : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
+  const progressRow = (backend, label) => {
+    const active = speedRunning && currentBackend === backend;
+    const done = hasHistory(backend) && !active;
+    const history = historyFor(backend);
+    return <div className={`speed-phase-row${active ? " is-active" : ""}${done ? " is-done" : ""}`} key={backend}>
+      <span className="speed-phase-mark" aria-hidden="true">{done ? "✓" : active ? "●" : "·"}</span>
+      <span className="speed-phase-name">{label}</span>
+      <span className="speed-phase-state">{active ? `${Math.floor(speedTest.progress?.measuredSeconds ?? 0)} / ${speedTest.progress?.durationSeconds ?? 30}s` : done ? "Measured" : speedRunning ? "Up next" : "Ready"}</span>
+      {Number.isFinite(history.at(-1)?.candidatesPerSecond) && <small>{history.at(-1).candidatesPerSecond.toLocaleString()} candidates/s</small>}
+    </div>;
+  };
+  const bannerHeading = checking ? "Checking this browser" : state === "error" ? "The device check needs attention" : state === "complete" ? (cpuAvailable || gpuAvailable ? "Your browser is ready to help" : "No evaluator could start") : "Get your browser ready";
+  const bannerCopy = checking
+    ? "Checking whether this browser can start the CPU and GPU evaluators."
+    : state === "error"
+      ? "The quick check did not complete. Review the details below; the speed comparison remains available."
+      : state === "complete"
+        ? cpuAvailable || gpuAvailable
+          ? `At least one evaluator is ready. CPU is ${capabilityLabel(cpuAvailable).toLowerCase()}; WebGPU is ${capabilityLabel(gpuAvailable).toLowerCase()}. Compare their speed before starting a run.`
+          : "This browser may not be able to contribute until an evaluator is available. See the details below."
+        : "A quick check shows which evaluators this browser supports. You can also compare speed before starting a run.";
+  return <section className={`device-page device-state-${state}`} aria-labelledby="device-heading">
+    <header className="device-page-heading">
+      <div><p className="eyebrow">DEVICE DIAGNOSTICS</p><h2 id="device-heading">Device check &amp; speed test</h2><p>Check support and compare real search speed. These checks never reserve campaign work.</p></div>
+    </header>
+    <section className={`device-ready-banner${state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? " has-issue" : ""}`} aria-live="polite">
+      <span className="device-ready-icon" aria-hidden="true">{checking ? "…" : state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? "!" : state === "complete" ? "✓" : "○"}</span>
+      <div className="device-ready-copy"><p className="eyebrow">{state === "complete" ? "DEVICE STATUS" : "OPTIONAL DEVICE CHECK"}</p><h3>{bannerHeading}</h3><p>{bannerCopy}</p>
+        <div className="device-capabilities" aria-label="Evaluator availability"><span className={cpuAvailable === false ? "unavailable" : cpuAvailable ? "available" : "unknown"}>CPU · WASM <b>{capabilityLabel(cpuAvailable)}</b></span><span className={gpuAvailable === false ? "unavailable" : gpuAvailable ? "available" : "unknown"}>WebGPU <b>{capabilityLabel(gpuAvailable)}</b></span></div>
       </div>
-    </div>
-    <div className="device-actions">{checking ? <button className="button button-secondary" onClick={onCancel}>Cancel check</button> :
-      <button className="button button-secondary" disabled={speedRunning} onClick={onCheck}>{state === "complete" ? "Check again" : "Check my device"}</button>}
-      <span>Quick capability check · no speed result</span></div>
+      <div className="device-ready-actions">
+        {checking ? <button className="button button-secondary" type="button" onClick={onCancel}>Cancel check</button> : <button className="button button-secondary" type="button" disabled={speedRunning} onClick={onCheck}>{state === "complete" ? "Check again" : "Check my device"}</button>}
+        <Link className="button button-quiet" to="/run-configuration">Run setup <span aria-hidden="true">→</span></Link>
+      </div>
+      {state === "error" && <div className="device-banner-detail" role="alert"><p>{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
+      {checking && <p className="device-banner-detail inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
+      {state === "complete" && result?.environmentNotice && <p className="device-banner-detail environment-notice">{result.environmentNotice}</p>}
+      {state === "complete" && !cpuAvailable && result?.cpu && <div className="device-banner-detail" role="status"><p>{result.cpu.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu.diagnostic}/></div>}
+      {state === "complete" && gpuAvailable === false && result?.gpu && <div className="device-banner-detail" role="status"><p>WebGPU is unavailable: {result.gpu.reason || "This browser could not start the WebGPU evaluator."}</p><ErrorDiagnosticCopy diagnostic={result.gpu.diagnostic}/></div>}
+    </section>
+    <section className="speed-test-section" aria-labelledby="speed-test-heading">
+      <div className="speed-test-heading-row"><div><p className="eyebrow">OPTIONAL · NO WORK RESERVED</p><h3 id="speed-test-heading">Find your fastest search method</h3><p>Compare WebGPU and CPU speed. The fastest measured evaluator is selected for your next run.</p></div>
+        <div className="speed-test-heading-status">{speedRunning ? <span className="speed-live-pill"><i/> Test in progress</span> : speedResult ? <span className="speed-complete-pill">Comparison complete</span> : <span className="speed-idle-pill">Usually under 90 seconds</span>}</div>
+      </div>
+      <div className="speed-test-layout">
+        <div className="speed-test-main">
+          {speedRunning && <div className="speed-test-status" role="status"><strong>{phaseLabel(currentBackend)} speed test</strong><span>{speedTest.progress ? `${Math.floor(speedTest.progress.measuredSeconds)} of ${speedTest.progress.durationSeconds ?? 30} seconds measured` : "Preparing the evaluator…"}</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open while the test runs."}</span><div className="speed-progress-track" aria-hidden="true"><i style={{ width: `${Math.min(100, (speedTest.progress?.measuredSeconds ?? 0) / (speedTest.progress?.durationSeconds ?? 30) * 100)}%` }}/></div></div>}
+          {!speedRunning && !speedResult && speedTest.state !== "error" && <div className="speed-test-empty"><span aria-hidden="true">↗</span><div><strong>See what this device can do</strong><p>Run a speed comparison to see estimated time per candidate range and a graph for each evaluator.</p></div></div>}
+          {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
+          {speedRunning && <div className="speed-test-results speed-test-live-charts" aria-label="Live evaluator throughput graphs">
+            {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")}/></div>}
+            {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")}/></div>}
+            {hasHistory("cpu-multicore") && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={historyFor("cpu-multicore")}/></div>}
+          </div>}
+          {speedResult && <div className="speed-test-results" role="status">{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. The run will use this evaluator, and its measured rate determines how many candidate ranges are requested sequentially.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+        </div>
+        <aside className="speed-test-side" aria-label="Speed test phases and controls">
+          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{(speedTest.histories?.["cpu-multicore"] || speedResult?.cpuMulticore) && progressRow("cpu-multicore", `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
+          <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
+            <span>Warm-up is extra. CPU measurements may stop early when WebGPU is much faster.</span></div>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and configured multicore WASM when available. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. The multicore phase is skipped when only one CPU worker is configured. Quick searches advance to longer program lengths to smooth the graph. The timer keeps running between GPU batch reports.</p></details>
+        </aside>
+      </div>
+    </section>
   </section>;
 }
 
