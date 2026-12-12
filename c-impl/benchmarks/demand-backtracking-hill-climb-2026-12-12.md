@@ -77,7 +77,7 @@ status, and commit below.
 
 | Candidate | Hypothesis | Outcome |
 | --- | --- | --- |
-| R1-C1 trusted inline interpreter | Replace per-step public `i4917_step()` validation/event setup with a local step using machine invariants. | Rejected as standalone: 7.705 s, 24.5% slower than exhaustive; exact parity passed. |
+| R1-C1 trusted inline interpreter | Replace per-step public `i4917_step()` validation/event setup with a local step using machine invariants. | Promoted as partial best: 7.705 s, 24.5% slower than exhaustive; exact parity passed. Target remains unmet. |
 | R1-C2 online Brent detection | Replace speculative Floyd plus replay with one-pass cycle detection on the actual branch state. | Rejected as standalone: 10.481 s, 69.3% slower than exhaustive; exact parity passed. |
 | R1-C3 incremental family accounting | Carry static eligibility and multiplicity, precompute powers, and skip fully assigned static rejects early. | Rejected: 13.224 s, 113.6% slower than exhaustive; exact parity passed. |
 
@@ -120,6 +120,8 @@ baseline plus R1-C1's validated local interpreter and one additional idea:
 | R2-C2 inline interpreter + family accounting | Reduce interpreter cost and terminal-family bookkeeping together. | At most 5.91 s, exact result parity. | Static eligibility and initial assignment bookkeeping must remain exact. |
 | R2-C3 fused demand interpreter | Decode each instruction once, check only needed values, and avoid assigning operands of untaken conditional jumps. | At most 5.91 s, exact result parity. | `NEEDS_VALUE` must leave the state untouched; omitted cells still affect family accounting. |
 
-These are new candidates, not promotions of R1 results. Each starts from
-`e6309c1` and includes R1-C1 plus its independent Round 2 change. Benchmark
-them serially against the same length-7 exhaustive command.
+The integrated R1-C1 change is campaign commit `d440232`. Its Release build
+passed CTest 7/7, and exact parity against exhaustive was rechecked at every
+length from 1 through 7. These new candidates all start from that verified
+campaign commit. Benchmark them serially against the same length-7 exhaustive
+command.
