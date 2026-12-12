@@ -108,3 +108,18 @@ show enough promise to carry forward.
 Round-by-round candidate measurements, exact parity evidence, and promotion
 decisions will be appended here. Candidate worktree paths and retained branch
 names are indexed in `hill-climb-registry.md`.
+
+### Round 2 hypotheses
+
+Sol recommends three independent candidates, each composed from the original
+baseline plus R1-C1's validated local interpreter and one additional idea:
+
+| Candidate | Hypothesis | Success condition | Main risk |
+| --- | --- | --- | --- |
+| R2-C1 inline interpreter + Brent | Combine lower per-transition cost with fewer transitions. | At most 5.91 s, exact result parity. | Combined effects may overlap; ensure the online detector uses the local interpreter and retains overflow fallback. |
+| R2-C2 inline interpreter + family accounting | Reduce interpreter cost and terminal-family bookkeeping together. | At most 5.91 s, exact result parity. | Static eligibility and initial assignment bookkeeping must remain exact. |
+| R2-C3 fused demand interpreter | Decode each instruction once, check only needed values, and avoid assigning operands of untaken conditional jumps. | At most 5.91 s, exact result parity. | `NEEDS_VALUE` must leave the state untouched; omitted cells still affect family accounting. |
+
+These are new candidates, not promotions of R1 results. Each starts from
+`e6309c1` and includes R1-C1 plus its independent Round 2 change. Benchmark
+them serially against the same length-7 exhaustive command.
