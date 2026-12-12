@@ -170,4 +170,7 @@ larger-length speedup is claimed.
 - **Verification:** Release CTest 7/7; exact aggregate parity lengths 1–7;
   integrated length-7 timing repeated three times.
 - **Next-round budget:** not used because the target was met.
-- **Worktree cleanup and registry closeout:** pending final verification.
+- **Candidate worktrees:** all six removed after confirming clean tracked state;
+  their branch refs are retained.
+- **Campaign worktree:** closing after the final registry verification; the
+  campaign branch and report remain retained and pushed.
