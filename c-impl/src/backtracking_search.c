@@ -37,15 +37,25 @@ static unsigned bit_count(uint16_t value) {
     return count;
 }
 
-static uint64_t power16(unsigned exponent) {
-    return UINT64_C(1) << (4U * exponent);
-}
+/* Search families always have at least the initial cell assigned, so no
+   exponent above 15 is needed (including for length-16 searches). */
+static const uint64_t powers16[16] = {
+    UINT64_C(1), UINT64_C(16), UINT64_C(256), UINT64_C(4096),
+    UINT64_C(65536), UINT64_C(1048576), UINT64_C(16777216),
+    UINT64_C(268435456), UINT64_C(4294967296), UINT64_C(68719476736),
+    UINT64_C(1099511627776), UINT64_C(17592186044416),
+    UINT64_C(281474976710656), UINT64_C(4503599627370496),
+    UINT64_C(72057594037927936), UINT64_C(1152921504606846976)
+};
 
-static uint64_t power13(unsigned exponent) {
-    uint64_t value = 1;
-    for (unsigned i = 0; i < exponent; ++i) value *= 13;
-    return value;
-}
+static const uint64_t powers13[16] = {
+    UINT64_C(1), UINT64_C(13), UINT64_C(169), UINT64_C(2197),
+    UINT64_C(28561), UINT64_C(371293), UINT64_C(4826809),
+    UINT64_C(62748517), UINT64_C(815730721), UINT64_C(10604499373),
+    UINT64_C(137858491849), UINT64_C(1792160394037),
+    UINT64_C(23298085122481), UINT64_C(302875106592253),
+    UINT64_C(3937376385699289), UINT64_C(51185893014090757)
+};
 
 static uint64_t make_id(uint64_t original_values, unsigned length) {
     uint64_t id = 0;
@@ -54,13 +64,8 @@ static uint64_t make_id(uint64_t original_values, unsigned length) {
     return id;
 }
 
-static bool has_output_or_store(uint64_t id, unsigned length) {
-    for (unsigned cell = 0; cell < length; ++cell) {
-        unsigned shift = 4U * (length - cell - 1U);
-        unsigned opcode = (unsigned)((id >> shift) & UINT64_C(15));
-        if (opcode == 8U || opcode == 11U || opcode == 12U) return true;
-    }
-    return false;
+static bool is_static_opcode(unsigned opcode) {
+    return opcode == 8U || opcode == 11U || opcode == 12U;
 }
 
 static bool same_branch_state(const branch_state *left, const branch_state *right,
@@ -119,12 +124,12 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
 
 static void add_class(search_result *result, uint64_t original_values, unsigned length,
                       uint16_t in_length_mask, uint16_t assigned,
-                      unsigned free_count, i4917_termination termination,
-                      uint64_t output_characters) {
+                      unsigned assigned_count, bool has_static_opcode,
+                      i4917_termination termination, uint64_t output_characters) {
     uint64_t id = make_id(original_values, length);
-    uint64_t class_size = power16(free_count);
-    bool has_static_opcode = has_output_or_store(id, length);
-    uint64_t pruned = has_static_opcode ? 0 : power13(free_count);
+    unsigned free_count = length - assigned_count;
+    uint64_t class_size = powers16[free_count];
+    uint64_t pruned = has_static_opcode ? 0 : powers13[free_count];
     uint64_t included = class_size - pruned;
     uint64_t class_first_id = id;
     if (!has_static_opcode && included != 0) {
@@ -207,21 +212,30 @@ static bool find_cycle(branch_state start, uint64_t *prefix_out, uint64_t *perio
 
 static void search_branch(unsigned length, uint16_t in_length_mask,
                           uint64_t original_values, uint16_t assigned,
+                          unsigned assigned_count, bool has_static_opcode,
                           branch_state start, search_result *result);
 
 static void close_branch(unsigned length, uint16_t in_length_mask,
                          uint64_t original_values, uint16_t assigned,
+                         unsigned assigned_count, bool has_static_opcode,
                          branch_state state, i4917_termination termination,
                          search_result *result) {
-    unsigned free_count = bit_count((uint16_t)(in_length_mask & (uint16_t)~assigned));
-    add_class(result, original_values, length, in_length_mask, assigned, free_count, termination,
+    add_class(result, original_values, length, in_length_mask, assigned,
+              assigned_count, has_static_opcode, termination,
               state.machine.output_characters);
     ++result->terminal_families;
 }
 
 static void search_branch(unsigned length, uint16_t in_length_mask,
                           uint64_t original_values, uint16_t assigned,
+                          unsigned assigned_count, bool has_static_opcode,
                           branch_state start, search_result *result) {
+    if (assigned_count == length && !has_static_opcode) {
+        /* A complete candidate is statically rejected regardless of execution. */
+        ++result->statically_pruned;
+        ++result->terminal_families;
+        return;
+    }
     uint64_t prefix = 0, period = 0;
     if (find_cycle(start, &prefix, &period, result)) {
         /* Replay through the first repeated state to preserve output-overflow
@@ -247,26 +261,31 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
                             ((uint64_t)value << (4U * missing));
                         ++result->backtracked_regions;
                         search_branch(length, in_length_mask, child_values,
-                                      (uint16_t)(assigned | bit), child, result);
+                                      (uint16_t)(assigned | bit), assigned_count + 1U,
+                                      has_static_opcode || is_static_opcode(value),
+                                      child, result);
                     }
                     return;
                 }
                 if (status == STEP_ERROR) {
                     close_branch(length, in_length_mask, original_values, assigned,
-                                 replay, I4917_RUN_ERROR, result);
+                                 assigned_count, has_static_opcode, replay,
+                                 I4917_RUN_ERROR, result);
                     completed = true;
                     break;
                 }
                 if (status == STEP_HALTED) {
                     close_branch(length, in_length_mask, original_values, assigned,
-                                 replay, I4917_HALTED, result);
+                                 assigned_count, has_static_opcode, replay,
+                                 I4917_HALTED, result);
                     completed = true;
                     break;
                 }
             }
             if (!completed) {
                 close_branch(length, in_length_mask, original_values, assigned,
-                             replay, I4917_CYCLE, result);
+                             assigned_count, has_static_opcode, replay,
+                             I4917_CYCLE, result);
                 return;
             }
             return;
@@ -293,18 +312,21 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
                     ((uint64_t)value << (4U * missing));
                 ++result->backtracked_regions;
                 search_branch(length, in_length_mask, child_values,
-                              (uint16_t)(assigned | bit), child, result);
+                              (uint16_t)(assigned | bit), assigned_count + 1U,
+                              has_static_opcode || is_static_opcode(value), child, result);
             }
             return;
         }
         if (status == STEP_ERROR) {
             close_branch(length, in_length_mask, original_values, assigned,
-                         state, I4917_RUN_ERROR, result);
+                         assigned_count, has_static_opcode, state,
+                         I4917_RUN_ERROR, result);
             return;
         }
         if (status == STEP_HALTED) {
             close_branch(length, in_length_mask, original_values, assigned,
-                         state, I4917_HALTED, result);
+                         assigned_count, has_static_opcode, state,
+                         I4917_HALTED, result);
             return;
         }
     }
@@ -322,13 +344,13 @@ static bool parse_length(int argc, char **argv, unsigned *length) {
 
 static void print_result(unsigned length, const search_result *result,
                          double elapsed_cpu_seconds) {
-    uint64_t skipped_prefix = power16(length - 1U);
+    uint64_t skipped_prefix = powers16[length - 1U];
     uint64_t searched = UINT64_C(15) * skipped_prefix;
     char search_space[32];
     if (length == I4917_MEMORY_SIZE)
         (void)snprintf(search_space, sizeof(search_space), "18446744073709551616");
     else
-        (void)snprintf(search_space, sizeof(search_space), "%" PRIu64, power16(length));
+        (void)snprintf(search_space, sizeof(search_space), "%" PRIu64, powers16[length]);
 
     printf("{\"schema\":\"4917-search-v2\","
            "\"algorithm\":\"demand-driven-backtracking-v1\",\"length\":%u,"
@@ -378,7 +400,8 @@ int main(int argc, char **argv) {
         branch_state root = {0};
         root.machine.memory[0] = (uint8_t)first;
         root.resolved = (uint16_t)(padding_mask | UINT16_C(1));
-        search_branch(length, in_length_mask, first, UINT16_C(1), root, &result);
+        search_branch(length, in_length_mask, first, UINT16_C(1), 1U,
+                      is_static_opcode(first), root, &result);
     }
     double elapsed = (double)(clock() - started) / (double)CLOCKS_PER_SEC;
     print_result(length, &result, elapsed);
