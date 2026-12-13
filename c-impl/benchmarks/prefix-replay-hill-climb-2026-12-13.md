@@ -20,8 +20,8 @@
 - **Budget and stop rule:** up to three rounds with up to three candidates per
   round; stop when the 2% target is met or after two rounds without an accepted
   improvement.
-- **Landing target:** this campaign branch only. Do not merge to local `main`
-  or push during the campaign.
+- **Landing target:** this campaign branch only. Do not merge to local `main`.
+  The user explicitly requested that the campaign branch be pushed.
 - **Baseline commit:** `0cb1b69c71df6e71cfefbe4e72bb690692fbdfa7` on
   `codex/backtracking-parallel`.
 - **Campaign branch/worktree:**
@@ -62,3 +62,34 @@ changes only its separate candidate source and result file.
 The popcount-based depth/free-cell calculation (22.434B terminal families)
 is also a lower-risk later-round idea. Sol ranked the three above higher for
 work removed per execution and expected impact.
+
+## Round 1 results
+
+All candidates used the same 12-worker length-9 evaluator and shared serialized
+runner. The baseline median was 117.877822 s. Each candidate preserved the
+canonical semantic fields for lengths 1–9; each also passed Release CTest 7/7.
+
+| Candidate | Change | Length-9 runs (s) | Median | Change vs baseline | Result |
+|---|---|---:|---:|---:|---|
+| R1-C1 lazy conditional operands (`fe422f4`) | Skip resolving a JMPZ/JMPNZ operand when its condition makes the branch untaken. Resolve the cell later if execution reaches it by another read or store. | 89.490, 92.271, 90.485 | **90.485 s** | **23.2% faster** | Meets target; current fastest median. Focused cases cover taken/untaken branches and later STORE/read behavior. |
+| R1-C2 final-decision sibling prune (`55f9f41`) | At the last unresolved original nibble, skip values 0–7, 9–10, and 13–15 when no assigned original value can make them relevant; account for them as statically pruned. | 90.780, 90.730, 90.110 | **90.730 s** | **23.0% faster** | Meets target. Eligibility cases and exact aggregate accounting passed. |
+| R1-C3 deferred Brent (`913deaf`) | Defer cycle comparisons while PC strictly increases; begin detection at PC descent. | 117.920 | **117.920 s** | **0.04% slower** | Reject; the 8.36% reduction in comparisons did not reduce runtime. |
+
+The first two candidates both clear the 2% campaign target by a wide margin.
+Their medians differ by only 0.27%, and their observed ranges overlap, so these
+runs do not establish that one is faster than the other. The lazy-operand
+candidate has the lowest median in this round. No combined candidate was
+measured, so the effects of combining the two changes are unknown.
+
+The standalone candidate sources and raw evidence are committed alongside this
+report: [`prefix_r1_lazy_jump.c`](../experiments/backtracking-parallel/prefix_r1_lazy_jump.c)
+and [`r1_lazy_jump_12worker.json`](../experiments/backtracking-parallel/results/r1_lazy_jump_12worker.json);
+[`prefix_r1_terminal_prune.c`](../experiments/backtracking-parallel/prefix_r1_terminal_prune.c)
+and [`r1_terminal_prune_12worker.json`](../experiments/backtracking-parallel/results/r1_terminal_prune_12worker.json);
+[`prefix_r1_deferred_brent.c`](../experiments/backtracking-parallel/prefix_r1_deferred_brent.c)
+and [`r1_deferred_brent_12worker.json`](../experiments/backtracking-parallel/results/r1_deferred_brent_12worker.json).
+
+**Campaign outcome:** the length-9 speed target is achieved by two independent
+candidates. The campaign stops after Round 1 under its success rule; compare
+the two successful changes in a follow-up combined run before selecting an
+integrated implementation.
