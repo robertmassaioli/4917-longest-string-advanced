@@ -1,0 +1,48 @@
+{
+  "schema": "backtracking-runtime-forecast-v1",
+  "generated_on": "2026-12-13",
+  "implementation": "integrated Release C demand-driven backtracking search",
+  "host": "Apple M4 Pro, arm64, macOS 27.2.1, Apple Clang 21.0.0",
+  "units": "seconds",
+  "measured": {
+    "lengths_5_to_7_median_seconds": {
+      "5": 0.018282,
+      "6": 0.251514,
+      "7": 3.740730
+    },
+    "length_8_runs_seconds": [
+      58.57500112500202,
+      58.95093624999936,
+      60.156687542003056
+    ],
+    "length_8_median_seconds": 58.95093624999936,
+    "length_8_min_seconds": 58.57500112500202,
+    "length_8_max_seconds": 60.156687542003056,
+    "adjacent_length_growth_factors": [
+      13.757466360,
+      14.872850020,
+      15.759206425
+    ]
+  },
+  "method": {
+    "nominal_growth_factor": 14.773690643,
+    "lower_growth_factor": 13.757466360,
+    "upper_growth_factor": 15.759206425,
+    "nominal_anchor_seconds": 58.95093624999936,
+    "lower_anchor_seconds": 58.57500112500202,
+    "upper_anchor_seconds": 60.156687542003056,
+    "lower_and_upper_are": "scenario bounds, not statistical confidence intervals",
+    "formula": "forecast(n) = anchor_for_scenario * growth_factor_for_scenario^(n - 8)"
+  },
+  "forecasts": [
+    {"length": 9, "lower_seconds": 805.843607535, "nominal_seconds": 870.922895245, "upper_seconds": 948.021656816},
+    {"length": 10, "lower_seconds": 11086.366322369, "nominal_seconds": 12866.745427850, "upper_seconds": 14940.068985079},
+    {"length": 11, "lower_seconds": 152520.311738552, "nominal_seconds": 190089.316527267, "upper_seconds": 235443.631138836},
+    {"length": 12, "lower_seconds": 2098293.058013909, "nominal_seconds": 2808320.756824194, "upper_seconds": 3710404.784556461},
+    {"length": 13, "lower_seconds": 28867196.159791615, "nominal_seconds": 41489262.086322188, "upper_seconds": 58473034.919943564},
+    {"length": 14, "lower_seconds": 397139480.086086214, "nominal_seconds": 612949523.050258756, "upper_seconds": 921488627.596639991},
+    {"length": 15, "lower_seconds": 5463633037.652986526, "nominal_seconds": 9055526633.032104492, "upper_seconds": 14521929500.538377762},
+    {"length": 16, "lower_seconds": 75165747720.832138062, "nominal_seconds": 133783549081.626388550, "upper_seconds": 228854084687.540405273}
+  ],
+  "caveat": "Only lengths 5-8 were measured. Extrapolation assumes the same binary, host, execution mode, and multiplicative workload growth. Search behavior may change at longer lengths; the bounds are not guaranteed to contain future runtimes."
+}
