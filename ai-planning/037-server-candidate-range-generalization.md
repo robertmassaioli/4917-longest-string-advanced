@@ -3,7 +3,7 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1–Q2 are decided; recommendations in Q3–Q6
+control are requested behavior. Q1–Q3 are decided; recommendations in Q4–Q6
 remain open. They do not turn the requested illustrative target of 100 into a
 validated capacity requirement. The design below describes the recommended
 options and calls out the remaining operating-policy choices.
@@ -102,6 +102,13 @@ assignment even though the browser would execute different programs.
 browser Generalize page and is built for Node by the runtime. Keep the C++
 machine as the source of truth; use TypeScript only for range policy and
 database transactions.
+
+**Decision (Robert, 2026-12-13): A accepted.** The background server
+generalizer will call the Node-compatible C++ WASM export in a bounded,
+terminable worker. This is distinct from the web-based range solver: that
+solver runs in the browser and may use browser WASM or WebGPU; WebGPU is not a
+server evaluator. The web-based solver uses WASM/WebGPU only, with no native
+Metal path.
 
 ### Q4. What should the initial ready-range target and allowed values be?
 
@@ -283,10 +290,12 @@ reliably finish, the C implementation marks all cells as accessed, which
 prevents generalization. Its correctness therefore depends on the canonical
 trace being complete and on treating an unknown mask as “do not skip”.
 
-The web app already builds the same C++ machine as Node-compatible WASM. The
-export `i4917_evaluate_candidate_with_accesses` returns termination, steps,
+The web app builds the same C++ machine for two runtimes. The server-side
+generalizer uses the Node-compatible WASM export
+`i4917_evaluate_candidate_with_accesses`, which returns termination, steps,
 output score, and the 16-cell access mask. The browser's **Generalize** page
-uses this export today. The local allocator currently uses
+also uses the browser WASM build; the live web solver may use browser WASM or
+WebGPU. WebGPU is client-only and is not part of server screening. The local allocator currently uses
 `generalizeCertifiedSuffixRange`, which recognizes a few Lean-checked shapes;
 it does not dynamically run the access generalizer for each prefix.
 
@@ -686,4 +695,4 @@ this document review does not execute them.
   and the benchmark shows a repeatable end-to-end improvement.
 
 **Implementation status:** Not started. Proposal review only; operating-policy
-recommendations in Q3–Q6 remain subject to acceptance.
+recommendations in Q4–Q6 remain subject to acceptance.
