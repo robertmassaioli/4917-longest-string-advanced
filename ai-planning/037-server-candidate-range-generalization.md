@@ -2,6 +2,7 @@
 
 **Status:** Proposed  
 **Created:** 2026-12-11
+**Updated:** 2026-12-13
 
 ## Goal
 
@@ -51,6 +52,37 @@ output score, and the 16-cell access mask. The browser's **Generalize** page
 uses this export today. The local allocator currently uses
 `generalizeCertifiedSuffixRange`, which recognizes a few Lean-checked shapes;
 it does not dynamically run the access generalizer for each prefix.
+
+The C/C++ search CLI is not a distributed client/server allocator. Its
+`search --generalize-cursor` mode demonstrates the desired dynamic technique:
+trace one representative, count consecutive unaccessed nibbles at the end of
+memory, account for the contiguous equivalent family, update aggregate winner
+counts, and advance the cursor over the family. The web allocator does not yet
+use that mode or its access-trace logic.
+
+## Example: prefix `1100000`
+
+The representative for this aligned range is `1100000000000000` (decimal
+candidate ID `1224979098644774912`). Running the canonical access-tracking
+evaluator returns a halt after three steps, zero output characters, and access
+mask `0x0007`: cells 0, 1, and 2 are accessed; cells 3–15 are not. The
+generalized pattern is:
+
+```text
+1 1 0 * * * * * * * * * * * * *
+```
+
+This class has `16^13` members. The candidate range in the live-run UI is the
+`16^9` subset formed by varying cells 7–15, so every candidate in that range
+has the representative's outcome. The family scores zero and cannot displace
+an existing positive winner, but the server must still record its exact
+coverage and aggregate outcome before advancing the cursor.
+
+The current certificate rules do not match this prefix: they cover a leading
+zero, a leading nibble 1–7 followed by zero, and the `8000000` prefix. Here the
+first two nibbles are `11`, so the second-nibble-zero rule does not apply. The
+allocator therefore falls through and leases this range to the browser. This
+is the concrete gap this proposal addresses.
 
 ## Recommended behavior
 
