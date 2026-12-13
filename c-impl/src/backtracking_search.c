@@ -54,10 +54,12 @@ static uint64_t make_id(uint64_t original_values, unsigned length) {
     return id;
 }
 
-static bool has_output_or_store(uint64_t id, unsigned length) {
+/* original_values stores cell zero in its least significant nibble, so scan
+   it directly for static pruning. This avoids reversing every terminal
+   family's ID when the family cannot affect winner accounting. */
+static bool values_have_output_or_store(uint64_t original_values, unsigned length) {
     for (unsigned cell = 0; cell < length; ++cell) {
-        unsigned shift = 4U * (length - cell - 1U);
-        unsigned opcode = (unsigned)((id >> shift) & UINT64_C(15));
+        unsigned opcode = (unsigned)((original_values >> (4U * cell)) & UINT64_C(15));
         if (opcode == 8U || opcode == 11U || opcode == 12U) return true;
     }
     return false;
@@ -190,40 +192,42 @@ static void add_class(search_result *result, uint64_t original_values, unsigned 
                       uint16_t in_length_mask, uint16_t assigned,
                       unsigned free_count, i4917_termination termination,
                       uint64_t output_characters) {
-    uint64_t id = make_id(original_values, length);
     uint64_t class_size = power16(free_count);
-    bool has_static_opcode = has_output_or_store(id, length);
+    bool has_static_opcode = values_have_output_or_store(original_values, length);
     uint64_t pruned = has_static_opcode ? 0 : power13(free_count);
     uint64_t included = class_size - pruned;
-    uint64_t class_first_id = id;
-    if (!has_static_opcode && included != 0) {
-        /* Free initial nibbles may contain a static OUTPUT/STORE even though
-           they were never read. The smallest included ID puts 8 in the
-           rightmost free cell and leaves every earlier free cell zero. */
-        for (unsigned cell = length; cell > 0; --cell) {
-            unsigned index = cell - 1U;
-            uint16_t bit = (uint16_t)(UINT16_C(1) << index);
-            if ((in_length_mask & bit) != 0 && (assigned & bit) == 0) {
-                unsigned shift = 4U * (length - index - 1U);
-                class_first_id |= UINT64_C(8) << shift;
-                break;
-            }
-        }
-    }
     result->statically_pruned += pruned;
 
     if (termination == I4917_HALTED) {
         result->halted += included;
-        if (output_characters > result->best) {
-            result->best = output_characters;
-            result->winners = included;
-            result->first_winner = class_first_id;
-            result->have_first_winner = included != 0;
-        } else if (output_characters == result->best && included != 0) {
-            result->winners += included;
-            if (!result->have_first_winner || class_first_id < result->first_winner) {
+        if (output_characters > result->best ||
+            (output_characters == result->best && included != 0)) {
+            uint64_t class_first_id = make_id(original_values, length);
+            if (included != 0 && !has_static_opcode) {
+                /* Free initial nibbles may contain a static OUTPUT/STORE even
+                   though they were never read. The smallest included ID puts
+                   8 in the rightmost free cell and leaves earlier ones zero. */
+                for (unsigned cell = length; cell > 0; --cell) {
+                    unsigned index = cell - 1U;
+                    uint16_t bit = (uint16_t)(UINT16_C(1) << index);
+                    if ((in_length_mask & bit) != 0 && (assigned & bit) == 0) {
+                        unsigned shift = 4U * (length - index - 1U);
+                        class_first_id |= UINT64_C(8) << shift;
+                        break;
+                    }
+                }
+            }
+            if (output_characters > result->best) {
+                result->best = output_characters;
+                result->winners = included;
                 result->first_winner = class_first_id;
-                result->have_first_winner = true;
+                result->have_first_winner = included != 0;
+            } else {
+                result->winners += included;
+                if (!result->have_first_winner || class_first_id < result->first_winner) {
+                    result->first_winner = class_first_id;
+                    result->have_first_winner = true;
+                }
             }
         }
     } else if (termination == I4917_CYCLE) {
