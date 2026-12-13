@@ -300,58 +300,109 @@ static i4917_termination overflow_termination(branch_state start,
 static void search_branch(unsigned length, uint16_t in_length_mask,
                           uint64_t original_values, uint16_t assigned,
                           branch_state start, search_result *result) {
+    typedef struct {
+        branch_state branchpoint;
+        uint64_t original_values;
+        uint16_t assigned;
+        uint8_t missing;
+        uint8_t next_value;
+    } sibling_frame;
+    sibling_frame stack[I4917_MEMORY_SIZE];
+    unsigned stack_size = 0;
+    branch_state branch_start = start;
+
     /* Brent's online detector advances the real execution exactly once. Each
-       recursive child starts with a fresh checkpoint, and known_step checks
-       for unresolved reads before the next transition, so the first read in
+       child starts with a fresh checkpoint, and known_step checks for
+       unresolved reads before the next transition, so the first read in
        execution order is always the branch point. Cycle identity deliberately
-       omits output_characters, matching the canonical evaluator. */
-    branch_state state = start;
-    branch_state checkpoint = start;
-    uint64_t power = 1;
-    uint64_t distance = 0;
-    uint8_t missing = 0;
+       omits output_characters, matching the canonical evaluator. The explicit
+       stack replaces recursive calls; each frame retains the branchpoint so
+       siblings always start from identical memory, including after STORE. */
     for (;;) {
-        step_status status = known_step(&state, &missing);
-        if (status == STEP_NEEDS_VALUE) {
-            ++result->decision_points;
-            unsigned depth = bit_count(assigned);
-            if (depth > result->max_decision_depth)
-                result->max_decision_depth = depth;
-            uint16_t bit = (uint16_t)(UINT16_C(1) << missing);
-            for (unsigned value = 0; value < 16; ++value) {
-                branch_state child = state;
-                child.machine.memory[missing] = (uint8_t)value;
-                child.resolved = (uint16_t)(child.resolved | bit);
-                uint64_t child_values = original_values |
-                    ((uint64_t)value << (4U * missing));
+        branch_state state = branch_start;
+        branch_state checkpoint = branch_start;
+        uint64_t power = 1;
+        uint64_t distance = 0;
+        uint8_t missing = 0;
+        bool spawned_child = false;
+
+        for (;;) {
+            step_status status = known_step(&state, &missing);
+            if (status == STEP_NEEDS_VALUE) {
+                ++result->decision_points;
+                unsigned depth = bit_count(assigned);
+                if (depth > result->max_decision_depth)
+                    result->max_decision_depth = depth;
+
+                /* Every decision assigns a fresh cell, so at most one frame
+                   per memory cell can be active. */
+                uint16_t bit = (uint16_t)(UINT16_C(1) << missing);
+                stack[stack_size++] = (sibling_frame){
+                    .branchpoint = state,
+                    .original_values = original_values,
+                    .assigned = assigned,
+                    .missing = missing,
+                    .next_value = 1
+                };
+
+                /* Launch sibling zero now; subsequent siblings are restored
+                   from the saved branchpoint below. */
+                branch_start = state;
+                branch_start.machine.memory[missing] = 0;
+                branch_start.resolved = (uint16_t)(branch_start.resolved | bit);
+                assigned = (uint16_t)(assigned | bit);
                 ++result->backtracked_regions;
-                search_branch(length, in_length_mask, child_values,
-                              (uint16_t)(assigned | bit), child, result);
+                spawned_child = true;
+                break;
             }
-            return;
-        }
-        if (status == STEP_ERROR) {
-            close_branch(length, in_length_mask, original_values, assigned,
-                         state, overflow_termination(start, result), result);
-            return;
-        }
-        if (status == STEP_HALTED) {
-            close_branch(length, in_length_mask, original_values, assigned,
-                         state, I4917_HALTED, result);
-            return;
+            if (status == STEP_ERROR) {
+                close_branch(length, in_length_mask, original_values, assigned,
+                             state, overflow_termination(branch_start, result), result);
+                break;
+            }
+            if (status == STEP_HALTED) {
+                close_branch(length, in_length_mask, original_values, assigned,
+                             state, I4917_HALTED, result);
+                break;
+            }
+
+            ++distance;
+            if (same_branch_state(&checkpoint, &state, result)) {
+                close_branch(length, in_length_mask, original_values, assigned,
+                             state, I4917_CYCLE, result);
+                break;
+            }
+            if (distance == power) {
+                checkpoint = state;
+                power = power <= UINT64_MAX / 2U ? power * 2U : UINT64_MAX;
+                distance = 0;
+            }
         }
 
-        ++distance;
-        if (same_branch_state(&checkpoint, &state, result)) {
-            close_branch(length, in_length_mask, original_values, assigned,
-                         state, I4917_CYCLE, result);
-            return;
+        if (spawned_child) continue;
+
+        /* The current path terminated. Resume the nearest frame with an
+           unlaunched sibling, restoring all machine state before assigning
+           that sibling's original nibble. */
+        bool found_sibling = false;
+        while (stack_size != 0) {
+            sibling_frame *frame = &stack[stack_size - 1U];
+            if (frame->next_value < 16U) {
+                unsigned value = frame->next_value++;
+                uint16_t bit = (uint16_t)(UINT16_C(1) << frame->missing);
+                branch_start = frame->branchpoint;
+                branch_start.machine.memory[frame->missing] = (uint8_t)value;
+                branch_start.resolved = (uint16_t)(branch_start.resolved | bit);
+                original_values = frame->original_values |
+                    ((uint64_t)value << (4U * frame->missing));
+                assigned = (uint16_t)(frame->assigned | bit);
+                ++result->backtracked_regions;
+                found_sibling = true;
+                break;
+            }
+            --stack_size;
         }
-        if (distance == power) {
-            checkpoint = state;
-            power = power <= UINT64_MAX / 2U ? power * 2U : UINT64_MAX;
-            distance = 0;
-        }
+        if (!found_sibling) return;
     }
 }
 
