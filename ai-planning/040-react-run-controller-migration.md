@@ -1,6 +1,6 @@
 # 040: Move the browser run experience from legacy UI to React
 
-**Status:** Proposed  
+**Status:** In progress
 **Created:** 2026-12-14
 
 ## Goal
@@ -94,19 +94,21 @@ working. Add or update tests in the stage that introduces each behavior.
 
 ### Stage 1 — Record current contracts
 
-- Inventory each run-related function and classify it as UI, orchestration,
+- [x] Inventory each run-related function and classify it as UI, orchestration,
   pure policy, persistence, transport, or solver execution.
-- Record the current local-storage keys and data shapes, run state transitions,
+- [x] Record the current local-storage keys and data shapes, run state transitions,
   server request/response contracts, lease ownership checks, receipt formats,
   schedule/deadline semantics, and upload retry behavior.
-- Add characterization tests for critical contracts that are not already
+- [x] Confirm existing characterization coverage for critical contracts and add
+  tests where current behavior was not already
   covered. Prefer pure unit tests and controller-level fakes over tests that
   assert implementation details in `ui.js`.
-- Capture current user-visible outcomes for start preflight, waiting for work,
+- [x] Capture current user-visible outcomes for start preflight, waiting for work,
   progress, pause/resume/stop, completion, scheduled runs, and upload failures.
 
-**Exit criteria:** There is a checked-in behavior map and tests protect the
-existing API/storage contracts before code is moved.
+**Exit criteria:** Complete. [`web/browser/RUN_CONTROLLER_CONTRACTS.md`](../web/browser/RUN_CONTROLLER_CONTRACTS.md)
+records the ownership map, storage/API contracts, and existing characterization
+tests that protect behavior before code moves.
 
 ### Stage 2 — Extract pure run policies and persistence
 
