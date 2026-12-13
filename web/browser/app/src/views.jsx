@@ -763,6 +763,7 @@ export function CampaignPageView({ account = { state: "guest" }, campaignState =
 }
 
 export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null, legacyManaged = false }) {
+  useWakeLockWhile(state === "running" || state === "active");
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
