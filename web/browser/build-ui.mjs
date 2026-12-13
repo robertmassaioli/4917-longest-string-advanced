@@ -14,7 +14,7 @@ await build({
   outfile: resolve(dist, "protobuf-api.js"),
 });
 await mkdir(dist, { recursive: true });
-for (const asset of ["candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js",
+for (const asset of ["candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-schedule.js", "upload-queue.js",
   "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
   "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl", "ui.js"]) {
   await copyFile(resolve(browserRoot, asset), resolve(dist, asset));

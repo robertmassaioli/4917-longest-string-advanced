@@ -1,6 +1,8 @@
 import { decodeProgramId, parseExactDecimal, domainSize } from "./candidate-range.js";
-import { findLocalTimeCandidates, resolveFutureLocalTime } from "./local-time-resolver.js";
-import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.js";
+import { findLocalTimeCandidates } from "./local-time-resolver.js";
+import { buildRunStopCondition } from "./solve-config.js";
+import { buildRunConfiguration, FIXED_CANDIDATE_RANGE_SIZE } from "./run-configuration.js";
+import { readSavedRunConfiguration as readStoredRunConfiguration, saveRunConfiguration } from "./run-configuration-storage.js";
 import { deletePendingUploads, getPendingUpload, getPendingUploads, putPendingUpload, receiptMatchesPayload } from "./upload-queue.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
@@ -28,7 +30,6 @@ const solveRequestedRanges = document.querySelector("#solve-requested-ranges");
 const solveImmediateResults = document.querySelector("#solve-immediate-results");
 const solveAllowance = document.querySelector("#solve-allowance");
 const solveUnitSize = document.querySelector("#solve-unit-size");
-const FIXED_CANDIDATE_RANGE_SIZE = 68_719_476_736n;
 const solveBackend = document.querySelector("#solve-backend");
 const solveCpuWorkers = document.querySelector("#solve-cpu-workers");
 const solveIntensity = document.querySelector("#solve-intensity");
@@ -53,7 +54,6 @@ if (solveUploadStatus && !solveUploadStatus.textContent.trim())
   solveUploadStatus.textContent = "No pending candidate-range upload.";
 const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
-const solveConfigurationStorageKey = "p18-run-configuration-v1";
 const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
 const solveGuestStorageKey = "p18-browser-guest-v2";
 const legacySolveGuestStorageKeys = ["p18-demo-length-2-guest-v1"];
@@ -242,11 +242,7 @@ function readSavedSolveRun() {
 }
 
 function readSavedRunConfiguration() {
-  try {
-    const value = JSON.parse(localStorage.getItem(solveConfigurationStorageKey) ?? "null");
-    if (!value || typeof value !== "object") return null;
-    return value;
-  } catch { return null; }
+  return readStoredRunConfiguration();
 }
 
 function resolveConfiguredBackend(backend) {
@@ -313,12 +309,8 @@ function persistRunConfiguration() {
     scheduleWeekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
     scheduleTimeZone: localTimeZone,
   };
-  const prior = readSavedRunConfiguration();
-  if (["cpu", "gpu"].includes(prior?.recommendedBackend)) value.recommendedBackend = prior.recommendedBackend;
-  try {
-    localStorage.setItem(solveConfigurationStorageKey, JSON.stringify(value));
-    document.dispatchEvent(new CustomEvent("p18:run-configuration-saved", { detail: value }));
-  } catch { /* Private browsing may disable local storage; current controls still work for this page. */ }
+  const saved = saveRunConfiguration(value);
+  if (saved) document.dispatchEvent(new CustomEvent("p18:run-configuration-saved", { detail: saved }));
 }
 
 async function solveRequest(path, body, method = "POST", extraHeaders = {}) {
@@ -510,10 +502,6 @@ document.addEventListener("submit", async event => {
   }
 });
 
-function validPositiveInput(input, maximum, name) {
-  return parsePositiveWholeNumber(input.value, maximum, name);
-}
-
 function updateSolveMode() {
   document.querySelector("#solve-count-label").hidden = solveMode.value !== "count";
   document.querySelector("#solve-allowance-label").hidden = true;
@@ -599,51 +587,19 @@ updateDeadlinePreview();
 updateSolveMode();
 
 function buildSolveConfig() {
-  const mode = solveMode.value;
   const campaign = solveCampaigns.find(item => item.campaignId === solveLength.value);
-  if (!campaign) throw new RangeError("Choose a campaign enabled by this server");
-  const unitSize = FIXED_CANDIDATE_RANGE_SIZE;
-  solveUnitSize.value = unitSize.toString();
+  solveUnitSize.value = FIXED_CANDIDATE_RANGE_SIZE.toString();
   solveUnitSize.disabled = true;
-  const rangeSize = 1n << (4n * BigInt(Math.min(9, campaign.length)));
-  const maximumRanges = domainSize(campaign.length) / rangeSize;
-  const execution = { campaignId: campaign.campaignId, length: campaign.length,
-    backend: solveBackend.value, cpuWorkers: solveCpuWorkers.value, intensity: solveIntensity.value };
-  if (mode === "count") return { ...execution, mode,
-    allowance: validPositiveInput(solveCount, maximumRanges, "Candidate range count").toString(), unitSize: unitSize.toString() };
-  const allowance = validPositiveInput(solveAllowance, maximumRanges, "Candidate range allowance").toString();
-  if (mode === "schedule") {
-    const schedule = { weekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
-      startTime: solveScheduleStart.value, endTime: solveScheduleEnd.value,
-      timeZone: readSavedRunConfiguration()?.scheduleTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" };
-    if (!schedule.weekdays.length) throw new RangeError("Select at least one day for the schedule");
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.startTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(schedule.endTime) || schedule.startTime === schedule.endTime)
-      throw new RangeError("Choose different valid start and end times for the schedule");
-    return { ...execution, mode, allowance, unitSize: unitSize.toString(), schedule };
-  }
-  if (mode === "duration") {
-    const unitMs = { minutes: 60_000, hours: 3_600_000, days: 86_400_000, weeks: 604_800_000 }[solveDurationUnit.value];
-    if (!unitMs) throw new RangeError("Choose a valid duration unit");
-    const durationValue = parsePositiveWholeNumber(solveDuration.value, Math.floor(Number.MAX_SAFE_INTEGER / unitMs), "Duration");
-    const durationMs = Number(durationValue) * unitMs;
-    return { ...execution, mode, allowance, unitSize: unitSize.toString(), durationMs,
-      durationValue: durationValue.toString(), durationUnit: solveDurationUnit.value,
-      clientDeadlineAt: new Date(Date.now() + durationMs).toISOString(),
-      localDeadlineMono: performance.now() + durationMs };
-  }
-  if (mode === "deadline") {
-    const resolved = resolveFutureLocalTime({ localDate: solveDeadlineDate.value, localTime: solveDeadlineTime.value,
-      timeZone: solveTimeZone.value.trim(), ...(solveOffset.value ? { selectedOffset: solveOffset.value } : {}) });
-    if (resolved.ambiguous) throw new RangeError("Choose an explicit UTC offset for the repeated local time");
-    if (!resolved.utc) throw new RangeError("Choose one of the valid UTC offsets");
-    const remaining = resolved.chosen.epochMs - Date.now();
-    return { ...execution, mode, allowance, unitSize: unitSize.toString(), deadlineAt: resolved.utc,
-      expiresAt: resolved.utc, clientDeadlineAt: resolved.utc,
-      deadlineLocalDate: solveDeadlineDate.value, deadlineLocalTime: solveDeadlineTime.value,
-      deadlineTimeZone: solveTimeZone.value.trim(), deadlineOffsetMinutes: resolved.chosen.offsetMinutes,
-      localDeadlineMono: performance.now() + remaining };
-  }
-  return { ...execution, mode: "manual", allowance, unitSize: unitSize.toString() };
+  return buildRunConfiguration({ campaign, nowEpochMs: Date.now(), nowMonoMs: performance.now(),
+    localTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    values: { mode: solveMode.value, count: solveCount.value, allowance: solveAllowance.value,
+      backend: solveBackend.value, cpuWorkers: solveCpuWorkers.value, intensity: solveIntensity.value,
+      scheduleWeekdays: [...document.querySelectorAll('input[name="schedule-day"]:checked')].map(day => day.value),
+      scheduleStart: solveScheduleStart.value, scheduleEnd: solveScheduleEnd.value,
+      scheduleTimeZone: readSavedRunConfiguration()?.scheduleTimeZone,
+      durationValue: solveDuration.value, durationUnit: solveDurationUnit.value,
+      deadlineDate: solveDeadlineDate.value, deadlineTime: solveDeadlineTime.value,
+      deadlineTimeZone: solveTimeZone.value, deadlineOffset: solveOffset.value } });
 }
 
 function setLocalDeadlineFromExpiry(runInfo) {

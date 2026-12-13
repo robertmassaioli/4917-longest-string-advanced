@@ -112,18 +112,21 @@ tests that protect behavior before code moves.
 
 ### Stage 2 — Extract pure run policies and persistence
 
-- Move run-configuration parsing, validation, defaults, and persistence behind
+- [x] Move run-configuration parsing, validation, defaults, and persistence behind
   reusable functions in focused modules.
-- Move schedule and deadline calculation, remaining-time policy, and candidate
+- [x] Move schedule and deadline calculation, remaining-time policy, and candidate
   batch planning out of DOM-aware code where they are not already shared.
-- Keep old storage keys and serialized formats as the initial read/write
+- [x] Keep old storage keys and serialized formats as the initial read/write
   contract. Add explicit migration tests if a format must change.
-- Replace direct reads and writes from UI handlers with calls to these
+- [x] Replace direct reads and writes from UI handlers with calls to these
   functions while `ui.js` remains the active orchestrator.
 
-**Exit criteria:** Pure modules have focused tests for valid/invalid config,
-legacy saved values, schedule boundaries, daylight-saving transitions where
-applicable, and deadline/batch limits. The existing UI still behaves the same.
+**Exit criteria:** Complete. Run construction and storage now live in
+`web/browser/run-configuration.js` and
+`web/browser/run-configuration-storage.js`; run schedule, DST resolution, and
+batch policy remain isolated in their existing pure modules. Unit tests cover
+the extracted config and storage contracts, and the React configuration
+Playwright journeys pass.
 
 ### Stage 3 — Build and test the run controller
 

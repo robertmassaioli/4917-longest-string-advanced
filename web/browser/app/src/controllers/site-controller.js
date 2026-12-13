@@ -4,6 +4,7 @@ import { parseProgram } from "./program-emulator.js";
 import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSpeedTest } from "../../../speed-test-storage.js";
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
   PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
+import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
 
 const initialState = {
   account: { state: "loading" },
@@ -271,10 +272,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       try {
         const result = await runSpeedTest({
           WorkerImpl, signal: abortController.signal,
-          cpuWorkerSetting: (() => {
-            try { return JSON.parse(globalThis.localStorage?.getItem("p18-run-configuration-v1") ?? "null")?.cpuWorkers ?? "auto"; }
-            catch { return "auto"; }
-          })(),
+          cpuWorkerSetting: readSavedRunConfiguration()?.cpuWorkers ?? "auto",
           onProgress: progress => { if (!cancelled) update({ speedTest: {
             ...state.speedTest, state: "running", result: null, error: "", progress,
             histories: progress.histories ?? { ...state.speedTest.histories, [progress.backend]: progress.history },
@@ -283,21 +281,11 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         if (!cancelled) {
           const persistedResult = saveLastSpeedTest(result) || result;
           if (result.recommendedBackend) {
-            try {
-              const key = "p18-run-configuration-v1";
-              const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
-              saved.backend = result.recommendedBackend;
-              if (result.recommendedBackend === "cpu")
-                saved.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
-              saved.recommendedBackend = result.recommendedBackend;
-              globalThis.localStorage?.setItem(key, JSON.stringify(saved));
-              const select = globalThis.document?.querySelector("#solve-backend");
-              if (select) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
-              if (result.recommendedBackend === "cpu") {
-                const workers = globalThis.document?.querySelector("#solve-cpu-workers");
-                if (workers) { workers.value = saved.cpuWorkers; workers.dispatchEvent(new Event("change", { bubbles: true })); }
-              }
-            } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
+            const saved = readSavedRunConfiguration() ?? {};
+            saveRunConfiguration({ ...saved, backend: result.recommendedBackend,
+              ...(result.recommendedBackend === "cpu" ? {
+                cpuWorkers: result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1",
+              } : {}), recommendedBackend: result.recommendedBackend });
           }
           update({ speedTest: { state: "complete", result: persistedResult, error: "", progress: null,
             histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });

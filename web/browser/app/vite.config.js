@@ -9,6 +9,8 @@ const publicOrigin = process.env.P18_PUBLIC_ORIGIN ? new URL(process.env.P18_PUB
 const protobufDirectory = resolve(fileURLToPath(new URL("../../../shared/generated/proto/longest_string/v1", import.meta.url)));
 const backendAssets = [
   "/ui.js",
+  "/run-configuration.js",
+  "/run-configuration-storage.js",
   "/protobuf-api.js",
   "/candidate-batch-planner.js",
   "/candidate-range.js",
