@@ -1,0 +1,79 @@
+{
+  "regular_exhaustive": {
+    "wall_seconds": [
+      95.11586683399946,
+      97.08083045800231,
+      98.89371404199846
+    ],
+    "median_wall_seconds": 97.08083045800231,
+    "min_wall_seconds": 95.11586683399946,
+    "max_wall_seconds": 98.89371404199846,
+    "result": {
+      "schema": "4917-search-v2",
+      "length": 8,
+      "candidate_count": "3273549636",
+      "search_space_count": "4294967296",
+      "skipped_candidate_count": "1021417660",
+      "statically_pruned": "752982204",
+      "halted": "2960459748",
+      "cycled": "313089888",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "482",
+      "winner_count": "102",
+      "first_winner": [
+        1,
+        8,
+        10,
+        14,
+        4,
+        2,
+        4,
+        15
+      ]
+    }
+  },
+  "backtracking": {
+    "wall_seconds": [
+      58.57500112500202,
+      58.95093624999936,
+      60.156687542003056
+    ],
+    "median_wall_seconds": 58.95093624999936,
+    "min_wall_seconds": 58.57500112500202,
+    "max_wall_seconds": 60.156687542003056,
+    "result": {
+      "schema": "4917-search-v2",
+      "algorithm": "demand-driven-backtracking-v1",
+      "length": 8,
+      "candidate_count": "3273549636",
+      "search_space_count": "4294967296",
+      "skipped_candidate_count": "1021417660",
+      "statically_pruned": "752982204",
+      "halted": "2960459748",
+      "cycled": "313089888",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "482",
+      "winner_count": "102",
+      "first_winner": [
+        1,
+        8,
+        10,
+        14,
+        4,
+        2,
+        4,
+        15
+      ],
+      "terminal_families": "1651135260",
+      "backtracked_regions": "1761210928",
+      "decision_points": "110075683",
+      "max_decision_depth": 7,
+      "cycle_comparisons": "17153555617",
+      "transition_work": "18664165848",
+      "elapsed_cpu_seconds": 60.067984
+    }
+  },
+  "speedup_percent": 39.27644008411954
+}
