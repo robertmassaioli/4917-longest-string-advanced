@@ -1,0 +1,157 @@
+{
+  "schema": "4917-parallel-candidate-benchmark-v1",
+  "candidate": "static_partition",
+  "length": 8,
+  "threads": 5,
+  "profiled": false,
+  "timing_method": "Python time.perf_counter around candidate process; includes process startup",
+  "machine": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "runs": [
+    {
+      "run": 1,
+      "wall_time_seconds": 14.657168792000448,
+      "result": {
+        "schema": "4917-search-v2",
+        "algorithm": "demand-driven-backtracking-v1",
+        "length": 8,
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ],
+        "terminal_families": "1651135260",
+        "backtracked_regions": "1761210928",
+        "decision_points": "110075683",
+        "max_decision_depth": 7,
+        "cycle_comparisons": "17153555617",
+        "transition_work": "18664165848",
+        "elapsed_cpu_seconds": 66.966742
+      }
+    },
+    {
+      "run": 2,
+      "wall_time_seconds": 14.616874332998123,
+      "result": {
+        "schema": "4917-search-v2",
+        "algorithm": "demand-driven-backtracking-v1",
+        "length": 8,
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ],
+        "terminal_families": "1651135260",
+        "backtracked_regions": "1761210928",
+        "decision_points": "110075683",
+        "max_decision_depth": 7,
+        "cycle_comparisons": "17153555617",
+        "transition_work": "18664165848",
+        "elapsed_cpu_seconds": 66.890137
+      }
+    },
+    {
+      "run": 3,
+      "wall_time_seconds": 14.609001332999469,
+      "result": {
+        "schema": "4917-search-v2",
+        "algorithm": "demand-driven-backtracking-v1",
+        "length": 8,
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ],
+        "terminal_families": "1651135260",
+        "backtracked_regions": "1761210928",
+        "decision_points": "110075683",
+        "max_decision_depth": 7,
+        "cycle_comparisons": "17153555617",
+        "transition_work": "18664165848",
+        "elapsed_cpu_seconds": 66.834797
+      }
+    }
+  ],
+  "median_wall_time_seconds": 14.616874332998123,
+  "verification": {
+    "baseline": "compiled production demand-driven backtracking_search.c",
+    "semantic_parity_lengths": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "semantic_fields": [
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "diagnostic_counters_match_lengths": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "ctest": "7/7 passed"
+  }
+}
