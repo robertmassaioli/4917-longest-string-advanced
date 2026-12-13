@@ -546,7 +546,7 @@ export function AccountView({ state = "guest", error = "", user, processedRanges
   </section>;
 }
 
-export function RunLaunchView({ campaignState = "loading", accountState = "guest" }) {
+export function RunLaunchView({ campaignState = "loading", accountState = "guest", onStartRun = () => {} }) {
   const accountRequired = accountState !== "signed-in";
   return <section id="run-launch" className="solve-section" aria-labelledby="solve-heading">
     <div className="section-heading solve-heading"><div><p className="eyebrow">YOUR CONTRIBUTION</p><h2 id="solve-heading">Ready to run?</h2></div><Link className="text-link" to="/run-configuration">Review run configuration →</Link></div>
@@ -554,7 +554,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
     </div>
   </section>;
 }
@@ -582,6 +582,11 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
       deadlineTimeZone: saved.deadlineTimeZone ?? timeZone,
       deadlineOffset: saved.deadlineOffset ?? "" };
   });
+  React.useEffect(() => {
+    saveRunConfiguration({ ...settings, durationMinutes: settings.durationUnit === "minutes" ? settings.durationValue : undefined,
+      untilCondition: ["count", "deadline"].includes(settings.mode) ? settings.mode : settings.untilCondition,
+      unitSize: "68719476736" });
+  }, []);
   const { mode, untilCondition } = settings;
   const updateSettings = (key, value) => setSettings(previous => {
     const next = { ...previous, [key]: value };
@@ -648,7 +653,7 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
   </div>;
 }
 
-export function RunPreflightView({ state = "idle", progress, histories = {}, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
+export function RunPreflightView({ state = "idle", progress, histories = {}, plan, error, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
   if (state === "idle") return null;
   const rate = plan?.fastest?.rate;
   const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
@@ -659,6 +664,7 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
       style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
       <p className="eyebrow">BEFORE YOUR RUN</p>
       <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      {state === "error" && <p role="alert">{error || "The run check failed. Review your settings and try again."}</p>}
       {state === "testing" ? <>
         <p>We measure WebGPU first, then compare the available WASM CPU paths. A CPU path below half of WebGPU’s measured rate stops after 10 seconds; otherwise it runs for up to 30 seconds. The fastest measured option determines the sequential batch size.</p>
         <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
@@ -757,16 +763,17 @@ function LiveRangeProgress({ state, progress }) {
   </section>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload.", progress = null, legacyManaged = false }) {
-  const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", technicalMessage = message, backendMessage = message, uploadMessage = "No pending candidate-range upload.", progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause = () => {}, onResume = () => {}, onStop = () => {}, onSwitchToCpu = () => {} }) {
+  const live = ["starting", "waiting", "running", "active", "paused", "stopping", "failed", "uploading", "scheduled"].includes(state);
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
-      <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button><button id="new-solve-run" type="button" hidden>New run</button></div>
-      <p id="solve-backend-status" className="run-message" aria-live="polite">{legacyManaged ? null : message}</p>
-      {(state === "running" || state === "active" || state === "paused" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
-      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{legacyManaged ? null : uploadMessage}</p>
-      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{legacyManaged ? null : state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre></details>
+      <div className="run-controls"><button id="pause-solve" type="button" className="button button-light" disabled={!canPause} onClick={onPause}>Pause</button><button id="resume-solve" type="button" className="button button-light" disabled={!canResume} onClick={onResume}>Resume</button><button id="stop-solve" type="button" className="button button-stop" disabled={!canStop} onClick={onStop}>Stop</button><button id="solve-switch-cpu" type="button" className="button button-light" hidden={!canSwitchToCpu} onClick={onSwitchToCpu}>Switch to CPU</button></div>
+      <p id="run-status-message" className="run-message" aria-live="polite">{message}</p>
+      <p id="solve-backend-status" className="run-message" aria-live="polite">{backendMessage}</p>
+      {(state === "starting" || state === "waiting" || state === "running" || state === "active" || state === "paused" || state === "stopping" || state === "failed" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
+      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{uploadMessage}</p>
+      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : technicalMessage}</pre></details>
     </div>
   </section>;
 }
@@ -799,18 +806,18 @@ export function DiagnosticLabView() {
   </details>;
 }
 
-export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", onConfigureRun }) {
+export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", onConfigureRun, onStartRun }) {
   return <div className="page-container">
     <LandingView accountState={account.state} onGetStarted={onConfigureRun}/>
     <CapabilityNotice state="supported"/>
-    <RunLaunchView campaignState={campaignState} accountState={account.state}/>
+    <RunLaunchView campaignState={campaignState} accountState={account.state} onStartRun={onStartRun}/>
     <HowItWorksView/>
     <DiagnosticLabView/>
   </div>;
 }
 
-export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null, legacyManaged = false }) {
-  useWakeLockWhile(state === "running" || state === "active");
+export function LiveRunPageView({ state = "idle", message, technicalMessage, backendMessage, uploadMessage, progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause, onResume, onStop, onSwitchToCpu }) {
+  useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
@@ -820,7 +827,7 @@ export function LiveRunPageView({ state = "idle", message, uploadMessage, progre
         : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
-    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage} progress={progress} legacyManaged={legacyManaged}/>
+    <RunDashboardView state={state} message={message ?? statusMessage} technicalMessage={technicalMessage} backendMessage={backendMessage ?? message ?? statusMessage} uploadMessage={uploadMessage} progress={progress} canPause={canPause} canResume={canResume} canStop={canStop} canSwitchToCpu={canSwitchToCpu} onPause={onPause} onResume={onResume} onStop={onStop} onSwitchToCpu={onSwitchToCpu}/>
   </div>;
 }
 

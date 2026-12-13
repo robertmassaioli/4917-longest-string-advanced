@@ -90,13 +90,12 @@ npm --prefix web/browser run test:app
 
 ## Evaluator build and run
 
-Install Emscripten and CMake, then from the repository root:
+Install Emscripten and CMake. From the repository root, build the React app,
+local service, and evaluator assets, then start the service:
 
 ```sh
-emcmake cmake -S c-impl -B build/browser-wasm \
-  -DI4917_BUILD_TESTS=OFF -DI4917_BUILD_CLI=OFF
-cmake --build build/browser-wasm --target i4917-wasm
-python3 -m http.server 8000 --directory web/browser
+npm --prefix web/local run build:runtime
+npm --prefix web/local start
 ```
 
 Open <http://localhost:8000>. `localhost` is a secure context for WebGPU. The
@@ -121,6 +120,13 @@ The canonical Playwright configuration is
 added only when `P18_E2E_BASE_URL` or `P18_PUBLIC_ORIGIN` is set. The normal
 Playwright run selects `app` and `service`; WebGPU and the live seeded journey
 are intentionally opt-in.
+
+The `app` and `service` projects now run the same React journeys in two serving
+modes: Vite preview and the built assets served directly by the local service.
+The local service serves the build's hashed worker and WASM files from
+`/assets/`; it does not load a second run UI script. Run lifecycle orchestration
+belongs to `app/src/controllers/run-controller.js`, while the React pages render
+its subscribed state.
 
 From `web/browser`, use these commands:
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +35,7 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   const staticDirectory = join(directory, "static");
   const wasmDirectory = join(staticDirectory, "wasm");
   await mkdir(wasmDirectory, { recursive: true });
-  for (const asset of ["index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js",
+  for (const asset of ["index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js",
     "upload-queue.js", "assigned-unit-backend.js", "assigned-cpu-progress.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
     "wasm-completion-worker.js", "wide-gpu-reduction.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl"]) {
     const sourceRoot = ["index.html", "app.js"].includes(asset)
@@ -44,6 +44,11 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
       ? join(ROOT, "web/browser/app/public", asset)
       : join(sourceRoot, asset);
     await copyFile(sourcePath, join(staticDirectory, asset));
+  }
+  const buildAssetsDirectory = join(staticDirectory, "assets");
+  await mkdir(buildAssetsDirectory, { recursive: true });
+  for (const asset of await readdir(join(ROOT, "web/browser/dist/assets"))) {
+    await copyFile(join(ROOT, "web/browser/dist/assets", asset), join(buildAssetsDirectory, asset));
   }
   await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
   await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
@@ -104,10 +109,19 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   const page = await fetch(`${origin}/`);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /4917 · Search volunteers/);
-  for (const asset of ["app.js", "brand-mark.svg", "ui.js", "cpu-worker-pool.js"]) {
+  for (const asset of ["app.js", "brand-mark.svg", "cpu-worker-pool.js"]) {
     const response = await fetch(`${origin}/${asset}`);
     assert.equal(response.status, 200, `${asset} is part of the published client bundle`);
   }
+  const emittedBuildAssets = await readdir(join(ROOT, "web/browser/dist/assets"));
+  assert.ok(emittedBuildAssets.length > 0, "the browser build emits worker and WASM assets");
+  for (const asset of emittedBuildAssets) {
+    const response = await fetch(`${origin}/assets/${asset}`);
+    assert.equal(response.status, 200, `${asset} is part of the published React build`);
+    assert.ok(Number(response.headers.get("content-length")) > 0);
+  }
+  assert.equal((await fetch(`${origin}/assets/unexpected.js`)).status, 404, "unrecognized build assets are not served");
+  assert.equal((await fetch(`${origin}/ui.js`)).status, 404, "the legacy run UI is not served by the React application");
   const response = await fetch(`${origin}/api/v1/campaigns`, { headers: { Accept: "application/protobuf" } });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "application/protobuf");

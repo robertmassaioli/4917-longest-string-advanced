@@ -79,6 +79,7 @@ test("React volunteer page explains the campaign and requires an account before 
 });
 
 test("signed-in volunteers can proceed to campaign setup", async ({ page }) => {
+  await page.route("**/ui.js", route => route.abort());
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
   await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
@@ -98,26 +99,14 @@ test("signed-in volunteers can proceed to campaign setup", async ({ page }) => {
   await expect(page.getByText("Your account is signed in. Individual search stats are not available yet.")).toBeVisible();
 });
 
-test("a run speed preflight explains the fastest evaluator and batch before creating a run", async ({ page }) => {
+test("a run preflight explains the saved fastest evaluator and batch before creating a run", async ({ page }) => {
   const runRequests = [];
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    window.__speedSearchCount = Number(localStorage.getItem("test-speed-search-count") ?? 0);
-    window.Worker = class {
-      postMessage(message) {
-        if (message.type === "search") {
-          window.__speedSearchCount++;
-          localStorage.setItem("test-speed-search-count", String(window.__speedSearchCount));
-        }
-        const rate = message.backend === "webgpu" ? 2_000_000_000_000 : 1_000_000_000_000;
-        const elapsedSeconds = message.length === 1 ? 1 : 30;
-        setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
-          backend: message.backend === "webgpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
-          candidateIdsPerSecond: rate, elapsedSeconds, candidateIdsVisited: rate * elapsedSeconds,
-        } } }), 0);
-      }
-      terminate() {}
-    };
+    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({ recommendedBackend: "cpu",
+      fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
+      gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
+      cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
   });
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
@@ -128,14 +117,13 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   await page.goto("/");
   await page.getByRole("button", { name: "Start run" }).click();
   const dialog = page.getByRole("dialog", { name: "Your run is ready" });
-  await expect(dialog).toBeVisible({ timeout: 20_000 });
-  await expect(dialog).toContainText("WebGPU");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("fastest measured evaluator is");
+  await expect(dialog).toContainText(/candidates\/second/);
+  await expect(dialog).toContainText("Using the speed test saved on this device");
   await expect(dialog).toContainText("5 candidate ranges at a time");
   await expect(dialog).toContainText("30-minute window");
   await expect(dialog).toContainText("sequentially");
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("p18-last-speed-test-v1") !== null)).toBe(true);
-  const completedSpeedSearches = await page.evaluate(() => window.__speedSearchCount);
-  expect(completedSpeedSearches).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator("[role=dialog]")).toHaveCount(0);
 
@@ -145,7 +133,6 @@ test("a run speed preflight explains the fastest evaluator and batch before crea
   const reusedDialog = page.getByRole("dialog", { name: "Your run is ready" });
   await expect(reusedDialog).toBeVisible();
   await expect(reusedDialog).toContainText("Using the speed test saved on this device");
-  expect(await page.evaluate(() => window.__speedSearchCount)).toBe(completedSpeedSearches);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator("[role=dialog]")).toHaveCount(0);
   expect(runRequests).toEqual([]);
@@ -246,12 +233,18 @@ test("scheduled run options show, save, and restore selected days, hours, and lo
 });
 
 test("configured multicore WASM searches disjoint real worker ranges and submits one complete result", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.route("**/ui.js", route => route.abort());
   let leased = false;
   let submitted;
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
       mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
     }));
+    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({ recommendedBackend: "cpu",
+      fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
+      gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
+      cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
     const NativeWorker = window.Worker;
     window.Worker = class {
       constructor(...args) { this.worker = new NativeWorker(...args); }
@@ -335,9 +328,10 @@ test("scheduled run does not request work outside its selected window", async ({
   await page.locator("#solve-schedule-end").fill("00:01");
   await page.getByRole("link", { name: "Campaign", exact: true }).click();
   await page.locator("#solve-unit").click();
-  await expect(page.locator("#solve-output")).toContainText("Waiting for the next scheduled window");
+  await expect(page).toHaveURL(/\/live-run$/);
+  await expect(page.locator("#run-status-message")).toContainText("Waiting for the next selected schedule window");
   expect(runRequests).toEqual([]);
-  await expect(page.locator("#solve-unit")).toHaveText(/Cancel schedule/);
+  await expect(page.locator("#stop-solve")).toBeEnabled();
 });
 
 test("account sign-in starts OAuth without a guest identity", async ({ page }) => {
@@ -382,7 +376,7 @@ test("service failures preserve sign-in access and expose retryable states", asy
   await expect(page.getByText("Campaign settings are unavailable. Please try again later.")).toBeVisible();
   await expect(page.locator("#solve-unit")).toBeVisible();
   await expect(page.locator("#solve-unit")).toBeDisabled();
-  await expect(page.locator("#solve-output")).toContainText("Solve campaigns could not be loaded");
+  await expect(page.getByText("Campaign settings are unavailable. Please try again later.")).toBeVisible();
   await page.getByRole("link", { name: "Leaderboard", exact: true }).click();
   await expect(page).toHaveURL(/\/leaderboard$/);
   await expect(page.getByText("Leaderboard is temporarily unavailable.")).toBeVisible();

@@ -8,7 +8,6 @@ const backend = process.env.P18_API_TARGET ?? "http://127.0.0.1:8000";
 const publicOrigin = process.env.P18_PUBLIC_ORIGIN ? new URL(process.env.P18_PUBLIC_ORIGIN) : undefined;
 const protobufDirectory = resolve(fileURLToPath(new URL("../../../shared/generated/proto/longest_string/v1", import.meta.url)));
 const backendAssets = [
-  "/ui.js",
   "/run-api.js",
   "/run-configuration.js",
   "/run-configuration-storage.js",

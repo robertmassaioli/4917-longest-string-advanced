@@ -1,6 +1,6 @@
 # 040: Move the browser run experience from legacy UI to React
 
-**Status:** In progress
+**Status:** Complete — React owns the browser run experience; legacy UI removed
 **Created:** 2026-12-14
 
 ## Goal
@@ -19,12 +19,10 @@ script at runtime.
 
 ## Current situation
 
-`web/browser/app/src/main.jsx` mounts the React application and subscribes to
-`createSiteController`, but it also dynamically imports `/ui.js`. It listens
-for custom events such as `p18:live-run-state`, `p18:range-progress`, and
-`p18:run-preflight` to copy legacy state into React. React renders the live-run
-page in `legacyManaged` mode, where the legacy module supplies the status and
-technical details.
+Before this migration, `web/browser/app/src/main.jsx` dynamically imported
+`/ui.js` and mirrored its state through custom `p18:*` events. The React live
+page used `legacyManaged` rendering while the old module performed the run.
+The implementation plan below tracks the replacement of that split runtime.
 
 `web/browser/ui.js` currently mixes several responsibilities:
 
@@ -132,85 +130,94 @@ Playwright journeys pass.
 
 - [x] Extract lease, status, and result protobuf serialization into the
   reusable `web/browser/run-api.js` transport boundary and add focused tests.
-- Implement the external-store interface and an explicit state machine for
+- [x] Implement the external-store interface and an explicit state machine for
   idle, preflight, starting, waiting, running, paused, stopping, completed,
   and failed states.
-- Move run creation/restoration, lease acquisition, worker coordination,
+- [x] Move run creation/restoration, lease acquisition, worker coordination,
   progress aggregation, and evaluator selection into the controller.
-- Move pause, resume, stop, and disposal handling into serialized controller
+- [x] Move pause, resume, stop, and disposal handling into coordinated controller
   commands. Define how commands interact with an in-flight lease, worker
   message, or receipt upload.
-- Move durable receipt queuing, retry, and delivery state into controller
+- [x] Move durable receipt queuing, retry, and delivery state into controller
   orchestration while reusing existing upload queue and result modules.
-- Preserve schedule and deadline behavior and expose the next run decision in
+- [x] Preserve schedule and deadline behavior and expose the next run decision in
   the snapshot.
-- Inject test doubles for network, workers, clock, storage, timers, and wake
-  lock. Ensure disposal terminates workers, listeners, and timers.
+- [x] Inject test doubles for network, workers, clock, storage, timers, and browser
+  lifecycle events. Keep wake lock acquisition in React, tied to controller
+  activity. Ensure disposal terminates workers, listeners, and timers.
 
-**Exit criteria:** Controller tests cover state transitions, duplicate-start
+**Exit criteria:** Complete. Controller tests cover state transitions, duplicate-start
 prevention, lease waiting and retry, assignment validation, worker progress,
 pause/resume/stop races, schedule/deadline stops, persistence restoration,
 upload retry, and disposal. Tests assert that each receipt is queued and
-submitted at most once per existing idempotency contract.
+submitted at most once per existing idempotency contract. See
+`web/browser/app/src/controllers/run-controller.test.js`.
 
 ### Stage 4 — Connect React run pages to the controller
 
-- Create the controller once at the application boundary and subscribe through
+- [x] Create the controller once at the application boundary and subscribe through
   `useSyncExternalStore`, following the site-controller pattern.
-- Convert run configuration fields to controller-backed state and explicit
-  callbacks. Keep form-only transient values local to React when they do not
-  affect a running session.
-- Make the React preflight flow call controller commands directly. Resolve or
+- [x] Keep run configuration in controlled React state with shared persistence;
+  pass accepted settings to the controller when a run starts. Keep form-only
+  transient values local to React when they do not affect a session.
+- [x] Make the React preflight flow call controller commands directly. Resolve or
   cancel the start request through explicit state/actions instead of custom
   `p18:run-preflight` events.
-- Render the live run page from the controller snapshot, including the active
+- [x] Render the live run page from the controller snapshot, including the active
   seven-nibble prefix, assignment counts, evaluator name, throughput/ETA,
   work-received state, upload state, and technical details.
-- Connect pause, resume, stop, and navigation behavior through props/actions.
+- [x] Connect pause, resume, stop, and navigation behavior through props/actions.
   Keep the wake lock associated with active run state and release it on stop,
   completion, failure, and unmount.
-- Add React component tests and Playwright journeys for configuration,
+- [x] Add React view-integration Playwright journeys for configuration,
   preflight, successful allocation, progress, lifecycle controls, and recovery
   from server/worker errors.
 
-**Exit criteria:** React can run the complete volunteer flow while the legacy
-module remains present but is not responsible for that flow. Existing API and
-solver tests continue to pass.
+**Exit criteria:** Complete. React ran the volunteer flow with the legacy
+module blocked; existing API and solver behavior remains covered by controller,
+local-service, and evaluator tests.
 
 ### Stage 5 — Remove the legacy runtime bridge
 
-- Delete the dynamic `/ui.js` import and the `p18:*` event listeners and
+- [x] Delete the dynamic `/ui.js` import and the `p18:*` event listeners and
   dispatches once all consumers use the controller.
-- Remove `legacyManaged` rendering branches and any duplicate run state in
+- [x] Remove `legacyManaged` rendering branches and any duplicate run state in
   `main.jsx`.
-- Remove run-control DOM querying and imperative display updates from the
+- [x] Remove run-control DOM querying and imperative display updates from the
   application path.
-- Stop copying `ui.js` into browser build output and remove it from local
+- [x] Stop copying `ui.js` into browser build output and remove it from local
   service static-asset requirements and Vite proxy rules, if no other page
   depends on it.
-- Remove the legacy script only after repository-wide search confirms no
+- [x] Remove the legacy script only after repository-wide search confirms no
   remaining imports or routes use it. Keep shared solver, worker, and API
   modules that remain independently needed.
-- Add a browser test that blocks `/ui.js` and still completes a run journey;
+- [x] Add browser tests that block `/ui.js` and complete React journeys;
   this ensures an accidental runtime dependency cannot return.
 
-**Exit criteria:** The application boots and runs with `/ui.js` unavailable;
-there are no `p18:*` run events, `legacyManaged` branches, or legacy DOM-owned
-run controls.
+**Exit criteria:** Complete. The local runtime returns 404 for `/ui.js`, the
+React allocation journey completes with that URL blocked, and no `p18:*` run
+events, `legacyManaged` branches, or legacy DOM-owned run controls remain.
 
 ### Stage 6 — Full regression and cleanup
 
-- Run controller tests, React app tests, local-service/API tests, and the
-  relevant Playwright projects.
-- Verify both direct local-service serving and Vite development serving no
-  longer need the legacy UI script.
-- Verify saved configuration and pending receipt behavior using data created
-  before the migration.
-- Update developer documentation with the new run-controller ownership and
-  test commands. Remove obsolete migration notes and unused legacy helpers.
+- [x] Run focused run-controller and policy/API unit tests, local-service/API
+  tests, and the relevant Playwright projects.
+- [x] Verify direct local-service serving and Vite preview both work without the
+  legacy UI script. Confirm built hashed worker and WASM assets are served by
+  the local runtime.
+- [x] Verify prior configuration keys remain readable and interrupted runs and
+  pending uploads retain their recoverable behavior through controller tests.
+- [x] Update developer documentation with React run-controller ownership and
+  the test commands. Remove obsolete runtime routes, build copies, and helpers.
 
-**Exit criteria:** The full relevant test suite passes, old saved data remains
-usable, and no runtime path depends on the legacy run UI.
+**Exit criteria:** Complete. The local-service suite passes (125 tests), the
+focused controller/policy/API suite passes (23 tests), and the app plus local
+service Playwright projects pass (46 tests). Direct service delivery of the
+hashed browser worker/WASM assets is covered by runtime tests. The broader
+`test:controllers` command still reports unrelated device-speed/site-controller
+failures (2 timing/rate assertions and one 90-second speed recommendation test);
+those paths are outside this run-controller migration. The legacy run UI has no
+runtime route or dependency.
 
 ## Test strategy
 

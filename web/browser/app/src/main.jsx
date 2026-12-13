@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
+import { createRunController } from "./controllers/run-controller.js";
 import { AppStyles } from "./app-styles.jsx";
 import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, RunPreflightView, ProgramEmulatorPageView } from "./views.jsx";
 import { AdminPageView, loadAdminOverview } from "./admin-pages.jsx";
 import { planCandidateBatch } from "../../candidate-batch-planner.js";
+import { buildRunConfiguration } from "../../run-configuration.js";
+import { readSavedRunConfiguration } from "../../run-configuration-storage.js";
+import { isWithinLocalSchedule } from "../../run-schedule.js";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -17,83 +21,49 @@ function RoutedApp() {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const controller = useMemo(() => createSiteController(), []);
+  const runController = useMemo(() => createRunController({ runPreflight: async () => {
+    const result = controller.getSnapshot().speedTest.result ?? await controller.runSpeedTest();
+    if (!result?.recommendedBackend) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure a usable evaluator.");
+    return { result };
+  } }), [controller]);
   const state = useSiteController(controller);
-  const [liveRun, setLiveRun] = useState({ available: false, state: "idle" });
-  const [liveProgress, setLiveProgress] = useState(null);
+  const liveRun = useSiteController(runController);
   const [adminOverview, setAdminOverview] = useState(null);
   const [runPreflight, setRunPreflight] = useState({ state: "idle" });
-  const preflightDecision = useRef(null);
+  const preflightConfig = useRef(null);
   useEffect(() => {
     void controller.initialize();
-    const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
-    const onRangeProgress = event => {
-      const update = event.detail;
-      if (!update || typeof update.rangeKey !== "string") return;
-      setLiveProgress(previous => {
-        const sameRange = previous?.rangeKey === update.rangeKey;
-        const history = sameRange ? [...(previous.history ?? [])] : [];
-        const last = history.at(-1);
-        if (!last || last.completed !== update.completed || last.updatedAt !== update.updatedAt) {
-          history.push({ completed: update.completed, updatedAt: update.updatedAt });
-        }
-        return { ...update, history: history.slice(-60) };
-      });
-    };
-    const onNavigateLiveRun = () => navigateRef.current("/live-run");
-    const onRunPreflight = async event => {
-      const request = { resolve: event.detail.resolve, reject: event.detail.reject };
-      preflightDecision.current = request;
-      const savedSpeedTest = event.detail.speedTest;
-      setRunPreflight({ state: "testing" });
-      try {
-        const result = savedSpeedTest ?? await controller.runSpeedTest();
-        if (preflightDecision.current !== request) return;
-        if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
-        const plan = planCandidateBatch({ ...event.detail.planOptions, speedTest: result });
-        setRunPreflight({ state: "ready", plan, progress: null, reusedSavedSpeedTest: Boolean(savedSpeedTest) });
-        preflightDecision.current = { ...request, result, plan };
-      } catch (error) {
-        if (preflightDecision.current !== request) return;
-        setRunPreflight({ state: "error", error: error.message });
-        request.reject(error);
-        preflightDecision.current = null;
-      }
-    };
-    const onCancelRunPreflight = () => {
-      preflightDecision.current?.reject(new Error("Run start cancelled."));
-      preflightDecision.current = null;
-      controller.cancelSpeedTest();
-      setRunPreflight({ state: "idle" });
-    };
-    const onContinueRunPreflight = () => {
-      const decision = preflightDecision.current;
-      if (!decision || decision.plan.batchSize < 1) return;
-      decision.resolve({ result: decision.result, plan: decision.plan });
-      preflightDecision.current = null;
-      setRunPreflight({ state: "idle" });
-    };
-    window.addEventListener("p18:live-run-state", onLiveRunState);
-    window.addEventListener("p18:range-progress", onRangeProgress);
-    window.addEventListener("p18:navigate-live-run", onNavigateLiveRun);
-    window.addEventListener("p18:run-preflight", onRunPreflight);
-    window.addEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
-    window.addEventListener("p18:continue-run-preflight", onContinueRunPreflight);
-    // The legacy solve engine owns worker, lease, persistence, pause and stop lifecycles.
-    // It binds only after React has committed the matching controls to the document.
-    // This module is served by the local service (and proxied by Vite during
-    // development), not bundled from the React app's source tree.
-    const legacyUiModuleUrl = "/ui.js";
-    void import(/* @vite-ignore */ legacyUiModuleUrl).then(() => window.dispatchEvent(new Event("p18:request-live-run-state")));
+    void runController.initialize();
     return () => {
-      window.removeEventListener("p18:live-run-state", onLiveRunState);
-      window.removeEventListener("p18:range-progress", onRangeProgress);
-      window.removeEventListener("p18:navigate-live-run", onNavigateLiveRun);
-      window.removeEventListener("p18:run-preflight", onRunPreflight);
-      window.removeEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
-      window.removeEventListener("p18:continue-run-preflight", onContinueRunPreflight);
       controller.dispose();
+      runController.dispose();
     };
-  }, [controller]);
+  }, [controller, runController]);
+  useEffect(() => { runController.setAccountState(state.account.state); }, [runController, state.account.state]);
+  useEffect(() => {
+    if (runPreflight.state === "testing") {
+      const saved = state.speedTest.result;
+      const speedPromise = saved ? Promise.resolve(saved) : controller.runSpeedTest();
+      void speedPromise.then(result => {
+        if (!preflightConfig.current) return;
+        if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
+        return fetch("/api/v1/config", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/protobuf" } })
+          .then(async response => {
+            if (!response.ok) throw new Error(`Server returned ${response.status}`);
+            const { ConfigurationResponse } = await import("../../protobuf-api.js");
+            return ConfigurationResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+          }).then(server => {
+            const config = preflightConfig.current;
+            const remainingRanges = Math.min(10, Number(config.allowance ?? 10));
+            const remainingTimeMs = config.deadlineAt ? Math.max(0, Date.parse(config.deadlineAt) - Date.now())
+              : config.durationMs ?? (config.mode === "schedule" ? scheduleWindowRemaining(config.schedule) : Infinity);
+            const plan = planCandidateBatch({ speedTest: result, leaseDurationMs: Number(server.maxLeaseDurationMs),
+              configuredMaximum: Number(readSavedRunConfiguration()?.requestedRanges ?? 5), remainingRanges, remainingTimeMs });
+            setRunPreflight({ state: "ready", plan, result, reusedSavedSpeedTest: Boolean(saved) });
+          });
+      }).catch(error => setRunPreflight({ state: "error", error: error.message }));
+    }
+  }, [runPreflight.state]);
   useEffect(() => {
     let active = true;
     if (state.account.state !== "signed-in") { setAdminOverview(null); return () => { active = false; }; }
@@ -111,6 +81,35 @@ function RoutedApp() {
     }
     navigate("/run-configuration");
   };
+  const onStartRun = () => {
+    if (state.account.state !== "signed-in") { navigate("/login"); return; }
+    try {
+      const campaign = state.campaigns.items[0];
+      const saved = readSavedRunConfiguration() ?? {};
+      const values = { mode: "manual", count: "100", allowance: "268435456", requestedRanges: 5,
+        backend: "auto", cpuWorkers: "auto", intensity: "balanced", scheduleWeekdays: ["mon", "tue", "wed", "thu", "fri"],
+        scheduleStart: "09:00", scheduleEnd: "17:00", durationValue: "10", durationUnit: "minutes", ...saved };
+      preflightConfig.current = buildRunConfiguration({ campaign, values,
+        nowEpochMs: Date.now(), nowMonoMs: performance.now(), localTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+      if (preflightConfig.current.mode === "schedule" && !isWithinLocalSchedule(new Date(), preflightConfig.current.schedule)) {
+        const config = preflightConfig.current;
+        preflightConfig.current = null;
+        navigate("/live-run");
+        void runController.start(config);
+        return;
+      }
+      setRunPreflight({ state: "testing" });
+      navigate("/live-run");
+    } catch (error) { setRunPreflight({ state: "error", error: error.message }); }
+  };
+  const onContinueRunPreflight = () => {
+    if (!preflightConfig.current || !runPreflight.result || !runPreflight.plan?.batchSize) return;
+    navigate("/live-run");
+    void runController.start(preflightConfig.current, { result: runPreflight.result, plan: runPreflight.plan });
+    preflightConfig.current = null;
+    setRunPreflight({ state: "idle" });
+  };
+  const onCancelRunPreflight = () => { controller.cancelSpeedTest(); preflightConfig.current = null; setRunPreflight({ state: "idle" }); };
   const onSignOut = () => void controller.signOut();
   return <AppShell account={state.account} leaderboard={state.leaderboard} personalWinners={state.personalWinners} onSignOut={onSignOut} liveRun={liveRun} adminOverview={adminOverview}>
     <div hidden={location.pathname !== "/"}>
@@ -118,6 +117,7 @@ function RoutedApp() {
         account={state.account}
         campaignState={state.campaigns.state}
         onConfigureRun={onGetStarted}
+        onStartRun={onStartRun}
       />
     </div>
     <div hidden={location.pathname !== "/device"}>
@@ -132,7 +132,7 @@ function RoutedApp() {
       />
     </div>
     <div hidden={location.pathname !== "/live-run"}>
-      <LiveRunPageView state={liveRun.state} progress={liveProgress} legacyManaged />
+      <LiveRunPageView {...liveRun} onPause={() => void runController.pause()} onResume={() => void runController.resume()} onStop={() => void runController.stop()} onSwitchToCpu={() => void runController.switchToCpu()}/>
     </div>
     <div hidden={location.pathname !== "/run-configuration"}>
       <RunConfigurationView accountState={state.account.state} campaignState={location.pathname === "/run-configuration" ? state.campaigns.state : "loading"}/>
@@ -153,14 +153,25 @@ function RoutedApp() {
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} histories={state.speedTest.histories} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
-      onCancel={() => window.dispatchEvent(new Event("p18:cancel-run-preflight"))}
-      onContinue={() => window.dispatchEvent(new Event("p18:continue-run-preflight"))}/>
+    <RunPreflightView state={runPreflight.state} error={runPreflight.error} progress={state.speedTest.progress} histories={state.speedTest.histories} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
+      onCancel={onCancelRunPreflight} onContinue={onContinueRunPreflight}/>
   </AppShell>;
 }
 
 function App() {
   return <><AppStyles /><BrowserRouter><RoutedApp /></BrowserRouter></>;
+}
+
+function scheduleWindowRemaining(schedule) {
+  if (!schedule) return 0;
+  const now = new Date();
+  if (!isWithinLocalSchedule(now, schedule)) return 0;
+  const minute = 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds());
+  for (let index = 0; index < 24 * 60; index++) {
+    const offset = minute + index * 60_000;
+    if (!isWithinLocalSchedule(new Date(now.getTime() + offset), schedule)) return offset;
+  }
+  return 24 * 60 * 60_000;
 }
 
 createRoot(document.getElementById("app")).render(<App />);

@@ -8,25 +8,23 @@ it does not define a new lease or solver protocol.
 
 | Concern | Current owner | Contract to preserve |
 | --- | --- | --- |
-| Run configuration fields and validation | React `RunConfigurationView` plus `web/browser/ui.js` | Valid values persist locally; invalid run limits cannot start a run. |
-| Configuration storage | `web/browser/ui.js` | Key: `p18-run-configuration-v1`; retain existing serialized fields and legacy fallbacks. |
-| Restorable run storage | `web/browser/ui.js` | Key: `p18-browser-solve-run-v3`; legacy key `p18-demo-length-2-run-v2` is migrated on read. |
-| Durable receipt storage | `web/browser/upload-queue.js` via `web/browser/ui.js` | A completed receipt survives reload/offline state and is retried with the same submission ID. |
+| Run configuration fields and validation | React `RunConfigurationView` | Valid values persist locally; invalid run limits cannot start a run. |
+| Configuration storage | `run-configuration-storage.js` | Key: `p18-run-configuration-v1`; retain existing serialized fields and legacy fallbacks. |
+| Restorable run storage | React `run-controller.js` | Key: `p18-browser-solve-run-v3`; legacy key `p18-demo-length-2-run-v2` is migrated on read. |
+| Durable receipt storage | `web/browser/upload-queue.js` via React `run-controller.js` | A completed receipt survives reload/offline state and is retried with the same submission ID. |
 | Authentication | React `createSiteController` and same-origin cookies | Only a signed-in account may request candidate ranges; no guest session is created. |
 | Campaign and service configuration | Protobuf API | Campaign metadata comes from `/api/v1/campaigns`; lease limits come from `/api/v1/config`. |
-| Run state/status | `web/browser/ui.js` | Run state is restored from saved data and refreshed from `/api/v1/campaigns/{campaignId}`. |
-| Allocation | `web/browser/ui.js` | POST `/api/v1/campaigns/{campaignId}/leases`; stable request ID supports recovery after reload. |
+| Run state/status | React `run-controller.js` | Run state is restored from saved data and refreshed from `/api/v1/campaigns/{campaignId}`. |
+| Allocation | React `run-controller.js` | POST `/api/v1/campaigns/{campaignId}/leases`; stable request ID supports recovery after reload. |
 | Assignment | server protobuf + `candidate-range.js` helpers | One complete length-16 assignment represents one seven-nibble prefix and its nine-nibble suffix domain. |
 | Evaluation | `web/browser/evaluator-worker.js` and worker-pool modules | Exact WASM/WebGPU result semantics, progress, cancellation, deadline, and lease-expiry behavior remain unchanged. |
-| Submission | `web/browser/ui.js` + `upload-queue.js` | Completed results are durably queued before network submission; retries preserve identity and cannot submit partial work. |
-| Run scheduling | `run-schedule.js` plus `web/browser/ui.js` | Weekly local-time windows, visibility gating, explicit resume, and schedule cancellation retain their current behavior. |
+| Submission | React `run-controller.js` + `upload-queue.js` | Completed results are durably queued before network submission; retries preserve identity and cannot submit partial work. |
+| Run scheduling | `run-schedule.js` plus React `run-controller.js` | Weekly local-time windows, visibility gating, explicit resume, and schedule cancellation retain their current behavior. |
 | Wake lock | React `KeepScreenOnControl` | Screen-on behavior follows active-run state and releases after run termination. |
 
 ## Existing behavior coverage
 
-The following tests are the baseline characterization suite. Keep them passing
-through migration, then move assertions away from legacy implementation details
-only when the equivalent React/controller behavior is covered.
+The following tests protect the migrated React/controller behavior.
 
 | Contract | Existing coverage |
 | --- | --- |
