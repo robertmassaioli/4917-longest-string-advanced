@@ -446,7 +446,7 @@ function SpeedRateChart({ title, history = [] }) {
   </figure>;
 }
 
-export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
+export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", restoredFromStorage = false, speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
   const speedRunning = speedTest.state === "running";
   const beginSpeedTestWakeLock = useWakeLockWhile(speedRunning);
@@ -490,7 +490,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
     </header>
     <section className={`device-ready-banner${state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? " has-issue" : ""}`} aria-live="polite">
       <span className="device-ready-icon" aria-hidden="true">{checking ? "…" : state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? "!" : state === "complete" ? "✓" : "○"}</span>
-      <div className="device-ready-copy"><p className="eyebrow">{state === "complete" ? "DEVICE STATUS" : "OPTIONAL DEVICE CHECK"}</p><h3>{bannerHeading}</h3><p>{bannerCopy}</p>
+      <div className="device-ready-copy"><p className="eyebrow">{state === "complete" ? restoredFromStorage ? "PREVIOUS DEVICE CHECK" : "DEVICE STATUS" : "OPTIONAL DEVICE CHECK"}</p><h3>{bannerHeading}</h3><p>{bannerCopy}</p>
         <div className="device-capabilities" aria-label="Evaluator availability"><span className={cpuAvailable === false ? "unavailable" : cpuAvailable ? "available" : "unknown"}>CPU · WASM <b>{capabilityLabel(cpuAvailable)}</b></span><span className={gpuAvailable === false ? "unavailable" : gpuAvailable ? "available" : "unknown"}>WebGPU <b>{capabilityLabel(gpuAvailable)}</b></span></div>
       </div>
       <div className="device-ready-actions">
@@ -498,6 +498,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
         <Link className="button button-quiet" to="/run-configuration">Run setup <span aria-hidden="true">→</span></Link>
       </div>
       {state === "error" && <div className="device-banner-detail" role="alert"><p>{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
+      {state === "complete" && restoredFromStorage && Number.isFinite(result?.checkedAt) && <p className="device-banner-detail">Showing your previous device check from {new Date(result.checkedAt).toLocaleString()}.</p>}
       {checking && <p className="device-banner-detail inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
       {state === "complete" && result?.environmentNotice && <p className="device-banner-detail environment-notice">{result.environmentNotice}</p>}
       {state === "complete" && !cpuAvailable && result?.cpu && <div className="device-banner-detail" role="status"><p>{result.cpu.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu.diagnostic}/></div>}

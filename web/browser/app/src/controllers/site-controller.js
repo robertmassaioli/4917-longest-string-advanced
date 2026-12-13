@@ -1,7 +1,7 @@
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
-import { loadLastSpeedTest, saveLastSpeedTest } from "../../../speed-test-storage.js";
+import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSpeedTest } from "../../../speed-test-storage.js";
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
   PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 
@@ -18,6 +18,8 @@ const initialState = {
 
 export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, onDeviceProgress } = {}) {
   let state = structuredClone(initialState);
+  const savedDeviceCheck = loadLastDeviceCheck();
+  if (savedDeviceCheck) state.device = { state: "complete", result: savedDeviceCheck, error: "", restoredFromStorage: true };
   const savedSpeedTest = loadLastSpeedTest();
   if (savedSpeedTest) state.speedTest = { state: "complete", result: savedSpeedTest, error: "", progress: null,
     histories: { cpu: savedSpeedTest.cpu?.history ?? [], "cpu-multicore": savedSpeedTest.cpuMulticore?.history ?? [],
@@ -245,8 +247,11 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       deviceCheckAbort = abortController;
       try {
         const result = await runDeviceDetection({ WorkerImpl, onProgress: onDeviceProgress, signal: abortController.signal });
-        if (!cancelled) update({ device: { state: "complete", result, error: "" },
-          unsupported: !result.cpu.available && !result.gpu.available });
+        if (!cancelled) {
+          const persistedResult = saveLastDeviceCheck(result) || result;
+          update({ device: { state: "complete", result: persistedResult, error: "" },
+            unsupported: !result.cpu.available && !result.gpu.available });
+        }
       } catch (error) {
         if (!cancelled && error.name !== "AbortError") update({ device: {
           state: "error", result: null, error: error.message,

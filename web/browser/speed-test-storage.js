@@ -1,4 +1,5 @@
 export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v1";
+export const LAST_DEVICE_CHECK_STORAGE_KEY = "p18-last-device-check-v1";
 
 function isBackendResult(value) {
   if (value === null || value === undefined) return true;
@@ -38,6 +39,39 @@ export function saveLastSpeedTest(result, storage) {
     if (!target) return false;
     const stored = { ...result, savedAt: Date.now() };
     target.setItem(LAST_SPEED_TEST_STORAGE_KEY, JSON.stringify(stored));
+    return stored;
+  } catch {
+    return false;
+  }
+}
+
+export function isDeviceCheckResult(value) {
+  const validEvaluator = evaluator => evaluator && typeof evaluator === "object" && !Array.isArray(evaluator) &&
+    typeof evaluator.available === "boolean" &&
+    (evaluator.reason === undefined || typeof evaluator.reason === "string") &&
+    (evaluator.diagnostic === undefined || typeof evaluator.diagnostic === "string");
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    validEvaluator(value.cpu) && validEvaluator(value.gpu) &&
+    (value.environmentNotice === undefined || typeof value.environmentNotice === "string");
+}
+
+export function loadLastDeviceCheck(storage) {
+  try {
+    const source = storage ?? globalThis.localStorage;
+    const value = JSON.parse(source?.getItem(LAST_DEVICE_CHECK_STORAGE_KEY) ?? "null");
+    return isDeviceCheckResult(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastDeviceCheck(result, storage) {
+  if (!isDeviceCheckResult(result)) return false;
+  try {
+    const target = storage ?? globalThis.localStorage;
+    if (!target) return false;
+    const stored = { ...result, checkedAt: Date.now() };
+    target.setItem(LAST_DEVICE_CHECK_STORAGE_KEY, JSON.stringify(stored));
     return stored;
   } catch {
     return false;
