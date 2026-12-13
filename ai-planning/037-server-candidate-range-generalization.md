@@ -1,12 +1,12 @@
 # 037: Generalize candidate ranges before browser allocation
 
-## Open questions
+## Decisions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1–Q5 are decided. Q6 records the accepted
-initial operating assumption; an evaluator timeout remains a safeguard to set
-during implementation. The initial target of 100 is a default, not a
-validated capacity requirement.
+control are implemented. Q1–Q5 are decided. Q6's accepted initial operating
+assumption is implemented with one durable evaluator slot per shared local
+database and a bounded per-attempt timeout. The initial target of 100 is a
+default, not a validated capacity requirement.
 
 ### Q1. Should the first implementation generalize only fully untouched nine-cell suffixes?
 
@@ -204,17 +204,17 @@ ready browser range, so screening cannot stall campaign coverage indefinitely.
 The timeout protects against a stuck attempt; it is not a target refill SLA.
 
 **Decision (Robert, 2026-12-13):** Start with one isolated screening worker
-per service and the existing bounded claim policy. Assume normal representative
-evaluations are fast; do not add adaptive parallelism or require the ready
-queue to remain full under peak demand. A temporary empty queue and `waiting`
-responses are acceptable. Measure basic representative latency, ready depth,
-wait duration, CPU use, and API responsiveness. If the queue repeatedly drains
-or screening affects service responsiveness, use those measurements to decide
-whether to optimize the evaluator or add bounded workers. Set a conservative
-per-attempt termination limit during implementation, with timeout fallback to
-the full browser range.
+per shared local database and the existing bounded claim policy. Assume normal
+representative evaluations are fast; do not add adaptive parallelism or
+require the ready queue to remain full under peak demand. A temporary empty
+queue and `waiting` responses are acceptable. Measure basic representative
+latency, ready depth, wait duration, CPU use, and API responsiveness. If the
+queue repeatedly drains or screening affects service responsiveness, use those
+measurements to decide whether to optimize the evaluator or add bounded
+workers. The implementation terminates each evaluator after 15 seconds and
+falls back to the full browser range.
 
-**Status:** Proposed  
+**Status:** Implemented in the local service
 **Created:** 2026-12-11
 **Updated:** 2026-12-13
 
@@ -239,7 +239,7 @@ generalized range must be recorded and included in result accounting; it must
 not be silently discarded just because its representative is not currently a
 winner.
 
-## Scope and grounded implementation context
+## Implemented architecture and migration notes
 
 The settled request is to screen/generalize campaign work in the background,
 keep a configurable supply of **ready full candidate ranges**, and expose the
@@ -251,36 +251,42 @@ No queue can guarantee immediate work when empty, paused, exhausted, or when
 an account is ineligible. The fast-path requirement is that an eligible request
 with available inventory leases without waiting for screening.
 
-Verified current behavior and extension points:
+Implemented behavior:
 
 - [`shared/domain.ts`](../shared/domain.ts) fixes seven prefix nibbles and nine
   suffix nibbles, requires one complete aligned length-16 range, and groups
   complete tied winner IDs by effective program length.
-- [`local-service.ts`](../web/local/src/server/local-service.ts) selects queued
-  validation roles first, then `ready_intervals`, then virgin work at
-  `campaigns.next_id`. Proof-shape checks currently run synchronously in the
-  immediate allocation transaction. `ready_intervals` can contain intervals
-  consumed one full range at a time; it is not a prescreened inventory worker.
-  Expired validation assignments requeue their existing validation job;
-  legacy non-validation assignments use `ready_intervals`.
-- The current proof path advances the cursor without retaining per-skip family
-  records. Proposal 027 intentionally removed `certified_suffix_ranges` for
-  deterministic proof skips. Dynamic outcome accounting here is a deliberate
-  extension to that storage decision; the existing cursor alone cannot retain
-  a traced family's provenance, exact outcomes, or winner families.
-- [`admin.ts`](../web/local/src/server/http-api/routes/admin.ts) and
-  [`admin-pages.jsx`](../web/browser/app/src/admin-pages.jsx) provide the
-  Campaign operations screen, overview read model, and `campaign.manage`
-  dispatch control. There is no ready-target control or generalizer health
-  today. The current campaign audit table only accepts pause/resume actions,
-  so recording target edits also requires extending that audit representation.
-- [`runtime.ts`](../web/local/src/server/runtime.ts) already supervises replay
-  lifecycle and verifies the Node WASM artifacts. Reuse that lifecycle pattern
-  for a separate screening supervisor; a request-triggered promise or an
-  in-memory queue alone does not meet restart or replenishment requirements.
+- [`local-service.ts`](../web/local/src/server/local-service.ts) runs the
+  prepared-inventory allocation mode for length-16 campaigns. Lease requests
+  prioritize validation work and ready ranges, then return `waiting` while the
+  durable screening frontier or claims can still produce work. Screening
+  reservations, target checks, compact generalized coverage, exact family
+  aggregates, winner updates, and target audit writes use short immediate
+  transactions. Existing non-length-16 campaign behavior remains unchanged.
+- [`candidate-screening-supervisor.ts`](../web/local/src/server/candidate-screening-supervisor.ts)
+  owns the background loop. The database enforces one active evaluator claim
+  across all campaigns and connections. It polls durable state, refills
+  immediately after progress, and backs off for at least one second when no
+  claim is available. The worker thread runs the Node-compatible C++ WASM
+  access-trace export and is terminated on timeout or shutdown.
+- [`admin.ts`](../web/local/src/server/http-api/routes/admin.ts) exposes the
+  campaign inventory summary, versioned target update, compact coverage pages,
+  and candidate paging behind `campaign.manage`. The Campaign operations page
+  shows ready depth, deficit, screening status and latency, target, generalized
+  range/candidate totals, active claim age, timeout count, and recent error.
+  Target changes require a reason and are audited atomically.
+- [`runtime.ts`](../web/local/src/server/runtime.ts) starts the screening
+  supervisor independently of lease traffic and stops it before closing the
+  durable service. Startup recovers expired claims; the poll loop repairs lost
+  in-memory wakeups.
 
-This review changes the proposal only. It does not implement a worker, schema,
-API, admin form, or any runtime behavior.
+For databases created before this feature, `campaigns.next_id` is preserved as
+the generation frontier. Historical ranges that were previously assigned or
+skipped are not replayed or falsely added to the new exact generalized totals;
+the prior schema did not persist enough per-range provenance to reconstruct
+those outcomes safely. New screening from the existing frontier is fully
+accounted. A future reconciliation tool may classify older campaign history
+from retained assignments and verified submissions.
 
 ## Findings from the C implementation
 
@@ -626,8 +632,9 @@ sequenceDiagram
 
 ## Correctness and test plan
 
-These are implementation checks to add/run when the proposal is implemented;
-this document review does not execute them.
+The local-service suite now covers the principal implementation paths below.
+Long-running differential and browser end-to-end checks remain separate
+follow-up validation rather than claims made by the local-service tests.
 
 - Compare Node WASM screening outcomes and access masks with the native C++
   evaluator for fixed length-16 representatives, including halt, cycle,
@@ -718,6 +725,19 @@ this document review does not execute them.
   A temporarily empty ready queue during demand spikes is acceptable and is
   measured for later tuning, not a release failure.
 
-**Implementation status:** Not started. Proposal review only; the Q6 operating
-assumption is recorded, with the per-attempt termination limit to be set during
-implementation.
+## Implementation verification and remaining validation
+
+Implemented in the local service on 2026-12-13. `npm --prefix web/local test`
+completed successfully: 125 tests passed, including runtime startup without
+lease traffic, exact generalized-family accounting, full-range fallback,
+prepared-only allocation, admin target bounds/versioning, and campaign
+overview visibility. The runtime and browser UI production build also passed.
+
+The following proposal checks are not established by that suite and remain
+useful follow-up validation: differential access-mask comparison against the
+native evaluator across generated fixtures, broad fault-injection at every
+claim/finalize/lease commit boundary, cross-browser end-to-end coverage of an
+ordinary and a generalized prefix, and a representative-load benchmark of
+screening latency, queue waits, CPU use, and API responsiveness. Historical
+pre-feature cursor progress remains preserved but is not retroactively counted
+as exact generalized coverage, as described above.
