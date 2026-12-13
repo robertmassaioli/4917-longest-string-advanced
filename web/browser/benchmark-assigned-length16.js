@@ -95,20 +95,35 @@ async function captureTrace(page, outputPath, run, metadata) {
   }
 }
 
-const server = spawn("python3", ["-m", "http.server", "8137", "--bind", "127.0.0.1"], {
+const server = spawn("python3", ["-u", "-m", "http.server", "0", "--bind", "127.0.0.1"], {
   cwd: new URL(".", import.meta.url),
-  stdio: "ignore",
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let serverStartup = "";
+const serverOrigin = new Promise((resolveOrigin, rejectOrigin) => {
+  const collectServerOutput = chunk => {
+    serverStartup += chunk;
+    const match = serverStartup.match(/port\s+(\d+)/i);
+    if (match) resolveOrigin(`http://127.0.0.1:${match[1]}`);
+  };
+  server.stdout.setEncoding("utf8");
+  server.stderr.setEncoding("utf8");
+  server.stdout.on("data", collectServerOutput);
+  server.stderr.on("data", collectServerOutput);
+  server.once("error", rejectOrigin);
+  server.once("exit", code => rejectOrigin(new Error(`local benchmark HTTP server exited before listening (code ${code}): ${serverStartup.trim()}`)));
 });
 let browser;
 let progressTimer;
 try {
+  const origin = await serverOrigin;
   browser = await chromium.launch({ headless: true,
     args: ["--enable-unsafe-webgpu", "--use-angle=metal"] });
   const page = await browser.newPage();
   let ready = false;
   for (let attempt = 0; attempt < 40 && !ready; ++attempt) {
     try {
-      await page.goto("http://127.0.0.1:8137/index.html", { waitUntil: "domcontentloaded", timeout: 1000 });
+      await page.goto(`${origin}/index.html`, { waitUntil: "domcontentloaded", timeout: 1000 });
       ready = true;
     } catch {
       await new Promise(resolve => setTimeout(resolve, 100));
