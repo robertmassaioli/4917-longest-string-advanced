@@ -1,0 +1,67 @@
+# Backtracking CPU Profiler hill-climb — 2026-12-13
+
+## Campaign definition
+
+- **Target:** improve the Release C backtracking search length-7 wall-time
+  median by at least 2% from the fresh campaign baseline while preserving the
+  complete result and diagnostic fields.
+- **Evaluator:** `c-impl/build/make-release/4917-backtracking-search --length 7`;
+  one warmup and five measured process runs. Candidates are compared with the
+  campaign baseline in interleaved order. Timing uses unprofiled execution.
+- **Correctness guardrails:** Release CTest (7 cases); exact semantic-result
+  parity against `4917-cpp search --no-generalize --length 7 --json`; exact
+  result and diagnostic parity against the current C baseline for lengths 1–7.
+- **Profile use:** Xcode Instruments CPU Profiler at length 7 to identify hot
+  paths and inspect promoted code. Profiled elapsed time is not used for
+  candidate scoring.
+- **Budget:** up to three rounds and three candidates per round; stop after
+  two consecutive rounds without an accepted improvement.
+- **Landing:** campaign branch only; no merge to local `main` was requested.
+- **Baseline:** `codex/backtracking-profile-hill-climb-2026-12-13` at
+  `86b2d8e`.
+
+## Baseline and profiler evidence
+
+Machine: Apple M4 Pro, arm64; macOS 27.2.1; Xcode/Instruments 27.2; Apple
+Clang; Release build. Current best passed Release CTest 7/7.
+
+After one warmup, five unprofiled length-7 process runs took 3.923018,
+3.958523, 3.958888, 3.981882, and 3.974645 seconds (median **3.958888 s**;
+range 3.923018–3.981882 s). Backtracking C and exhaustive C++ matched all
+shared semantic fields at length 7. The result had 193,736,532 evaluated
+candidates, 74,698,924 skipped, 57,921,708 statically pruned, 177,573,128
+halts, 16,163,404 cycles, zero errors, score 172, 26 winners, and first
+winner `[1,8,10,14,4,1,15]`. Diagnostics included 1,198,084,047 transitions,
+1,087,177,700 cycle comparisons, 8,055,314 decisions, and 128,885,024
+backtracked regions.
+
+Instruments CPU Profiler recorded the same Release executable at length 7 to
+`/tmp/backtracking-cpu-profiler.trace`. The process exited successfully,
+reported zero errors, and returned the same aggregate result. Exported profile
+data contained 17,223 application samples: `known_step` accounted for 10,881
+(63.2%) and `main` for 6,342 (36.8%); no recursive `search_branch` frame was
+present. These are sampled profile weights, not unprofiled timing data.
+
+Sol agents inspected the Instruments export and ARM64 binary. Their
+independent findings point to hot transition accounting, scalar cycle-state
+comparisons, and repeated original-program scans during terminal-family
+accounting.
+
+## Round 1 idea board
+
+Candidates fork independently from baseline `86b2d8e` and run serially on the
+same host.
+
+| Candidate | Change and hypothesis | Success condition | Risk |
+| --- | --- | --- | --- |
+| R1-C1 transition counter batching | Accumulate deterministic-step and/or cycle-comparison counts in local state and flush at Brent checkpoints or branch exits instead of updating shared result counters on every transition. The binary attributes notable work to counter operations inside `known_step`. | At least 2% faster; all counters exact for lengths 1–7, including overflow replay. | Missing or double-counting halt, error, replay, and cycle-detection steps. |
+| R1-C2 packed cycle identity | Keep the 16-byte memory array and output count, but lay out the resolved mask, PC, R0, and R1 in an explicitly initialized scalar identity group so equality uses fewer loads/comparisons and snapshots are smaller. | At least 2% faster; exact results/counters lengths 1–7; codegen confirms compact compare. | Packing/extraction may slow interpreter updates; padding and aliasing must be defined. |
+| R1-C3 O(1) terminal family metadata | Use DFS depth and a constant powers-of-13 table; track original OUTPUT/STORE presence through sibling frames rather than scanning original nibbles for each closed family. | At least 2% faster; exact family/pruning/winner and diagnostic accounting lengths 1–7. | Runtime STORE writes must not alter original-program metadata; depth/free-cell relation must stay correct. |
+
+## Results
+
+Pending candidate implementation and evaluation.
+
+## Closeout
+
+Pending.
