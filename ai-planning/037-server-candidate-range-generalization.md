@@ -3,10 +3,10 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1–Q3 are decided; recommendations in Q4–Q6
-remain open. They do not turn the requested illustrative target of 100 into a
-validated capacity requirement. The design below describes the recommended
-options and calls out the remaining operating-policy choices.
+control are requested behavior. Q1–Q4 are decided; recommendations in Q5–Q6
+remain open. The initial target of 100 is a default, not a validated capacity
+requirement. The design below describes the recommended options and calls out
+the remaining operating-policy choices.
 
 ### Q1. Should the first implementation generalize only fully untouched nine-cell suffixes?
 
@@ -112,23 +112,22 @@ Metal path.
 
 ### Q4. What should the initial ready-range target and allowed values be?
 
-**Why it matters:** The user requested an administrator-configurable target,
-using 100 ready ranges as an example. Scope, the shipped default, and numeric
-limits have not been accepted. A very large target reserves disk and screening
-work; allowing zero adds a separate meaning for disabling replenishment.
+**Why it matters:** The ready-range target is administrator-configurable.
+Its scope, default, accepted range, and behavior when lowered determine how
+campaign inventory is isolated and how quickly excess inventory drains.
 
-**Worked example:** An administrator enters 100 expecting 100 immediately
-leaseable full ranges, while a global implementation divides that number
-between campaigns. Another administrator enters zero and expects the worker
-to pause; the service instead treats it as invalid or leases on demand.
+**Worked example:** A campaign has 100 ready ranges and its administrator
+lowers the target to 10. The service keeps those ranges available to lease and
+does not claim more screening work while ready inventory plus reserved
+screening slots meets or exceeds 10. Once the combined count drops below 10,
+background replenishment resumes toward the new target.
 
 **Options:**
 
-- **A — Per-campaign positive target, initially 100.** Count the inventory
-  defined below and refill on any deficit. Validate a positive safe integer
-  against a documented deployment safety cap; establish that cap with the
-  capacity measurements in Q6 before release. Keep disabling the feature
-  separate from a target value. This is easy to explain and isolates campaigns.
+- **A — Per-campaign target, default 100, bounded from 10 to 10,000.** Count
+  the inventory defined below and refill on any deficit. Keep disabling the
+  feature separate from the target value. This is easy to explain and
+  isolates campaigns.
 - **B — Deployment-wide target with campaign shares.** Configure a single
   target and a scheduling/share policy on the admin screen. This bounds total
   inventory directly but needs an additional fairness policy.
@@ -136,11 +135,17 @@ to pause; the service instead treats it as invalid or leases on demand.
   use A. Existing ready work remains leaseable; an empty queue returns waiting.
   This gives operators a pause control but adds a behavior to document and test.
 
-**Recommendation: A.** Use 100 as a provisional initial default because it
-matches the user's example, subject to measured capacity. A campaign's target
-must be visible beside its actual inventory; 100 is a target, never a promise
-that 100 ranges remain available during bursts or exhaustion. The exact
-upper bound remains part of the Q6 capacity decision.
+**Recommendation: A.** Show the target beside actual inventory; the target
+is not a promise that the specified number of ranges will remain available
+during bursts or exhaustion.
+
+**Decision (Robert, 2026-12-13): A accepted.** Store a per-campaign target,
+defaulting to 100, and accept only integers from 10 through 10,000 inclusive.
+When an administrator lowers the target below ready inventory, do not discard
+or invalidate any ready ranges. Stop claiming additional screening work while
+`ready_count + reserved_screening_slots >= target`; let existing claims settle
+and continue leasing the excess inventory. Resume replenishment only after
+ready inventory plus outstanding reservations falls below the new target.
 
 ### Q5. Should dispatch pause also stop background replenishment?
 
@@ -169,8 +174,8 @@ current pause behavior and needs explicit acceptance and UI wording.
 
 **Why it matters:** The access-trace call is synchronous and has no cancellable
 budget argument. Persistent replenishment competes with validation replay for
-CPU and memory. Numeric timeouts, polling/backoff, a target safety cap, and the
-acceptable latency/throughput change are not established by this review.
+CPU and memory. Numeric timeouts, polling/backoff, and the acceptable
+latency/throughput change are not established by this review.
 
 **Worked example:** Many representatives time out while volunteers drain the
 queue. An unbounded retry loop uses every CPU core, and a 100-range target
@@ -180,8 +185,9 @@ never fills even though browser fallback would preserve progress.
 
 - **A — Start with one isolated screening evaluator per service, a shared
   bounded claim limit, and a hard per-attempt wall-clock/memory limit.** Set
-  numeric limits and the target safety cap from a fixed representative corpus
-  on the intended host. Compare warm lease latency, starvation, replay lag,
+  evaluator limits from a fixed representative corpus on the intended host.
+  Benchmark the accepted 10–10,000 target range, including the default 100,
+  for resource effects. Compare warm lease latency, starvation, replay lag,
   resource usage, and completed unique coverage per elapsed second with the
   current proof-only service. Accept rollout only after correctness passes,
   ready allocation performs no evaluator calls, and repeated end-to-end runs
@@ -432,8 +438,10 @@ hysteresis can be considered later if measured wakeup costs justify it.
 
 Leasing one range from an inventory of 100 makes the observable ready count 99
 and wakes replenishment. Raising the target wakes the worker without a
-restart. Lowering it stops new claims once reservations exceed the new target;
-retain already prepared work and allow bounded in-flight claims to settle.
+restart. Lowering it stops new claims while ready inventory plus reserved
+screening slots meets or exceeds the new target; retain already prepared work
+and allow bounded in-flight claims to settle. Resume claims only after that
+combined count falls below the new target.
 Returned primary work may also exceed the target. The target is a high-water
 planning goal, not permission to discard ranges or invalidate leases. At
 campaign-end, stop claiming and expose the remaining inventory plus exhaustion
@@ -651,7 +659,7 @@ this document review does not execute them.
   verify the durable claim remains recoverable.
 - Test admin reads/writes through API and browser: persist a changed target
   across restart, refill promptly on increase, retain inventory on decrease,
-  reject zero if Q4 A is chosen, reject negative/fractional/unsafe/over-cap
+  reject targets below 10 or above 10,000, reject fractional/non-integer
   values, unauthorized writes, stale versions, and failed saves; verify one
   atomic audit event for each accepted change and chosen pause behavior (Q5).
 - Verify migration with existing leases, validation queues, legacy returned
@@ -695,4 +703,4 @@ this document review does not execute them.
   and the benchmark shows a repeatable end-to-end improvement.
 
 **Implementation status:** Not started. Proposal review only; operating-policy
-recommendations in Q4–Q6 remain subject to acceptance.
+recommendations in Q5–Q6 remain subject to acceptance.
