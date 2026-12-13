@@ -169,6 +169,41 @@ programs in the search space, evaluated 3,273,549,636 candidates, skipped
 winner `[1,8,10,14,4,2,4,15]`. The complete raw output and wall-time data is in
 [`backtracking-vs-exhaustive-length8-2026-12-13.json`](results/backtracking-vs-exhaustive-length8-2026-12-13.json).
 
+## Length 9–16 runtime forecast
+
+The following estimates extend the integrated Release C backtracking timings
+from lengths 5–8 on the same Apple M4 Pro host. For lengths 5–7, three
+unprofiled runs had medians of 0.018282 s, 0.251514 s, and 3.740730 s. At
+length 8, the three-run median was 58.950936 s (range 58.575002–60.156688 s).
+These correspond to observed per-length runtime multipliers of 13.7575×,
+14.8729×, and 15.7592×.
+
+The nominal estimate uses the geometric mean length multiplier, 14.7737×,
+anchored at the length-8 median. The lower and upper scenario bounds use the
+smallest and largest observed multiplier, anchored at the lowest and highest
+length-8 run respectively. They are **scenario bounds, not statistical
+confidence intervals**: only four lengths were measured, so future pruning,
+CPU, compiler, or memory behavior could move outside this range. Estimates
+assume the same binary, machine, and single-process execution mode.
+
+| Length | Lower scenario | Nominal | Upper scenario |
+| ---: | ---: | ---: | ---: |
+| 9 | 13.4 min | 14.5 min | 15.8 min |
+| 10 | 3.08 h | 3.57 h | 4.15 h |
+| 11 | 1.77 d | 2.20 d | 2.73 d |
+| 12 | 24.29 d | 32.50 d | 42.94 d |
+| 13 | 334.11 d | 1.31 y | 1.85 y |
+| 14 | 12.58 y | 19.42 y | 29.20 y |
+| 15 | 173.14 y | 286.96 y | 460.18 y |
+| 16 | 2,381.91 y | 4,239.43 y | 7,252.10 y |
+
+The machine duration becomes impractical beyond about length 12 under this
+extrapolation. Length 8's measured 39.28% advantage over exhaustive C++ does
+not establish that this relative speedup continues at longer lengths; these
+forecasts cover the backtracking implementation only. Raw inputs and
+machine-readable estimates are in
+[`backtracking-runtime-forecast-lengths9-16-2026-12-13.json`](results/backtracking-runtime-forecast-lengths9-16-2026-12-13.json).
+
 ## Closeout
 
 - **Outcome:** target met; round 2 integrated winner is 6.35% faster.
