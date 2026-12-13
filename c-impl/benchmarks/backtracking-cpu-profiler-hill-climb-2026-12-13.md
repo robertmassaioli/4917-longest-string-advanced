@@ -23,11 +23,12 @@
 ## Baseline and profiler evidence
 
 Machine: Apple M4 Pro, arm64; macOS 27.2.1; Xcode/Instruments 27.2; Apple
-Clang; Release build. Current best passed Release CTest 7/7.
+Clang 21.0.0; CMake Release build. The C and C++ targets were rebuilt with
+this toolchain. Current best passed Release CTest 7/7.
 
-After one warmup, five unprofiled length-7 process runs took 3.923018,
-3.958523, 3.958888, 3.981882, and 3.974645 seconds (median **3.958888 s**;
-range 3.923018–3.981882 s). Backtracking C and exhaustive C++ matched all
+After one warmup, five unprofiled length-7 process runs took 3.963500,
+3.964946, 3.969410, 3.979320, and 3.973643 seconds (median **3.969410 s**;
+range 3.963500–3.979320 s). Backtracking C and exhaustive C++ matched all
 shared semantic fields at length 7. The result had 193,736,532 evaluated
 candidates, 74,698,924 skipped, 57,921,708 statically pruned, 177,573,128
 halts, 16,163,404 cycles, zero errors, score 172, 26 winners, and first
@@ -35,12 +36,14 @@ winner `[1,8,10,14,4,1,15]`. Diagnostics included 1,198,084,047 transitions,
 1,087,177,700 cycle comparisons, 8,055,314 decisions, and 128,885,024
 backtracked regions.
 
-Instruments CPU Profiler recorded the same Release executable at length 7 to
-`/tmp/backtracking-cpu-profiler.trace`. The process exited successfully,
-reported zero errors, and returned the same aggregate result. Exported profile
-data contained 17,223 application samples: `known_step` accounted for 10,881
-(63.2%) and `main` for 6,342 (36.8%); no recursive `search_branch` frame was
-present. These are sampled profile weights, not unprofiled timing data.
+Instruments CPU Profiler recorded the rebuilt Release executable at length 7
+to `/tmp/backtracking-cpu-profiler-r2.trace`. The process exited successfully,
+reported zero errors, and returned the same aggregate result. The exported
+profile contained 17,078 application samples: `known_step` accounted for
+10,955 (64.1%) and `main` for 6,123 (35.9%); no recursive `search_branch`
+frame was present. These are sampled profile weights, not unprofiled timing
+data. A preliminary timing run on the pre-existing executable was discarded
+after confirming it had been built with a different compiler.
 
 Sol agents inspected the Instruments export and ARM64 binary. Their
 independent findings point to hot transition accounting, scalar cycle-state
