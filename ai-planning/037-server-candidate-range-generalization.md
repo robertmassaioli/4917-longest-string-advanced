@@ -3,10 +3,10 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1–Q5 are decided; Q6 remains open. The
-initial target of 100 is a default, not a validated capacity requirement. The
-design below describes the recommended options and calls out the remaining
-operating-policy choices.
+control are requested behavior. Q1–Q5 are decided. Q6 records the accepted
+initial operating assumption; an evaluator timeout remains a safeguard to set
+during implementation. The initial target of 100 is a default, not a
+validated capacity requirement.
 
 ### Q1. Should the first implementation generalize only fully untouched nine-cell suffixes?
 
@@ -176,37 +176,43 @@ volunteer assignments only. The background generalizer continues screening
 and replenishing toward the configured target, subject to its normal resource
 limits and target rules.
 
-### Q6. What screening resource envelope and rollout measurements are acceptable?
+### Q6. What if screening is unusually slow or client demand exceeds refill?
 
-**Why it matters:** The access-trace call is synchronous and has no cancellable
-budget argument. Persistent replenishment competes with validation replay for
-CPU and memory. Numeric timeouts, polling/backoff, and the acceptable
-latency/throughput change are not established by this review.
+**Why it matters:** The target is a buffer, not a promise that the queue can
+never run empty. This concern is about temporary assignment latency and keeping
+screening work from blocking the service; it is not about searching all
+`16^9` candidates before a lease. The server evaluates one canonical
+representative for a prefix. If its exact access trace proves all nine suffix
+cells untouched, it accounts for and skips the entire range. Otherwise it
+places that complete range in ready inventory for a browser.
 
-**Worked example:** Many representatives time out while volunteers drain the
-queue. An unbounded retry loop uses every CPU core, and a 100-range target
-never fills even though browser fallback would preserve progress.
+**Worked example:** If clients consume ready ranges faster than the worker
+produces them, the ready count falls to zero and a request returns `waiting`.
+The worker continues from its durable frontier and fills inventory; no range
+is lost and the request path still does not run an evaluator. This is a useful
+signal that demand exceeds refill rate, not a correctness failure. The initial
+expectation is that screening one representative is quick. The reported fact
+that a full length-7 search takes under 10 seconds supports that expectation,
+but is not a strict per-representative bound: an individual candidate can
+follow a longer execution path.
 
-**Options:**
+**Other risk:** A pathological representative could take unusually long, or
+screening CPU use could affect APIs and winner replay. This is why screening
+runs in an isolated worker outside database transactions and has a hard
+per-attempt termination bound. A timed-out or failed trace becomes a full
+ready browser range, so screening cannot stall campaign coverage indefinitely.
+The timeout protects against a stuck attempt; it is not a target refill SLA.
 
-- **A — Start with one isolated screening evaluator per service, a shared
-  bounded claim limit, and a hard per-attempt wall-clock/memory limit.** Set
-  evaluator limits from a fixed representative corpus on the intended host.
-  Benchmark the accepted 10–10,000 target range, including the default 100,
-  for resource effects. Compare warm lease latency, starvation, replay lag,
-  resource usage, and completed unique coverage per elapsed second with the
-  current proof-only service. Accept rollout only after correctness passes,
-  ready allocation performs no evaluator calls, and repeated end-to-end runs
-  improve coverage throughput without an operator-rejected API/replay regression.
-- **B — Use adaptive parallelism immediately.** Add host-load feedback and
-  tune concurrency while filling inventory. It may refill faster, but creates
-  a scheduler and a larger validation surface before a baseline is known.
-
-**Recommendation: A.** Keep concurrency deliberately small until measurements
-justify more. Record the chosen numeric limits, benchmark host/corpus,
-repetition count, and acceptable API/replay regression bounds before enabling
-by default. This is required rollout evidence, not a claim that 100 ranges or
-one worker is already sufficient for production load.
+**Decision (Robert, 2026-12-13):** Start with one isolated screening worker
+per service and the existing bounded claim policy. Assume normal representative
+evaluations are fast; do not add adaptive parallelism or require the ready
+queue to remain full under peak demand. A temporary empty queue and `waiting`
+responses are acceptable. Measure basic representative latency, ready depth,
+wait duration, CPU use, and API responsiveness. If the queue repeatedly drains
+or screening affects service responsiveness, use those measurements to decide
+whether to optimize the evaluator or add bounded workers. Set a conservative
+per-attempt termination limit during implementation, with timeout fallback to
+the full browser range.
 
 **Status:** Proposed  
 **Created:** 2026-12-11
@@ -677,13 +683,13 @@ this document review does not execute them.
 - Add a browser journey that requests work across both a generalized and an
   ordinary prefix, sees only the ordinary complete range as a lease, submits
   it, and verifies campaign coverage includes both outcomes.
-- Benchmark screen cost, timeouts, ranges screened per second, browser work
-  avoided, warm lease latency, empty-queue waits, CPU/memory, replay lag, and
-  end-to-end unique campaign coverage throughput under steady and burst load.
-  Include startup/warmup and a target of 100 as one measured configuration;
-  distinguish first-fill cost from steady-state behavior (Q6). Do not enable
-  the dynamic path by default until correctness equivalence passes and measured net throughput
-  improves over the current proof-only allocator.
+- Run a basic representative benchmark and record screen latency/rate, browser
+  work avoided, warm lease latency, empty-queue wait duration, CPU use, and API
+  responsiveness. Include startup and a target of 100. The goal is to confirm
+  the expected fast path and catch a service regression, not to prove inventory
+  can never empty or to tune the full 10–10,000 target range (Q6). If real usage
+  shows repeated queue underflow or API/replay impact, use those measurements to
+  decide whether to optimize or add bounded workers.
 
 ## Acceptance criteria
 
@@ -696,7 +702,7 @@ this document review does not execute them.
   inventory yields waiting and triggers replenishment, without false exhaustion.
 - The admin screen changes the durable target at runtime with authorization,
   validation, stale-edit protection, and an atomic audit record. The chosen
-  default/bounds, pause policy, and resource envelope are explicit (Q4–Q6).
+  default/bounds, pause policy, and initial worker policy are explicit (Q4–Q6).
 - A range is skipped only when a supported checked proof or canonical exact
   trace proves all nine suffix cells irrelevant, with exact coverage/outcome
   accounting. Every inconclusive case becomes ready browser work as the
@@ -707,8 +713,11 @@ this document review does not execute them.
   and recoverable after process restart.
 - Native C++, Node WASM, browser WASM, and server aggregation agree on the
   representative result and access mask.
-- Dynamic screening is enabled by default only after correctness checks pass
-  and the benchmark shows a repeatable end-to-end improvement.
+- Dynamic screening is enabled after correctness checks pass and a basic
+  benchmark confirms that screening is fast and the service remains responsive.
+  A temporarily empty ready queue during demand spikes is acceptable and is
+  measured for later tuning, not a release failure.
 
-**Implementation status:** Not started. Proposal review only; operating-policy
-recommendations in Q6 remain subject to acceptance.
+**Implementation status:** Not started. Proposal review only; the Q6 operating
+assumption is recorded, with the per-attempt termination limit to be set during
+implementation.
