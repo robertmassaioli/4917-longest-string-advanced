@@ -5,6 +5,7 @@ import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSp
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
   PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
+import { parseJsonApiResponse } from "./api-response-log.js";
 
 const initialState = {
   account: { state: "loading" },
@@ -33,7 +34,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const update = patch => { state = { ...state, ...patch }; notify(); };
   const requestJson = async (url, init) => {
     const response = await fetchImpl(url, { credentials: "same-origin", cache: "no-store", ...init });
-    const body = response.status === 204 ? null : await response.json().catch(() => null);
+    const body = await parseJsonApiResponse(response, { url, method: init?.method ?? "GET" });
     if (!response.ok) {
       const error = new Error(body?.error || `Server returned ${response.status}`);
       error.status = response.status;

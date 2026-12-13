@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
 import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
+import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
 import { encodeProgramId } from "../../candidate-range.js";
@@ -937,7 +938,7 @@ function EmailAccountForm() {
     try {
       const response = await fetch("/api/auth/sign-in/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, name: email.split("@")[0], callbackURL: `${window.location.origin}/` }) });
-      const result = await response.json().catch(() => ({}));
+      const result = await parseJsonApiResponse(response, { url: "/api/auth/sign-in/magic-link", method: "POST", fallback: {} });
       if (!response.ok) throw new Error(result.message || result.error || "The request could not be completed.");
       setNotice("If this address can sign in, a sign-in link is on its way. Check your email.");
     } catch (err) {

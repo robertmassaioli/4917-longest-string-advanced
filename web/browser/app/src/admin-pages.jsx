@@ -1,5 +1,6 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
+import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 
 const CAPABILITIES = [
   ["accounts.grant_admin", "Grant administrator role"],
@@ -13,8 +14,9 @@ const CAPABILITIES = [
 ];
 
 export async function loadAdminOverview() {
-  const response = await fetch("/api/admin/overview", { credentials: "same-origin", cache: "no-store" });
-  const body = await response.json().catch(() => ({}));
+  const url = "/api/admin/overview";
+  const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+  const body = await parseJsonApiResponse(response, { url, fallback: {} });
   if (!response.ok) {
     const error = new Error(body?.error || `Server returned ${response.status}`);
     error.status = response.status;
@@ -26,7 +28,7 @@ export async function loadAdminOverview() {
 async function adminRequest(url, init = {}) {
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init,
     headers: { "Content-Type": "application/json", ...init.headers } });
-  const body = response.status === 204 ? null : await response.json().catch(() => null);
+  const body = await parseJsonApiResponse(response, { url, method: init.method ?? "GET" });
   if (!response.ok) {
     const error = new Error(body?.error || `Request failed (${response.status})`);
     error.status = response.status;
