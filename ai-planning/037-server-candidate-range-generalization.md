@@ -3,8 +3,8 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. The following recommendations still need
-acceptance; they do not turn the requested illustrative target of 100 into a
+control are requested behavior. Q1 is decided; recommendations in Q2–Q6
+remain open. They do not turn the requested illustrative target of 100 into a
 validated capacity requirement. The design below describes the recommended
 options and calls out the remaining operating-policy choices.
 
@@ -31,6 +31,11 @@ but the entire aligned prefix range is not one execution-equivalent block.
 **Recommendation: A.** It delivers the requested screening behavior with a
 single sound condition and no lease protocol change. Consider B only after
 measuring how much additional work internal wildcard families would remove.
+
+**Decision (Robert, 2026-12-13): A accepted.** The first implementation will
+generalize a full range only when all nine suffix cells (bits 7–15) are
+untouched. If any suffix cell is accessed, lease the complete range to a
+browser; do not partition it into smaller or non-contiguous assignments.
 
 ### Q2. How should a screened family affect exhaustive-search results?
 
