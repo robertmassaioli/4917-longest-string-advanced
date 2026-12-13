@@ -112,3 +112,52 @@ least 2% faster than the integrated R1-C3 median of 4.424374 s, preserves
 exact aggregates and diagnostic counters, and passes Release CTest. Candidate
 branch: `codex/backtracking-r2-iterative-lazy-2026-12-13`, based on `3b1a204`.
 
+### Round 2 results and final integrated check
+
+After one warmup per mode, five serial paired trials compared R2 with the
+R1-C3 lazy-ID candidate:
+
+| Mode | Runs (seconds) | Median | Change vs R1-C3 |
+| --- | --- | ---: | ---: |
+| R1-C3 lazy ID | 4.508396, 4.431526, 4.418632, 4.443614, 4.442646 | 4.442646 | — |
+| R2 iterative DFS + lazy ID | 4.153120, 4.168405, 4.161868, 4.189289, 4.308083 | 4.168405 | 6.17% faster |
+
+The combined candidate was cherry-picked into campaign commit `a38ae5a`.
+Release CTest passed 7/7. Its result and diagnostic fields matched the
+recursive lazy-ID implementation at lengths 1–7.
+
+A fresh five-run interleaved comparison of the integrated campaign branch with
+the unchanged local `main` baseline measured:
+
+| Mode | Runs (seconds) | Median |
+| --- | --- | ---: |
+| Local `main` baseline | 4.638649, 4.628769, 4.678804, 4.636836, 4.689339 | 4.638649 |
+| Integrated R2 winner | 4.192494, 4.174627, 4.191502, 4.148958, 4.185847 | 4.185847 |
+
+The final winner is **9.76% faster** than local `main` at length 7. Every
+timed result matched all semantic aggregates and diagnostic counters.
+
+The integrated R2 sample took 4.232616 CPU seconds. Its 2,289 application
+frames were attributed to `known_step` (1,500) and `main` (789); no separate or
+recursive `search_branch` frame remained. This supports the control-flow
+change. Physical footprint remained 848K (864K peak), the same as the original
+profile at this measurement granularity. There is no measured RSS reduction;
+the search also has no heap allocation. The profile supports eliminating
+recursive call overhead while showing that this length-7 workload does not
+expose a process-footprint win from stack reuse.
+
+## Closeout
+
+- **Outcome:** target met; integrated R2 is the best result at length 7.
+- **Winner:** `codex/backtracking-profile-hill-climb-2026-12-13` at
+  `a38ae5a` before this closeout record; this report and registry are committed
+  in the follow-up closeout commit.
+- **Accepted:** R1-C1 iterative DFS (partial best), R1-C3 lazy winner ID, and
+  R2 composition of both.
+- **Rejected:** R1-C2 inline transition (0.28% slower than baseline).
+- **Verification:** Release CTest 7/7 on the integrated winner; exact semantic
+  and diagnostic parity at lengths 1–7; five-run final timing comparison.
+- **Remote:** no pushes or other remote changes.
+- **Worktrees:** candidate directories are removed after the closeout commit;
+  their branches are retained.
+
