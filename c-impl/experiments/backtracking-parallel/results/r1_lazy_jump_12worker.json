@@ -1,0 +1,244 @@
+{
+  "schema": "4917-prefix-replay-candidate-v1",
+  "candidate": "prefix-r1-lazy-jump",
+  "hypothesis": "Avoid resolving a JMPZ/JMPNZ operand on fall-through; keep that original cell unresolved for later reads or STORE writes.",
+  "threads": 12,
+  "change": "The shared unresolved-read resolver now requests branch operands only when the condition takes the jump. Branch execution reads the operand only on taken paths. The standalone candidate copy accepts exactly 12 workers.",
+  "source": "c-impl/experiments/backtracking-parallel/prefix_r1_lazy_jump.c",
+  "semantic_parity": {
+    "status": "PASS",
+    "fields": [
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "lengths": "1-9",
+    "matched_lengths": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "results": {
+      "1": {
+        "candidate_count": "3",
+        "search_space_count": "16",
+        "skipped_candidate_count": "13",
+        "statically_pruned": "12",
+        "halted": "3",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "1",
+        "winner_count": "1",
+        "first_winner": [
+          8
+        ]
+      },
+      "2": {
+        "candidate_count": "84",
+        "search_space_count": "256",
+        "skipped_candidate_count": "172",
+        "statically_pruned": "156",
+        "halted": "84",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "2",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10
+        ]
+      },
+      "3": {
+        "candidate_count": "1812",
+        "search_space_count": "4096",
+        "skipped_candidate_count": "2284",
+        "statically_pruned": "2028",
+        "halted": "1704",
+        "cycled": "108",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "3",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10,
+          8
+        ]
+      },
+      "4": {
+        "candidate_count": "35076",
+        "search_space_count": "65536",
+        "skipped_candidate_count": "30460",
+        "statically_pruned": "26364",
+        "halted": "33328",
+        "cycled": "1748",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "32",
+        "winner_count": "24",
+        "first_winner": [
+          3,
+          8,
+          10,
+          15
+        ]
+      },
+      "5": {
+        "candidate_count": "640308",
+        "search_space_count": "1048576",
+        "skipped_candidate_count": "408268",
+        "statically_pruned": "342732",
+        "halted": "599247",
+        "cycled": "41061",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "62",
+        "winner_count": "72",
+        "first_winner": [
+          4,
+          1,
+          8,
+          10,
+          15
+        ]
+      },
+      "6": {
+        "candidate_count": "11273124",
+        "search_space_count": "16777216",
+        "skipped_candidate_count": "5504092",
+        "statically_pruned": "4455516",
+        "halted": "10466218",
+        "cycled": "806906",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "93",
+        "winner_count": "2",
+        "first_winner": [
+          4,
+          8,
+          8,
+          13,
+          2,
+          15
+        ]
+      },
+      "7": {
+        "candidate_count": "193736532",
+        "search_space_count": "268435456",
+        "skipped_candidate_count": "74698924",
+        "statically_pruned": "57921708",
+        "halted": "177573128",
+        "cycled": "16163404",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "172",
+        "winner_count": "26",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          1,
+          15
+        ]
+      },
+      "8": {
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ]
+      },
+      "9": {
+        "candidate_count": "54635740788",
+        "search_space_count": "68719476736",
+        "skipped_candidate_count": "14083735948",
+        "statically_pruned": "9788768652",
+        "halted": "48603029832",
+        "cycled": "6032710956",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "678",
+        "winner_count": "1",
+        "first_winner": [
+          8,
+          8,
+          13,
+          1,
+          14,
+          5,
+          2,
+          6,
+          15
+        ]
+      }
+    }
+  },
+  "targeted_cases": {
+    "status": "PASS",
+    "method": "Temporary harness included the candidate source and directly exercised its static resolver and step functions; shared evaluator and production files were unchanged.",
+    "cases": [
+      "JMPZ taken",
+      "JMPZ untaken with unresolved operand retained, then later requested as an OUTPUT operand after STORE changes the opcode",
+      "JMPNZ taken",
+      "JMPNZ untaken with unresolved operand retained and later requested on fetch",
+      "STORE overwriting an unresolved operand cell"
+    ]
+  },
+  "timing": {
+    "objective": "length-9 wall time",
+    "baseline_median_seconds": 117.877822,
+    "clean_runs_seconds": [
+      89.49,
+      92.271,
+      90.485
+    ],
+    "median_seconds": 90.485,
+    "spread_seconds": 2.781000000000006,
+    "reduction_percent": 23.24,
+    "note": "The first screen was uncontended. One intervening repetition had 178.76 s total shell elapsed including shared-lock wait, so it is excluded. The other two wall timings were measured from runner lock acquisition; all three clean runs are in the sample."
+  },
+  "release_build": {
+    "configure": "PASS: cmake --preset release",
+    "build": "PASS: cmake --build build/make-release --parallel 1"
+  },
+  "ctest": {
+    "status": "PASS",
+    "passed": 7,
+    "total": 7,
+    "command": "python3 /tmp/4917-parallel-candidate-runner.py -- ctest --test-dir build/make-release --output-on-failure"
+  },
+  "compile_command": "clang -std=c11 -O3 -DNDEBUG -pthread -I c-impl/include c-impl/experiments/backtracking-parallel/prefix_r1_lazy_jump.c -o /tmp/prefix-r1-lazy-jump-12"
+}
