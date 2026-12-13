@@ -119,16 +119,44 @@ keeping the required PC/operand/target validation order. The two other round-2
 changes also improved timing but were not combined because the target has
 already been met and their interaction has not been measured.
 
+The selected candidate was cherry-picked into campaign commit `f44e592`. On
+the integrated Release build, CTest passed 7/7, and all JSON result and
+diagnostic fields matched the pristine baseline (apart from elapsed time) for
+lengths 1–7. Shared semantic fields matched exhaustive C++ at each length.
+
+The integrated binary was recorded with Instruments CPU Profiler to
+`/tmp/backtracking-cpu-profiler-final.trace`. It completed length 7 with zero
+errors and the expected aggregate result. The export contained 15,920 app
+samples: 9,845 in `known_step` and 6,075 in `main`; no recursive
+`search_branch` frame appeared. This confirms the profiler works with the
+integrated executable. Profiled elapsed time is not used for the score.
+
+For the final integrated check, the pristine baseline was freshly built with
+Apple Clang 21 into `/tmp/backtracking-cpu-final-baseline-build`; five
+unprofiled interleaved length-7 runs were compared:
+
+| Mode | Runs (seconds) | Median |
+| --- | --- | ---: |
+| Clang 21 baseline | 4.002373, 4.034027, 4.035853, 4.048765, 4.070335 | 4.035853 |
+| Integrated opcode-specific dispatch | 3.773724, 3.768539, 3.779619, 3.810449, 3.813576 | 3.779619 |
+
+The integrated result is **6.35% faster** than the fresh paired baseline and
+exceeds the 2% campaign target.
+
 ## Closeout
 
-- **Outcome:** round 2 met the target; integrated verification is pending.
-- **Best:** R2-C2 opcode-specific dispatch, 6.11% faster than the paired baseline.
-- **Accepted:** R2-C2 selected for integration; R2-C1 and R2-C3 are valid faster
-  candidates but superseded pending campaign closure.
-- **Rejected:** R1-C2 packed cycle identity (12.01% slower) and R1-C3 terminal
-  metadata (0.52% slower); R1-C1 counter batching (1.16% faster, below threshold).
-- **Verification:** all candidate Release CTests passed 7/7; result/diagnostic
-  parity for lengths 1–7; five-run interleaved timing per mode.
+- **Outcome:** target met; round 2 integrated winner is 6.35% faster.
+- **Best:** opcode-specific operand dispatch at campaign commit `f44e592`.
+- **Accepted:** R2-C2 opcode-specific dispatch.
+- **Superseded:** R2-C1 Brent-boundary counter batching (2.88% faster in isolation)
+  and R2-C3 unresolved-cell sentinel (4.49% faster in isolation); not combined
+  after the target was met.
+- **Rejected/below threshold:** R1-C2 packed identity (12.01% slower), R1-C3
+  terminal metadata (0.52% slower), and R1-C1 counter batching (1.16% faster).
+- **Verification:** integrated Release CTest 7/7; exact result/diagnostic parity
+  for lengths 1–7; five-run isolated and integrated timing comparisons; CPU
+  Profiler trace captured and inspected.
 - **Remote:** no pushes or other remote changes.
-- **Worktrees:** candidate worktrees are retained pending campaign cleanup;
-  their branches are retained.
+- **Worktrees:** candidate directories are removed during closeout after the
+  evidence is recorded; candidate and campaign branches are retained. Final
+  code is not merged into local `main`.
