@@ -70,6 +70,45 @@ continues to show snapshot traffic matters.
 
 ## Results
 
-Candidate worktrees and measured results will be recorded below. Candidate
-branches are retained after their worktrees are removed.
+### Round 1
+
+After one warmup per mode, five unprofiled length-7 runs were interleaved in
+round-robin order. Every timed JSON result matched the baseline's semantic
+fields.
+
+| Mode | Runs (seconds) | Median | Change vs baseline | Outcome |
+| --- | --- | ---: | ---: | --- |
+| Baseline | 4.669716, 4.717480, 4.657115, 4.676110, 4.701688 | 4.676110 | — | reference |
+| R1-C1 iterative DFS | 4.570437, 4.580143, 4.497898, 4.504970, 4.509164 | 4.509164 | 3.57% faster | accepted partial best |
+| R1-C2 inline transition | 4.689229, 4.747673, 4.705661, 4.674827, 4.659908 | 4.689229 | 0.28% slower | rejected |
+| R1-C3 lazy winner ID | 4.446352, 4.490884, 4.423897, 4.454455, 4.449148 | 4.449148 | 4.85% faster | promoted |
+
+R1-C1's explicit stack preserves branch snapshots and starts a new Brent
+checkpoint for each sibling; it matched all baseline diagnostic counters for
+lengths 1–7. R1-C2 removed the global result pointer and outlined overflow
+replay, but did not produce a measurable gain. R1-C3 defers winner-ID
+construction until a halt can change or tie the best score; it passed exact
+aggregate parity for lengths 1–7.
+
+R1-C3 was cherry-picked to campaign commit `3b1a204`. The integrated Release
+build passed CTest 7/7. A fresh five-run interleaved check against the
+unchanged `main` baseline measured 4.424374, 4.447876, 4.438970, 4.413269,
+4.418071 s (median 4.424374 s) versus 4.625906, 4.643550, 4.631462,
+4.649137, 4.674851 s (median 4.643550 s): **4.72% faster**. Semantic
+aggregates matched on every run.
+
+The R1-C3 profile took 4.431432 CPU seconds under `sample`. Its top stack
+counts were `known_step` 1,905, `search_branch` 1,029, and `close_branch` 169
+out of 3,103 application frames. This is a sampled profile, not a hardware
+counter measurement. `close_branch`'s share fell from 12.2% to about 5.5%, in
+line with the deferred winner-ID work.
+
+### Round 2 hypothesis
+
+Combine R1-C1's iterative sibling stack with R1-C3's deferred winner-ID work.
+The changes target different sampled costs and touch separate control-flow
+and terminal-accounting regions. Accept only if the combined branch is at
+least 2% faster than the integrated R1-C3 median of 4.424374 s, preserves
+exact aggregates and diagnostic counters, and passes Release CTest. Candidate
+branch: `codex/backtracking-r2-iterative-lazy-2026-12-13`, based on `3b1a204`.
 
