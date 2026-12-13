@@ -8,6 +8,8 @@ export interface CertifiedSuffixRange {
   proofId: "entry-halt-pattern-sound-v1" | "silent-opcode-halt-pattern-sound-v1" | "print-zero-halt-pattern-sound-v1";
   outcome: "halted";
   score: "0" | "1";
+  steps: "1" | "2";
+  accessMask: number;
 }
 
 /**
@@ -30,6 +32,8 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
   const second = Number.parseInt(candidate[1]!, 16);
   let proofId: CertifiedSuffixRange["proofId"] | undefined;
   let score: CertifiedSuffixRange["score"] = "0";
+  let steps: CertifiedSuffixRange["steps"] = "1";
+  let accessMask = 0x0001;
   let rangeEnd: bigint;
   if (first === 0) {
     proofId = "entry-halt-pattern-sound-v1";
@@ -38,12 +42,16 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
     rangeEnd = 1n << 60n;
   } else if (first >= 1 && first <= 7 && second === 0) {
     proofId = "silent-opcode-halt-pattern-sound-v1";
+    steps = "2";
+    accessMask = 0x0003;
     // The silent-opcode/HALT proof constrains only cells 0 and 1. Certify the
     // rest of this leading-byte family at once (2^20 candidate ranges).
     rangeEnd = ((rangeStart >> 56n) + 1n) << 56n;
   } else if (candidate.startsWith("8000000")) {
     proofId = "print-zero-halt-pattern-sound-v1";
     score = "1";
+    steps = "2";
+    accessMask = 0x0007;
     // PRINT at cell 0 reads the fixed zero in cell 1; cell 2 halts. This
     // entire seven-nibble prefix therefore emits one character regardless
     // of the nine cells leased to a client. A known 8,F,0 candidate scores
@@ -53,5 +61,5 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
   if (!proofId) return undefined;
 
   if (rangeEnd > domainEnd || rangeEnd <= rangeStart) return undefined;
-  return { rangeStart, rangeEnd, representativeId, candidateCount: rangeEnd - rangeStart, proofId, outcome: "halted", score };
+  return { rangeStart, rangeEnd, representativeId, candidateCount: rangeEnd - rangeStart, proofId, outcome: "halted", score, steps, accessMask };
 }

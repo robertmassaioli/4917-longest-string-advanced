@@ -64,7 +64,7 @@ export function generalizedCandidateFamilies(
       effectiveLength,
       candidateCount: candidateCount.toString(),
       firstCandidateId,
-      winnerEligible: effectiveLength < 7 || outputCharacters > 15n,
+      winnerEligible: outputCharacters > 0n && (effectiveLength < 7 || outputCharacters > 15n),
     };
   });
 }

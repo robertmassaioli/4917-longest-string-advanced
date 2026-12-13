@@ -67,6 +67,32 @@ test("campaign dispatch state is persisted and reflected in the administrator ov
   assert.equal(campaign.pendingIngestionStatus, "available");
 });
 
+test("campaign administrators can tune bounded ready-range inventory", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, cookies, domain } = fixture;
+  const headers = { Cookie: cookies.admin, Origin: baseUrl, "Content-Type": "application/json" };
+  const invalid = await fetch(`${baseUrl}/api/admin/campaigns/campaign-1/ready-range-target`, { method: "POST", headers,
+    body: JSON.stringify({ target: 9, expectedVersion: 1, reason: "test target bounds" }) });
+  assert.equal(invalid.status, 400);
+  const updated = await fetch(`${baseUrl}/api/admin/campaigns/campaign-1/ready-range-target`, { method: "POST", headers,
+    body: JSON.stringify({ target: 27, expectedVersion: 1, reason: "increase screening buffer" }) });
+  assert.equal(updated.status, 200, await updated.clone().text());
+  assert.equal((await updated.json() as { target: number }).target, 27);
+  assert.equal(domain.readyRangeInventory("campaign-1").target, 27);
+  const stale = await fetch(`${baseUrl}/api/admin/campaigns/campaign-1/ready-range-target`, { method: "POST", headers,
+    body: JSON.stringify({ target: 28, expectedVersion: 1, reason: "stale edit conflict" }) });
+  assert.equal(stale.status, 409, "version checks prevent overwriting another administrator's edit");
+  const events = domain.generalizedCoveragePage("campaign-1");
+  assert.deepEqual(events.items, []);
+  const overview = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: cookies.admin } });
+  const campaign = (await overview.json() as { campaigns: Array<{ readyInventory: { target: number; readyRanges: string; deficit: string;
+    inventoryStatus: string; targetVersion: number; screening: { status: string } } }> }).campaigns[0]!;
+  assert.deepEqual({ target: campaign.readyInventory.target, ready: campaign.readyInventory.readyRanges, deficit: campaign.readyInventory.deficit,
+    state: campaign.readyInventory.inventoryStatus, version: campaign.readyInventory.targetVersion, status: campaign.readyInventory.screening.status },
+  { target: 27, ready: "0", deficit: "27", state: "filling", version: 2, status: "starting" });
+});
+
 test("administrator overview reports campaign-scoped persisted lease and ingestion metrics", async t => {
   const fixture = await setup();
   t.after(fixture.close);

@@ -38,6 +38,7 @@ import type { ApplicationPort } from "../../../../coordinator/core/application-p
 import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
+import { generalizedCandidateFamilies, pageGeneralizedCandidateFamily } from "../../../../coordinator/core/generalized-candidate-family.ts";
 import { SqliteLeaderboardProductStore, type AcceptedLeaderboardProgram } from "../stores/leaderboard-product-store.ts";
 
 const LEASE_REQUEST_RETRY_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -55,6 +56,8 @@ export interface LocalServiceOptions {
   clock?: () => number;
   idFactory?: () => string;
   objectStore?: ObjectStore;
+  /** Runtime mode: lease only ranges already screened into ready_intervals. */
+  preparedCandidateRangesOnly?: boolean;
 }
 
 interface CampaignRow {
@@ -207,9 +210,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #objectStore: ObjectStore;
   readonly #candidateValidation: CandidateRangeValidationService;
   readonly #leaderboardProducts: SqliteLeaderboardProductStore;
+  readonly #preparedCandidateRangesOnly: boolean;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
+    this.#preparedCandidateRangesOnly = options.preparedCandidateRangesOnly ?? false;
     this.#idFactory = options.idFactory ?? randomUUID;
     this.#objectStore = options.objectStore ?? new FileObjectStore(`${path}.objects`);
     this.#db = new Database(path);
@@ -229,7 +234,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         dispatch_paused INTEGER NOT NULL DEFAULT 0 CHECK (dispatch_paused IN (0, 1)),
         dispatch_reason TEXT,
         dispatch_changed_at_ms INTEGER,
-        dispatch_changed_by TEXT
+        dispatch_changed_by TEXT,
+        ready_range_target INTEGER NOT NULL DEFAULT 100 CHECK (ready_range_target BETWEEN 10 AND 10000),
+        generalized_range_count TEXT NOT NULL DEFAULT '0',
+        generalized_candidate_count TEXT NOT NULL DEFAULT '0',
+        ready_range_target_version INTEGER NOT NULL DEFAULT 1
       );
       CREATE TABLE IF NOT EXISTS campaign_admin_events (
         event_id TEXT PRIMARY KEY,
@@ -280,6 +289,57 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       );
       CREATE INDEX IF NOT EXISTS ready_intervals_by_campaign
         ON ready_intervals(campaign_id, created_at_ms, ready_id);
+      CREATE TABLE IF NOT EXISTS candidate_screening_claims (
+        claim_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        start_id TEXT NOT NULL,
+        end_id TEXT NOT NULL,
+        evaluator_build_id TEXT NOT NULL,
+        semantics_revision TEXT NOT NULL,
+        claimed_at_ms INTEGER NOT NULL,
+        lease_expires_at_ms INTEGER NOT NULL,
+        UNIQUE(campaign_id, start_id)
+      );
+      CREATE INDEX IF NOT EXISTS candidate_screening_claims_by_campaign
+        ON candidate_screening_claims(campaign_id, lease_expires_at_ms);
+      CREATE TABLE IF NOT EXISTS generalized_candidate_coverage (
+        coverage_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        range_start TEXT NOT NULL,
+        range_end TEXT NOT NULL,
+        representative_id TEXT NOT NULL,
+        termination TEXT NOT NULL CHECK (termination IN ('halted','cycle')),
+        output_characters TEXT NOT NULL,
+        steps TEXT NOT NULL,
+        access_mask INTEGER NOT NULL,
+        output_operand_mask INTEGER NOT NULL,
+        proof_id TEXT NOT NULL,
+        evaluator_build_id TEXT NOT NULL,
+        semantics_revision TEXT NOT NULL,
+        screened_at_ms INTEGER NOT NULL,
+        UNIQUE(campaign_id, range_start, range_end)
+      );
+      CREATE INDEX IF NOT EXISTS generalized_candidate_coverage_by_campaign
+        ON generalized_candidate_coverage(campaign_id, screened_at_ms, coverage_id);
+      CREATE TABLE IF NOT EXISTS candidate_screening_metrics (
+        campaign_id TEXT PRIMARY KEY REFERENCES campaigns(campaign_id),
+        status TEXT NOT NULL DEFAULT 'starting',
+        last_latency_ms INTEGER,
+        last_screened_at_ms INTEGER,
+        last_error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        timeouts INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS campaign_inventory_events (
+        event_id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
+        actor_account_id TEXT NOT NULL,
+        previous_target INTEGER NOT NULL,
+        target INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        occurred_at_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS lease_requests (
         account_id TEXT NOT NULL,
         request_id TEXT NOT NULL,
@@ -386,8 +446,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     `);
     const campaignColumns = this.#db.prepare("PRAGMA table_info(campaigns)").all() as Array<{ name: string }>;
     for (const [name, definition] of [["dispatch_paused", "INTEGER NOT NULL DEFAULT 0"], ["dispatch_reason", "TEXT"],
-      ["dispatch_changed_at_ms", "INTEGER"], ["dispatch_changed_by", "TEXT"]]) {
+      ["dispatch_changed_at_ms", "INTEGER"], ["dispatch_changed_by", "TEXT"], ["ready_range_target", "INTEGER NOT NULL DEFAULT 100"],
+      ["generalized_range_count", "TEXT NOT NULL DEFAULT '0'"], ["generalized_candidate_count", "TEXT NOT NULL DEFAULT '0'"],
+      ["ready_range_target_version", "INTEGER NOT NULL DEFAULT 1"]]) {
       if (!campaignColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE campaigns ADD COLUMN ${name} ${definition}`);
+    }
+    const inventoryEventColumns = this.#db.prepare("PRAGMA table_info(campaign_inventory_events)").all() as Array<{ name: string }>;
+    for (const [name, definition] of [["previous_target", "INTEGER NOT NULL DEFAULT 100"], ["version", "INTEGER NOT NULL DEFAULT 1"],
+      ["reason", "TEXT NOT NULL DEFAULT 'Legacy inventory target update'"]]) {
+      if (!inventoryEventColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE campaign_inventory_events ADD COLUMN ${name} ${definition}`);
+    }
+    const screeningClaimColumns = this.#db.prepare("PRAGMA table_info(candidate_screening_claims)").all() as Array<{ name: string }>;
+    for (const [name, definition] of [["evaluator_build_id", "TEXT NOT NULL DEFAULT 'legacy'"], ["semantics_revision", "TEXT NOT NULL DEFAULT 'legacy'"]]) {
+      if (!screeningClaimColumns.some(column => column.name === name)) this.#db.exec(`ALTER TABLE candidate_screening_claims ADD COLUMN ${name} ${definition}`);
     }
     const jobColumns = this.#db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>;
     if (!jobColumns.some(column => column.name === "validation_range_id")) this.#db.exec("ALTER TABLE jobs ADD COLUMN validation_range_id TEXT");
@@ -625,6 +696,283 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
   }
 
+  setReadyRangeTarget(input: { campaignId: string; target: number; expectedVersion: number; reason: string; actorAccountId: string }):
+    { campaignId: string; target: number; version: number; changedAt: string } {
+    const campaignId = requireText(input.campaignId, "campaignId");
+    requireText(input.actorAccountId, "actorAccountId");
+    const reason = requireText(input.reason, "reason").trim();
+    if (!Number.isSafeInteger(input.target) || input.target < 10 || input.target > 10_000)
+      throw new RangeError("ready range target must be an integer from 10 through 10000");
+    if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1) throw new RangeError("expectedVersion must be a positive integer");
+    if (reason.length < 3 || reason.length > 500) throw new TypeError("reason must contain between 3 and 500 characters");
+    const now = this.#clock();
+    return this.#db.transaction(() => {
+      const campaign = this.#db.prepare("SELECT length,ready_range_target,ready_range_target_version FROM campaigns WHERE campaign_id=?")
+        .get(campaignId) as { length: number; ready_range_target: number; ready_range_target_version: number } | undefined;
+      if (!campaign) throw new RangeError("campaign does not exist");
+      if (campaign.length !== 16) throw new RangeError("ready range inventory is available only for length-16 campaigns");
+      if (campaign.ready_range_target_version !== input.expectedVersion) throw new RangeError("ready range target changed since it was loaded; refresh and retry");
+      const version = campaign.ready_range_target_version + 1;
+      this.#db.prepare("UPDATE campaigns SET ready_range_target=?,ready_range_target_version=? WHERE campaign_id=? AND ready_range_target_version=?")
+        .run(input.target, version, campaignId, input.expectedVersion);
+      this.#db.prepare(`INSERT INTO campaign_inventory_events(event_id,campaign_id,actor_account_id,previous_target,target,version,reason,occurred_at_ms)
+        VALUES (?,?,?,?,?,?,?,?)`).run(this.#idFactory(), campaignId, input.actorAccountId, campaign.ready_range_target, input.target, version, reason, now);
+      return { campaignId, target: input.target, version, changedAt: isoTime(now) };
+    }).immediate();
+  }
+
+  readyRangeInventory(campaignIdValue: string) {
+    const campaignId = requireText(campaignIdValue, "campaignId");
+    const campaign = this.#db.prepare("SELECT length,ready_range_target,ready_range_target_version,next_id FROM campaigns WHERE campaign_id=?").get(campaignId) as
+      { length: number; ready_range_target: number; ready_range_target_version: number; next_id: string } | undefined;
+    if (!campaign) throw new RangeError("campaign does not exist");
+    const readyRows = this.#db.prepare("SELECT start_id,end_id FROM ready_intervals WHERE campaign_id=?").all(campaignId) as
+      Array<{ start_id: string; end_id: string }>;
+    const readyRanges = readyRows.reduce((sum, row) => sum + (BigInt(row.end_id) - BigInt(row.start_id)) / CANDIDATE_RANGE_SIZE, 0n);
+    const reservedScreeningSlots = (this.#db.prepare("SELECT COUNT(*) AS count FROM candidate_screening_claims WHERE campaign_id=?").get(campaignId) as { count: number }).count;
+    const oldestClaim = this.#db.prepare("SELECT MIN(claimed_at_ms) AS claimed_at_ms FROM candidate_screening_claims WHERE campaign_id=?")
+      .get(campaignId) as { claimed_at_ms: number | null };
+    const coverage = this.#db.prepare("SELECT generalized_range_count,generalized_candidate_count FROM campaigns WHERE campaign_id=?").get(campaignId) as
+      { generalized_range_count: string; generalized_candidate_count: string };
+    const metrics = this.#db.prepare("SELECT status,last_latency_ms,last_screened_at_ms,last_error,attempts,timeouts FROM candidate_screening_metrics WHERE campaign_id=?").get(campaignId) as
+      { status: string; last_latency_ms: number | null; last_screened_at_ms: number | null; last_error: string | null; attempts: number; timeouts: number } | undefined;
+    const totalReady = readyRanges + BigInt(reservedScreeningSlots);
+    const frontierAtEnd = BigInt(campaign.next_id) >= candidateSpaceSize(campaign.length);
+    const inventoryStatus = metrics?.status === "degraded" ? "degraded" : totalReady >= BigInt(campaign.ready_range_target) ? "full" :
+      reservedScreeningSlots > 0 || !frontierAtEnd ? "filling" : readyRanges > 0n ? "below-target" : "exhausted";
+    return { target: campaign.ready_range_target, targetVersion: campaign.ready_range_target_version, readyRanges: readyRanges.toString(), reservedScreeningSlots,
+      deficit: (BigInt(campaign.ready_range_target) > totalReady ? BigInt(campaign.ready_range_target) - totalReady : 0n).toString(),
+      inventoryStatus, generalizedRanges: coverage.generalized_range_count, generalizedCandidates: coverage.generalized_candidate_count, nextCandidateId: campaign.next_id,
+      screening: { status: metrics?.status ?? "starting", lastLatencyMs: metrics?.last_latency_ms ?? null,
+        lastScreenedAt: metrics?.last_screened_at_ms === null || metrics?.last_screened_at_ms === undefined ? null : isoTime(metrics.last_screened_at_ms),
+        oldestClaimAgeMs: oldestClaim.claimed_at_ms === null ? null : Math.max(0, this.#clock() - oldestClaim.claimed_at_ms),
+        lastError: metrics?.last_error ?? null, attempts: metrics?.attempts ?? 0, timeouts: metrics?.timeouts ?? 0 } };
+  }
+
+  recoverCandidateScreeningClaims(): number {
+    const now = this.#clock();
+    return this.#db.transaction(() => {
+      const claims = this.#db.prepare("SELECT claim_id,campaign_id,start_id,end_id FROM candidate_screening_claims WHERE lease_expires_at_ms<=?")
+        .all(now) as Array<{ claim_id: string; campaign_id: string; start_id: string; end_id: string }>;
+      for (const claim of claims) {
+        this.#db.prepare(`INSERT OR IGNORE INTO ready_intervals (ready_id,campaign_id,start_id,end_id,generation,created_at_ms)
+          VALUES (?,?,?,?,'1',?)`).run(this.#idFactory(), claim.campaign_id, claim.start_id, claim.end_id, now);
+        this.#db.prepare("DELETE FROM candidate_screening_claims WHERE claim_id=?").run(claim.claim_id);
+      }
+      return claims.length;
+    }).immediate();
+  }
+
+  claimCandidateScreening(campaignIdValue: string, timeoutMs = 20_000): {
+    claimId: string; campaignId: string; rangeStart: string; rangeEnd: string; representativeId: string; startedAtMs: number;
+    buildId: string; semanticsRevision: string;
+  } | undefined {
+    const campaignId = requireText(campaignIdValue, "campaignId");
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 120_000) throw new RangeError("screening timeout must be 100 to 120000 ms");
+    const now = this.#clock();
+    return this.#db.transaction(() => {
+      const expiredClaims = this.#db.prepare("SELECT claim_id,campaign_id,start_id,end_id FROM candidate_screening_claims WHERE lease_expires_at_ms<=?")
+        .all(now) as Array<{ claim_id: string; campaign_id: string; start_id: string; end_id: string }>;
+      for (const expired of expiredClaims) {
+        this.#insertReadyRange(expired.campaign_id, expired.start_id, expired.end_id, now);
+        this.#db.prepare("DELETE FROM candidate_screening_claims WHERE claim_id=?").run(expired.claim_id);
+      }
+      const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id=?").get(campaignId) as CampaignRow & { ready_range_target: number } | undefined;
+      if (!campaign) throw new RangeError("campaign does not exist");
+      if (campaign.length !== 16) return undefined;
+      const ready = this.#db.prepare("SELECT start_id,end_id FROM ready_intervals WHERE campaign_id=?").all(campaignId) as Array<{ start_id: string; end_id: string }>;
+      const readyCount = ready.reduce((sum, row) => sum + (BigInt(row.end_id) - BigInt(row.start_id)) / CANDIDATE_RANGE_SIZE, 0n);
+      const reserved = (this.#db.prepare("SELECT COUNT(*) AS count FROM candidate_screening_claims WHERE campaign_id=?").get(campaignId) as { count: number }).count;
+      if (readyCount + BigInt(reserved) >= BigInt(campaign.ready_range_target)) return undefined;
+      // The initial policy is one screening evaluator per shared local DB,
+      // even when more than one service process is pointed at that database.
+      // This is a durable bound rather than a per-process semaphore.
+      const globalReservations = (this.#db.prepare("SELECT COUNT(*) AS count FROM candidate_screening_claims").get() as { count: number }).count;
+      if (globalReservations >= 1) return undefined;
+      const endOfSpace = candidateSpaceSize(16);
+      let start = BigInt(campaign.next_id);
+      if (start >= endOfSpace) {
+        this.#db.prepare("INSERT INTO candidate_screening_metrics(campaign_id,status) VALUES (?,'exhausted') ON CONFLICT(campaign_id) DO UPDATE SET status='exhausted'").run(campaignId);
+        return undefined;
+      }
+      if (start % CANDIDATE_RANGE_SIZE !== 0n) throw new Error("campaign screening cursor is not aligned to a full candidate range");
+      // Reuse the checked, broad proof shapes to advance over large trivial regions.
+      for (let skipped = 0; skipped < 64 && start < endOfSpace; skipped++) {
+        const certificate = generalizeCertifiedSuffixRange(16, start);
+        if (!certificate) break;
+        this.#insertGeneralizedCoverage(campaignId, campaign, certificate.rangeStart, certificate.rangeEnd, certificate.representativeId,
+          certificate.outcome, BigInt(certificate.score), BigInt(certificate.steps), certificate.accessMask, 0, certificate.proofId, now);
+        start = certificate.rangeEnd;
+        this.#db.prepare("UPDATE campaigns SET next_id=? WHERE campaign_id=?").run(start.toString(), campaignId);
+      }
+      if (start >= endOfSpace) return undefined;
+      const rangeEnd = start + CANDIDATE_RANGE_SIZE;
+      const claimId = this.#idFactory();
+      this.#db.prepare(`INSERT INTO candidate_screening_claims(claim_id,campaign_id,start_id,end_id,evaluator_build_id,semantics_revision,claimed_at_ms,lease_expires_at_ms)
+        VALUES (?,?,?,?,?,?,?,?)`).run(claimId, campaignId, start.toString(), rangeEnd.toString(), campaign.build_id, campaign.semantics_revision, now, now + timeoutMs);
+      this.#db.prepare("UPDATE campaigns SET next_id=? WHERE campaign_id=?").run(rangeEnd.toString(), campaignId);
+      this.#db.prepare(`INSERT INTO candidate_screening_metrics(campaign_id,status) VALUES (?,'screening')
+        ON CONFLICT(campaign_id) DO UPDATE SET status='screening',last_error=NULL`).run(campaignId);
+      return { claimId, campaignId, rangeStart: start.toString(), rangeEnd: rangeEnd.toString(), representativeId: start.toString(),
+        startedAtMs: now, buildId: campaign.build_id, semanticsRevision: campaign.semantics_revision };
+    }).immediate();
+  }
+
+  completeCandidateScreening(input: { claimId: string; termination: "halted" | "cycle"; outputCharacters: string; steps: string;
+    accessMask: number; outputOperandMask: number; latencyMs: number }): "generalized" | "ready" {
+    const now = this.#clock();
+    for (const [name, value] of [["accessMask", input.accessMask], ["outputOperandMask", input.outputOperandMask]] as const)
+      if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff) throw new RangeError(`${name} must be a uint16`);
+    if (!Number.isSafeInteger(input.latencyMs) || input.latencyMs < 0) throw new RangeError("latencyMs must be non-negative");
+    const outputCharacters = parseDecimalUint(input.outputCharacters, "outputCharacters", UINT64_EXCLUSIVE_END);
+    const steps = parseDecimalUint(input.steps, "steps", UINT64_EXCLUSIVE_END);
+    return this.#db.transaction(() => {
+      const claim = this.#db.prepare("SELECT * FROM candidate_screening_claims WHERE claim_id=?").get(input.claimId) as
+        { claim_id: string; campaign_id: string; start_id: string; end_id: string; lease_expires_at_ms: number;
+          evaluator_build_id: string; semantics_revision: string } | undefined;
+      if (!claim) throw new RangeError("screening claim is no longer active");
+      if (claim.lease_expires_at_ms <= now) throw new RangeError("screening claim expired before finalization");
+      const campaign = this.#db.prepare("SELECT campaign_id,build_id,semantics_revision FROM campaigns WHERE campaign_id=?").get(claim.campaign_id) as
+        { campaign_id: string; build_id: string; semantics_revision: string };
+      if (claim.evaluator_build_id !== campaign.build_id || claim.semantics_revision !== campaign.semantics_revision)
+        throw new RangeError("screening result evaluator identity is stale");
+      const suffixMask = 0xff80;
+      const generalized = (input.accessMask & suffixMask) === 0;
+      if (generalized) this.#insertGeneralizedCoverage(claim.campaign_id, campaign, BigInt(claim.start_id), BigInt(claim.end_id), BigInt(claim.start_id),
+        input.termination, outputCharacters, steps, input.accessMask, input.outputOperandMask, "wasm-access-trace-suffix-untouched-v1", now);
+      else this.#insertReadyRange(claim.campaign_id, claim.start_id, claim.end_id, now);
+      this.#db.prepare("DELETE FROM candidate_screening_claims WHERE claim_id=?").run(claim.claim_id);
+      this.#db.prepare(`INSERT INTO candidate_screening_metrics(campaign_id,status,last_latency_ms,last_screened_at_ms,last_error,attempts)
+        VALUES (?,'ready',?,?,NULL,1) ON CONFLICT(campaign_id) DO UPDATE SET status='ready',last_latency_ms=excluded.last_latency_ms,
+        last_screened_at_ms=excluded.last_screened_at_ms,last_error=NULL,attempts=attempts+1`).run(claim.campaign_id, input.latencyMs, now);
+      return generalized ? "generalized" : "ready";
+    }).immediate();
+  }
+
+  failCandidateScreening(claimId: string, reason: string, timedOut = false): boolean {
+    const now = this.#clock();
+    const safeReason = String(reason).slice(0, 500);
+    return this.#db.transaction(() => {
+      const claim = this.#db.prepare("SELECT * FROM candidate_screening_claims WHERE claim_id=?").get(claimId) as
+        { claim_id: string; campaign_id: string; start_id: string; end_id: string } | undefined;
+      if (!claim) return false;
+      this.#insertReadyRange(claim.campaign_id, claim.start_id, claim.end_id, now);
+      this.#db.prepare("DELETE FROM candidate_screening_claims WHERE claim_id=?").run(claimId);
+      this.#db.prepare(`INSERT INTO candidate_screening_metrics(campaign_id,status,last_error,attempts,timeouts)
+        VALUES (?,'degraded',?,1,?) ON CONFLICT(campaign_id) DO UPDATE SET status='degraded',last_error=?,attempts=attempts+1,
+        timeouts=timeouts+?`).run(claim.campaign_id, safeReason, timedOut ? 1 : 0, safeReason, timedOut ? 1 : 0);
+      return true;
+    }).immediate();
+  }
+
+  generalizedCoveragePage(campaignIdValue: string, options: { limit?: number; cursor?: string } = {}) {
+    const campaignId = requireText(campaignIdValue, "campaignId");
+    const limit = options.limit ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError("limit must be from 1 through 100");
+    let cursor: { screenedAtMs: number; coverageId: string } | undefined;
+    if (options.cursor) {
+      try {
+        const parsed = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")) as { screenedAtMs?: unknown; coverageId?: unknown };
+        if (!Number.isSafeInteger(parsed.screenedAtMs) || typeof parsed.coverageId !== "string") throw new Error();
+        cursor = { screenedAtMs: parsed.screenedAtMs as number, coverageId: parsed.coverageId };
+      } catch { throw new TypeError("generalized coverage cursor is invalid"); }
+    }
+    const rows = this.#db.prepare(`SELECT coverage_id,range_start,range_end,representative_id,termination,output_characters,steps,
+      access_mask,output_operand_mask,proof_id,evaluator_build_id,semantics_revision,screened_at_ms
+      FROM generalized_candidate_coverage WHERE campaign_id=? AND (? IS NULL OR screened_at_ms<? OR (screened_at_ms=? AND coverage_id<?))
+      ORDER BY screened_at_ms DESC,coverage_id DESC LIMIT ?`).all(campaignId, cursor?.screenedAtMs ?? null,
+        cursor?.screenedAtMs ?? null, cursor?.screenedAtMs ?? null, cursor?.coverageId ?? null, limit + 1) as Array<{
+          coverage_id: string; range_start: string; range_end: string; representative_id: string; termination: "halted" | "cycle";
+          output_characters: string; steps: string; access_mask: number; output_operand_mask: number; proof_id: string;
+          evaluator_build_id: string; semantics_revision: string; screened_at_ms: number;
+        }>;
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    const items = page.map(row => {
+      const score = BigInt(row.output_characters);
+      const families = generalizedCandidateFamilies(BigInt(row.range_start), score, BigInt(row.range_end)).map(family => {
+        const normalizedFirstId = family.firstCandidateId === null ? null :
+          (BigInt(family.firstCandidateId) >> BigInt(4 * (16 - family.effectiveLength))).toString();
+        const best = this.#db.prepare("SELECT candidate_id,score FROM verified_bests WHERE semantics_revision=? AND length=?")
+          .get(row.semantics_revision, family.effectiveLength) as { candidate_id: string; score: string } | undefined;
+        const competitive = normalizedFirstId !== null && row.termination === "halted" && family.winnerEligible &&
+          (!best || score > BigInt(best.score) || (score === BigInt(best.score) && BigInt(normalizedFirstId) <= BigInt(best.candidate_id)));
+        return { ...family, firstCandidateId: normalizedFirstId, competitive };
+      });
+      return { coverageId: row.coverage_id, rangeStart: row.range_start, rangeEnd: row.range_end,
+        representativeId: row.representative_id, termination: row.termination, outputCharacters: row.output_characters,
+        steps: row.steps, accessMask: row.access_mask, outputOperandMask: row.output_operand_mask, proofId: row.proof_id,
+        evaluatorBuildId: row.evaluator_build_id, semanticsRevision: row.semantics_revision, screenedAt: isoTime(row.screened_at_ms), families };
+    });
+    const last = page.at(-1);
+    const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({ screenedAtMs: last.screened_at_ms, coverageId: last.coverage_id })).toString("base64url") : null;
+    return { items, nextCursor };
+  }
+
+  generalizedFamilyCandidates(input: { campaignId: string; coverageId: string; effectiveLength: number; offset?: string; limit?: number }): string[] {
+    const row = this.#db.prepare("SELECT range_start,range_end FROM generalized_candidate_coverage WHERE campaign_id=? AND coverage_id=?")
+      .get(requireText(input.campaignId, "campaignId"), requireText(input.coverageId, "coverageId")) as { range_start: string; range_end: string } | undefined;
+    if (!row) throw new RangeError("generalized coverage does not exist");
+    const offsetText = input.offset ?? "0";
+    if (!/^(0|[1-9][0-9]*)$/.test(offsetText)) throw new TypeError("offset must be a canonical non-negative integer");
+    return pageGeneralizedCandidateFamily({ rangeStart: BigInt(row.range_start), rangeEnd: BigInt(row.range_end),
+      effectiveLength: input.effectiveLength, offset: BigInt(offsetText), limit: input.limit ?? 50 })
+      .map(id => (id >> BigInt(4 * (16 - input.effectiveLength))).toString());
+  }
+
+  #insertReadyRange(campaignId: string, startId: string, endId: string, now: number): void {
+    this.#db.prepare(`INSERT OR IGNORE INTO ready_intervals(ready_id,campaign_id,start_id,end_id,generation,created_at_ms)
+      VALUES (?,?,?,?,'1',?)`).run(this.#idFactory(), campaignId, startId, endId, now);
+  }
+
+  #insertGeneralizedCoverage(campaignId: string, campaign: { build_id: string; semantics_revision: string }, rangeStart: bigint, rangeEnd: bigint,
+    representativeId: bigint, termination: "halted" | "cycle", outputCharacters: bigint, steps: bigint, accessMask: number,
+    outputOperandMask: number, proofId: string, now: number): void {
+    const families = generalizedCandidateFamilies(rangeStart, outputCharacters, rangeEnd);
+    const inserted = this.#db.prepare(`INSERT OR IGNORE INTO generalized_candidate_coverage(coverage_id,campaign_id,range_start,range_end,representative_id,
+      termination,output_characters,steps,access_mask,output_operand_mask,proof_id,evaluator_build_id,semantics_revision,screened_at_ms)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(this.#idFactory(), campaignId, rangeStart.toString(), rangeEnd.toString(), representativeId.toString(),
+      termination, outputCharacters.toString(), steps.toString(), accessMask, outputOperandMask, proofId, campaign.build_id, campaign.semantics_revision, now);
+    if (inserted.changes === 1) {
+      const totals = this.#db.prepare("SELECT generalized_range_count,generalized_candidate_count FROM campaigns WHERE campaign_id=?").get(campaignId) as
+        { generalized_range_count: string; generalized_candidate_count: string };
+      this.#db.prepare("UPDATE campaigns SET generalized_range_count=?,generalized_candidate_count=? WHERE campaign_id=?")
+        .run((BigInt(totals.generalized_range_count) + (rangeEnd - rangeStart) / CANDIDATE_RANGE_SIZE).toString(),
+          (BigInt(totals.generalized_candidate_count) + rangeEnd - rangeStart).toString(), campaignId);
+      if (termination === "halted" && outputCharacters > 0n) {
+        for (const family of families) {
+          if (!family.winnerEligible || family.firstCandidateId === null) continue;
+          const candidateId = (BigInt(family.firstCandidateId) >> BigInt(4 * (16 - family.effectiveLength))).toString();
+          this.#recordGeneralizedBest(campaign.semantics_revision, family.effectiveLength, candidateId, outputCharacters, steps, now);
+        }
+      }
+    }
+  }
+
+  #recordGeneralizedBest(semanticsRevision: string, length: number, candidateId: string, score: bigint, steps: bigint, now: number): void {
+    const existingBest = this.#db.prepare("SELECT candidate_id,score FROM verified_bests WHERE semantics_revision=? AND length=?")
+      .get(semanticsRevision, length) as { candidate_id: string; score: string } | undefined;
+    if (existingBest && (score < BigInt(existingBest.score) || (score === BigInt(existingBest.score) && BigInt(candidateId) >= BigInt(existingBest.candidate_id)))) return;
+    const replayId = this.#idFactory();
+    this.#db.prepare(`INSERT INTO replay_jobs(replay_id,semantics_revision,length,candidate_id,claimed_score,state,generation,attempts,
+      next_attempt_at_ms,actual_score,termination,steps,created_at_ms,updated_at_ms)
+      VALUES (?,?,?,?,?,'replayed',1,0,?,?, 'halted',?,?,?)
+      ON CONFLICT(semantics_revision,length,candidate_id,claimed_score) DO UPDATE SET state='replayed',checkpoint=NULL,
+        checkpoint_ref_json=NULL,checkpoint_revision=checkpoint_revision+1,execution_lease_token=NULL,
+        execution_lease_expires_at_ms=NULL,actual_score=excluded.actual_score,termination='halted',steps=excluded.steps,
+        failure_count=0,updated_at_ms=excluded.updated_at_ms`)
+      .run(replayId, semanticsRevision, length, candidateId, score.toString(), now, score.toString(), steps.toString(), now, now);
+    const replay = this.#db.prepare(`SELECT replay_id FROM replay_jobs WHERE semantics_revision=? AND length=? AND candidate_id=? AND claimed_score=?`)
+      .get(semanticsRevision, length, candidateId, score.toString()) as { replay_id: string };
+    this.#db.prepare(`INSERT INTO replay_witnesses(replay_id,actual_score,steps,replayed_at_ms) VALUES (?,?,?,?)
+      ON CONFLICT(replay_id) DO UPDATE SET actual_score=excluded.actual_score,steps=excluded.steps,replayed_at_ms=excluded.replayed_at_ms`)
+      .run(replay.replay_id, score.toString(), steps.toString(), now);
+    this.#db.prepare(`INSERT INTO verified_bests(semantics_revision,length,candidate_id,score,replay_id,updated_at_ms) VALUES (?,?,?,?,?,?)
+      ON CONFLICT(semantics_revision,length) DO UPDATE SET candidate_id=excluded.candidate_id,score=excluded.score,
+        replay_id=excluded.replay_id,updated_at_ms=excluded.updated_at_ms`)
+      .run(semanticsRevision, length, candidateId, score.toString(), replay.replay_id, now);
+  }
+
   /** Read campaign-scoped operational counters from durable local SQLite state. */
   campaignOperationalSummary(campaignIdValue: string): {
     observedAt: string; activeLeases: number; expiredLeases: number; pendingIngestion: number;
@@ -832,7 +1180,16 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const campaignEnd = candidateSpaceSize(campaign.length);
       let campaignCursor = BigInt(campaign.next_id);
       let intervalStart = queuedValidation ? BigInt(queuedValidation.start_id) : ready ? BigInt(ready.start_id) : campaignCursor;
-      while (!queuedValidation && !ready && intervalStart < campaignEnd) {
+      if (this.#preparedCandidateRangesOnly && campaign.length === 16 && !queuedValidation && !ready) {
+        const screening = this.#db.prepare("SELECT COUNT(*) AS count FROM candidate_screening_claims WHERE campaign_id=?").get(campaignId) as { count: number };
+        const active = this.#db.prepare(`SELECT COUNT(*) AS count FROM jobs j LEFT JOIN returned_jobs r ON r.job_id=j.job_id
+          WHERE j.campaign_id=? AND j.state='leased' AND r.job_id IS NULL AND j.lease_expires_at_ms>?`).get(campaignId, now) as { count: number };
+        const pendingValidation = this.#db.prepare(`SELECT COUNT(*) AS count FROM validation_jobs v JOIN jobs j ON j.validation_range_id=v.range_id
+          WHERE j.campaign_id=? AND v.state IN ('queued','running')`).get(campaignId) as { count: number };
+        return intervalStart < campaignEnd || screening.count > 0 || active.count > 0 || pendingValidation.count > 0
+          ? { status: "waiting" } : { status: "exhausted" };
+      }
+      while ((!this.#preparedCandidateRangesOnly || campaign.length !== 16) && !queuedValidation && !ready && intervalStart < campaignEnd) {
         const certificate = generalizeCertifiedSuffixRange(campaign.length, intervalStart);
         if (!certificate) break;
         this.#db.prepare("UPDATE campaigns SET next_id = ? WHERE campaign_id = ? AND next_id = ?")

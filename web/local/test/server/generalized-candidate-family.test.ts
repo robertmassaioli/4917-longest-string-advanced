@@ -10,7 +10,7 @@ test("generalized suffix accounting partitions the full range by effective lengt
   assert.equal(families.length, 16);
   assert.equal(families[1]?.candidateCount, "1");
   assert.equal(families[1]?.firstCandidateId, rangeStart.toString());
-  assert.equal(families[1]?.winnerEligible, true);
+  assert.equal(families[1]?.winnerEligible, false, "zero-output candidates cannot be winners");
   assert.equal(families[7]?.effectiveLength, 8);
   assert.equal(families[7]?.candidateCount, "15");
   assert.equal(families[8]?.effectiveLength, 9);
@@ -48,4 +48,6 @@ test("invalid generalized range and paging bounds are rejected", () => {
 test("certified PRINT-zero suffix family keeps its one-character score", () => {
   const certificate = generalizeCertifiedSuffixRange(16, 0x8000000n << 36n);
   assert.equal(certificate?.score, "1");
+  assert.equal(certificate?.steps, "2");
+  assert.equal(certificate?.accessMask, 0x0007);
 });

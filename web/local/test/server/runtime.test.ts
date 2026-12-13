@@ -36,7 +36,7 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   const wasmDirectory = join(staticDirectory, "wasm");
   await mkdir(wasmDirectory, { recursive: true });
   for (const asset of ["index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js",
-    "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
+    "upload-queue.js", "assigned-unit-backend.js", "assigned-cpu-progress.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
     "wasm-completion-worker.js", "wide-gpu-reduction.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl"]) {
     const sourceRoot = ["index.html", "app.js"].includes(asset)
       ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");
@@ -119,6 +119,26 @@ test("runtime provisions and advertises exactly the campaigns in its manifest", 
   });
   assert.equal(unsupportedRun.status, 401);
   assert.equal(unsupportedRun.headers.get("content-type"), "application/protobuf");
+});
+
+test("runtime background screening prepares candidate inventory without a lease request", async context => {
+  const f = await fixture(context, [{ campaignId: "longest-program-search-v1", length: 16 }]);
+  const databasePath = join(f.directory, "screening.sqlite");
+  const runtime = await startLocalRuntime({ projectRoot: ROOT, databasePath, objectDirectory: join(f.directory, "objects"),
+    evaluatorManifestPath: f.manifestPath, nativeWorkerPath: NATIVE, port: 0,
+    replaySupervisorFactory: () => ({ start() {}, stop: async () => {} }) });
+  context.after(async () => { await runtime.close(); });
+  const observer = new LocalDomainService(databasePath);
+  context.after(() => observer.close());
+  const deadline = Date.now() + 5_000;
+  let inventory = observer.readyRangeInventory("longest-program-search-v1");
+  while (inventory.screening.attempts === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    inventory = observer.readyRangeInventory("longest-program-search-v1");
+  }
+  assert.ok(inventory.screening.attempts > 0, "the Node WASM screening worker completed a representative");
+  assert.ok(BigInt(inventory.generalizedRanges) > 0n || BigInt(inventory.readyRanges) > 0n,
+    "screening either recorded generalized coverage or made a full ready range");
 });
 
 test("runtime starts contribution snapshot refresh immediately and awaits it before closing SQLite", async context => {

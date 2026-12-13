@@ -34,7 +34,25 @@ export type LocalApiService = ApplicationPort & {
   campaignOperationalSummary?: (campaignId: string) => CampaignOperationalSummary | Promise<CampaignOperationalSummary>;
   campaignDispatchState?: (campaignId: string) => { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined;
   setCampaignDispatch?: (input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }) => unknown;
+  readyRangeInventory?: (campaignId: string) => ReadyRangeInventory;
+  setReadyRangeTarget?: (input: { campaignId: string; target: number; expectedVersion: number; reason: string; actorAccountId: string }) => unknown;
+  generalizedCoveragePage?: (campaignId: string, options?: { limit?: number; cursor?: string }) => unknown;
+  generalizedFamilyCandidates?: (input: { campaignId: string; coverageId: string; effectiveLength: number; offset?: string; limit?: number }) => string[];
 };
+
+export interface ReadyRangeInventory {
+  target: number;
+  targetVersion: number;
+  readyRanges: string;
+  reservedScreeningSlots: number;
+  deficit: string;
+  inventoryStatus: "filling" | "full" | "degraded" | "exhausted" | "below-target";
+  generalizedRanges: string;
+  generalizedCandidates: string;
+  nextCandidateId: string;
+  screening: { status: string; lastLatencyMs: number | null; lastScreenedAt: string | null; oldestClaimAgeMs: number | null;
+    lastError: string | null; attempts: number; timeouts: number };
+}
 
 export interface CampaignOperationalSummary {
   observedAt: string;
