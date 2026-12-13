@@ -1,6 +1,7 @@
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
+import { loadLastSpeedTest, saveLastSpeedTest } from "../../../speed-test-storage.js";
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
   PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 
@@ -17,6 +18,10 @@ const initialState = {
 
 export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, onDeviceProgress } = {}) {
   let state = structuredClone(initialState);
+  const savedSpeedTest = loadLastSpeedTest();
+  if (savedSpeedTest) state.speedTest = { state: "complete", result: savedSpeedTest, error: "", progress: null,
+    histories: { cpu: savedSpeedTest.cpu?.history ?? [], "cpu-multicore": savedSpeedTest.cpuMulticore?.history ?? [],
+      webgpu: savedSpeedTest.gpu?.history ?? [] }, restoredFromStorage: true };
   let listeners = new Set();
   let cancelled = false;
   let deviceCheckAbort;
@@ -271,8 +276,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
           } }); },
         });
         if (!cancelled) {
-          try { globalThis.localStorage?.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
-          catch { /* The result remains available in memory for this page. */ }
+          const persistedResult = saveLastSpeedTest(result) || result;
           if (result.recommendedBackend) {
             try {
               const key = "p18-run-configuration-v1";
@@ -290,7 +294,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
               }
             } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
           }
-          update({ speedTest: { state: "complete", result, error: "", progress: null,
+          update({ speedTest: { state: "complete", result: persistedResult, error: "", progress: null,
             histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
           return result;
         }

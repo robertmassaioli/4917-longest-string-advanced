@@ -6,6 +6,7 @@ import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
 import { DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
 import { ApiError, CampaignListResponse, ConfigurationResponse, runsProtobuf } from "./protobuf-api.js";
+import { loadLastSpeedTest, isSuccessfulSpeedTestResult } from "./speed-test-storage.js";
 
 const output = document.querySelector("#output");
 const start = document.querySelector("#start");
@@ -53,7 +54,6 @@ if (solveUploadStatus && !solveUploadStatus.textContent.trim())
 const accountIsSignedIn = () => document.querySelector(".site-shell")?.dataset.accountState === "signed-in";
 const solveRunStorageKey = "p18-browser-solve-run-v3";
 const solveConfigurationStorageKey = "p18-run-configuration-v1";
-const lastSpeedTestStorageKey = "p18-last-speed-test-v1";
 const legacySolveRunStorageKeys = ["p18-demo-length-2-run-v2"];
 const solveGuestStorageKey = "p18-browser-guest-v2";
 const legacySolveGuestStorageKeys = ["p18-demo-length-2-guest-v1"];
@@ -161,11 +161,7 @@ async function protobufHttpError(response) {
 }
 
 function bestSavedSpeedTest() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(lastSpeedTestStorageKey) ?? "null");
-    if (saved) return saved;
-  } catch { /* Use the in-memory result if storage is unavailable or invalid. */ }
-  return activeSpeedTestResult;
+  return loadLastSpeedTest() ?? (isSuccessfulSpeedTestResult(activeSpeedTestResult) ? activeSpeedTestResult : null);
 }
 
 function remainingScheduleWindowMs(schedule, now = new Date()) {

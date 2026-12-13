@@ -49,10 +49,6 @@ function RoutedApp() {
         const result = savedSpeedTest ?? await controller.runSpeedTest();
         if (preflightDecision.current !== request) return;
         if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
-        if (!savedSpeedTest) {
-          try { localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
-          catch { /* The result remains available for this run if browser storage is unavailable. */ }
-        }
         const plan = planCandidateBatch({ ...event.detail.planOptions, speedTest: result });
         setRunPreflight({ state: "ready", plan, progress: null, reusedSavedSpeedTest: Boolean(savedSpeedTest) });
         preflightDecision.current = { ...request, result, plan };

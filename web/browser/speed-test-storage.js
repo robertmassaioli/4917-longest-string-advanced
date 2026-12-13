@@ -1,0 +1,45 @@
+export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v1";
+
+function isBackendResult(value) {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== "object" || Array.isArray(value)) return false;
+  if (value.rate !== undefined && (!Number.isFinite(value.rate) || value.rate < 0)) return false;
+  if (value.elapsedSeconds !== undefined && (!Number.isFinite(value.elapsedSeconds) || value.elapsedSeconds < 0)) return false;
+  if (value.history !== undefined && (!Array.isArray(value.history) || value.history.length > 301 ||
+    !value.history.every(point => point && Number.isFinite(point.elapsedSeconds) && point.elapsedSeconds >= 0 &&
+      Number.isFinite(point.candidatesPerSecond) && point.candidatesPerSecond >= 0))) return false;
+  return true;
+}
+
+export function isSuccessfulSpeedTestResult(result) {
+  if (!result || typeof result !== "object" || Array.isArray(result) ||
+    !["gpu", "cpu"].includes(result.recommendedBackend) ||
+    !Number.isInteger(result.cpuWorkers) || result.cpuWorkers < 1 || result.cpuWorkers > 8 ||
+    !isBackendResult(result.gpu) || !isBackendResult(result.cpu) || !isBackendResult(result.cpuMulticore)) return false;
+  const winner = result.recommendedBackend === "gpu" ? result.gpu
+    : result.fastestCpuBackend === "cpu-multicore" ? result.cpuMulticore : result.cpu;
+  return Number.isFinite(winner?.rate) && winner.rate > 0;
+}
+
+export function loadLastSpeedTest(storage) {
+  try {
+    const source = storage ?? globalThis.localStorage;
+    const value = JSON.parse(source?.getItem(LAST_SPEED_TEST_STORAGE_KEY) ?? "null");
+    return isSuccessfulSpeedTestResult(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSpeedTest(result, storage) {
+  if (!isSuccessfulSpeedTestResult(result)) return false;
+  try {
+    const target = storage ?? globalThis.localStorage;
+    if (!target) return false;
+    const stored = { ...result, savedAt: Date.now() };
+    target.setItem(LAST_SPEED_TEST_STORAGE_KEY, JSON.stringify(stored));
+    return stored;
+  } catch {
+    return false;
+  }
+}
