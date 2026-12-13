@@ -56,7 +56,7 @@ export interface CanonicalUnitResult {
     pruned: DecimalUint;
     errors: DecimalUint;
   };
-  /** Best score and complete tied winners, grouped by each candidate's effective program length. */
+  /** Best score and complete tied set among retained winners, grouped by effective program length. */
   winnersByLength: Record<string, {
     bestScore: DecimalUint;
     /** Complete claimed tie set, sorted by candidate ID; never a first/count-only summary. */
@@ -324,8 +324,6 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
     winnersByLength[key] = { bestScore, winners };
   }
   if (winnerCount > counts.halted) throw new RangeError("reported winner set cannot exceed the halted candidate count");
-  if ((counts.halted === 0n) !== (winnerCount === 0n))
-    throw new RangeError("winnersByLength must be empty exactly when no candidate halted");
 
   return {
     protocolVersion: DOMAIN_PROTOCOL_VERSION,
