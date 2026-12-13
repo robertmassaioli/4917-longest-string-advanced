@@ -3,7 +3,7 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1 is decided; recommendations in Q2–Q6
+control are requested behavior. Q1–Q2 are decided; recommendations in Q3–Q6
 remain open. They do not turn the requested illustrative target of 100 into a
 validated capacity requirement. The design below describes the recommended
 options and calls out the remaining operating-policy choices.
@@ -43,17 +43,22 @@ browser; do not partition it into smaller or non-contiguous assignments.
 being a winner, and a represented family may contain concrete programs at
 several effective lengths.
 
-**Worked example:** A halted family scores one and contains both zero-padded
-short programs and full length-16 programs. Storing only its representative
-loses tied winners and effective-length counts, even if a later campaign
-incumbent scores more.
+**Worked example:** For the fixed prefix `1100000`, the all-zero nine-nibble
+suffix represents the effective length-2 program `11`. If every suffix cell
+is untouched, any suffix variant has the same output. Nonzero suffix variants
+also represent longer effective lengths and must be compared with the winner
+baseline for each such length.
 
 **Options:**
 
-- **A — Persist a compact family result and aggregate exact per-length
-  counts.** Keep coverage separate from winner records; retain the family
-  predicate, score, exact counts, and all tied identities in compact form so
-  the existing result contract remains reproducible.
+- **A — Apply the representative score to every represented effective
+  length.** Record the all-zero suffix at its canonical effective length;
+  derive exact counts and candidate-ID predicates for longer lengths, compare
+  the unchanged score with each length's winner baseline, and apply the
+  existing rule that outputs of 15 characters or fewer are not winners for
+  program lengths of at least 7. Store winning family membership compactly so
+  counts, minimum IDs, and paged winner identities remain exact without
+  expanding billions of IDs.
 - **B — Skip only families already proven unable to affect any published
   result.** Retain coverage and exact outcomes, but defer a generalized winner
   store. This restricts useful skips until per-length incumbents are established
@@ -62,6 +67,17 @@ incumbent scores more.
 **Recommendation: A.** It makes the server's coverage complete and independent
 of allocation order. Do not mark a family covered until its outcome has been
 aggregated under the existing result contract.
+
+**Decision (Robert, 2026-12-13): A accepted.** Evaluate the representative
+once with the nine suffix nibbles set to zero. If the exact access trace proves
+the suffix untouched, use that output score for every effective length
+represented by suffix variants. Keep the all-zero candidate at its actual
+trimmed effective length (length 2 in this example); for every longer length,
+compare the same score against that length's incumbent. For lengths at least
+7, do not retain winners when the output is 15 characters or shorter. Coverage
+and outcome counts still include those candidates. Represent tied winning
+families compactly, with exact counts and paging, rather than writing each
+candidate ID as a row.
 
 ### Q3. Which evaluator should run the access trace on the local server?
 
@@ -352,13 +368,18 @@ express this family compactly and reproduce that contract, extend them before
 marking the range complete (Q2). Do not expand billions of IDs in a transaction.
 
 For one complete seven-plus-nine range, the zero suffix contributes one
-candidate at the representative's effective length (at most seven). For each
-length `L` from 8 through 16, exactly `15 × 16^(L - 8)` suffix assignments have
-effective length `L`; these counts plus the representative sum to `16^9`.
-Use this partition for exact family accounting, and derive each length's tied
-IDs/minimum from its predicate rather than assigning the zero-suffix
-representative to every length. A compact proof span covering multiple prefixes
-needs the corresponding exact partition over its larger bounds.
+candidate at the representative's actual trimmed effective length (at most
+seven). For each length `L` from 8 through 16, exactly
+`15 × 16^(L - 8)` suffix assignments have effective length `L`; these counts
+plus the representative sum to `16^9`. Length 8 is included because the first
+variable suffix nibble can be nonzero and the domain's effective-length rule
+trims zero padding from the low-order end. The requested examples of lengths
+9 and 10 are included as well. Apply the score threshold and per-length
+incumbent comparison independently to each length. Use the partition for
+exact family accounting and derive each length's winning IDs/minimum from its
+predicate rather than assigning the zero-suffix ID to every length. A compact
+proof span covering multiple prefixes needs the corresponding exact partition
+over its larger bounds.
 
 For a range in which the seven-nibble prefix is `8000000`, for example, the
 representative is `8000000000000000`. If its exact trace confirms that cells
@@ -591,10 +612,13 @@ this document review does not execute them.
 - Assert every dynamic skip covers exactly one aligned `16^9` family,
   never overlaps a leased or previously covered range, and updates the cursor
   once. Exercise crash recovery and duplicate screening completion.
-- For skipped families, verify exact totals and per-effective-length winner
-  counts match an ungeneralized reference over smaller analogue domains and
-  independently calculated suffix predicates. Confirm the least winner ID is
-  unchanged.
+- For skipped families, verify the representative's score is compared
+  independently against each represented effective-length incumbent, the
+  all-zero candidate stays at its trimmed length, and outputs of 15 characters
+  or fewer are excluded as winners for lengths at least 7. Check exact counts
+  for lengths 8–16 against an ungeneralized reference over smaller analogue
+  domains; verify compact tied-family count/minimum/pagination and independently
+  calculated suffix predicates.
 - Start the service without any lease traffic. With enough dispatchable
   prefixes, observe inventory reach the configured target. Generalized ranges
   do not count toward it. Consume one range and verify a background refill;
@@ -662,4 +686,4 @@ this document review does not execute them.
   and the benchmark shows a repeatable end-to-end improvement.
 
 **Implementation status:** Not started. Proposal review only; operating-policy
-recommendations in Q1–Q6 remain subject to acceptance.
+recommendations in Q3–Q6 remain subject to acceptance.
