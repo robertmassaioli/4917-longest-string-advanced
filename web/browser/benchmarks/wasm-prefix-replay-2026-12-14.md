@@ -21,14 +21,15 @@ IDs matched in every interval. Raw output is in
 | 305,135,616 (`0x12300000`) | 306,184,192 | 231,747 / 816,829 / 0 / 0 | 80.93 ms | 1,722.76 ms | 21.3× |
 | 4,275,044,352 (`0xfed00000`) | 4,276,092,928 | 227,236 / 821,340 / 0 / 0 | 37.56 ms | 1,459.95 ms | 38.9× |
 
-Across the 3,145,728 sampled candidates, prefix replay averaged 46.72 ms per
-million candidates (about 21.4 million/s); the existing per-ID path averaged
-1,499.87 ms per million (about 0.667 million/s). Linear extrapolation over the
-full 68,719,476,736-candidate suffix gives approximately **51.0 minutes** for
-prefix replay and **27.3 hours** for the per-ID path. These are projections
-from three disjoint 1M samples, not exhaustive measurements; execution cost
-varies by interval. The full WASM range was not run because the projection is
-above the 10–15 minute feasibility cutoff.
+Across the 3,145,728 sampled candidates, the average 1,048,576-ID block took
+46.72 ms with prefix replay and 1,499.87 ms with the existing per-ID path.
+That is approximately **22.44 million/s** and **0.699 million/s** respectively,
+or a 32.1× speedup when weighted across all three blocks. Linear extrapolation
+over the full 68,719,476,736-candidate suffix gives approximately **51.0
+minutes** for prefix replay and **27.3 hours** for the per-ID path. These are
+projections from three disjoint 1M samples, not exhaustive measurements;
+execution cost varies by interval. The full WASM range was not run because the
+projection is above the 10–15 minute feasibility cutoff.
 
 For context, the saved full-range GPU benchmark processed the same DEADBEE
 suffix in **284.8 seconds** at **241.3 million candidates/s**, with zero CPU
