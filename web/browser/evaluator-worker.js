@@ -10,7 +10,22 @@ import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
 
 let machinePromise;
 let cancelled = false;
+let tracePerformanceEnabled = false;
+let traceMeasureSequence = 0;
 const cancelWaiters = new Set();
+
+function traceStart(label) {
+  if (!tracePerformanceEnabled) return null;
+  const name = `4917 ${label} ${++traceMeasureSequence}`;
+  performance.mark(`${name}:start`);
+  return name;
+}
+
+function traceEnd(name) {
+  if (!name) return;
+  performance.mark(`${name}:end`);
+  performance.measure(name, `${name}:start`, `${name}:end`);
+}
 
 function waitForJobsOrCancel(jobs) {
   if (cancelled) return Promise.resolve(false);
@@ -642,12 +657,16 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       pass.dispatchWorkgroups(groupCount);
       pass.end();
       encoder.copyBufferToBuffer(tileSummaries, 0, summaryReadback, 0, batchSummaryBytes);
+      const readbackTrace = traceStart("WebGPU search submit to summary readback");
       device.queue.submit([encoder.finish()]);
       const mappedSuccessfully = await waitForGpuReadback(summaryReadback.mapAsync(GPUMapMode.READ).then(() => true));
+      traceEnd(readbackTrace);
       if (!mappedSuccessfully) return { stop: "cancelled" };
       summaryMapped = true;
       const summaryStarted = performance.now();
+      const mergeTrace = traceStart("WebGPU summary merge");
       const summary = mergeWideGpuTileSummaries(new Uint32Array(summaryReadback.getMappedRange()), groupCount);
+      traceEnd(mergeTrace);
       gpuSummaryMs += performance.now() - summaryStarted;
       summaryReadback.unmap();
       summaryMapped = false;
@@ -682,17 +701,21 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       scatterPass.end();
       encoder.copyBufferToBuffer(compactRecords, 0, compactReadback, 0, count * 8);
       encoder.copyBufferToBuffer(scanData, 0, scanReadback, 0, groupCount * 8 + 4);
+      const readbackTrace = traceStart("WebGPU compaction submit to readback");
       device.queue.submit([encoder.finish()]);
       const completed = await waitForGpuReadback(Promise.all([
         compactReadback.mapAsync(GPUMapMode.READ), scanReadback.mapAsync(GPUMapMode.READ),
       ]).then(() => true));
+      traceEnd(readbackTrace);
       if (!completed) return { stop: "cancelled" };
       compactMapped = true;
       scanMapped = true;
       const scan = new Uint32Array(scanReadback.getMappedRange());
       const outputCount = scan[groupCount * 2];
       if (outputCount > count) throw new Error(`WebGPU compacted ${outputCount} results from ${count} candidates`);
+      const copyTrace = traceStart("WebGPU compacted result copy");
       const compacted = Uint32Array.from(new Uint32Array(compactReadback.getMappedRange(), 0, outputCount * 2));
+      traceEnd(copyTrace);
       compactReadback.unmap();
       compactMapped = false;
       scanReadback.unmap();
@@ -723,6 +746,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
     }, Math.min(1_000, heartbeatMs));
     for (let batchStart = start; batchStart < end;) {
+      const batchTrace = traceStart("WebGPU batch host processing");
       const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
       phase = "webgpu-batch";
       const result = await dispatchSearch(batchStart, count);
@@ -767,6 +791,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       phase = "webgpu-batch";
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
       await new Promise(resolve => setTimeout(resolve, 0));
+      traceEnd(batchTrace);
     }
     const reason = stopCheck();
     if (reason) return { [reason]: true };
@@ -921,6 +946,8 @@ self.onmessage = async ({ data }) => {
     return;
   }
   cancelled = false;
+  tracePerformanceEnabled = data.type === "solve-unit" && data.tracePerformance === true;
+  const taskTrace = traceStart("solve-unit worker task");
   try {
     if (data.type === "search") {
       if (!Number.isInteger(data.length) || data.length < 1 || data.length > 8)
@@ -958,5 +985,8 @@ self.onmessage = async ({ data }) => {
     if (!cpu.cancelled) self.postMessage({ type: "result", backend: "wasm", gpu, ...cpu });
   } catch (error) {
     self.postMessage({ type: "error", message: error?.stack || String(error) });
+  } finally {
+    traceEnd(taskTrace);
+    tracePerformanceEnabled = false;
   }
 };

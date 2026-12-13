@@ -158,6 +158,21 @@ now certifies and skips that prefix because every suffix member prints only
 the server allocator. Large samples on this prefix also return one tied result
 per candidate and can consume substantial browser memory.
 
+To capture a Chrome Performance trace for the final repeat, pass `--trace=` with
+an output path:
+
+```sh
+npm run benchmark:gpu:length16 -- --prefix=deadbee --count=100000000 \
+  --repeats=3 --intensity=high --trace=playwright-report/gpu-trace.json
+```
+
+The trace captures worker execution, user-timing phase labels, browser/V8
+activity, and available GPU/Viz events. Open the JSON from Chrome DevTools'
+Performance panel. Tracing adds overhead, so use an ordinary benchmark run for
+throughput comparisons; use the trace to find CPU aggregation, GPU readback,
+and between-batch delays. The trace file is written under the ignored
+`playwright-report/` directory by default in this example.
+
 `test:all` runs browser controller/helper `node:test` cases, then
 `web/local`'s service/evaluator suite, then the ordinary Playwright `app` and
 `service` projects. The local suite builds the native replay worker, WASM
