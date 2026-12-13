@@ -1,5 +1,6 @@
 export const WIDE_GPU_TILE_SIZE = 256;
 export const WIDE_GPU_SUMMARY_WORDS_PER_TILE = 21;
+const WIDE_GPU_PROFILE_SUMMARY_WORDS_PER_TILE = 22;
 export const WIDE_GPU_MAX_BATCH_SIZE = 1_048_576;
 export const WIDE_GPU_SECOND_PASS_BUDGET = 4096;
 const WORD_BYTES = Uint32Array.BYTES_PER_ELEMENT;
@@ -68,7 +69,7 @@ export function canSkipWideGpuCompaction(bestByLength, winnersByLength, minimumE
 }
 
 /** Calculate the maximum scratch allocations for one bounded candidate batch. */
-export function wideGpuBatchLayout(count) {
+export function wideGpuBatchLayout(count, includeTileMaxFloydRounds = false) {
   if (!Number.isInteger(count) || count < 1 || count > WIDE_GPU_MAX_BATCH_SIZE)
     throw new RangeError(`wide GPU batch count must be from 1 through ${WIDE_GPU_MAX_BATCH_SIZE}`);
   const tileCount = Math.ceil(count / WIDE_GPU_TILE_SIZE);
@@ -76,26 +77,30 @@ export function wideGpuBatchLayout(count) {
     count,
     tileCount,
     candidateBytes: count * WORD_BYTES,
-    summaryBytes: tileCount * WIDE_GPU_SUMMARY_WORDS_PER_TILE * WORD_BYTES,
+    summaryBytes: tileCount * (includeTileMaxFloydRounds ? WIDE_GPU_PROFILE_SUMMARY_WORDS_PER_TILE : WIDE_GPU_SUMMARY_WORDS_PER_TILE) * WORD_BYTES,
     scanBytes: (tileCount * 2 + 1) * WORD_BYTES,
     compactBytes: count * 2 * WORD_BYTES,
   };
 }
 
-/** Merge each tile's [pruned, halted, cycled, errors, unresolved, 16 maxima]. */
-export function mergeWideGpuTileSummaries(words, tileCount) {
-  const requiredWords = tileCount * WIDE_GPU_SUMMARY_WORDS_PER_TILE;
+/** Merge each tile's [5 outcomes, 16 maxima, profiling-only max Floyd rounds]. */
+export function mergeWideGpuTileSummaries(words, tileCount, includeTileMaxFloydRounds = false) {
+  const wordsPerTile = includeTileMaxFloydRounds ? WIDE_GPU_PROFILE_SUMMARY_WORDS_PER_TILE : WIDE_GPU_SUMMARY_WORDS_PER_TILE;
+  const requiredWords = tileCount * wordsPerTile;
   if (!Number.isInteger(tileCount) || tileCount < 1 || words.length < requiredWords)
     throw new RangeError("wide GPU tile summary buffer is shorter than its declared tile count");
   const outcomes = new Array(5).fill(0);
   const bestByLength = new Uint32Array(16);
+  const tileMaxFloydRounds = includeTileMaxFloydRounds ? new Uint32Array(tileCount) : null;
   for (let tile = 0; tile < tileCount; tile++) {
-    const base = tile * WIDE_GPU_SUMMARY_WORDS_PER_TILE;
+    const base = tile * wordsPerTile;
     for (let status = 0; status < outcomes.length; status++) outcomes[status] += words[base + status];
     for (let length = 0; length < 16; length++)
       bestByLength[length] = Math.max(bestByLength[length], words[base + 5 + length]);
+    if (tileMaxFloydRounds) tileMaxFloydRounds[tile] = words[base + 21];
   }
-  return { outcomes, pendingCount: outcomes[4], bestByLength };
+  return { outcomes, pendingCount: outcomes[4], bestByLength,
+    ...(tileMaxFloydRounds ? { tileMaxFloydRounds } : {}) };
 }
 
 /** Decode a stable GPU compaction row without losing a wide candidate ID. */

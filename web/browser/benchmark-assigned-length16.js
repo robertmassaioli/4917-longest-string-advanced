@@ -85,6 +85,7 @@ async function captureTrace(page, outputPath, run, metadata) {
       capturedAt: new Date().toISOString(),
       traceDataLossOccurred: traceComplete.dataLossOccurred ?? false,
       runError: failure?.message ?? null,
+      gpuTimestampProfile: result?.gpuTimestampProfile ?? null,
     } })}\n`);
     process.stderr.write(`Saved Chrome Performance trace: ${outputPath} (${traceEvents.length} events)\n`);
     if (failure) throw failure;
@@ -117,8 +118,10 @@ let browser;
 let progressTimer;
 try {
   const origin = await serverOrigin;
+  const webGpuDeveloperFeaturesEnabled = tracePath !== null && backend === "gpu";
   browser = await chromium.launch({ headless: true,
-    args: ["--enable-unsafe-webgpu", "--use-angle=metal"] });
+    args: ["--enable-unsafe-webgpu", "--use-angle=metal",
+      ...(webGpuDeveloperFeaturesEnabled ? ["--enable-webgpu-developer-features"] : [])] });
   const page = await browser.newPage();
   let ready = false;
   for (let attempt = 0; attempt < 40 && !ready; ++attempt) {
@@ -210,6 +213,8 @@ try {
         platform: process.platform,
         nodeVersion: process.version,
         commit,
+        gpuTimestampProfileRequested: backend === "gpu",
+        webGpuDeveloperFeaturesEnabled,
       })
       : await run());
   }
@@ -253,6 +258,7 @@ try {
         compaction: runs.at(-1).gpuCompactionMs,
         exactWasmFallback: runs.at(-1).wasmFallbackMs,
       } : null,
+      gpuTimestampProfile: runs.at(-1).gpuTimestampProfile ?? null,
       heartbeatMessages,
       progressMessages: runs.at(-1).progressMessages.length,
       outcomes: lastResult.outcomes,
