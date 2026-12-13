@@ -559,6 +559,17 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
 }
 
 export function RunConfigurationView({ campaignState = "loading", accountState = "guest" }) {
+  const savedConfiguration = React.useMemo(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("p18-run-configuration-v1") || "null");
+      return saved && typeof saved === "object" ? saved : {};
+    } catch { return {}; }
+  }, []);
+  const initialMode = ["manual", "schedule", "duration", "count", "deadline"].includes(savedConfiguration.mode)
+    ? savedConfiguration.mode : "manual";
+  const [mode, setMode] = React.useState(initialMode);
+  const [untilCondition, setUntilCondition] = React.useState(
+    savedConfiguration.untilCondition === "deadline" || initialMode === "deadline" ? "deadline" : "count");
   return <div className="page-container route-page run-configuration-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Run configuration</h1><p>Choose how your browser should contribute. Settings save on this device and are used when you start a run.</p></header>
     {campaignState === "unavailable" && <p className="inline-error" role="alert">Campaign settings are unavailable. Please try again later.</p>}
@@ -568,26 +579,26 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <div className="campaign-summary field-wide" aria-label="Campaign details"><span className="campaign-mark" aria-hidden="true">16</span><div><strong>Longest-program search</strong><p>One campaign · server-selected 7-nibble prefix · browser searches assigned ranges across the remaining 9 nibbles.</p><small>Each range may contain programs with different lengths. You do not choose a length.</small></div></div>
         <label className="field field-wide visually-hidden" id="solve-length-label" aria-hidden="true">Campaign<select id="solve-length" defaultValue=""><option value="">Loading campaign…</option></select><small id="solve-length-help">Campaign selected by server.</small></label>
         <fieldset className="run-mode-picker field-wide"><legend>Choose a run type</legend>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="manual" defaultChecked/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until</strong><small>Stop after a number of complete candidate ranges or at a date and time.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="manual" checked={mode === "manual"} onChange={event => setMode(event.target.value)}/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule" checked={mode === "schedule"} onChange={event => setMode(event.target.value)}/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="duration" checked={mode === "duration"} onChange={event => setMode(event.target.value)}/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="count" checked={mode === "count" || mode === "deadline"} onChange={event => { setMode(event.target.value); setUntilCondition("count"); }}/><span><strong>Run until</strong><small>Stop after a number of complete candidate ranges or at a date and time.</small></span></label>
           <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidate ranges</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
         </fieldset>
         <label className="field" id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="268435456"/></label>
-        <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden><legend>Run duration</legend>
+        <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden={mode !== "duration"}><legend>Run duration</legend>
           <div className="duration-control"><label className="field">Run for<input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label><label className="field">Duration unit<select id="solve-duration-unit" defaultValue="minutes"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="weeks">Weeks</option></select></label></div>
           <small>The timer starts when you start the run and pauses when you pause it.</small>
         </fieldset>
-        <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden><legend>Weekly schedule · <span id="schedule-time-zone-label">your local time</span></legend>
+        <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden={mode !== "schedule"}><legend>Weekly schedule · <span id="schedule-time-zone-label">your local time</span></legend>
           <div className="schedule-days">{[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]].map(([value,label])=><label key={value}><input type="checkbox" name="schedule-day" value={value} defaultChecked={value !== "sat" && value !== "sun"}/><span>{label}</span></label>)}</div>
           <div className="setup-grid schedule-time-grid"><label className="field">Start time<input id="solve-schedule-start" type="time" defaultValue="09:00"/></label><label className="field">End time<input id="solve-schedule-end" type="time" defaultValue="17:00"/></label></div>
           <small>Scheduled runs start and pause automatically while this page is open and visible. Your device’s local time zone is used.</small>
         </fieldset>
-        <fieldset className="field field-wide mode-fields until-fields" id="solve-until-fields" hidden><legend>Stop when</legend>
-          <label className="field until-condition">Stop condition<select id="solve-until-condition" defaultValue="count"><option value="count">After a number of candidate ranges</option><option value="deadline">At a date and time</option></select></label>
-          <label className="field" id="solve-count-label" hidden>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Stop after this many candidate ranges have been processed.</small></label>
-          <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
+        <fieldset className="field field-wide mode-fields until-fields" id="solve-until-fields" hidden={!['count', 'deadline'].includes(mode)}><legend>Stop when</legend>
+          <label className="field until-condition">Stop condition<select id="solve-until-condition" value={untilCondition} onChange={event => { setUntilCondition(event.target.value); setMode(event.target.value); }}><option value="count">After a number of candidate ranges</option><option value="deadline">At a date and time</option></select></label>
+          <label className="field" id="solve-count-label" hidden={mode !== "count" || untilCondition !== "count"}>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue={savedConfiguration.count || "100"}/><small>Stop after this many candidate ranges have been processed.</small></label>
+          <div className="field field-wide" id="solve-deadline-fields" hidden={mode !== "deadline" || untilCondition !== "deadline"}><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
         </fieldset>
         <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>

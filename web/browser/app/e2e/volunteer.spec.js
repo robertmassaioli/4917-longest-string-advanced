@@ -192,6 +192,20 @@ test("run type and schedule settings save locally and stay separate from the cam
   await expect(page.locator(".run-configuration-page")).toBeHidden();
 });
 
+test("run until reveals its stop controls and switches between count and deadline", async ({ page }) => {
+  await page.goto("/run-configuration");
+  const until = page.locator("#solve-until-fields");
+  await expect(until).toBeHidden();
+  await page.locator('input[name="run-type"][value="count"]').check();
+  await expect(until).toBeVisible();
+  await expect(page.locator("#solve-count-label")).toBeVisible();
+  await page.locator("#solve-until-condition").selectOption("deadline");
+  await expect(page.locator("#solve-deadline-fields")).toBeVisible();
+  await expect(page.locator("#solve-count-label")).toBeHidden();
+  await page.locator("#solve-until-condition").selectOption("count");
+  await expect(page.locator("#solve-count-label")).toBeVisible();
+});
+
 test("scheduled run options show, save, and restore selected days, hours, and local time zone", async ({ page }) => {
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
