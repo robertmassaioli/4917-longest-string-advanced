@@ -63,8 +63,50 @@ same host.
 
 ## Results
 
-Pending candidate implementation and evaluation.
+### Round 1
+
+Candidates were built with Apple Clang 21 and passed Release CTest 7/7. For
+each length 1–7, every result/diagnostic field matched the pristine baseline
+except elapsed time; shared semantic fields also matched exhaustive C++.
+Five unprofiled paired trials were interleaved with one warmup per mode. Every
+timed JSON result matched baseline semantics.
+
+| Mode | Runs (seconds) | Median | Change vs baseline | Outcome |
+| --- | --- | ---: | ---: | --- |
+| Baseline R2 | 4.017275, 4.046466, 4.085423, 4.078447, 4.092640 | 4.078447 | — | reference |
+| R1-C1 counter batching | 3.969603, 4.012872, 4.031209, 4.035169, 4.044990 | 4.031209 | 1.16% faster | below 2% threshold |
+| R1-C2 packed identity | 4.541641, 4.546861, 4.576854, 4.583062, 4.568429 | 4.568429 | 12.01% slower | rejected |
+| R1-C3 terminal metadata | 4.080206, 4.099820, 4.085755, 4.125119, 4.168685 | 4.099820 | 0.52% slower | rejected |
+
+The counter candidate moves result aggregation out of the innermost step path,
+but its observed gain did not reach the predeclared threshold. Packing cycle
+identity made the comparison smaller in generated code, but added field
+extraction work in the interpreter and regressed overall time. The terminal
+metadata approach preserved accounting but its bookkeeping did not pay off on
+this workload. No R1 candidate is promoted.
+
+### Round 2 hypotheses
+
+Sol's follow-up disassembly inspection identified three next experiments:
+
+| Candidate | Change and hypothesis | Success condition | Risk |
+| --- | --- | --- | --- |
+| R2-C1 batch at Brent boundaries | Remove even the local per-step counter increment from R1-C1; use existing Brent distance/checkpoints to flush both transition and comparison totals, retaining explicit counts in overflow replay. | At least 2% faster; exact counters lengths 1–7. | Off-by-one accounting at checkpoint rollover, halt/error, detected cycles, or overflow. |
+| R2-C2 opcode-specific operand checks | Keep the PC check, then resolve operands and indirect targets only in handlers that need them; avoid unconditional short-path PC+2 and redundant LOAD/STORE classification. | At least 2% faster; exact results/counters lengths 1–7. | Must preserve PC → operand → indirect-target check order and error behavior. |
+| R2-C3 unresolved-cell sentinel | Represent unresolved memory cells as byte 16 and resolved nibbles as 0–15, removing the separate resolved-mask loads/tests while preserving zero padding. | At least 2% faster; exact results/counters lengths 1–7. | Initialization, read order, root resolution, and Brent state equality must preserve the unresolved-state semantics. |
+
+These candidates are independent and will be measured serially against the
+same baseline.
 
 ## Closeout
 
-Pending.
+- **Outcome:** in progress; round 1 produced no accepted improvement.
+- **Best:** current R2 iterative DFS + lazy winner ID at baseline commit `86b2d8e`.
+- **Accepted:** none in this campaign yet.
+- **Rejected:** R1-C2 packed cycle identity (12.01% slower) and R1-C3 terminal
+  metadata (0.52% slower); R1-C1 counter batching (1.16% faster, below threshold).
+- **Verification:** all candidate Release CTests passed 7/7; result/diagnostic
+  parity for lengths 1–7; five-run interleaved timing per mode.
+- **Remote:** no pushes or other remote changes.
+- **Worktrees:** candidate worktrees are retained pending campaign cleanup;
+  their branches are retained.
