@@ -95,14 +95,36 @@ Sol's follow-up disassembly inspection identified three next experiments:
 | R2-C2 opcode-specific operand checks | Keep the PC check, then resolve operands and indirect targets only in handlers that need them; avoid unconditional short-path PC+2 and redundant LOAD/STORE classification. | At least 2% faster; exact results/counters lengths 1–7. | Must preserve PC → operand → indirect-target check order and error behavior. |
 | R2-C3 unresolved-cell sentinel | Represent unresolved memory cells as byte 16 and resolved nibbles as 0–15, removing the separate resolved-mask loads/tests while preserving zero padding. | At least 2% faster; exact results/counters lengths 1–7. | Initialization, read order, root resolution, and Brent state equality must preserve the unresolved-state semantics. |
 
-These candidates are independent and will be measured serially against the
-same baseline.
+These candidates are independent and were measured serially against the same
+baseline.
+
+### Round 2 results
+
+All three candidates passed Release CTest 7/7 and matched every baseline
+result/diagnostic field except elapsed time for lengths 1–7. Shared semantic
+fields also matched exhaustive C++. One warmup per mode was followed by five
+unprofiled interleaved length-7 trials; each timed output matched the baseline.
+
+| Mode | Runs (seconds) | Median | Change vs baseline | Outcome |
+| --- | --- | ---: | ---: | --- |
+| Baseline R2 | 4.029125, 4.056941, 4.080281, 4.097832, 4.105209 | 4.080281 | — | reference |
+| R2-C1 Brent-boundary counters | 3.935569, 3.962665, 3.959151, 3.974914, 4.002606 | 3.962665 | 2.88% faster | valid improvement; superseded |
+| R2-C2 opcode-specific dispatch | 3.801386, 3.806386, 3.830946, 3.846536, 3.849720 | 3.830946 | **6.11% faster** | selected for integration |
+| R2-C3 unresolved-cell sentinel | 3.875022, 3.891139, 3.897086, 3.915520, 3.925851 | 3.897086 | 4.49% faster | valid improvement; superseded |
+
+Opcode-specific dispatch is the strongest measured candidate and clears the
+predeclared 2% target. It preserves short-op PC updates and delays operand and
+indirect-target checks until the corresponding long opcode needs them, while
+keeping the required PC/operand/target validation order. The two other round-2
+changes also improved timing but were not combined because the target has
+already been met and their interaction has not been measured.
 
 ## Closeout
 
-- **Outcome:** in progress; round 1 produced no accepted improvement.
-- **Best:** current R2 iterative DFS + lazy winner ID at baseline commit `86b2d8e`.
-- **Accepted:** none in this campaign yet.
+- **Outcome:** round 2 met the target; integrated verification is pending.
+- **Best:** R2-C2 opcode-specific dispatch, 6.11% faster than the paired baseline.
+- **Accepted:** R2-C2 selected for integration; R2-C1 and R2-C3 are valid faster
+  candidates but superseded pending campaign closure.
 - **Rejected:** R1-C2 packed cycle identity (12.01% slower) and R1-C3 terminal
   metadata (0.52% slower); R1-C1 counter batching (1.16% faster, below threshold).
 - **Verification:** all candidate Release CTests passed 7/7; result/diagnostic
