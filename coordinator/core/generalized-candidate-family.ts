@@ -1,91 +1,98 @@
-import {
-  CANDIDATE_PREFIX_NIBBLES,
-  CANDIDATE_RANGE_SIZE,
-  effectiveProgramLength,
-} from "../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, UINT64_EXCLUSIVE_END } from "../../shared/domain.ts";
 
 export interface GeneralizedCandidateFamily {
   effectiveLength: number;
   candidateCount: string;
-  firstCandidateId: string;
-  /** Prefix is fixed; the suffix has this many free nibbles before its last nonzero nibble. */
-  variableSuffixNibbles: number;
-  trailingZeroNibbles: number;
-  canonical: boolean;
+  firstCandidateId: string | null;
   winnerEligible: boolean;
 }
 
-/**
- * Partition one complete seven-plus-nine range by the existing trailing-zero
- * effective-length rule. All members have the representative's outcome when
- * its access trace proves all nine suffix cells untouched.
- */
-export function generalizedCandidateFamilies(rangeStart: bigint, outputCharacters: bigint): GeneralizedCandidateFamily[] {
-  if (rangeStart < 0n || rangeStart % CANDIDATE_RANGE_SIZE !== 0n || rangeStart >= (1n << 64n)) {
-    throw new RangeError("rangeStart must be an aligned length-16 candidate range");
-  }
-  if (outputCharacters < 0n) throw new RangeError("outputCharacters must be non-negative");
-
-  const canonicalLength = effectiveProgramLength(rangeStart, 16);
-  const prefix = rangeStart >> 36n;
-  const families: GeneralizedCandidateFamily[] = [{
-    effectiveLength: canonicalLength,
-    candidateCount: "1",
-    firstCandidateId: rangeStart.toString(),
-    variableSuffixNibbles: 0,
-    trailingZeroNibbles: 16 - canonicalLength,
-    canonical: true,
-    winnerEligible: canonicalLength < 7 || outputCharacters > 15n,
-  }];
-
-  for (let length = CANDIDATE_PREFIX_NIBBLES + 1; length <= 16; length += 1) {
-    const trailingZeroNibbles = 16 - length;
-    const step = 1n << BigInt(trailingZeroNibbles * 4);
-    const firstCandidateId = rangeStart + step;
-    const candidateCount = 15n * (1n << BigInt((length - 8) * 4));
-    // `prefix` is read here as a consistency guard: the complete suffix family
-    // belongs to exactly the seven-nibble prefix encoded by rangeStart.
-    if ((firstCandidateId >> 36n) !== prefix) throw new Error("generalized family escaped its fixed prefix");
-    families.push({
-      effectiveLength: length,
-      candidateCount: candidateCount.toString(),
-      firstCandidateId: firstCandidateId.toString(),
-      variableSuffixNibbles: length - CANDIDATE_PREFIX_NIBBLES - 1,
-      trailingZeroNibbles,
-      canonical: false,
-      winnerEligible: length < 7 || outputCharacters > 15n,
-    });
-  }
-
-  return families;
+function ceilDiv(value: bigint, divisor: bigint): bigint {
+  return (value + divisor - 1n) / divisor;
 }
 
-/** Generate a page of IDs from the compact suffix pattern without expanding it in storage. */
+function validateInterval(rangeStart: bigint, rangeEnd: bigint): void {
+  if (rangeStart < 0n || rangeEnd <= rangeStart || rangeEnd > UINT64_EXCLUSIVE_END ||
+      rangeStart % CANDIDATE_RANGE_SIZE !== 0n || rangeEnd % CANDIDATE_RANGE_SIZE !== 0n) {
+    throw new RangeError("generalized interval must contain aligned length-16 candidate ranges");
+  }
+}
+
+function qBounds(rangeStart: bigint, rangeEnd: bigint, effectiveLength: number): { start: bigint; end: bigint; step: bigint } {
+  const step = 1n << BigInt((16 - effectiveLength) * 4);
+  return { start: ceilDiv(rangeStart, step), end: ceilDiv(rangeEnd, step), step };
+}
+
+function validQCount(start: bigint, end: bigint, effectiveLength: number): bigint {
+  const allMultiples = end - start;
+  if (effectiveLength === 1) return allMultiples;
+  // For lengths > 1, the nibble immediately before the zero-padded tail must
+  // be nonzero. In q-space, discard every sixteenth multiple.
+  return allMultiples - (ceilDiv(end, 16n) - ceilDiv(start, 16n));
+}
+
+function selectQ(start: bigint, end: bigint, effectiveLength: number, offset: bigint): bigint {
+  let low = start;
+  let high = end;
+  const targetCount = offset + 1n;
+  while (low < high) {
+    const middle = (low + high) / 2n;
+    if (validQCount(start, middle + 1n, effectiveLength) >= targetCount) high = middle;
+    else low = middle + 1n;
+  }
+  return low;
+}
+
+/**
+ * Partition an aligned interval into exact effective-length families under
+ * `effectiveProgramLength`'s trailing-zero rule. The interval may be one
+ * 7+9 range or a wider checked proof span.
+ */
+export function generalizedCandidateFamilies(
+  rangeStart: bigint,
+  outputCharacters: bigint,
+  rangeEnd = rangeStart + CANDIDATE_RANGE_SIZE,
+): GeneralizedCandidateFamily[] {
+  validateInterval(rangeStart, rangeEnd);
+  if (outputCharacters < 0n) throw new RangeError("outputCharacters must be non-negative");
+  return Array.from({ length: 16 }, (_, index) => {
+    const effectiveLength = index + 1;
+    const bounds = qBounds(rangeStart, rangeEnd, effectiveLength);
+    const candidateCount = validQCount(bounds.start, bounds.end, effectiveLength);
+    const firstCandidateId = candidateCount === 0n ? null : (selectQ(bounds.start, bounds.end, effectiveLength, 0n) * bounds.step).toString();
+    return {
+      effectiveLength,
+      candidateCount: candidateCount.toString(),
+      firstCandidateId,
+      winnerEligible: effectiveLength < 7 || outputCharacters > 15n,
+    };
+  });
+}
+
+/** Generate a page of IDs from a compact interval/effective-length predicate. */
 export function pageGeneralizedCandidateFamily(input: {
   rangeStart: bigint;
-  family: GeneralizedCandidateFamily;
+  rangeEnd: bigint;
+  effectiveLength: number;
   offset: bigint;
   limit: number;
 }): bigint[] {
-  const { rangeStart, family, offset, limit } = input;
-  if (rangeStart < 0n || rangeStart % CANDIDATE_RANGE_SIZE !== 0n) throw new RangeError("rangeStart is not aligned");
+  const { rangeStart, rangeEnd, effectiveLength, offset, limit } = input;
+  validateInterval(rangeStart, rangeEnd);
+  if (!Number.isSafeInteger(effectiveLength) || effectiveLength < 1 || effectiveLength > 16)
+    throw new RangeError("effectiveLength must be from 1 through 16");
   if (offset < 0n) throw new RangeError("offset must be non-negative");
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > 10_000) throw new RangeError("limit must be from 0 through 10000");
-  const count = BigInt(family.candidateCount);
-  if (offset >= count || limit === 0) return [];
-  if (family.canonical) return offset === 0n ? [rangeStart] : [];
+  if (limit === 0) return [];
 
-  const pageCount = BigInt(limit) < count - offset ? BigInt(limit) : count - offset;
-  const trailingZeroNibbles = family.trailingZeroNibbles;
-  const scale = 1n << BigInt(trailingZeroNibbles * 4);
-  const lastDigitBase = 16n * scale;
-  const perUpperPrefix = 15n;
+  const bounds = qBounds(rangeStart, rangeEnd, effectiveLength);
+  const count = validQCount(bounds.start, bounds.end, effectiveLength);
+  const amount = BigInt(limit) < count - offset ? BigInt(limit) : count - offset;
+  if (amount <= 0n) return [];
   const ids: bigint[] = [];
-  for (let index = 0n; index < pageCount; index += 1n) {
-    const ordinal = offset + index;
-    const upper = ordinal / perUpperPrefix;
-    const nonzeroLast = ordinal % perUpperPrefix + 1n;
-    ids.push(rangeStart + upper * lastDigitBase + nonzeroLast * scale);
+  for (let index = 0n; index < amount; index += 1n) {
+    const q = selectQ(bounds.start, bounds.end, effectiveLength, offset + index);
+    ids.push(q * bounds.step);
   }
   return ids;
 }

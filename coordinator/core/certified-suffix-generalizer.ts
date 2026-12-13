@@ -29,6 +29,7 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
   const first = Number.parseInt(candidate[0]!, 16);
   const second = Number.parseInt(candidate[1]!, 16);
   let proofId: CertifiedSuffixRange["proofId"] | undefined;
+  let score: CertifiedSuffixRange["score"] = "0";
   let rangeEnd: bigint;
   if (first === 0) {
     proofId = "entry-halt-pattern-sound-v1";
@@ -42,6 +43,7 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
     rangeEnd = ((rangeStart >> 56n) + 1n) << 56n;
   } else if (candidate.startsWith("8000000")) {
     proofId = "print-zero-halt-pattern-sound-v1";
+    score = "1";
     // PRINT at cell 0 reads the fixed zero in cell 1; cell 2 halts. This
     // entire seven-nibble prefix therefore emits one character regardless
     // of the nine cells leased to a client. A known 8,F,0 candidate scores
@@ -51,5 +53,5 @@ export function generalizeCertifiedSuffixRange(length: number, rangeStart: bigin
   if (!proofId) return undefined;
 
   if (rangeEnd > domainEnd || rangeEnd <= rangeStart) return undefined;
-  return { rangeStart, rangeEnd, representativeId, candidateCount: rangeEnd - rangeStart, proofId, outcome: "halted", score: "0" };
+  return { rangeStart, rangeEnd, representativeId, candidateCount: rangeEnd - rangeStart, proofId, outcome: "halted", score };
 }
