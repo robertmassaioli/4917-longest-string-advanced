@@ -109,14 +109,6 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
     const uint8_t pc = state->machine.pc;
     const uint8_t opcode = state->machine.memory[pc];
     const uint8_t next = (uint8_t)((pc + 1U) & 15U);
-    const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
-    const uint8_t operand = opcode >= 8U ? state->machine.memory[next] : 0U;
-    const uint8_t target = opcode == 9U || opcode == 10U
-        ? state->machine.memory[operand] : 0U;
-    if (opcode == 11U || opcode == 12U) {
-        const uint8_t destination = operand;
-        state->resolved = (uint16_t)(state->resolved | (uint16_t)(UINT16_C(1) << destination));
-    }
     ++active_result->transition_work;
     switch (opcode) {
     case 0:
@@ -150,6 +142,8 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
         state->machine.pc = next;
         break;
     case 8: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
         const uint64_t characters = operand < 10U ? 1U : 2U;
         if (state->machine.output_characters > UINT64_MAX - characters)
             return STEP_ERROR;
@@ -157,31 +151,51 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
         state->machine.pc = after_operand;
         break;
     }
-    case 9:
+    case 9: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t target = state->machine.memory[operand];
         state->machine.r0 = target;
-        state->machine.pc = after_operand;
+        state->machine.pc = (uint8_t)((pc + 2U) & 15U);
         break;
-    case 10:
+    }
+    case 10: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t target = state->machine.memory[operand];
         state->machine.r1 = target;
-        state->machine.pc = after_operand;
+        state->machine.pc = (uint8_t)((pc + 2U) & 15U);
         break;
-    case 11:
+    }
+    case 11: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
+        state->resolved = (uint16_t)(state->resolved | (uint16_t)(UINT16_C(1) << operand));
         state->machine.memory[operand] = state->machine.r0;
         state->machine.pc = after_operand;
         break;
-    case 12:
+    }
+    case 12: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
+        state->resolved = (uint16_t)(state->resolved | (uint16_t)(UINT16_C(1) << operand));
         state->machine.memory[operand] = state->machine.r1;
         state->machine.pc = after_operand;
         break;
+    }
     case 13:
-        state->machine.pc = operand;
+        state->machine.pc = state->machine.memory[next];
         break;
-    case 14:
+    case 14: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
         state->machine.pc = state->machine.r0 == 0U ? operand : after_operand;
         break;
-    case 15:
+    }
+    case 15: {
+        const uint8_t operand = state->machine.memory[next];
+        const uint8_t after_operand = (uint8_t)((pc + 2U) & 15U);
         state->machine.pc = state->machine.r0 != 0U ? operand : after_operand;
         break;
+    }
     default:
         return STEP_ERROR;
     }
