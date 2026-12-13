@@ -1,0 +1,302 @@
+{
+  "schema": "4917-parallel-length9-core-scaling-v1",
+  "date": "2026-12-13",
+  "machine": {
+    "model": "MacBook Pro Apple M4 Pro",
+    "physical_cpu_count": 14,
+    "logical_cpu_count": 14,
+    "performance_cores": 10,
+    "efficiency_cores": 4
+  },
+  "worker_count_rule": "reported physical core count minus two = 12 pthread workers",
+  "timing_method": "unprofiled wall time around each process, including startup; candidates run sequentially under the shared file-lock runner",
+  "compile_flags": "clang -std=c11 -O3 -DNDEBUG -pthread -I c-impl/include",
+  "candidate_variants": {
+    "static_partition_12": {
+      "worker_threads": 12,
+      "source_variant": "temporary copy of committed candidate source with its worker-count constant and CLI acceptance changed from 5 to 12",
+      "wall_seconds": [
+        168.42496795800253,
+        170.14450866699917,
+        170.324744000005
+      ],
+      "median_wall_seconds": 170.14450866699917,
+      "five_worker_length9_median_seconds": 231.52724804100217,
+      "speedup_from_5_to_12_workers": 1.360768266075158,
+      "wall_time_reduction_percent": 26.512101661197327,
+      "runs": [
+        {
+          "wall_seconds": 168.42496795800253,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "demand-driven-backtracking-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322776922",
+            "transition_work": "270748389680",
+            "elapsed_cpu_seconds": 1220.598546
+          }
+        },
+        {
+          "wall_seconds": 170.14450866699917,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "demand-driven-backtracking-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322776922",
+            "transition_work": "270748389680",
+            "elapsed_cpu_seconds": 1239.204845
+          }
+        },
+        {
+          "wall_seconds": 170.324744000005,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "demand-driven-backtracking-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322776922",
+            "transition_work": "270748389680",
+            "elapsed_cpu_seconds": 1237.869666
+          }
+        }
+      ]
+    },
+    "prefix_replay_12": {
+      "worker_threads": 12,
+      "source_variant": "temporary copy of committed candidate source with its worker-count constant and CLI acceptance changed from 5 to 12",
+      "wall_seconds": [
+        117.53426245800074,
+        119.55526879199897,
+        117.87782208400313
+      ],
+      "median_wall_seconds": 117.87782208400313,
+      "five_worker_length9_median_seconds": 227.94133454199982,
+      "speedup_from_5_to_12_workers": 1.9337083983411423,
+      "wall_time_reduction_percent": 48.28589456104842,
+      "runs": [
+        {
+          "wall_seconds": 117.53426245800074,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "prefix-replay-parallel-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322778911",
+            "transition_work": "270748391669",
+            "elapsed_cpu_seconds": 1391.740387
+          }
+        },
+        {
+          "wall_seconds": 119.55526879199897,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "prefix-replay-parallel-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322778911",
+            "transition_work": "270748391669",
+            "elapsed_cpu_seconds": 1419.740319
+          }
+        },
+        {
+          "wall_seconds": 117.87782208400313,
+          "result": {
+            "schema": "4917-search-v2",
+            "algorithm": "prefix-replay-parallel-v1",
+            "length": 9,
+            "candidate_count": "54635740788",
+            "search_space_count": "68719476736",
+            "skipped_candidate_count": "14083735948",
+            "statically_pruned": "9788768652",
+            "halted": "48603029832",
+            "cycled": "6032710956",
+            "errors": "0",
+            "exhaustive": true,
+            "best_output_characters": "678",
+            "winner_count": "1",
+            "first_winner": [
+              8,
+              8,
+              13,
+              1,
+              14,
+              5,
+              2,
+              6,
+              15
+            ],
+            "terminal_families": "22434009765",
+            "backtracked_regions": "23929610400",
+            "decision_points": "1495600650",
+            "max_decision_depth": 8,
+            "cycle_comparisons": "250322778911",
+            "transition_work": "270748391669",
+            "elapsed_cpu_seconds": 1400.672453
+          }
+        }
+      ]
+    }
+  },
+  "semantic_parity": {
+    "fields": [
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "matched_between_candidates": true,
+    "result": {
+      "candidate_count": "54635740788",
+      "search_space_count": "68719476736",
+      "skipped_candidate_count": "14083735948",
+      "statically_pruned": "9788768652",
+      "halted": "48603029832",
+      "cycled": "6032710956",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "678",
+      "winner_count": "1",
+      "first_winner": [
+        8,
+        8,
+        13,
+        1,
+        14,
+        5,
+        2,
+        6,
+        15
+      ]
+    }
+  },
+  "limitation": "Threads were not pinned to physical cores; macOS schedules the twelve pthread workers across the CPU."
+}

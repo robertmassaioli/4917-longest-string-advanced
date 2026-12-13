@@ -49,6 +49,29 @@ The length-9 tiebreak used three unprofiled runs per finalist, alternating
 candidate order across the repeated trials. Raw timings and result JSON are in
 [`length9-static-vs-prefix-tiebreak-2026-12-13.json`](results/length9-static-vs-prefix-tiebreak-2026-12-13.json).
 
+## Scaling from five to twelve workers
+
+The machine reports 14 physical CPUs (10 performance cores and 4 efficiency
+cores). Both finalists were rebuilt as temporary 12-worker variants and run
+at length 9, leaving two worker slots unused. Three unprofiled runs per
+candidate were serialized and alternated. Their semantic result fields
+matched.
+
+| Candidate | 5-worker median | 12-worker median | Speedup from 5 to 12 | Time reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Static root partition | 231.527 s | 170.145 s | 1.36× | 26.5% |
+| Prefix replay | 227.941 s | **117.878 s** | **1.93×** | **48.3%** |
+
+Prefix replay gets substantially more benefit from the additional workers. At
+12 workers it is 1.44× faster than static partition on length 9. This supports
+using prefix replay when targeting longer searches with more workers, while
+static partition remains the length-8 winner. The 12-worker runs used temporary
+source copies with the worker-count constant and CLI value changed from 5 to
+12; the checked-in five-worker candidates were not modified. Threads were not
+pinned to physical cores, so macOS selected their physical placement. Full
+timings, machine details, compile flags, and aggregate results are in
+[`length9-core-scaling-2026-12-13.json`](results/length9-core-scaling-2026-12-13.json).
+
 Candidate sources and length-8 evidence:
 
 - [Static root partition](static_partition.c) · [results](results/static_partition.json)
