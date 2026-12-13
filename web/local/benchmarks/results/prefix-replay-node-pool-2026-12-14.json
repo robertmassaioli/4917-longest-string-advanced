@@ -1,0 +1,76 @@
+{
+  "schema": "4917-prefix-replay-node-pool-benchmark-v1",
+  "prefix": "deadbee",
+  "candidateCount": "67108864",
+  "parentBlocks": [
+    {
+      "suffixStart": "0",
+      "freeSuffixNibbles": 6
+    },
+    {
+      "suffixStart": "8858370048",
+      "freeSuffixNibbles": 6
+    },
+    {
+      "suffixStart": "36238786560",
+      "freeSuffixNibbles": 6
+    },
+    {
+      "suffixStart": "68400709632",
+      "freeSuffixNibbles": 6
+    }
+  ],
+  "shardCount": 64,
+  "shardFreeSuffixNibbles": 5,
+  "repeats": 3,
+  "moduleInitializationMs": 0.636667000000001,
+  "directWholeBlockMs": [
+    2423.5492070000005,
+    2429.0867499999986,
+    2456.349250000001
+  ],
+  "directSerialShardsMs": [
+    3682.982461999997,
+    3696.2558309999804,
+    3720.6523290000005
+  ],
+  "pooledWorkers": [
+    {
+      "workers": 1,
+      "initializationMs": 7.707459,
+      "warmSamplesMs": [
+        3696.4213329999984,
+        3707.4407090000022,
+        3733.138665999999
+      ]
+    },
+    {
+      "workers": 2,
+      "initializationMs": 7.367042,
+      "warmSamplesMs": [
+        1924.6024590000015,
+        1942.2460410000022,
+        1944.8689159999994
+      ]
+    },
+    {
+      "workers": 4,
+      "initializationMs": 7.430042,
+      "warmSamplesMs": [
+        1043.2522499999977,
+        1037.1786250000005,
+        1048.3461670000033
+      ]
+    },
+    {
+      "workers": 5,
+      "initializationMs": 7.369791,
+      "warmSamplesMs": [
+        845.3050829999993,
+        847.7250830000048,
+        848.599291999999
+      ]
+    }
+  ],
+  "correctness": "all direct whole-block, direct shard, and worker-pool results and tied winner IDs matched"
+}
