@@ -3,10 +3,10 @@
 ## Open questions
 
 The background inventory worker, ready full-range queue, and administrator
-control are requested behavior. Q1–Q4 are decided; recommendations in Q5–Q6
-remain open. The initial target of 100 is a default, not a validated capacity
-requirement. The design below describes the recommended options and calls out
-the remaining operating-policy choices.
+control are requested behavior. Q1–Q5 are decided; Q6 remains open. The
+initial target of 100 is a default, not a validated capacity requirement. The
+design below describes the recommended options and calls out the remaining
+operating-policy choices.
 
 ### Q1. Should the first implementation generalize only fully untouched nine-cell suffixes?
 
@@ -166,9 +166,15 @@ until dispatch resumes.
   volunteer assignment only. Provide clear worker status so the continuing
   campaign activity is visible.
 
-**Recommendation: A.** It gives an operational pause a predictable limit on
-new campaign activity without discarding in-flight work. This extends the
-current pause behavior and needs explicit acceptance and UI wording.
+**Recommendation: B.** It keeps campaign coverage and ready inventory moving
+while the administrator temporarily stops volunteer assignments. The admin
+screen must distinguish dispatch-paused state from a stopped or unhealthy
+screening worker.
+
+**Decision (Robert, 2026-12-13): B accepted.** Dispatch pause blocks new
+volunteer assignments only. The background generalizer continues screening
+and replenishing toward the configured target, subject to its normal resource
+limits and target rules.
 
 ### Q6. What screening resource envelope and rollout measurements are acceptable?
 
@@ -445,8 +451,8 @@ combined count falls below the new target.
 Returned primary work may also exceed the target. The target is a high-water
 planning goal, not permission to discard ranges or invalidate leases. At
 campaign-end, stop claiming and expose the remaining inventory plus exhaustion
-state; an unfillable target is not an error by itself. Dispatch-pause behavior
-must follow the choice in Q5.
+state; an unfillable target is not an error by itself. Dispatch pause blocks
+new leases but does not pause screening or replenishment (Q5 B).
 
 ## Transactional allocation and recovery
 
@@ -470,8 +476,9 @@ Use exact integer arithmetic and decimal-string IDs through the exclusive
 `2^64` endpoint; SQLite text ordering is not numeric range ordering.
 
 1. **Claim, in a short immediate transaction.** Re-read the persisted target,
-   ready count, global screening capacity, frontier, campaign identity, and
-   dispatch policy. Reserve at most the available deficit. Atomically persist
+   ready count, global screening capacity, frontier, and campaign identity.
+   Dispatch pause does not block screening claims; it blocks only new volunteer
+   assignments (Q5 B). Reserve at most the available deficit. Atomically persist
    the exact full-range screening claim and advance the frontier over it.
    Store owner, attempt/fencing token, bounded claim expiry, evaluator identity,
    and retry/failure state. The frontier must never move without a durable
@@ -553,7 +560,7 @@ Extend **Administration → Campaign operations**, using the existing campaign
 selector, with a **Ready candidate ranges target** integer field and Save action.
 Explain the unit as full seven-plus-nine ranges, show the persisted target,
 actual ready count and deficit, screening in progress, and whether inventory is
-filling, full, paused, degraded, or exhausted. The proposed initial display is
+filling, full, dispatch-paused, degraded, or exhausted. The proposed initial display is
 100 (Q4). Show current server-confirmed values after saving; disable concurrent
 saves and report errors without overwriting them optimistically. Editing the
 target is a routine campaign operation, not a campaign reset.
@@ -661,7 +668,8 @@ this document review does not execute them.
   across restart, refill promptly on increase, retain inventory on decrease,
   reject targets below 10 or above 10,000, reject fractional/non-integer
   values, unauthorized writes, stale versions, and failed saves; verify one
-  atomic audit event for each accepted change and chosen pause behavior (Q5).
+  atomic audit event for each accepted change. Pause dispatch and verify that
+  new leases stop while replenishment continues toward target (Q5 B).
 - Verify migration with existing leases, validation queues, legacy returned
   intervals and proof-skipped history. Check a compact multi-range proof span
   has exact coverage/counts without per-range expansion and agrees with the
@@ -703,4 +711,4 @@ this document review does not execute them.
   and the benchmark shows a repeatable end-to-end improvement.
 
 **Implementation status:** Not started. Proposal review only; operating-policy
-recommendations in Q5–Q6 remain subject to acceptance.
+recommendations in Q6 remain subject to acceptance.
