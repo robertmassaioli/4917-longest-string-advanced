@@ -1,0 +1,88 @@
+{
+  "schema": "4917-prefix-replay-wasm-benchmark-v1",
+  "prefix": "deadbee",
+  "freeSuffixNibbles": 5,
+  "blockCandidates": "1048576",
+  "wasmModuleInitializationIncluded": false,
+  "result": "all sampled intervals matched outcomes and winner IDs",
+  "runs": [
+    {
+      "suffixStart": "0",
+      "suffixEnd": "1048576",
+      "candidateCount": "1048576",
+      "prefixReplayMs": 21.670792,
+      "currentPerIdWasmMs": 1316.901084,
+      "speedup": 60.76847971223203,
+      "parity": true,
+      "outcomes": {
+        "halted": "344310",
+        "cycled": "704266",
+        "pruned": "0",
+        "errors": "0",
+        "totalIds": "1048576"
+      },
+      "winnersByLength": {
+        "16": {
+          "bestScore": "66",
+          "winners": [
+            {
+              "id": "16045690916673342008"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "suffixStart": "305135616",
+      "suffixEnd": "306184192",
+      "candidateCount": "1048576",
+      "prefixReplayMs": 80.934209,
+      "currentPerIdWasmMs": 1722.760209,
+      "speedup": 21.28593372673847,
+      "parity": true,
+      "outcomes": {
+        "halted": "231747",
+        "cycled": "816829",
+        "pruned": "0",
+        "errors": "0",
+        "totalIds": "1048576"
+      },
+      "winnersByLength": {
+        "16": {
+          "bestScore": "90",
+          "winners": [
+            {
+              "id": "16045690916978191400"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "suffixStart": "4275044352",
+      "suffixEnd": "4276092928",
+      "candidateCount": "1048576",
+      "prefixReplayMs": 37.555375,
+      "currentPerIdWasmMs": 1459.947334,
+      "speedup": 38.87452419260892,
+      "parity": true,
+      "outcomes": {
+        "halted": "227236",
+        "cycled": "821340",
+        "pruned": "0",
+        "errors": "0",
+        "totalIds": "1048576"
+      },
+      "winnersByLength": {
+        "16": {
+          "bestScore": "156",
+          "winners": [
+            {
+              "id": "16045690920948737560"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

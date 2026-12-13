@@ -18,6 +18,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(EMSCRIPTEN)
+  enable_language(C)
   set(I4917_BUILD_CLI OFF CACHE BOOL "CLI11 is excluded from browser builds" FORCE)
   set(I4917_BUILD_TESTS OFF CACHE BOOL "Native tests are excluded from browser builds" FORCE)
 else()
@@ -83,6 +84,32 @@ if(EMSCRIPTEN)
   set_target_properties(i4917-wasm-node PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
     OUTPUT_NAME machine SUFFIX .js)
+
+  add_executable(i4917-prefix-replay-wasm src/prefix_replay_wasm.c)
+  target_include_directories(i4917-prefix-replay-wasm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(i4917-prefix-replay-wasm PRIVATE c_std_11)
+  target_link_options(i4917-prefix-replay-wasm PRIVATE
+    "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=worker"
+    "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
+    "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_prefix_replay_create','_i4917_prefix_replay_run','_i4917_prefix_replay_summary','_i4917_prefix_replay_copy_winners','_i4917_prefix_replay_destroy']"
+    "--no-entry")
+  set_target_properties(i4917-prefix-replay-wasm PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/wasm
+    OUTPUT_NAME prefix-replay SUFFIX .js)
+
+  add_executable(i4917-prefix-replay-wasm-node src/prefix_replay_wasm.c)
+  target_include_directories(i4917-prefix-replay-wasm-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(i4917-prefix-replay-wasm-node PRIVATE c_std_11)
+  target_link_options(i4917-prefix-replay-wasm-node PRIVATE
+    "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=node"
+    "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
+    "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_prefix_replay_create','_i4917_prefix_replay_run','_i4917_prefix_replay_summary','_i4917_prefix_replay_copy_winners','_i4917_prefix_replay_destroy']"
+    "--no-entry")
+  set_target_properties(i4917-prefix-replay-wasm-node PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
+    OUTPUT_NAME prefix-replay SUFFIX .js)
 endif()
 
 # Apple GPU search backend. It runs bounded batches on Metal and sends every

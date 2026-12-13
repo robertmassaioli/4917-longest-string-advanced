@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef I4917_PREFIX_REPLAY_WASM
 #include <pthread.h>
+#endif
 #include <time.h>
 
 typedef struct {
@@ -15,23 +17,42 @@ typedef struct {
 } branch_state;
 
 typedef struct {
+#ifdef I4917_PREFIX_REPLAY_WASM
+    uint64_t original_values;
+    uint16_t assigned;
+    uint8_t length;
+} wasm_winner_family;
+#endif
+
+typedef struct {
     uint64_t halted, cycled, errors, winners, statically_pruned;
     uint64_t terminal_families, backtracked_regions;
     uint64_t decision_points, cycle_comparisons, transition_work;
     uint64_t best, first_winner;
     unsigned max_decision_depth;
     bool have_first_winner;
+#ifdef I4917_PREFIX_REPLAY_WASM
+    wasm_winner_family *winner_families;
+    size_t winner_family_count;
+    size_t winner_family_capacity;
+    bool winner_storage_failed;
+#endif
 } search_result;
 
 typedef enum { STEP_OK, STEP_HALTED, STEP_NEEDS_VALUE, STEP_ERROR } step_status;
 
 /* Each worker keeps its instrumentation private; replay also uses a temporary
    per-thread result so reconstruction work does not inflate subtree counters. */
+#ifdef I4917_PREFIX_REPLAY_WASM
+static search_result *active_result;
+#else
 static _Thread_local search_result *active_result;
+#endif
 
 #define WORKER_COUNT 12U
 #define TASK_PREFIX_DECISIONS 3U
 
+#ifndef I4917_PREFIX_REPLAY_WASM
 typedef struct {
     uint8_t count;
     uint8_t values[I4917_MEMORY_SIZE];
@@ -58,6 +79,13 @@ static void enqueue_task(const uint8_t *prefix, unsigned count) {
     task->count = (uint8_t)count;
     memcpy(task->values, prefix, count);
 }
+#else
+/* The assigned-prefix WASM entry point never uses frontier tasks. */
+static void enqueue_task(const uint8_t *prefix, unsigned count) {
+    (void)prefix;
+    (void)count;
+}
+#endif
 
 static unsigned bit_count(uint16_t value) {
     unsigned count = 0;
@@ -128,6 +156,37 @@ static bool same_branch_state(const branch_state *left, const branch_state *righ
            left->machine.r0 == right->machine.r0 && left->machine.r1 == right->machine.r1 &&
            memcmp(left->machine.memory, right->machine.memory, I4917_MEMORY_SIZE) == 0;
 }
+
+#ifdef I4917_PREFIX_REPLAY_WASM
+static void clear_winner_families(search_result *result) {
+    free(result->winner_families);
+    result->winner_families = NULL;
+    result->winner_family_count = 0;
+    result->winner_family_capacity = 0;
+}
+
+static bool append_winner_family(search_result *result, uint64_t original_values,
+                                 uint16_t assigned, unsigned length) {
+    if (result->winner_family_count == result->winner_family_capacity) {
+        size_t next_capacity = result->winner_family_capacity
+            ? result->winner_family_capacity * 2U : 16U;
+        if (next_capacity < result->winner_family_capacity ||
+            next_capacity > SIZE_MAX / sizeof(*result->winner_families))
+            return false;
+        wasm_winner_family *next = realloc(result->winner_families,
+                                           next_capacity * sizeof(*next));
+        if (next == NULL) return false;
+        result->winner_families = next;
+        result->winner_family_capacity = next_capacity;
+    }
+    result->winner_families[result->winner_family_count++] = (wasm_winner_family){
+        .original_values = original_values,
+        .assigned = assigned,
+        .length = (uint8_t)length
+    };
+    return true;
+}
+#endif
 
 static bool next_unresolved_read(const branch_state *state, uint8_t *cell) {
     const uint8_t pc = state->machine.pc;
@@ -282,6 +341,7 @@ static void add_class(search_result *result, uint64_t original_values, unsigned 
         result->halted += included;
         if (output_characters > result->best ||
             (output_characters == result->best && included != 0)) {
+            bool new_best = output_characters > result->best;
             uint64_t class_first_id = make_id(original_values, length);
             if (included != 0 && !has_static_opcode) {
                 /* Free initial nibbles may contain a static OUTPUT/STORE even
@@ -309,6 +369,13 @@ static void add_class(search_result *result, uint64_t original_values, unsigned 
                     result->have_first_winner = true;
                 }
             }
+#ifdef I4917_PREFIX_REPLAY_WASM
+            if (included != 0) {
+                if (new_best) clear_winner_families(result);
+                if (!append_winner_family(result, original_values, assigned, length))
+                    result->winner_storage_failed = true;
+            }
+#endif
         }
     } else if (termination == I4917_CYCLE) {
         result->cycled += included;
@@ -510,6 +577,7 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
    time. Each replay segment starts with a fresh Brent checkpoint, just as a
    child does in search_branch; prefix slots therefore describe decision
    order, never fixed memory addresses. */
+#ifndef I4917_PREFIX_REPLAY_WASM
 static bool replay_until_read(branch_state start, branch_state *at_read) {
     branch_state state = start;
     branch_state checkpoint = start;
@@ -702,3 +770,4 @@ int main(int argc, char **argv) {
     print_result(length, &result, elapsed);
     return 0;
 }
+#endif
