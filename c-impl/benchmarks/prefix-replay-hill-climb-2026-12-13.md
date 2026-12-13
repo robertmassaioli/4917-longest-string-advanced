@@ -76,10 +76,10 @@ canonical semantic fields for lengths 1–9; each also passed Release CTest 7/7.
 | R1-C3 deferred Brent (`913deaf`) | Defer cycle comparisons while PC strictly increases; begin detection at PC descent. | 117.920 | **117.920 s** | **0.04% slower** | Reject; the 8.36% reduction in comparisons did not reduce runtime. |
 
 The first two candidates both clear the 2% campaign target by a wide margin.
-Their medians differ by only 0.27%, and their observed ranges overlap, so these
-runs do not establish that one is faster than the other. The lazy-operand
-candidate has the lowest median in this round. No combined candidate was
-measured, so the effects of combining the two changes are unknown.
+Their medians differ by only 0.27%, and their observed ranges overlap, so the
+Round 1 runs did not establish that one was faster than the other. The
+lazy-operand candidate had the lowest median in that round. At the user's
+request, a follow-up combined candidate was tested; results are in Round 2.
 
 The standalone candidate sources and raw evidence are committed alongside this
 report: [`prefix_r1_lazy_jump.c`](../experiments/backtracking-parallel/prefix_r1_lazy_jump.c)
@@ -89,7 +89,39 @@ and [`r1_terminal_prune_12worker.json`](../experiments/backtracking-parallel/res
 [`prefix_r1_deferred_brent.c`](../experiments/backtracking-parallel/prefix_r1_deferred_brent.c)
 and [`r1_deferred_brent_12worker.json`](../experiments/backtracking-parallel/results/r1_deferred_brent_12worker.json).
 
-**Campaign outcome:** the length-9 speed target is achieved by two independent
-candidates. The campaign stops after Round 1 under its success rule; compare
-the two successful changes in a follow-up combined run before selecting an
-integrated implementation.
+## Round 2: combined winners
+
+Sol confirmed the two changes compose: lazy operand resolution changes when a
+missing original nibble is requested, and final-decision pruning runs after
+that request while checking the original assignment mask. The combined
+candidate regenerates its replay tasks using the combined resolver. Focused
+fixtures covered a deferred operand later read by LOAD (13 pruned, 3 halted,
+score 0 and expected minimum-score winner), an untaken branch operand later
+overwritten by STORE (0 pruned, 16 halted), and taken/untaken JMPZ/JMPNZ cases.
+The fixtures passed. Canonical semantic fields match at lengths 1–8; the
+length-9 result below matches the canonical 11 fields. Release CTest passed
+7/7.
+
+| Candidate | Length-9 wall runs (s) | Median | Comparison |
+|---|---:|---:|---|
+| Combined lazy operands + final-decision pruning (`b073762`) | 87.36, 77.44, 74.06 | **77.44 s** | **14.42% faster** than the best single-change median (90.485 s). |
+| Best single change, lazy operands (`fe422f4`), contemporaneous check | 92.67 | one run | Exact same outcomes and winner; one check, not a new median. All three combined runs were faster. |
+
+Combined output was exhaustive over 68,719,476,736 programs: 54,635,740,788
+candidates, 9,788,768,652 statically pruned, 48,603,029,832 halts,
+6,032,710,956 cycles, zero errors, best score 678, one winner, and first
+winner `[8,8,13,1,14,5,2,6,15]`. The combined candidate made 160,521,520,655
+cycle comparisons and 172,582,461,471 transition operations, versus the
+lazy-only contemporaneous check's 208,425,789,011 cycle comparisons and
+221,881,597,559 transitions. The three combined measurements varied
+substantially; even its slowest run (87.36 s) was below the prior lazy-only
+range (89.49–92.271 s) and the contemporaneous check (92.67 s).
+
+Raw results are in
+[`r2_combined_12worker.json`](../experiments/backtracking-parallel/results/r2_combined_12worker.json).
+
+**Campaign outcome:** combining the two successful changes improved the
+length-9 median by a further 14.42% over the best single-change median, with
+exact outputs preserved. The combined implementation is the campaign's
+fastest candidate; it remains a standalone experimental source pending any
+request to integrate it into the regular search implementation.

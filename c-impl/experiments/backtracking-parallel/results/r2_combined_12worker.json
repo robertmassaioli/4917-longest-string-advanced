@@ -1,0 +1,86 @@
+{
+  "schema": "4917-prefix-replay-combined-v1",
+  "candidate": "r2-combined-lazy-operands-and-final-decision-prune",
+  "branch": "codex/prefix-r2-combined-2026-12-14",
+  "commit": "b073762234c98c033db444dca4c2ec9c459bfece",
+  "worker_count": 12,
+  "length": 9,
+  "timing": {
+    "method": "unprofiled process wall time, each search serialized by /tmp/4917-parallel-candidate-runner.py",
+    "combined_candidate_wall_seconds": [
+      87.36,
+      77.44,
+      74.06
+    ],
+    "combined_candidate_median_wall_seconds": 77.44,
+    "combined_candidate_spread_seconds": 13.30,
+    "best_single_median_wall_seconds": 90.485,
+    "improvement_over_best_single_median_percent": 14.42,
+    "same_session_lazy_only_wall_seconds": 92.67,
+    "same_session_lazy_only_runs": 1,
+    "all_combined_runs_beat_same_session_lazy_run": true
+  },
+  "semantic_parity": {
+    "status": "PASS",
+    "lengths": "1-9",
+    "fields": [
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "length_9": {
+      "candidate_count": "54635740788",
+      "search_space_count": "68719476736",
+      "skipped_candidate_count": "14083735948",
+      "statically_pruned": "9788768652",
+      "halted": "48603029832",
+      "cycled": "6032710956",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "678",
+      "winner_count": "1",
+      "first_winner": [
+        8,
+        8,
+        13,
+        1,
+        14,
+        5,
+        2,
+        6,
+        15
+      ],
+      "terminal_families": "13304419953",
+      "backtracked_regions": "14305507989",
+      "decision_points": "1001088051",
+      "max_decision_depth": 8,
+      "cycle_comparisons": "160521520655",
+      "transition_work": "172582461471"
+    }
+  },
+  "focused_fixtures": {
+    "status": "PASS",
+    "cases": [
+      "untaken JNZ operand later read by LOAD: 13 pruned, 3 halted, minimum-score winner correct",
+      "untaken JNZ operand later overwritten by STORE: zero pruned, 16 halted",
+      "taken and untaken JMPZ/JMPNZ operand resolution"
+    ]
+  },
+  "release_ctest": {
+    "status": "PASS",
+    "passed": 7,
+    "total": 7
+  },
+  "source": "c-impl/experiments/backtracking-parallel/prefix_r2_combined.c",
+  "fixture_source": "c-impl/experiments/backtracking-parallel/prefix_r2_combined_fixtures.c",
+  "parity_command": "python3 /tmp/4917-parallel-candidate-runner.py -- python3 c-impl/experiments/backtracking-parallel/verify_prefix_r2_combined.py /tmp/prefix_r2_combined_12",
+  "benchmark_command": "python3 /tmp/4917-parallel-candidate-runner.py -- /usr/bin/time -p /tmp/prefix_r2_combined_12 --length 9 --threads 12"
+}
