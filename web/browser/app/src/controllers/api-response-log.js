@@ -20,14 +20,17 @@ export async function parseJsonApiResponse(response, { url, method = "GET", fall
     catch { payload = fallback; }
   }
 
-  if (import.meta.env?.DEV && typeof console !== "undefined") {
-    console.log("[API response]", {
-      method: String(method).toUpperCase(),
-      url: url ?? response.url,
-      status: response.status,
-      ok: response.ok,
-      payload: redactSecrets(payload),
-    });
-  }
+  logApiResponse({ method, url: url ?? response.url, status: response.status, ok: response.ok, payload });
   return payload;
+}
+
+export function logApiResponse({ method, url, status, ok, payload }) {
+  if (!import.meta.env?.DEV || typeof console === "undefined") return;
+  console.log("[API response]", {
+    method: String(method ?? "GET").toUpperCase(),
+    url,
+    status,
+    ok,
+    payload: redactSecrets(payload),
+  });
 }

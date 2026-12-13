@@ -1,4 +1,5 @@
 import { ApiError, ConfigurationResponse, runsProtobuf } from "./protobuf-api.js";
+import { logApiResponse } from "./app/src/controllers/api-response-log.js";
 
 const FIXED_RANGE_SIZE = 68_719_476_736n;
 
@@ -100,10 +101,16 @@ function decodeCampaignResponse(path, bytes) {
     statusNextCursor: value.statusNextCursor, receiptNextCursor: value.receiptNextCursor, evidenceNextCursor: value.evidenceNextCursor };
 }
 
-async function protobufHttpError(response) {
+async function protobufHttpError(response, path, method) {
   const type = response.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase();
-  if (type !== "application/protobuf") return new Error(`Server returned ${response.status}`);
+  if (type !== "application/protobuf") {
+    const payload = { error: `Expected application/protobuf, received ${type || "no content type"}` };
+    logApiResponse({ method, url: path, status: response.status, ok: false, payload });
+    return new Error(`Server returned ${response.status}`);
+  }
   const error = ApiError.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+  logApiResponse({ method, url: path, status: response.status, ok: false,
+    payload: { code: error.code, message: error.message } });
   const result = new Error(`Server returned ${response.status}: ${error.message || "request failed"}`);
   result.status = response.status;
   result.code = error.code;
@@ -116,8 +123,10 @@ export function createRunApi({ fetchImpl = fetch } = {}) {
     reservationConfigPromise ??= fetchImpl("/api/v1/config", {
       credentials: "same-origin", cache: "no-store", headers: { Accept: "application/protobuf" },
     }).then(async response => {
-      if (!response.ok) throw await protobufHttpError(response);
-      return ConfigurationResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+      if (!response.ok) throw await protobufHttpError(response, "/api/v1/config", "GET");
+      const value = ConfigurationResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+      logApiResponse({ method: "GET", url: "/api/v1/config", status: response.status, ok: true, payload: value });
+      return value;
     }).then(value => ({ maxLeaseDurationMs: Number(value.maxLeaseDurationMs),
       maxOutstandingUnits: value.maxOutstandingUnits,
       maxOutstandingCandidates: value.maxOutstandingCandidates }));
@@ -125,14 +134,34 @@ export function createRunApi({ fetchImpl = fetch } = {}) {
   }
   async function request(path, body, method = "POST", extraHeaders = {}) {
     const message = requestMessage(path, body);
-    const response = await fetchImpl(path, {
-      method, credentials: "same-origin", cache: "no-store",
-      headers: { Accept: "application/protobuf", ...(message ? { "Content-Type": "application/protobuf" } : {}), ...extraHeaders },
-      ...(message ? { body: message.serializeBinary() } : {}),
-    });
+    let response;
+    try {
+      response = await fetchImpl(path, {
+        method, credentials: "same-origin", cache: "no-store",
+        headers: { Accept: "application/protobuf", ...(message ? { "Content-Type": "application/protobuf" } : {}), ...extraHeaders },
+        ...(message ? { body: message.serializeBinary() } : {}),
+      });
+    } catch (error) {
+      logApiResponse({ method, url: path, status: null, ok: false,
+        payload: { error: error instanceof Error ? error.message : String(error) } });
+      throw error;
+    }
     const value = response.status === 204 ? null : response.ok
       ? decodeCampaignResponse(path, new Uint8Array(await response.arrayBuffer()))
-      : await protobufHttpError(response);
+      : await protobufHttpError(response, path, method);
+    if (response.ok) {
+      const payload = path.endsWith("/results:batch")
+        ? { outcomes: value?.outcomes?.map(item => ({ submissionId: item.submissionId, status: item.status,
+          errorCode: item.errorCode, receipt: item.receipt ? { submissionId: item.receipt.submissionId,
+            jobId: item.receipt.jobId, state: item.receipt.state, validation: item.receipt.validation,
+            receivedAt: item.receipt.receivedAt } : undefined })) }
+        : path.endsWith("/leases")
+          ? { status: value?.status, reason: value?.reason, assignments: value?.assignments?.map(item => ({
+            jobId: item.jobId, campaignId: item.campaignId, prefix: item.prefix, lease: item.lease,
+          })) }
+          : value;
+      logApiResponse({ method, url: path, status: response.status, ok: true, payload });
+    }
     if (!response.ok) { value.status = response.status; throw value; }
     return value;
   }
