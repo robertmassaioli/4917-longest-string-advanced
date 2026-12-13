@@ -1,0 +1,248 @@
+{
+  "schema": "4917-parallel-candidate-v1",
+  "candidate": "adaptive_frontier",
+  "algorithm": "adaptive-frontier-backtracking-v1",
+  "worker_count": 5,
+  "status": "rejected after screening; slower than static partition",
+  "semantic_parity": {
+    "lengths": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "fields_compared": [
+      "schema",
+      "length",
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "all_match": true,
+    "canonical_results": {
+      "1": {
+        "schema": "4917-search-v2",
+        "length": 1,
+        "candidate_count": "3",
+        "search_space_count": "16",
+        "skipped_candidate_count": "13",
+        "statically_pruned": "12",
+        "halted": "3",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "1",
+        "winner_count": "1",
+        "first_winner": [
+          8
+        ]
+      },
+      "2": {
+        "schema": "4917-search-v2",
+        "length": 2,
+        "candidate_count": "84",
+        "search_space_count": "256",
+        "skipped_candidate_count": "172",
+        "statically_pruned": "156",
+        "halted": "84",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "2",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10
+        ]
+      },
+      "3": {
+        "schema": "4917-search-v2",
+        "length": 3,
+        "candidate_count": "1812",
+        "search_space_count": "4096",
+        "skipped_candidate_count": "2284",
+        "statically_pruned": "2028",
+        "halted": "1704",
+        "cycled": "108",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "3",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10,
+          8
+        ]
+      },
+      "4": {
+        "schema": "4917-search-v2",
+        "length": 4,
+        "candidate_count": "35076",
+        "search_space_count": "65536",
+        "skipped_candidate_count": "30460",
+        "statically_pruned": "26364",
+        "halted": "33328",
+        "cycled": "1748",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "32",
+        "winner_count": "24",
+        "first_winner": [
+          3,
+          8,
+          10,
+          15
+        ]
+      },
+      "5": {
+        "schema": "4917-search-v2",
+        "length": 5,
+        "candidate_count": "640308",
+        "search_space_count": "1048576",
+        "skipped_candidate_count": "408268",
+        "statically_pruned": "342732",
+        "halted": "599247",
+        "cycled": "41061",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "62",
+        "winner_count": "72",
+        "first_winner": [
+          4,
+          1,
+          8,
+          10,
+          15
+        ]
+      },
+      "6": {
+        "schema": "4917-search-v2",
+        "length": 6,
+        "candidate_count": "11273124",
+        "search_space_count": "16777216",
+        "skipped_candidate_count": "5504092",
+        "statically_pruned": "4455516",
+        "halted": "10466218",
+        "cycled": "806906",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "93",
+        "winner_count": "2",
+        "first_winner": [
+          4,
+          8,
+          8,
+          13,
+          2,
+          15
+        ]
+      },
+      "7": {
+        "schema": "4917-search-v2",
+        "length": 7,
+        "candidate_count": "193736532",
+        "search_space_count": "268435456",
+        "skipped_candidate_count": "74698924",
+        "statically_pruned": "57921708",
+        "halted": "177573128",
+        "cycled": "16163404",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "172",
+        "winner_count": "26",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          1,
+          15
+        ]
+      },
+      "8": {
+        "schema": "4917-search-v2",
+        "length": 8,
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ]
+      }
+    }
+  },
+  "length8_screening": {
+    "runs": 3,
+    "unprofiled": true,
+    "command": "python3 /tmp/4917-parallel-candidate-runner.py -- /usr/bin/time -p /tmp/adaptive_frontier --length 8 --threads 5",
+    "wall_seconds": [
+      22.93,
+      21.6,
+      22.38
+    ],
+    "median_wall_seconds": 22.38,
+    "comparison": {
+      "static_partition_median_wall_seconds": 14.6169,
+      "ten_percent_slow_cutoff_seconds": 16.07859,
+      "outcome": "rejected; median exceeds cutoff"
+    },
+    "canonical_result": {
+      "schema": "4917-search-v2",
+      "length": 8,
+      "candidate_count": "3273549636",
+      "search_space_count": "4294967296",
+      "skipped_candidate_count": "1021417660",
+      "statically_pruned": "752982204",
+      "halted": "2960459748",
+      "cycled": "313089888",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "482",
+      "winner_count": "102",
+      "first_winner": [
+        1,
+        8,
+        10,
+        14,
+        4,
+        2,
+        4,
+        15
+      ]
+    }
+  },
+  "verification": {
+    "standalone_compile": "clang -std=c11 -O3 -DNDEBUG -pthread -I c-impl/include c-impl/experiments/backtracking-parallel/adaptive_frontier.c -o /tmp/adaptive_frontier",
+    "repository_build": "passed",
+    "ctest": "passed: 7/7, serial (-j1)",
+    "runner": "all searches, build and tests executed through /tmp/4917-parallel-candidate-runner.py",
+    "race_safety": "frontier queue is mutex/condition protected; search result and active_result are worker-local"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "candidate": "prefix-replay-parallel-v1",
+  "threads": 5,
+  "prefix_format": "root first nibble followed by ordered values for successive dynamically encountered unresolved reads",
+  "prefix_assigned_decisions": 3,
+  "parity": "PASS for lengths 1-8",
+  "length": 8,
+  "wall_seconds": [
+    15.885508,
+    16.445683,
+    15.921538
+  ],
+  "median_wall_seconds": 15.921538,
+  "aggregate_result": {
+    "candidate_count": "3273549636",
+    "search_space_count": "4294967296",
+    "skipped_candidate_count": "1021417660",
+    "statically_pruned": "752982204",
+    "halted": "2960459748",
+    "cycled": "313089888",
+    "errors": "0",
+    "exhaustive": true,
+    "best_output_characters": "482",
+    "winner_count": "102",
+    "first_winner": [
+      1,
+      8,
+      10,
+      14,
+      4,
+      2,
+      4,
+      15
+    ],
+    "algorithm": "prefix-replay-parallel-v1"
+  }
+}
