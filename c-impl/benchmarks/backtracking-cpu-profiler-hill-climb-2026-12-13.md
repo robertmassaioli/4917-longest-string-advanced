@@ -143,6 +143,32 @@ unprofiled interleaved length-7 runs were compared:
 The integrated result is **6.35% faster** than the fresh paired baseline and
 exceeds the 2% campaign target.
 
+## Length-8 translation check
+
+After the campaign, the integrated Release backtracking search was compared
+with the regular exhaustive C++ search, with generalization disabled to
+compare exact aggregate counts:
+
+- Regular: `c-impl/build/make-release/4917-cpp search --no-generalize --length 8 --json`
+- Backtracking: `c-impl/build/make-release/4917-backtracking-search --length 8`
+
+Three unprofiled paired process runs were interleaved, alternating which mode
+ran first. The regular C++ command does not report elapsed CPU time, so the
+comparison uses wall time for both. The shared JSON result fields matched on
+all three pairs.
+
+| Mode | Wall times (seconds) | Median | Range |
+| --- | --- | ---: | ---: |
+| Regular exhaustive C++ | 95.116, 97.081, 98.894 | 97.081 | 95.116–98.894 |
+| Backtracking C | 58.575, 58.951, 60.157 | 58.951 | 58.575–60.157 |
+
+Backtracking was **39.28% faster** (1.65×) at length 8. Both reported 4.29B
+programs in the search space, evaluated 3,273,549,636 candidates, skipped
+1,021,417,660, statically pruned 752,982,204, halted 2,960,459,748, and cycled
+313,089,888, with zero errors. Both found score 482, 102 winners, and first
+winner `[1,8,10,14,4,2,4,15]`. The complete raw output and wall-time data is in
+[`backtracking-vs-exhaustive-length8-2026-12-13.json`](results/backtracking-vs-exhaustive-length8-2026-12-13.json).
+
 ## Closeout
 
 - **Outcome:** target met; round 2 integrated winner is 6.35% faster.
@@ -154,9 +180,10 @@ exceeds the 2% campaign target.
 - **Rejected/below threshold:** R1-C2 packed identity (12.01% slower), R1-C3
   terminal metadata (0.52% slower), and R1-C1 counter batching (1.16% faster).
 - **Verification:** integrated Release CTest 7/7; exact result/diagnostic parity
-  for lengths 1–7; five-run isolated and integrated timing comparisons; CPU
+  for lengths 1–7; shared semantic parity at length 8; five-run isolated and
+  integrated length-7 comparisons and three paired length-8 comparisons; CPU
   Profiler trace captured and inspected.
-- **Remote:** no pushes or other remote changes.
+- **Remote:** campaign branch pushed to origin; `main` was not updated.
 - **Worktrees:** candidate directories are removed during closeout after the
   evidence is recorded; candidate and campaign branches are retained. Final
   code is not merged into local `main`.
