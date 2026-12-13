@@ -130,6 +130,8 @@ Playwright journeys pass.
 
 ### Stage 3 — Build and test the run controller
 
+- [x] Extract lease, status, and result protobuf serialization into the
+  reusable `web/browser/run-api.js` transport boundary and add focused tests.
 - Implement the external-store interface and an explicit state machine for
   idle, preflight, starting, waiting, running, paused, stopping, completed,
   and failed states.
