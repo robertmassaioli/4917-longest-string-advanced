@@ -46,5 +46,19 @@ first winner `[8,8,13,1,14,5,2,6,15]`. The raw baseline comparison is in
 
 ## Idea board
 
-Sol's investigation and candidate hypotheses will be recorded here before the
-candidate worktrees are created.
+Sol inspected the prefix task generation, replay, and terminal accounting.
+The recommendations emphasize work that can be proven unnecessary:
+
+| Candidate | Change and expected work avoided | Correctness risk / guardrail |
+|---|---|---|
+| R1-C1 lazy conditional operands | For JMPZ/JMPNZ whose condition is false, advance past the operand without resolving its value. The current `next_unresolved_read` resolves operand memory before checking whether the jump is taken, which can create as many as 16 value branches that cannot affect the transition. | Preserve read order for taken branches, PC/operand bounds, and runtime STORE semantics. Differentially check all fields for lengths 1–9. |
+| R1-C2 final-decision sibling prune | If the requested cell is the last unassigned original nibble and existing assignments contain none of OUTPUT/STORE (8, 11, 12), add the 13 excluded values directly to `statically_pruned` and launch only values 8, 11, and 12. This skips those siblings' interpreter, cycle, and terminal-family work. | The predicate must inspect original assignments, not STORE-mutated runtime memory. Verify exact static-pruned totals and aggregate parity; test final decisions both with and without an existing OUTPUT/STORE. |
+| R1-C3 defer Brent until PC descent | Skip Brent equality comparisons while successive program counters strictly increase. A full machine state cannot repeat along a strictly increasing PC sequence; every cycle must eventually include an equal or descending PC edge. The baseline performs 250.323B cycle comparisons. | Initialize the detector correctly on self-jumps, backward jumps, and modulo-16 fall-through; preserve overflow replay from the original branch start. Compare exact termination and aggregate results, including wrapped PC and self-modifying loops. |
+
+The first candidate tests removing a whole source of forks. The second and
+third test independent ways to avoid work on paths that remain; each branch
+changes only its separate candidate source and result file.
+
+The popcount-based depth/free-cell calculation (22.434B terminal families)
+is also a lower-risk later-round idea. Sol ranked the three above higher for
+work removed per execution and expected impact.
