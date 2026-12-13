@@ -43,7 +43,8 @@ static uint64_t power16(unsigned exponent) {
 
 static uint64_t power13(unsigned exponent) {
     uint64_t value = 1;
-    for (unsigned i = 0; i < exponent; ++i) value *= 13;
+    for (unsigned i = 0; i < exponent; ++i)
+        value *= 13;
     return value;
 }
 
@@ -60,7 +61,8 @@ static uint64_t make_id(uint64_t original_values, unsigned length) {
 static bool values_have_output_or_store(uint64_t original_values, unsigned length) {
     for (unsigned cell = 0; cell < length; ++cell) {
         unsigned opcode = (unsigned)((original_values >> (4U * cell)) & UINT64_C(15));
-        if (opcode == 8U || opcode == 11U || opcode == 12U) return true;
+        if (opcode == 8U || opcode == 11U || opcode == 12U)
+            return true;
     }
     return false;
 }
@@ -83,7 +85,8 @@ static bool next_unresolved_read(const branch_state *state, uint8_t *cell) {
     }
 
     const uint8_t opcode = state->machine.memory[pc];
-    if (opcode < 8U) return false;
+    if (opcode < 8U)
+        return false;
 
     const uint16_t next_bit = (uint16_t)(UINT16_C(1) << next);
     if ((state->resolved & next_bit) == 0) {
@@ -105,7 +108,8 @@ static bool next_unresolved_read(const branch_state *state, uint8_t *cell) {
 /* One deterministic transition. The first write to an unresolved destination
    resolves runtime memory without assigning that cell's original nibble. */
 static step_status known_step(branch_state *state, uint8_t *missing) {
-    if (next_unresolved_read(state, missing)) return STEP_NEEDS_VALUE;
+    if (next_unresolved_read(state, missing))
+        return STEP_NEEDS_VALUE;
     const uint8_t pc = state->machine.pc;
     const uint8_t opcode = state->machine.memory[pc];
     const uint8_t next = (uint8_t)((pc + 1U) & 15U);
@@ -203,9 +207,8 @@ static step_status known_step(branch_state *state, uint8_t *missing) {
 }
 
 static void add_class(search_result *result, uint64_t original_values, unsigned length,
-                      uint16_t in_length_mask, uint16_t assigned,
-                      unsigned free_count, i4917_termination termination,
-                      uint64_t output_characters) {
+                      uint16_t in_length_mask, uint16_t assigned, unsigned free_count,
+                      i4917_termination termination, uint64_t output_characters) {
     uint64_t class_size = power16(free_count);
     bool has_static_opcode = values_have_output_or_store(original_values, length);
     uint64_t pruned = has_static_opcode ? 0 : power13(free_count);
@@ -251,13 +254,11 @@ static void add_class(search_result *result, uint64_t original_values, unsigned 
     }
 }
 
-static void search_branch(unsigned length, uint16_t in_length_mask,
-                          uint64_t original_values, uint16_t assigned,
-                          branch_state start, search_result *result);
+static void search_branch(unsigned length, uint16_t in_length_mask, uint64_t original_values,
+                          uint16_t assigned, branch_state start, search_result *result);
 
-static void close_branch(unsigned length, uint16_t in_length_mask,
-                         uint64_t original_values, uint16_t assigned,
-                         branch_state state, i4917_termination termination,
+static void close_branch(unsigned length, uint16_t in_length_mask, uint64_t original_values,
+                         uint16_t assigned, branch_state state, i4917_termination termination,
                          search_result *result) {
     unsigned free_count = bit_count((uint16_t)(in_length_mask & (uint16_t)~assigned));
     add_class(result, original_values, length, in_length_mask, assigned, free_count, termination,
@@ -270,50 +271,51 @@ static void close_branch(unsigned length, uint16_t in_length_mask,
    replay only that exceptional path to preserve the canonical first-repeat
    boundary: overflow before the first repeat is an error; otherwise it is a
    cycle. This path is unreachable for ordinary search lengths. */
-static i4917_termination overflow_termination(branch_state start,
-                                               search_result *result) {
+static i4917_termination overflow_termination(branch_state start, search_result *result) {
     branch_state tortoise = start;
     branch_state hare = start;
     tortoise.machine.output_characters = 0;
     hare.machine.output_characters = 0;
     uint8_t missing = 0;
     for (;;) {
-        if (known_step(&tortoise, &missing) != STEP_OK ||
-            known_step(&hare, &missing) != STEP_OK ||
+        if (known_step(&tortoise, &missing) != STEP_OK || known_step(&hare, &missing) != STEP_OK ||
             known_step(&hare, &missing) != STEP_OK)
             return I4917_RUN_ERROR;
-        if (same_branch_state(&tortoise, &hare, result)) break;
+        if (same_branch_state(&tortoise, &hare, result))
+            break;
     }
 
     uint64_t prefix = 0;
     tortoise = start;
     tortoise.machine.output_characters = 0;
     while (!same_branch_state(&tortoise, &hare, result)) {
-        if (known_step(&tortoise, &missing) != STEP_OK ||
-            known_step(&hare, &missing) != STEP_OK || prefix == UINT64_MAX)
+        if (known_step(&tortoise, &missing) != STEP_OK || known_step(&hare, &missing) != STEP_OK ||
+            prefix == UINT64_MAX)
             return I4917_RUN_ERROR;
         ++prefix;
     }
     uint64_t period = 1;
     hare = tortoise;
-    if (known_step(&hare, &missing) != STEP_OK) return I4917_RUN_ERROR;
+    if (known_step(&hare, &missing) != STEP_OK)
+        return I4917_RUN_ERROR;
     while (!same_branch_state(&tortoise, &hare, result)) {
         if (known_step(&hare, &missing) != STEP_OK || period == UINT64_MAX)
             return I4917_RUN_ERROR;
         ++period;
     }
-    if (prefix > UINT64_MAX - period) return I4917_RUN_ERROR;
+    if (prefix > UINT64_MAX - period)
+        return I4917_RUN_ERROR;
 
     branch_state replay = start;
     for (uint64_t step = 0; step < prefix + period; ++step) {
-        if (known_step(&replay, &missing) != STEP_OK) return I4917_RUN_ERROR;
+        if (known_step(&replay, &missing) != STEP_OK)
+            return I4917_RUN_ERROR;
     }
     return I4917_CYCLE;
 }
 
-static void search_branch(unsigned length, uint16_t in_length_mask,
-                          uint64_t original_values, uint16_t assigned,
-                          branch_state start, search_result *result) {
+static void search_branch(unsigned length, uint16_t in_length_mask, uint64_t original_values,
+                          uint16_t assigned, branch_state start, search_result *result) {
     typedef struct {
         branch_state branchpoint;
         uint64_t original_values;
@@ -351,13 +353,11 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
                 /* Every decision assigns a fresh cell, so at most one frame
                    per memory cell can be active. */
                 uint16_t bit = (uint16_t)(UINT16_C(1) << missing);
-                stack[stack_size++] = (sibling_frame){
-                    .branchpoint = state,
-                    .original_values = original_values,
-                    .assigned = assigned,
-                    .missing = missing,
-                    .next_value = 1
-                };
+                stack[stack_size++] = (sibling_frame){.branchpoint = state,
+                                                      .original_values = original_values,
+                                                      .assigned = assigned,
+                                                      .missing = missing,
+                                                      .next_value = 1};
 
                 /* Launch sibling zero now; subsequent siblings are restored
                    from the saved branchpoint below. */
@@ -370,20 +370,20 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
                 break;
             }
             if (status == STEP_ERROR) {
-                close_branch(length, in_length_mask, original_values, assigned,
-                             state, overflow_termination(branch_start, result), result);
+                close_branch(length, in_length_mask, original_values, assigned, state,
+                             overflow_termination(branch_start, result), result);
                 break;
             }
             if (status == STEP_HALTED) {
-                close_branch(length, in_length_mask, original_values, assigned,
-                             state, I4917_HALTED, result);
+                close_branch(length, in_length_mask, original_values, assigned, state, I4917_HALTED,
+                             result);
                 break;
             }
 
             ++distance;
             if (same_branch_state(&checkpoint, &state, result)) {
-                close_branch(length, in_length_mask, original_values, assigned,
-                             state, I4917_CYCLE, result);
+                close_branch(length, in_length_mask, original_values, assigned, state, I4917_CYCLE,
+                             result);
                 break;
             }
             if (distance == power) {
@@ -393,7 +393,8 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
             }
         }
 
-        if (spawned_child) continue;
+        if (spawned_child)
+            continue;
 
         /* The current path terminated. Resume the nearest frame with an
            unlaunched sibling, restoring all machine state before assigning
@@ -407,8 +408,8 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
                 branch_start = frame->branchpoint;
                 branch_start.machine.memory[frame->missing] = (uint8_t)value;
                 branch_start.resolved = (uint16_t)(branch_start.resolved | bit);
-                original_values = frame->original_values |
-                    ((uint64_t)value << (4U * frame->missing));
+                original_values =
+                    frame->original_values | ((uint64_t)value << (4U * frame->missing));
                 assigned = (uint16_t)(frame->assigned | bit);
                 ++result->backtracked_regions;
                 found_sibling = true;
@@ -416,7 +417,8 @@ static void search_branch(unsigned length, uint16_t in_length_mask,
             }
             --stack_size;
         }
-        if (!found_sibling) return;
+        if (!found_sibling)
+            return;
     }
 }
 
@@ -425,13 +427,13 @@ static bool parse_length(int argc, char **argv, unsigned *length) {
         return false;
     char *end = NULL;
     unsigned long parsed = strtoul(argv[2], &end, 10);
-    if (*end != '\0' || parsed < 1 || parsed > I4917_MEMORY_SIZE) return false;
+    if (*end != '\0' || parsed < 1 || parsed > I4917_MEMORY_SIZE)
+        return false;
     *length = (unsigned)parsed;
     return true;
 }
 
-static void print_result(unsigned length, const search_result *result,
-                         double elapsed_cpu_seconds) {
+static void print_result(unsigned length, const search_result *result, double elapsed_cpu_seconds) {
     uint64_t skipped_prefix = power16(length - 1U);
     uint64_t searched = UINT64_C(15) * skipped_prefix;
     char search_space[32];
@@ -450,25 +452,24 @@ static void print_result(unsigned length, const search_result *result,
            "\"best_output_characters\":\"%" PRIu64 "\","
            "\"winner_count\":\"%" PRIu64 "\",\"first_winner\":[",
            length, searched - result->statically_pruned, search_space,
-           skipped_prefix + result->statically_pruned, result->statically_pruned,
-           result->halted, result->cycled, result->errors,
-           result->errors == 0 ? "true" : "false", result->best, result->winners);
+           skipped_prefix + result->statically_pruned, result->statically_pruned, result->halted,
+           result->cycled, result->errors, result->errors == 0 ? "true" : "false", result->best,
+           result->winners);
 
     for (unsigned cell = 0; cell < length; ++cell) {
         unsigned shift = 4U * (length - cell - 1U);
         unsigned nibble = result->have_first_winner
-            ? (unsigned)((result->first_winner >> shift) & UINT64_C(15)) : 0;
+                              ? (unsigned)((result->first_winner >> shift) & UINT64_C(15))
+                              : 0;
         printf("%s%u", cell == 0 ? "" : ",", nibble);
     }
-    printf("],\"terminal_families\":\"%" PRIu64
-           "\",\"backtracked_regions\":\"%" PRIu64
+    printf("],\"terminal_families\":\"%" PRIu64 "\",\"backtracked_regions\":\"%" PRIu64
            "\",\"decision_points\":\"%" PRIu64
            "\",\"max_decision_depth\":%u,\"cycle_comparisons\":\"%" PRIu64
-           "\",\"transition_work\":\"%" PRIu64
-           "\",\"elapsed_cpu_seconds\":%.6f}\n",
+           "\",\"transition_work\":\"%" PRIu64 "\",\"elapsed_cpu_seconds\":%.6f}\n",
            result->terminal_families, result->backtracked_regions, result->decision_points,
-           result->max_decision_depth, result->cycle_comparisons,
-           result->transition_work, elapsed_cpu_seconds);
+           result->max_decision_depth, result->cycle_comparisons, result->transition_work,
+           elapsed_cpu_seconds);
 }
 
 int main(int argc, char **argv) {
