@@ -1,0 +1,209 @@
+{
+  "schema": "4917-work-stealing-results-v1",
+  "algorithm": "work-stealing-backtracking-v1",
+  "threads": 5,
+  "parity": [
+    {
+      "length": 1,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "3",
+      "best_output_characters": "1",
+      "winner_count": "1"
+    },
+    {
+      "length": 2,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "84",
+      "best_output_characters": "2",
+      "winner_count": "6"
+    },
+    {
+      "length": 3,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "1812",
+      "best_output_characters": "3",
+      "winner_count": "6"
+    },
+    {
+      "length": 4,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "35076",
+      "best_output_characters": "32",
+      "winner_count": "24"
+    },
+    {
+      "length": 5,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "640308",
+      "best_output_characters": "62",
+      "winner_count": "72"
+    },
+    {
+      "length": 6,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "11273124",
+      "best_output_characters": "93",
+      "winner_count": "2"
+    },
+    {
+      "length": 7,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "193736532",
+      "best_output_characters": "172",
+      "winner_count": "26"
+    },
+    {
+      "length": 8,
+      "status": "exact aggregate parity",
+      "matched_fields": [
+        "length",
+        "candidate_count",
+        "search_space_count",
+        "skipped_candidate_count",
+        "statically_pruned",
+        "halted",
+        "cycled",
+        "errors",
+        "exhaustive",
+        "best_output_characters",
+        "winner_count",
+        "first_winner"
+      ],
+      "candidate_count": "3273549636",
+      "best_output_characters": "482",
+      "winner_count": "102"
+    }
+  ],
+  "length_8_timing": {
+    "status": "rejected after the first unprofiled run; remaining runs stopped by parent direction",
+    "runs_requested": 3,
+    "runs_completed": 1,
+    "wall_seconds": [
+      189.78
+    ],
+    "median_wall_seconds": null,
+    "result_matches_canonical": true,
+    "canonical_result": {
+      "schema": "4917-search-v2",
+      "length": 8,
+      "candidate_count": "3273549636",
+      "search_space_count": "4294967296",
+      "skipped_candidate_count": "1021417660",
+      "statically_pruned": "752982204",
+      "halted": "2960459748",
+      "cycled": "313089888",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "482",
+      "winner_count": "102",
+      "first_winner": [
+        1,
+        8,
+        10,
+        14,
+        4,
+        2,
+        4,
+        15
+      ]
+    }
+  }
+}
