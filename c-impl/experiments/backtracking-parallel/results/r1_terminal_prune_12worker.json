@@ -1,0 +1,458 @@
+{
+  "schema": "4917-parallel-candidate-v1",
+  "candidate": "r1_terminal_prune_12worker",
+  "algorithm": "prefix-replay-parallel-v1 with final-decision static pruning",
+  "worker_count": 12,
+  "status": "accepted for campaign; length-9 median is below the prefix-replay baseline",
+  "implementation": {
+    "rule": "At the last unassigned original nibble, if prior assigned original nibbles contain no OUTPUT/STORE opcode (8, 11, 12), count the 13 other values as statically pruned and search only 8, 11, and 12.",
+    "predicate_uses": "original_values and assigned mask; runtime memory mutations do not affect static eligibility."
+  },
+  "semantic_parity": {
+    "lengths": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "fields_compared": [
+      "candidate_count",
+      "search_space_count",
+      "skipped_candidate_count",
+      "statically_pruned",
+      "halted",
+      "cycled",
+      "errors",
+      "exhaustive",
+      "best_output_characters",
+      "winner_count",
+      "first_winner"
+    ],
+    "all_match": true,
+    "canonical_results": {
+      "1": {
+        "candidate_count": "3",
+        "search_space_count": "16",
+        "skipped_candidate_count": "13",
+        "statically_pruned": "12",
+        "halted": "3",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "1",
+        "winner_count": "1",
+        "first_winner": [
+          8
+        ]
+      },
+      "2": {
+        "candidate_count": "84",
+        "search_space_count": "256",
+        "skipped_candidate_count": "172",
+        "statically_pruned": "156",
+        "halted": "84",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "2",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10
+        ]
+      },
+      "3": {
+        "candidate_count": "1812",
+        "search_space_count": "4096",
+        "skipped_candidate_count": "2284",
+        "statically_pruned": "2028",
+        "halted": "1704",
+        "cycled": "108",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "3",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10,
+          8
+        ]
+      },
+      "4": {
+        "candidate_count": "35076",
+        "search_space_count": "65536",
+        "skipped_candidate_count": "30460",
+        "statically_pruned": "26364",
+        "halted": "33328",
+        "cycled": "1748",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "32",
+        "winner_count": "24",
+        "first_winner": [
+          3,
+          8,
+          10,
+          15
+        ]
+      },
+      "5": {
+        "candidate_count": "640308",
+        "search_space_count": "1048576",
+        "skipped_candidate_count": "408268",
+        "statically_pruned": "342732",
+        "halted": "599247",
+        "cycled": "41061",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "62",
+        "winner_count": "72",
+        "first_winner": [
+          4,
+          1,
+          8,
+          10,
+          15
+        ]
+      },
+      "6": {
+        "candidate_count": "11273124",
+        "search_space_count": "16777216",
+        "skipped_candidate_count": "5504092",
+        "statically_pruned": "4455516",
+        "halted": "10466218",
+        "cycled": "806906",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "93",
+        "winner_count": "2",
+        "first_winner": [
+          4,
+          8,
+          8,
+          13,
+          2,
+          15
+        ]
+      },
+      "7": {
+        "candidate_count": "193736532",
+        "search_space_count": "268435456",
+        "skipped_candidate_count": "74698924",
+        "statically_pruned": "57921708",
+        "halted": "177573128",
+        "cycled": "16163404",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "172",
+        "winner_count": "26",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          1,
+          15
+        ]
+      },
+      "8": {
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ]
+      },
+      "9": {
+        "candidate_count": "54635740788",
+        "search_space_count": "68719476736",
+        "skipped_candidate_count": "14083735948",
+        "statically_pruned": "9788768652",
+        "halted": "48603029832",
+        "cycled": "6032710956",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "678",
+        "winner_count": "1",
+        "first_winner": [
+          8,
+          8,
+          13,
+          1,
+          14,
+          5,
+          2,
+          6,
+          15
+        ]
+      }
+    },
+    "candidate_results": {
+      "1": {
+        "candidate_count": "3",
+        "search_space_count": "16",
+        "skipped_candidate_count": "13",
+        "statically_pruned": "12",
+        "halted": "3",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "1",
+        "winner_count": "1",
+        "first_winner": [
+          8
+        ]
+      },
+      "2": {
+        "candidate_count": "84",
+        "search_space_count": "256",
+        "skipped_candidate_count": "172",
+        "statically_pruned": "156",
+        "halted": "84",
+        "cycled": "0",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "2",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10
+        ]
+      },
+      "3": {
+        "candidate_count": "1812",
+        "search_space_count": "4096",
+        "skipped_candidate_count": "2284",
+        "statically_pruned": "2028",
+        "halted": "1704",
+        "cycled": "108",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "3",
+        "winner_count": "6",
+        "first_winner": [
+          8,
+          10,
+          8
+        ]
+      },
+      "4": {
+        "candidate_count": "35076",
+        "search_space_count": "65536",
+        "skipped_candidate_count": "30460",
+        "statically_pruned": "26364",
+        "halted": "33328",
+        "cycled": "1748",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "32",
+        "winner_count": "24",
+        "first_winner": [
+          3,
+          8,
+          10,
+          15
+        ]
+      },
+      "5": {
+        "candidate_count": "640308",
+        "search_space_count": "1048576",
+        "skipped_candidate_count": "408268",
+        "statically_pruned": "342732",
+        "halted": "599247",
+        "cycled": "41061",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "62",
+        "winner_count": "72",
+        "first_winner": [
+          4,
+          1,
+          8,
+          10,
+          15
+        ]
+      },
+      "6": {
+        "candidate_count": "11273124",
+        "search_space_count": "16777216",
+        "skipped_candidate_count": "5504092",
+        "statically_pruned": "4455516",
+        "halted": "10466218",
+        "cycled": "806906",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "93",
+        "winner_count": "2",
+        "first_winner": [
+          4,
+          8,
+          8,
+          13,
+          2,
+          15
+        ]
+      },
+      "7": {
+        "candidate_count": "193736532",
+        "search_space_count": "268435456",
+        "skipped_candidate_count": "74698924",
+        "statically_pruned": "57921708",
+        "halted": "177573128",
+        "cycled": "16163404",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "172",
+        "winner_count": "26",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          1,
+          15
+        ]
+      },
+      "8": {
+        "candidate_count": "3273549636",
+        "search_space_count": "4294967296",
+        "skipped_candidate_count": "1021417660",
+        "statically_pruned": "752982204",
+        "halted": "2960459748",
+        "cycled": "313089888",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "482",
+        "winner_count": "102",
+        "first_winner": [
+          1,
+          8,
+          10,
+          14,
+          4,
+          2,
+          4,
+          15
+        ]
+      },
+      "9": {
+        "candidate_count": "54635740788",
+        "search_space_count": "68719476736",
+        "skipped_candidate_count": "14083735948",
+        "statically_pruned": "9788768652",
+        "halted": "48603029832",
+        "cycled": "6032710956",
+        "errors": "0",
+        "exhaustive": true,
+        "best_output_characters": "678",
+        "winner_count": "1",
+        "first_winner": [
+          8,
+          8,
+          13,
+          1,
+          14,
+          5,
+          2,
+          6,
+          15
+        ]
+      }
+    }
+  },
+  "targeted_cases": {
+    "runner": "python3 /tmp/4917-parallel-candidate-runner.py -- /tmp/prefix-r1-terminal-prune-targeted",
+    "passed": true,
+    "cases": [
+      {
+        "case": "final unresolved nibble; no prior static opcode 8/11/12",
+        "expected": "eligible; prune 13, launch 8/11/12"
+      },
+      {
+        "case": "prior OUTPUT opcode 8",
+        "expected": "not eligible"
+      },
+      {
+        "case": "prior STORE opcode 11",
+        "expected": "not eligible"
+      },
+      {
+        "case": "prior STORE opcode 12",
+        "expected": "not eligible"
+      },
+      {
+        "case": "runtime memory cell changed to 12 while original assigned nibble is ordinary",
+        "expected": "eligibility follows original nibble and remains true"
+      },
+      {
+        "case": "more than one unassigned original nibble remains",
+        "expected": "not eligible"
+      }
+    ]
+  },
+  "length9_benchmark": {
+    "runs": 3,
+    "unprofiled": true,
+    "command": "python3 /tmp/4917-parallel-candidate-runner.py -- /usr/bin/time -p /tmp/prefix-r1-terminal-prune-12 --length 9 --threads 12",
+    "wall_seconds": [
+      90.78,
+      90.73,
+      90.11
+    ],
+    "median_wall_seconds": 90.73,
+    "spread_seconds": 0.67,
+    "baseline_prefix_replay_12worker_median_wall_seconds": 117.87782208400313,
+    "wall_time_reduction_percent": 23.03,
+    "screening_result": {
+      "candidate_count": "54635740788",
+      "search_space_count": "68719476736",
+      "skipped_candidate_count": "14083735948",
+      "statically_pruned": "9788768652",
+      "halted": "48603029832",
+      "cycled": "6032710956",
+      "errors": "0",
+      "exhaustive": true,
+      "best_output_characters": "678",
+      "winner_count": "1",
+      "first_winner": [
+        8,
+        8,
+        13,
+        1,
+        14,
+        5,
+        2,
+        6,
+        15
+      ]
+    }
+  },
+  "verification": {
+    "standalone_compile": "passed: clang -std=c11 -O3 -DNDEBUG -pthread -I c-impl/include c-impl/experiments/backtracking-parallel/prefix_r1_terminal_prune.c -o /tmp/prefix-r1-terminal-prune-12",
+    "release_configure": "passed: cmake --preset release",
+    "release_build": "passed: cmake --build build/make-release --parallel 1",
+    "ctest": "passed: 7/7, serial (-j1)",
+    "runner": "all candidate searches, targeted test, and CTest executed through /tmp/4917-parallel-candidate-runner.py"
+  }
+}
