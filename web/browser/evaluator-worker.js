@@ -10,7 +10,22 @@ import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
 
 let machinePromise;
 let cancelled = false;
+let tracePerformanceEnabled = false;
+let traceMeasureSequence = 0;
 const cancelWaiters = new Set();
+
+function traceStart(label) {
+  if (!tracePerformanceEnabled) return null;
+  const name = `4917 ${label} ${++traceMeasureSequence}`;
+  performance.mark(`${name}:start`);
+  return name;
+}
+
+function traceEnd(name) {
+  if (!name) return;
+  performance.mark(`${name}:end`);
+  performance.measure(name, `${name}:start`, `${name}:end`);
+}
 
 function waitForJobsOrCancel(jobs) {
   if (cancelled) return Promise.resolve(false);
@@ -548,15 +563,27 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
 
   const adapter = await gpuTimeout(self.navigator.gpu.requestAdapter(), "adapter request");
   if (!adapter) throw new Error("No usable WebGPU adapter");
-  const device = await gpuTimeout(adapter.requestDevice(), "device request");
+  let device;
+  let gpuTimestampUnavailableReason = "GPU timestamp profiling was not requested";
+  if (tracePerformanceEnabled) {
+    if (adapter.features.has("timestamp-query")) {
+      try {
+        device = await gpuTimeout(adapter.requestDevice({ requiredFeatures: ["timestamp-query"] }), "device request");
+        gpuTimestampUnavailableReason = null;
+      } catch (error) {
+        gpuTimestampUnavailableReason = `timestamp-query device request failed: ${error.message}`;
+      }
+    } else gpuTimestampUnavailableReason = "The WebGPU adapter does not support timestamp-query";
+  }
+  device ??= await gpuTimeout(adapter.requestDevice(), "device request");
   // A batch is bounded at 1M: 4 MiB candidate words, at most 336 KiB of
-  // 21-word tile summaries, 8 MiB compacted records, and 4,096 groups.
+  // 21-word tile summaries (352 KiB in round-profiling mode), 8 MiB compacted records, and 4,096 groups.
   // Those sizes fit the WebGPU default storage binding limits while keeping
   // progress/cancellation responsive between batches.
   const batchSize = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
     Math.floor(Number(requestedBatchSize) || WIDE_GPU_MAX_BATCH_SIZE)));
   const totals = createUnitTotals();
-  const maxBatchLayout = wideGpuBatchLayout(batchSize);
+  const maxBatchLayout = wideGpuBatchLayout(batchSize, tracePerformanceEnabled);
   const summaryBytes = maxBatchLayout.summaryBytes;
   const scanBytes = maxBatchLayout.scanBytes;
   let searchUniform, tileUniform, candidateResults, candidateIds, tileSummaries, summaryReadback;
@@ -570,6 +597,64 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   let gpuSummaryMs = 0;
   let gpuCompactionMs = 0;
   let wasmFallbackMs = 0;
+  const gpuTimestampPassLimit = 128;
+  const gpuTimestampSamples = [];
+  let gpuTimestampQuerySet;
+  let gpuTimestampResolveBuffer;
+  let gpuTimestampReadbackBuffer;
+  let gpuTimestampQueryCount = 0;
+  let gpuBatchIndex = -1;
+  if (tracePerformanceEnabled && device.features.has("timestamp-query")) {
+    try {
+      gpuTimestampQuerySet = device.createQuerySet({ type: "timestamp", count: gpuTimestampPassLimit * 2 });
+      gpuTimestampResolveBuffer = device.createBuffer({ size: gpuTimestampPassLimit * 16,
+        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+      gpuTimestampReadbackBuffer = device.createBuffer({ size: gpuTimestampPassLimit * 16,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    } catch (error) {
+      gpuTimestampUnavailableReason = `timestamp-query resources could not be created: ${error.message}`;
+      gpuTimestampQuerySet?.destroy();
+      gpuTimestampResolveBuffer?.destroy();
+      gpuTimestampReadbackBuffer?.destroy();
+      gpuTimestampQuerySet = undefined;
+      gpuTimestampResolveBuffer = undefined;
+      gpuTimestampReadbackBuffer = undefined;
+    }
+  }
+  const reserveGpuTimestampPass = (name, candidateCount) => {
+    if (!gpuTimestampQuerySet || gpuTimestampQueryCount + 2 > gpuTimestampPassLimit * 2) return undefined;
+    const beginningOfPassWriteIndex = gpuTimestampQueryCount++;
+    const endOfPassWriteIndex = gpuTimestampQueryCount++;
+    gpuTimestampSamples.push({ name, batchIndex: gpuBatchIndex, candidateCount,
+      beginningOfPassWriteIndex, endOfPassWriteIndex });
+    return { querySet: gpuTimestampQuerySet, beginningOfPassWriteIndex, endOfPassWriteIndex };
+  };
+  const readGpuTimestampProfile = async () => {
+    if (!gpuTimestampQuerySet) return { supported: false, reason: gpuTimestampUnavailableReason, samples: [] };
+    if (gpuTimestampQueryCount === 0) return { supported: true, samples: [] };
+    const readbackTrace = traceStart("GPU timestamp resolve and readback");
+    const resolveBytes = gpuTimestampQueryCount * BigInt64Array.BYTES_PER_ELEMENT;
+    const encoder = device.createCommandEncoder();
+    encoder.resolveQuerySet(gpuTimestampQuerySet, 0, gpuTimestampQueryCount, gpuTimestampResolveBuffer, 0);
+    encoder.copyBufferToBuffer(gpuTimestampResolveBuffer, 0, gpuTimestampReadbackBuffer, 0, resolveBytes);
+    device.queue.submit([encoder.finish()]);
+    await gpuTimeout(gpuTimestampReadbackBuffer.mapAsync(GPUMapMode.READ), "timestamp readback");
+    traceEnd(readbackTrace);
+    const values = new BigUint64Array(gpuTimestampReadbackBuffer.getMappedRange()).slice(0, gpuTimestampQueryCount);
+    gpuTimestampReadbackBuffer.unmap();
+    return { supported: true, sampledPasses: gpuTimestampSamples.length,
+      limit: gpuTimestampPassLimit,
+      samples: gpuTimestampSamples.map(sample => {
+        const startNs = values[sample.beginningOfPassWriteIndex];
+        const endNs = values[sample.endOfPassWriteIndex];
+        const durationNs = endNs >= startNs ? endNs - startNs : null;
+        return { name: sample.name, batchIndex: sample.batchIndex, candidateCount: sample.candidateCount,
+          ...(sample.outcomes ? { outcomes: sample.outcomes } : {}),
+          ...(sample.floydRounds ? { floydRounds: sample.floydRounds } : {}),
+          durationNanoseconds: durationNs?.toString() ?? null,
+          durationMilliseconds: durationNs === null ? null : Number(durationNs) / 1_000_000 };
+      }) };
+  };
   let started = 0;
   let completedCandidates = 0n;
   let phase = "preparing";
@@ -591,8 +676,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     const info = await gpuTimeout(shader.getCompilationInfo(), "shader compilation");
     const errors = info.messages.filter(message => message.type === "error");
     if (errors.length) throw new Error(`WGSL compilation failed: ${errors.map(error => error.message).join("; ")}`);
-    const pipelines = Object.fromEntries(["search", "count_kept", "scan_tiles", "scatter_kept"].map(entryPoint =>
+    const pipelines = Object.fromEntries(["count_kept", "scan_tiles", "scatter_kept"].map(entryPoint =>
       [entryPoint, device.createComputePipeline({ layout: "auto", compute: { module: shader, entryPoint } })]));
+    pipelines.search = device.createComputePipeline({ layout: "auto",
+      compute: { module: shader, entryPoint: "search", constants: { PROFILE_FLOYD_ROUNDS: tracePerformanceEnabled ? 1 : 0 } } });
     searchUniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     tileUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     candidateResults = device.createBuffer({ size: batchSize * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -627,33 +714,40 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       { binding: 3, resource: { buffer: scanData } },
       { binding: 4, resource: { buffer: compactRecords } },
     ] });
-    const dispatchSearch = async (batchStart, count, { ids } = {}) => {
+    const dispatchSearch = async (batchStart, count, { ids, profileName = "search" } = {}) => {
       const reason = stopCheck();
       if (reason) return { stop: reason };
       if (ids) device.queue.writeBuffer(candidateIds, 0, encodeWideGpuCandidateIds(ids));
       const { lo, hi } = splitU64(batchStart.toString());
-      const { tileCount: groupCount, summaryBytes: batchSummaryBytes } = wideGpuBatchLayout(count);
+      const { tileCount: groupCount, summaryBytes: batchSummaryBytes } = wideGpuBatchLayout(count, tracePerformanceEnabled);
       device.queue.writeBuffer(searchUniform, 0, new Uint32Array([lo, hi, count, 16, 0, ids ? 1 : 0]));
       const passStarted = performance.now();
       const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass();
+      const timestampWrites = reserveGpuTimestampPass(profileName, count);
+      const pass = encoder.beginComputePass(timestampWrites ? { timestampWrites } : undefined);
       pass.setPipeline(pipelines.search);
       pass.setBindGroup(0, searchBind);
       pass.dispatchWorkgroups(groupCount);
       pass.end();
       encoder.copyBufferToBuffer(tileSummaries, 0, summaryReadback, 0, batchSummaryBytes);
+      const readbackTrace = traceStart("WebGPU search submit to summary readback");
       device.queue.submit([encoder.finish()]);
       const mappedSuccessfully = await waitForGpuReadback(summaryReadback.mapAsync(GPUMapMode.READ).then(() => true));
+      traceEnd(readbackTrace);
       if (!mappedSuccessfully) return { stop: "cancelled" };
       summaryMapped = true;
       const summaryStarted = performance.now();
-      const summary = mergeWideGpuTileSummaries(new Uint32Array(summaryReadback.getMappedRange()), groupCount);
+      const mergeTrace = traceStart("WebGPU summary merge");
+      const summary = mergeWideGpuTileSummaries(new Uint32Array(summaryReadback.getMappedRange()), groupCount,
+        tracePerformanceEnabled);
+      traceEnd(mergeTrace);
       gpuSummaryMs += performance.now() - summaryStarted;
       summaryReadback.unmap();
       summaryMapped = false;
       if (ids) gpuSecondPassMs += performance.now() - passStarted;
       else gpuFirstPassMs += performance.now() - passStarted;
       return { bestByLength: summary.bestByLength, counts: summary.outcomes,
+        ...(tracePerformanceEnabled ? { tileMaxFloydRounds: summary.tileMaxFloydRounds } : {}),
         pendingCount: summary.pendingCount, groupCount, batchSummaryBytes };
     };
 
@@ -665,34 +759,41 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       device.queue.writeBuffer(tileUniform, 0, new Uint32Array([count, groupCount, 0, 0]));
       device.queue.writeBuffer(bestScores, 0, summary.bestByLength);
       const encoder = device.createCommandEncoder();
-      const countPass = encoder.beginComputePass();
+      const countTimestampWrites = reserveGpuTimestampPass("compaction count", count);
+      const countPass = encoder.beginComputePass(countTimestampWrites ? { timestampWrites: countTimestampWrites } : undefined);
       countPass.setPipeline(pipelines.count_kept);
       countPass.setBindGroup(1, countBind);
       countPass.dispatchWorkgroups(groupCount);
       countPass.end();
-      const scanPass = encoder.beginComputePass();
+      const scanTimestampWrites = reserveGpuTimestampPass("compaction scan", count);
+      const scanPass = encoder.beginComputePass(scanTimestampWrites ? { timestampWrites: scanTimestampWrites } : undefined);
       scanPass.setPipeline(pipelines.scan_tiles);
       scanPass.setBindGroup(1, scanBind);
       scanPass.dispatchWorkgroups(1);
       scanPass.end();
-      const scatterPass = encoder.beginComputePass();
+      const scatterTimestampWrites = reserveGpuTimestampPass("compaction scatter", count);
+      const scatterPass = encoder.beginComputePass(scatterTimestampWrites ? { timestampWrites: scatterTimestampWrites } : undefined);
       scatterPass.setPipeline(pipelines.scatter_kept);
       scatterPass.setBindGroup(1, scatterBind);
       scatterPass.dispatchWorkgroups(groupCount);
       scatterPass.end();
       encoder.copyBufferToBuffer(compactRecords, 0, compactReadback, 0, count * 8);
       encoder.copyBufferToBuffer(scanData, 0, scanReadback, 0, groupCount * 8 + 4);
+      const readbackTrace = traceStart("WebGPU compaction submit to readback");
       device.queue.submit([encoder.finish()]);
       const completed = await waitForGpuReadback(Promise.all([
         compactReadback.mapAsync(GPUMapMode.READ), scanReadback.mapAsync(GPUMapMode.READ),
       ]).then(() => true));
+      traceEnd(readbackTrace);
       if (!completed) return { stop: "cancelled" };
       compactMapped = true;
       scanMapped = true;
       const scan = new Uint32Array(scanReadback.getMappedRange());
       const outputCount = scan[groupCount * 2];
       if (outputCount > count) throw new Error(`WebGPU compacted ${outputCount} results from ${count} candidates`);
+      const copyTrace = traceStart("WebGPU compacted result copy");
       const compacted = Uint32Array.from(new Uint32Array(compactReadback.getMappedRange(), 0, outputCount * 2));
+      traceEnd(copyTrace);
       compactReadback.unmap();
       compactMapped = false;
       scanReadback.unmap();
@@ -704,11 +805,11 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     // Confirm both terminal classes and 64-bit nibble decoding directly on the
     // GPU before using any GPU outcome for campaign work.
     const fixtureId = 0x8000_0000_0000_0000n;
-    const gpuFixture = await dispatchSearch(fixtureId, 1);
+    const gpuFixture = await dispatchSearch(fixtureId, 1, { profileName: "validation fixture" });
     if (gpuFixture.stop) return { [gpuFixture.stop]: true };
     if (gpuFixture.counts[1] !== 1 || gpuFixture.bestByLength[0] !== 1)
       throw new Error("WebGPU Floyd length-16 halt fixture did not halt with score 1");
-    const cycleFixture = await dispatchSearch(0x80d2_0000_0000_0000n, 1);
+    const cycleFixture = await dispatchSearch(0x80d2_0000_0000_0000n, 1, { profileName: "validation fixture" });
     if (cycleFixture.stop) return { [cycleFixture.stop]: true };
     if (cycleFixture.counts[2] !== 1)
       throw new Error("WebGPU Floyd length-16 fixed-point fixture was not classified as a cycle");
@@ -723,10 +824,22 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
     }, Math.min(1_000, heartbeatMs));
     for (let batchStart = start; batchStart < end;) {
+      gpuBatchIndex++;
+      const batchTrace = traceStart("WebGPU batch host processing");
       const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
       phase = "webgpu-batch";
       const result = await dispatchSearch(batchStart, count);
       if (result.stop) return { [result.stop]: true };
+      const searchProfileSample = gpuTimestampSamples.at(-1);
+      if (searchProfileSample?.name === "search" && searchProfileSample.batchIndex === gpuBatchIndex) {
+        searchProfileSample.outcomes = { pruned: result.counts[0], halted: result.counts[1],
+          cycled: result.counts[2], errors: result.counts[3], unresolved: result.pendingCount };
+        const tileRounds = Array.from(result.tileMaxFloydRounds ?? []).sort((a, b) => a - b);
+        const percentile = p => tileRounds.length === 0 ? 0 : tileRounds[Math.min(tileRounds.length - 1, Math.floor((tileRounds.length - 1) * p))];
+        searchProfileSample.floydRounds = { max: tileRounds.at(-1) ?? 0,
+          tileMaxP50: percentile(0.5), tileMaxP95: percentile(0.95),
+          meanTileMax: tileRounds.length === 0 ? 0 : tileRounds.reduce((sum, value) => sum + value, 0) / tileRounds.length };
+      }
       if (result.counts.reduce((sum, outcome) => sum + outcome, 0) !== count)
         throw new Error(`WebGPU tile summary accounted for ${result.counts.reduce((sum, outcome) => sum + outcome, 0)} of ${count} candidates`);
       if (result.counts[4] !== result.pendingCount)
@@ -767,13 +880,16 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       phase = "webgpu-batch";
       if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
       await new Promise(resolve => setTimeout(resolve, 0));
+      traceEnd(batchTrace);
     }
     const reason = stopCheck();
     if (reason) return { [reason]: true };
     reportProgress();
     const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
+    const gpuTimestampProfile = await readGpuTimestampProfile();
     return { ...(await makeUnitResponse(assignment, totals, "webgpu")), gpuCandidates, gpuFallbackCandidates,
       gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs,
+      gpuTimestampProfile,
       benchmarkElapsedSeconds: elapsedSeconds, benchmarkCandidateCount: Number(total),
       benchmarkCandidatesPerSecond: Math.round(Number(total) / elapsedSeconds) };
   } finally {
@@ -781,6 +897,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     if (summaryMapped) { try { summaryReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (compactMapped) { try { compactReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (scanMapped) { try { scanReadback.unmap(); } catch { /* The device may already be lost. */ } }
+    gpuTimestampQuerySet?.destroy(); gpuTimestampResolveBuffer?.destroy(); gpuTimestampReadbackBuffer?.destroy();
     searchUniform?.destroy(); tileUniform?.destroy(); candidateResults?.destroy(); candidateIds?.destroy(); tileSummaries?.destroy();
     summaryReadback?.destroy(); bestScores?.destroy(); scanData?.destroy(); compactRecords?.destroy();
     compactReadback?.destroy(); scanReadback?.destroy();
@@ -921,6 +1038,8 @@ self.onmessage = async ({ data }) => {
     return;
   }
   cancelled = false;
+  tracePerformanceEnabled = data.type === "solve-unit" && data.tracePerformance === true;
+  const taskTrace = traceStart("solve-unit worker task");
   try {
     if (data.type === "search") {
       if (!Number.isInteger(data.length) || data.length < 1 || data.length > 8)
@@ -958,5 +1077,8 @@ self.onmessage = async ({ data }) => {
     if (!cpu.cancelled) self.postMessage({ type: "result", backend: "wasm", gpu, ...cpu });
   } catch (error) {
     self.postMessage({ type: "error", message: error?.stack || String(error) });
+  } finally {
+    traceEnd(taskTrace);
+    tracePerformanceEnabled = false;
   }
 };
