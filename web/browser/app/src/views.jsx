@@ -428,23 +428,33 @@ export function HowItWorksView() {
   </section>;
 }
 
-function SpeedRateChart({ title, history = [] }) {
+function SpeedRateChart({ title, history = [], scale = "linear" }) {
   const points = history.filter(point => Number.isFinite(point.elapsedSeconds) && Number.isFinite(point.candidatesPerSecond));
   if (!points.length) return null;
   const maxRate = Math.max(...points.map(point => point.candidatesPerSecond), 1);
-  const coords = points.map(point => `${18 + Math.min(point.elapsedSeconds / 30, 1) * 324},${112 - point.candidatesPerSecond / maxRate * 82}`);
+  const positiveRates = points.map(point => point.candidatesPerSecond).filter(rate => rate > 0);
+  const minRate = Math.max(1, positiveRates.length ? Math.min(...positiveRates) : 1);
+  const logMin = Math.log10(minRate);
+  const logMax = Math.max(logMin + 1, Math.log10(maxRate));
+  const yForRate = rate => scale === "log"
+    ? 112 - (Math.log10(Math.max(1, rate)) - logMin) / (logMax - logMin) * 82
+    : 112 - rate / maxRate * 82;
+  const coords = points.map(point => `${18 + Math.min(point.elapsedSeconds / 30, 1) * 324},${yForRate(point.candidatesPerSecond)}`);
   const latest = coords.at(-1).split(",").map(Number);
   const formatRate = value => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${(value / 1_000).toFixed(0)}k` : String(Math.round(value));
+  const middleRate = scale === "log" ? Math.sqrt(minRate * maxRate) : maxRate / 2;
+  const middleY = yForRate(middleRate);
   return <figure className="speed-rate-chart">
     <figcaption>{title} <span>{formatRate(points.at(-1).candidatesPerSecond)} candidates/s</span></figcaption>
-    <svg viewBox="0 0 360 142" role="img" aria-label={`${title}. Throughput ranged from ${formatRate(Math.min(...points.map(point => point.candidatesPerSecond)))} to ${formatRate(maxRate)} candidates per second over ${Math.round(points.at(-1).elapsedSeconds)} seconds.`}>
+    <svg viewBox="0 0 360 142" role="img" aria-label={`${title}. ${scale === "log" ? "Logarithmic" : "Linear"} scale. Throughput ranged from ${formatRate(Math.min(...points.map(point => point.candidatesPerSecond)))} to ${formatRate(maxRate)} candidates per second over ${Math.round(points.at(-1).elapsedSeconds)} seconds.`}>
       <line x1="18" y1="20" x2="18" y2="112"/><line x1="18" y1="112" x2="342" y2="112"/>
-      <line className="speed-chart-gridline" x1="18" y1="66" x2="342" y2="66"/>
+      <line className="speed-chart-gridline" x1="18" y1={middleY} x2="342" y2={middleY}/>
       <text x="18" y="132">0s</text><text x="342" y="132" textAnchor="end">30s</text>
       <text x="15" y="15" textAnchor="start">{formatRate(maxRate)}</text>
+      {scale === "log" && <><text x="15" y="110" textAnchor="start">{formatRate(minRate)}</text><text x="15" y={middleY - 2} textAnchor="start">{formatRate(middleRate)}</text></>}
       <polyline points={coords.join(" ")}/><circle cx={latest[0]} cy={latest[1]} r="3.5"/>
     </svg>
-    <small>Search throughput over the timed phase</small>
+    <small>{scale === "log" ? "Log scale · equal vertical steps represent equal rate multiples" : "Search throughput over the timed phase"}</small>
   </figure>;
 }
 
@@ -462,7 +472,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
       : backend === "prefix-replay-multicore" ? `Prefix replay · ${speedResult?.cpuWorkers ?? "configured"} workers`
         : backend === "cpu-multicore" ? `WASM CPU · ${speedResult?.cpuWorkers ?? "configured"} workers` : "WASM CPU · 1 worker";
   const winningRangeEstimate = winningResult?.rate ? formatFullRangeEstimate(winningResult.rate) : null;
-  const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
+  const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history} scale={value?.backend?.startsWith("prefix-replay-") ? "log" : "linear"}/></div>;
   const cpuAvailable = result?.cpu?.available;
   const gpuAvailable = result?.gpu?.available;
   const capabilityLabel = available => available === undefined ? "Not checked" : available ? "Ready" : "Unavailable";
@@ -477,15 +487,22 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
     : backend === "prefix-replay-multicore" ? `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers`
       : backend === "prefix-replay-single" ? "Prefix replay · 1 worker"
         : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
+  const resultForBackend = backend => backend === "webgpu" ? speedResult?.gpu
+    : backend === "cpu" ? speedResult?.cpu
+      : backend === "prefix-replay-single" ? speedResult?.prefixReplaySingle
+        : backend === "prefix-replay-multicore" ? speedResult?.prefixReplayMulticore : null;
   const progressRow = (backend, label) => {
     const active = speedRunning && currentBackend === backend;
-    const done = hasHistory(backend) && !active;
+    const outcome = resultForBackend(backend);
+    const done = Boolean(outcome?.rate) && !active;
+    const failed = Boolean(outcome && !outcome.rate);
     const history = historyFor(backend);
-    return <div className={`speed-phase-row${active ? " is-active" : ""}${done ? " is-done" : ""}`} key={backend}>
-      <span className="speed-phase-mark" aria-hidden="true">{done ? "✓" : active ? "●" : "·"}</span>
+    return <div className={`speed-phase-row${active ? " is-active" : ""}${done ? " is-done" : ""}${failed ? " is-failed" : ""}`} key={backend}>
+      <span className="speed-phase-mark" aria-hidden="true">{done ? "✓" : failed ? "!" : active ? "●" : "·"}</span>
       <span className="speed-phase-name">{label}</span>
-      <span className="speed-phase-state">{active ? `${Math.floor(speedTest.progress?.measuredSeconds ?? 0)} / ${speedTest.progress?.durationSeconds ?? 30}s` : done ? "Measured" : speedRunning ? "Up next" : "Ready"}</span>
+      <span className="speed-phase-state">{active ? `${Math.floor(speedTest.progress?.measuredSeconds ?? 0)} / ${speedTest.progress?.durationSeconds ?? 30}s` : done ? "Measured" : failed ? "Unavailable" : speedRunning ? "Up next" : "Ready"}</span>
       {Number.isFinite(history.at(-1)?.candidatesPerSecond) && <small>{history.at(-1).candidatesPerSecond.toLocaleString()} candidates/s</small>}
+      {failed && <small className="speed-phase-error">{outcome.reason}</small>}
     </div>;
   };
   const bannerHeading = checking ? "Checking this browser" : state === "error" ? "The device check needs attention" : state === "complete" ? (cpuAvailable || gpuAvailable ? "Your browser is ready to help" : "No evaluator could start") : "Get your browser ready";
@@ -527,8 +544,8 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           {speedRunning && <div className="speed-test-results speed-test-live-charts" aria-label="Live evaluator throughput graphs">
             {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")}/></div>}
             {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")}/></div>}
-            {hasHistory("prefix-replay-single") && <div className="speed-test-backend"><span>Prefix replay · 1 worker · {currentBackend === "prefix-replay-single" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker prefix replay throughput" history={historyFor("prefix-replay-single")}/></div>}
-            {hasHistory("prefix-replay-multicore") && <div className="speed-test-backend"><span>Prefix replay · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "prefix-replay-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore prefix replay throughput" history={historyFor("prefix-replay-multicore")}/></div>}
+            {hasHistory("prefix-replay-single") && <div className="speed-test-backend"><span>Prefix replay · 1 worker · {currentBackend === "prefix-replay-single" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker prefix replay throughput" history={historyFor("prefix-replay-single")} scale="log"/></div>}
+            {hasHistory("prefix-replay-multicore") && <div className="speed-test-backend"><span>Prefix replay · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "prefix-replay-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore prefix replay throughput" history={historyFor("prefix-replay-multicore")} scale="log"/></div>}
           </div>}
           {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.prefixReplaySingle && rateView("Prefix replay · 1 worker", speedResult.prefixReplaySingle)}{speedResult.prefixReplayMulticore && rateView(`Prefix replay · ${speedResult.cpuWorkers} workers`, speedResult.prefixReplayMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{backendLabel(recommendation)}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         </div>

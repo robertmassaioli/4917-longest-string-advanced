@@ -331,7 +331,7 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
       const candidates = completedBlocks * Number(blockSize);
       callback(value ?? { backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
         evaluator: "prefix-replay-wasm", ...(completedBlocks ? { rate: conservativeRate(candidates, elapsedSeconds) }
-          : { reason: "No complete prefix replay block finished within the speed-test window." }), elapsedSeconds,
+          : { reason: `No complete prefix replay block finished in ${elapsedSeconds.toFixed(1)} seconds with ${workerCount} worker${workerCount === 1 ? "" : "s"}. Check that prefix-replay-worker.js and its WASM module load successfully; browser console errors may show a worker startup failure.` }), elapsedSeconds,
         candidates, completedBlocks, workerCount, freeSuffixNibbles, length: 16,
         fixtureRates: Object.fromEntries([...fixtureStats].map(([prefixId, stats]) => [prefixId,
           Math.floor(stats.candidates / Math.max(0.001, stats.workerSeconds))])),
@@ -465,14 +465,17 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
     catch (error) {
       if (error.name === "AbortError") throw error;
       const insecureContext = backend === "webgpu" && !secureContext;
+      const label = backend === "cpu-multicore" ? "Multicore WASM CPU" : backend === "prefix-replay-single" ? "Single-worker prefix replay" : backend === "prefix-replay-multicore" ? "Multicore prefix replay" : backend === "cpu" ? "WASM CPU" : "WebGPU";
       const reason = insecureContext
         ? "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration."
         : backend === "webgpu" && /webgpu unavailable in this worker/i.test(error.message)
           ? "WebGPU isn’t available in this browser’s compute worker."
-        : `${backend === "cpu-multicore" ? "Multicore WASM CPU" : backend === "prefix-replay-single" ? "Single-worker prefix replay" : backend === "prefix-replay-multicore" ? "Multicore prefix replay" : backend === "cpu" ? "WASM CPU" : "WebGPU"} speed test could not complete.`;
+        : `${label} speed test could not complete: ${error.message || error.name || "unknown error"}`;
+      console.error("[device speed test] backend unavailable", { backend, reason, error,
+        diagnosticDetail: error.diagnosticDetail, elapsedSeconds: histories[backend]?.at(-1)?.elapsedSeconds ?? null });
       results[backend] = { backend, history: histories[backend] ?? [], reason, diagnostic: encodeErrorDiagnostic(insecureContext ? new Error(reason) : error, {
         code: insecureContext ? "INSECURE_CONTEXT" : backend.startsWith("prefix") ? "PREFIX_SPEED_TEST" : backend.startsWith("cpu") ? "CPU_SPEED_TEST" : "WEBGPU_SPEED_TEST",
-        detail: { ...error.diagnosticDetail, message: reason },
+        detail: { ...error.diagnosticDetail, message: error.message || reason },
       }) };
     }
   }
