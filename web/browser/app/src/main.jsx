@@ -57,7 +57,8 @@ function RoutedApp() {
             const remainingRanges = Math.min(10, Number(config.allowance ?? 10));
             const remainingTimeMs = config.deadlineAt ? Math.max(0, Date.parse(config.deadlineAt) - Date.now())
               : config.durationMs ?? (config.mode === "schedule" ? scheduleWindowRemaining(config.schedule) : Infinity);
-            const plan = planCandidateBatch({ speedTest: result, leaseDurationMs: Number(server.maxLeaseDurationMs),
+            const plan = planCandidateBatch({ speedTest: result, backend: config.backend,
+              leaseDurationMs: Number(server.maxLeaseDurationMs),
               configuredMaximum: Number(readSavedRunConfiguration()?.requestedRanges ?? 5), remainingRanges, remainingTimeMs });
             setRunPreflight({ state: "ready", plan, result, reusedSavedSpeedTest: Boolean(saved) });
           });
@@ -124,7 +125,6 @@ function RoutedApp() {
       <DevicePerformancePageView
         device={state.device}
         speedTest={state.speedTest}
-        unsupported={state.unsupported}
         onDeviceCheck={() => void controller.checkDevice()}
         onDeviceCancel={() => controller.cancelDeviceCheck()}
         onSpeedTest={() => void controller.runSpeedTest()}

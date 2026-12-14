@@ -1,5 +1,6 @@
 import createPrefixReplay from "./wasm/prefix-replay.js";
 import { combineU64Words, prefixReplaySummaryToPartial, splitU64Words } from "./prefix-replay-pool.js";
+import { mergeUnitResults } from "./cpu-worker-pool.js";
 
 let modulePromise;
 function wasm() { modulePromise ??= createPrefixReplay(); return modulePromise; }
@@ -55,21 +56,37 @@ function readWinners(Module, handle, summary) {
 }
 
 self.onmessage = async ({ data }) => {
-  if (data.type !== "prefix-block" && data.type !== "prefix-calibration-block") return;
+  if (data.type !== "prefix-block" && data.type !== "prefix-block-batch" && data.type !== "prefix-calibration-block") return;
   let Module;
   try {
     Module = await wasm();
-    const { summary, elapsedMs, handle } = runBlock(Module, data.block);
-    try {
-      if (data.type === "prefix-calibration-block") {
+    if (data.type === "prefix-block-batch") {
+      const partials = [];
+      let elapsedMs = 0;
+      for (const block of data.blocks) {
+        const { summary, elapsedMs: blockElapsed, handle } = runBlock(Module, block);
+        elapsedMs += blockElapsed;
+        try { partials.push(prefixReplaySummaryToPartial(data.assignment, block.interval, summary, readWinners(Module, handle, summary))); }
+        finally { Module._i4917_prefix_replay_destroy(handle); }
+      }
+      const first = data.blocks[0].interval.startId;
+      const last = data.blocks.at(-1).interval.endId;
+      const batchAssignment = { ...data.assignment, interval: { startId: first, endId: last } };
+      const partial = { chunkInterval: batchAssignment.interval, result: mergeUnitResults(batchAssignment, partials) };
+      self.postMessage({ taskId: data.taskId, partial, elapsedMs });
+    } else {
+      const { summary, elapsedMs, handle } = runBlock(Module, data.block);
+      try {
+        if (data.type === "prefix-calibration-block") {
         const candidateCount = 1n << BigInt(4 * data.block.freeSuffixNibbles);
         self.postMessage({ taskId: data.taskId, candidateCount: candidateCount.toString(), elapsedMs });
-      } else {
-        const winners = readWinners(Module, handle, summary);
-        const partial = prefixReplaySummaryToPartial(data.assignment, data.block.interval, summary, winners);
-        self.postMessage({ taskId: data.taskId, partial, elapsedMs });
-      }
-    } finally { Module._i4917_prefix_replay_destroy(handle); }
+        } else {
+          const winners = readWinners(Module, handle, summary);
+          const partial = prefixReplaySummaryToPartial(data.assignment, data.block.interval, summary, winners);
+          self.postMessage({ taskId: data.taskId, partial, elapsedMs });
+        }
+      } finally { Module._i4917_prefix_replay_destroy(handle); }
+    }
   } catch (error) {
     self.postMessage({ taskId: data.taskId, error: error?.stack || String(error) });
   }

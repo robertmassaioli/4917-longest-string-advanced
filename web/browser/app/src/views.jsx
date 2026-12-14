@@ -455,16 +455,28 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
   const winningResult = recommendation === "gpu" ? speedResult?.gpu
-    : speedResult?.fastestCpuBackend === "cpu-multicore" ? speedResult?.cpuMulticore : speedResult?.cpu;
+    : recommendation === "prefix-replay-single" ? speedResult?.prefixReplaySingle
+      : recommendation === "prefix-replay-multicore" ? speedResult?.prefixReplayMulticore : speedResult?.cpu;
+  const backendLabel = backend => backend === "gpu" ? "WebGPU"
+    : backend === "prefix-replay-single" ? "Prefix replay · 1 worker"
+      : backend === "prefix-replay-multicore" ? `Prefix replay · ${speedResult?.cpuWorkers ?? "configured"} workers`
+        : backend === "cpu-multicore" ? `WASM CPU · ${speedResult?.cpuWorkers ?? "configured"} workers` : "WASM CPU · 1 worker";
   const winningRangeEstimate = winningResult?.rate ? formatFullRangeEstimate(winningResult.rate) : null;
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
   const cpuAvailable = result?.cpu?.available;
   const gpuAvailable = result?.gpu?.available;
   const capabilityLabel = available => available === undefined ? "Not checked" : available ? "Ready" : "Unavailable";
   const currentBackend = speedTest.progress?.backend;
-  const historyFor = backend => speedTest.histories?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.history : backend === "cpu" ? speedResult?.cpu?.history : speedResult?.cpuMulticore?.history) ?? [];
+  const historyFor = backend => speedTest.histories?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.history
+    : backend === "cpu" ? speedResult?.cpu?.history
+      : backend === "cpu-multicore" ? speedResult?.cpuMulticore?.history
+        : backend === "prefix-replay-single" ? speedResult?.prefixReplaySingle?.history
+          : speedResult?.prefixReplayMulticore?.history) ?? [];
   const hasHistory = backend => historyFor(backend).length > 0;
-  const phaseLabel = backend => !backend ? "Preparing evaluator" : backend === "webgpu" ? "WebGPU" : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
+  const phaseLabel = backend => !backend ? "Preparing evaluator" : backend === "webgpu" ? "WebGPU"
+    : backend === "prefix-replay-multicore" ? `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers`
+      : backend === "prefix-replay-single" ? "Prefix replay · 1 worker"
+        : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
   const progressRow = (backend, label) => {
     const active = speedRunning && currentBackend === backend;
     const done = hasHistory(backend) && !active;
@@ -487,9 +499,6 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           : "This browser may not be able to contribute until an evaluator is available. See the details below."
         : "A quick check shows which evaluators this browser supports. You can also compare speed before starting a run.";
   return <section className={`device-page device-state-${state}`} aria-labelledby="device-heading">
-    <header className="device-page-heading">
-      <div><p className="eyebrow">DEVICE DIAGNOSTICS</p><h2 id="device-heading">Device check &amp; speed test</h2><p>Check support and compare real search speed. These checks never reserve campaign work.</p></div>
-    </header>
     <section className={`device-ready-banner${state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? " has-issue" : ""}`} aria-live="polite">
       <span className="device-ready-icon" aria-hidden="true">{checking ? "…" : state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? "!" : state === "complete" ? "✓" : "○"}</span>
       <div className="device-ready-copy"><p className="eyebrow">{state === "complete" ? restoredFromStorage ? "PREVIOUS DEVICE CHECK" : "DEVICE STATUS" : "OPTIONAL DEVICE CHECK"}</p><h3>{bannerHeading}</h3><p>{bannerCopy}</p>
@@ -507,8 +516,8 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
       {state === "complete" && gpuAvailable === false && result?.gpu && <div className="device-banner-detail" role="status"><p>WebGPU is unavailable: {result.gpu.reason || "This browser could not start the WebGPU evaluator."}</p><ErrorDiagnosticCopy diagnostic={result.gpu.diagnostic}/></div>}
     </section>
     <section className="speed-test-section" aria-labelledby="speed-test-heading">
-      <div className="speed-test-heading-row"><div><p className="eyebrow">OPTIONAL · NO WORK RESERVED</p><h3 id="speed-test-heading">Find your fastest search method</h3><p>Compare WebGPU and CPU speed. The fastest measured evaluator is selected for your next run.</p></div>
-        <div className="speed-test-heading-status">{speedRunning ? <span className="speed-live-pill"><i/> Test in progress</span> : speedResult ? <span className="speed-complete-pill">{speedTest.restoredFromStorage ? "Previous comparison" : "Comparison complete"}</span> : <span className="speed-idle-pill">Usually under 90 seconds</span>}</div>
+      <div className="speed-test-heading-row"><div><p className="eyebrow">OPTIONAL · NO WORK RESERVED</p><h3 id="speed-test-heading">Find your fastest search method</h3><p>Compare WebGPU, the single-worker CPU paths, and multicore prefix replay. The fastest measured evaluator is selected for your next run.</p></div>
+        <div className="speed-test-heading-status">{speedRunning ? <span className="speed-live-pill"><i/> Test in progress</span> : speedResult ? <span className="speed-complete-pill">{speedTest.restoredFromStorage ? "Previous comparison" : "Comparison complete"}</span> : <span className="speed-idle-pill">Usually under 120 seconds</span>}</div>
       </div>
       <div className="speed-test-layout">
         <div className="speed-test-main">
@@ -518,15 +527,16 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           {speedRunning && <div className="speed-test-results speed-test-live-charts" aria-label="Live evaluator throughput graphs">
             {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")}/></div>}
             {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")}/></div>}
-            {hasHistory("cpu-multicore") && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={historyFor("cpu-multicore")}/></div>}
+            {hasHistory("prefix-replay-single") && <div className="speed-test-backend"><span>Prefix replay · 1 worker · {currentBackend === "prefix-replay-single" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker prefix replay throughput" history={historyFor("prefix-replay-single")}/></div>}
+            {hasHistory("prefix-replay-multicore") && <div className="speed-test-backend"><span>Prefix replay · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "prefix-replay-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore prefix replay throughput" history={historyFor("prefix-replay-multicore")}/></div>}
           </div>}
-          {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+          {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.prefixReplaySingle && rateView("Prefix replay · 1 worker", speedResult.prefixReplaySingle)}{speedResult.prefixReplayMulticore && rateView(`Prefix replay · ${speedResult.cpuWorkers} workers`, speedResult.prefixReplayMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{backendLabel(recommendation)}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         </div>
         <aside className="speed-test-side" aria-label="Speed test phases and controls">
-          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{(speedTest.histories?.["cpu-multicore"] || speedResult?.cpuMulticore) && progressRow("cpu-multicore", `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
+          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{progressRow("prefix-replay-single", "Prefix replay · 1 core")}{(speedTest.histories?.["prefix-replay-multicore"] || speedResult?.prefixReplayMulticore) && progressRow("prefix-replay-multicore", `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
           <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
-            <span>Warm-up is extra. CPU measurements may stop early when WebGPU is much faster.</span></div>
-          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Quick searches advance to longer program lengths to smooth the graph. The timer keeps running between GPU batch reports.</p></details>
+            <span>Each phase has a 30-second wall-clock cap including initialization. CPU may stop early when WebGPU is much faster.</span></div>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first and keeps its existing length-16 evaluation. The test compares single-worker WASM and prefix replay, then measures multicore prefix replay using the configured worker count or the automatic count when the saved setting is single-worker. Each phase has a 30-second wall-clock cap including startup. CPU may stop after 10 seconds when WebGPU is at least twice as fast.</p></details>
         </aside>
       </div>
     </section>
@@ -657,7 +667,7 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
           <label className="field" id="solve-count-label" hidden={mode !== "count" || untilCondition !== "count"}>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" value={settings.count} onChange={event => updateSettings("count", event.target.value)}/><small>Stop after this many candidate ranges have been processed.</small></label>
           <div className="field field-wide" id="solve-deadline-fields" hidden={mode !== "deadline" || untilCondition !== "deadline"}><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date" value={settings.deadlineDate} onChange={event => updateSettings("deadlineDate", event.target.value)}/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60" value={settings.deadlineTime} onChange={event => updateSettings("deadlineTime", event.target.value)}/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off" value={settings.deadlineTimeZone} onChange={event => updateSettings("deadlineTimeZone", event.target.value)}/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset" value={settings.deadlineOffset} onChange={event => updateSettings("deadlineOffset", event.target.value)}><option value="">Choose an offset</option></select></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
         </fieldset>
-        <label className="field">Compute method <select id="solve-backend" value={settings.backend} onChange={event => updateSettings("backend", event.target.value)}><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
+        <label className="field">Compute method <select id="solve-backend" value={settings.backend} onChange={event => updateSettings("backend", event.target.value)}><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option><option value="prefix-replay-single">Prefix replay (one worker)</option><option value="prefix-replay-multicore">Prefix replay (multicore)</option></select><small>Automatic uses the fastest successful speed-test result. WebGPU and the exact WASM CPU path remain available; prefix replay can run on one or multiple workers.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" value={settings.cpuWorkers} onChange={event => updateSettings("cpuWorkers", event.target.value)}><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" value={settings.intensity} onChange={event => updateSettings("intensity", event.target.value)}><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
           <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="5" step="1" value={settings.requestedRanges} onChange={event => updateSettings("requestedRanges", event.target.value)}/><small>A saved speed test chooses up to five sequential ranges that fit the remaining run limits. If the full batch is estimated to finish within 30 minutes, the browser uploads all results together; otherwise it uploads each completed range promptly.</small></label>
@@ -682,15 +692,17 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
       <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
       {state === "error" && <p role="alert">{error || "The run check failed. Review your settings and try again."}</p>}
       {state === "testing" ? <>
-        <p>We measure WebGPU first, then compare the available WASM CPU paths. A CPU path below half of WebGPU’s measured rate stops after 10 seconds; otherwise it runs for up to 30 seconds. The fastest measured option determines the sequential batch size.</p>
+        <p>We measure WebGPU, single-worker WASM and prefix replay, then multicore prefix replay when available. Each phase has a 30-second wall-clock cap including initialization. Single-worker WASM may stop after 10 seconds when WebGPU is at least twice as fast.</p>
         <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
         <div className="speed-test-results speed-test-live-charts preflight-speed-test-live-charts" aria-label="Live throughput graphs">
           {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
           {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu}/></div>}
           {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]}/></div>}
+          {histories["prefix-replay-single"]?.length > 0 && <div className="speed-test-backend"><span>Prefix replay · 1 worker · {progress?.backend === "prefix-replay-single" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker prefix replay throughput" history={histories["prefix-replay-single"]}/></div>}
+          {histories["prefix-replay-multicore"]?.length > 0 && <div className="speed-test-backend"><span>Prefix replay · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "prefix-replay-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore prefix replay throughput" history={histories["prefix-replay-multicore"]}/></div>}
         </div>
       </> : plan?.batchSize > 0 ? <>
-        <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
+        <p>The selected evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
         <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong> and process them sequentially. The estimated processing time is {plan.estimatedBatchTimeMs < 60 * 60 * 1000 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
         <p>{plan.batchUploadEligible
           ? "The whole allocation fits within the 30-minute window, so the browser will save the completed results and send them together in one request."
@@ -757,6 +769,8 @@ function LiveRangeProgress({ state, progress }) {
     : progress?.backend === "auto" ? state === "paused" ? "Automatic · WebGPU, then WASM" : "Selecting evaluator…"
       : progress?.backend === "webgpu" && progress?.phase === "wasm-fallback" ? "WebGPU · exact WASM fallback"
       : progress?.backend === "webgpu" ? "WebGPU"
+        : progress?.backend === "prefix-replay-multicore" ? `Prefix replay · ${progress.workerCount ?? "multiple"} ${progress.workerCount === 1 ? "core" : "cores"}`
+          : progress?.backend === "prefix-replay-single" ? "Prefix replay · 1 core"
         : progress?.backend === "cpu-multicore" ? `WASM · ${progress.workerCount ?? "multiple"} ${progress.workerCount === 1 ? "core" : "cores"}`
           : progress?.backend === "cpu" ? `WASM · ${progress.workerCount ?? 1} ${progress.workerCount === 1 || progress.workerCount === undefined ? "core" : "cores"}`
             : "Waiting for evaluator";
@@ -889,10 +903,9 @@ export function LiveRunPageView({ state = "idle", message, technicalMessage, bac
   </div>;
 }
 
-export function DevicePerformancePageView({ device = { state: "idle" }, speedTest, onDeviceCheck, onDeviceCancel, onSpeedTest, onSpeedTestCancel, unsupported = false }) {
+export function DevicePerformancePageView({ device = { state: "idle" }, speedTest, onDeviceCheck, onDeviceCancel, onSpeedTest, onSpeedTestCancel }) {
   return <div className="page-container route-page device-performance-page">
     <header className="route-heading"><p className="eyebrow">DEVICE DIAGNOSTICS</p><h1>Device check &amp; speed test</h1><p>Check evaluator support and compare real search throughput on this device. These checks do not reserve campaign work.</p></header>
-    {unsupported && <CapabilityNotice state="unsupported" error={device.error} diagnostic={device.diagnostic}/>}
     <DeviceCheckView {...device} speedTest={speedTest} onCheck={onDeviceCheck} onCancel={onDeviceCancel} onSpeedTest={onSpeedTest} onSpeedTestCancel={onSpeedTestCancel}/>
   </div>;
 }

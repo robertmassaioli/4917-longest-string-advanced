@@ -4,6 +4,7 @@ import { FIXED_CANDIDATE_RANGE_SIZE } from "../../../run-configuration.js";
 import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
 import { planCandidateBatch, DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS } from "../../../candidate-batch-planner.js";
 import { resolveCpuWorkerCount, partitionCandidateInterval, mergeUnitResults } from "../../../cpu-worker-pool.js";
+import { prefixReplayFreeSuffixNibbles } from "../../../prefix-replay-pool.js";
 import { isWithinLocalSchedule } from "../../../run-schedule.js";
 import { getPendingUploads, putPendingUpload, deletePendingUploads, receiptMatchesPayload } from "../../../upload-queue.js";
 import { loadLastSpeedTest } from "../../../speed-test-storage.js";
@@ -105,7 +106,8 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         }
       }
     }
-    return planCandidateBatch({ speedTest, leaseDurationMs: server.maxLeaseDurationMs || DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+    return planCandidateBatch({ speedTest, backend: config?.backend ?? "auto",
+      leaseDurationMs: server.maxLeaseDurationMs || DEFAULT_CANDIDATE_RANGE_LEASE_MS,
       configuredMaximum: Number(readSavedRunConfiguration(storage)?.requestedRanges ?? 5), remainingRanges,
       remainingTimeMs });
   }
@@ -183,6 +185,10 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
   }
 
   function evaluate(assignment, backend, intensity, cpuWorkers, remainingMs, deadlineEpochMs) {
+    if (backend === "prefix-replay-single" || backend === "prefix-replay-multicore") {
+      const workerCount = backend === "prefix-replay-multicore" ? resolveCpuWorkerCount(cpuWorkers) : 1;
+      return evaluatePrefixReplayPool(assignment, workerCount, remainingMs, deadlineEpochMs);
+    }
     const workerCount = backend === "cpu" ? resolveCpuWorkerCount(cpuWorkers) : 1;
     if (workerCount === 1) return evaluateSingle(assignment, backend, intensity, remainingMs, deadlineEpochMs);
     return evaluateCpuPool(assignment, workerCount, intensity, remainingMs, deadlineEpochMs);
@@ -247,6 +253,105 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     });
   }
 
+  function evaluatePrefixReplayPool(assignment, workerCount, remainingMs, deadlineEpochMs) {
+    const start = BigInt(assignment.interval.startId);
+    const end = BigInt(assignment.interval.endId);
+    const freeSuffixNibbles = prefixReplayFreeSuffixNibbles(workerCount);
+    const blockSize = 1n << BigInt(4 * freeSuffixNibbles);
+    const blockCount = (end - start) / blockSize;
+    const prefixId = start >> 36n;
+    const suffixStart = start & ((1n << 36n) - 1n);
+    if (end <= start || (end - start) % blockSize !== 0n || suffixStart % blockSize !== 0n ||
+        prefixId >= (1n << 28n) || ((end - 1n) >> 36n) !== prefixId || blockCount > BigInt(Number.MAX_SAFE_INTEGER))
+      return Promise.reject(new Error("Candidate assignment is not aligned to prefix replay blocks"));
+    const total = end - start;
+    const partials = [];
+    const inFlight = new Map();
+    const pool = [];
+    const blocksPerTask = 8n;
+    let nextBlock = 0n;
+    let completed = 0n;
+    let settled = false;
+    let expired = false;
+    let deadlineTimer;
+    const finish = (value, error = null) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer !== undefined) timers.clearTimeout(deadlineTimer);
+      for (const current of pool) {
+        workers.delete(current);
+        current.terminate();
+      }
+      if (error) rejectPromise(error);
+      else resolvePromise(value);
+    };
+    let resolvePromise;
+    let rejectPromise;
+    const promise = new Promise((resolve, reject) => { resolvePromise = resolve; rejectPromise = reject; });
+    const hasStopped = () => pauseRequested || stopRequested || now() >= deadlineEpochMs;
+    const finalizeIfIdle = () => {
+      if (inFlight.size) return;
+      if (hasStopped() || expired) { finish(expired || now() >= deadlineEpochMs ? { expired: true } : null); return; }
+      if (nextBlock >= blockCount) {
+        try { finish({ type: "solve-result", result: mergeUnitResults(assignment, partials),
+          backendUsed: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore", cpuWorkers: workerCount }); }
+        catch (error) { finish(null, error); }
+      }
+    };
+    const dispatch = current => {
+      if (settled || hasStopped() || nextBlock >= blockCount) { finalizeIfIdle(); return; }
+      const taskStart = nextBlock;
+      const taskEnd = taskStart + blocksPerTask < blockCount ? taskStart + blocksPerTask : blockCount;
+      const intervalStart = start + taskStart * blockSize;
+      const intervalEnd = start + taskEnd * blockSize;
+      const interval = { startId: intervalStart.toString(), endId: intervalEnd.toString() };
+      const taskId = `${assignment.jobId}-prefix-${taskStart}`;
+      const blocks = [];
+      for (let blockIndex = taskStart; blockIndex < taskEnd; blockIndex++) {
+        const blockStart = suffixStart + blockIndex * blockSize;
+        const blockIntervalStart = start + blockIndex * blockSize;
+        blocks.push({ prefixId: prefixId.toString(), suffixStart: blockStart.toString(), freeSuffixNibbles,
+          interval: { startId: blockIntervalStart.toString(), endId: (blockIntervalStart + blockSize).toString() } });
+      }
+      nextBlock = taskEnd;
+      inFlight.set(current, { taskId, interval });
+      current.postMessage({ type: "prefix-block-batch", taskId, assignment, blocks });
+    };
+    const onDeadline = () => { expired = true; finalizeIfIdle(); };
+    if (Number.isFinite(deadlineEpochMs)) deadlineTimer = timers.setTimeout(onDeadline, Math.max(0, deadlineEpochMs - now()));
+    try {
+      const concurrency = Math.max(1, Math.min(workerCount, Number(blockCount)));
+      for (let index = 0; index < concurrency; index++) {
+        const current = new WorkerImpl(new URL("../../../prefix-replay-worker.js", import.meta.url), { type: "module" });
+        pool.push(current); workers.add(current);
+        current.onmessage = ({ data }) => {
+          if (settled) return;
+          const task = inFlight.get(current);
+          if (data.error) { finish(null, new Error(data.error)); return; }
+          if (!task || data.taskId !== task.taskId || data.partial?.chunkInterval?.startId !== task.interval.startId ||
+              data.partial?.chunkInterval?.endId !== task.interval.endId) {
+            finish(null, new Error("Prefix replay worker returned an incomplete or mismatched block")); return;
+          }
+          const represented = Object.values(data.partial.result?.outcomes ?? {})
+            .reduce((sum, value) => sum + BigInt(value), 0n);
+          if (represented !== BigInt(task.interval.endId) - BigInt(task.interval.startId)) {
+            finish(null, new Error("Prefix replay worker did not account for its full block batch")); return;
+          }
+          inFlight.delete(current);
+          partials.push(data.partial);
+          completed += BigInt(task.interval.endId) - BigInt(task.interval.startId);
+          updateProgress(assignment, completed, total, workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
+            "searching", { workerCount });
+          if (!hasStopped() && nextBlock < blockCount) dispatch(current);
+          else finalizeIfIdle();
+        };
+        current.onerror = event => { event.preventDefault?.(); finish(null, new Error(event.message || "Prefix replay worker failed")); };
+        dispatch(current);
+      }
+    } catch (error) { finish(null, error); }
+    return promise;
+  }
+
   async function evaluateAssignment(assignment) {
     const run = snapshot.runInfo;
     const remaining = getRunTimeRemaining();
@@ -254,12 +359,21 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     const runDeadline = run.expiresAt ? Date.parse(run.expiresAt) : Infinity;
     const backend = run.backend ?? "auto";
     const runCpu = () => evaluate(assignment, "cpu", run.intensity ?? "balanced", run.cpuWorkers ?? "auto", remaining, Math.min(leaseDeadline, runDeadline));
+    const runFastestCpu = () => {
+      const speedTest = getSpeedTest();
+      const backend = ["prefix-replay-single", "prefix-replay-multicore"].includes(speedTest?.fastestCpuBackend)
+        ? speedTest.fastestCpuBackend : "cpu";
+      const cpuWorkers = backend === "prefix-replay-single" ? "1" : speedTest?.cpuWorkers ?? run.cpuWorkers ?? "auto";
+      return evaluate(assignment, backend, run.intensity ?? "balanced", cpuWorkers, remaining, Math.min(leaseDeadline, runDeadline));
+    };
+    if (backend === "prefix-replay-single" || backend === "prefix-replay-multicore")
+      return evaluate(assignment, backend, run.intensity ?? "balanced", run.cpuWorkers ?? "auto", remaining, Math.min(leaseDeadline, runDeadline));
     if (backend === "cpu") return runCpu();
     try {
       return await evaluate(assignment, "gpu", run.intensity ?? "balanced", "1", remaining, Math.min(leaseDeadline, runDeadline));
     } catch (error) {
       if (backend === "gpu") throw error;
-      const result = await runCpu();
+      const result = await runFastestCpu();
       return { ...result, fallbackReason: error.message };
     }
   }
@@ -283,8 +397,10 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         if (ready?.result && !ready.plan) ready = { ...ready, plan: makePlan(config, ready.result, serverConfig) };
         if (!ready?.result || !ready?.plan?.batchSize) throw new Error("The speed test could not find a usable evaluator or safe candidate-range batch.");
         const result = ready.result;
-        if (config.backend === "auto") config.backend = result.recommendedBackend === "gpu" ? "auto" : "cpu";
-        if (config.backend !== "gpu") config.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
+        if (config.backend === "auto") config.backend = result.recommendedBackend === "gpu" ? "auto" : result.recommendedBackend ?? "cpu";
+        if (config.backend === "prefix-replay-single") config.cpuWorkers = "1";
+        else if (config.backend === "prefix-replay-multicore") config.cpuWorkers = String(result.cpuWorkers ?? config.cpuWorkers ?? "auto");
+        else if (config.backend !== "gpu") config.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
         config.requestedRanges = ready.plan.batchSize;
         config.batchUploadEligible = ready.plan.batchUploadEligible;
         const run = { runId: uuid(), ...config, state: "active", completedLocal: "0",
@@ -354,8 +470,8 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         const result = evaluated.result ?? (evaluated.partialResults ? mergeUnitResults(assignment, evaluated.partialResults) : null);
         if (!result) throw new Error("The worker did not return a complete candidate-range result.");
         publish({ backendMessage: evaluated.fallbackReason
-          ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the full range was recomputed on CPU.`
-          : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.` });
+          ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the full range was recomputed with the fastest measured CPU path.`
+          : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : evaluated.backendUsed === "prefix-replay-multicore" ? `multicore prefix replay (${evaluated.cpuWorkers} workers)` : evaluated.backendUsed === "prefix-replay-single" ? "single-worker prefix replay" : "WASM CPU"}.` });
         completedLocal += expectedSize;
         snapshot.runInfo.completedLocal = completedLocal.toString();
         await uploadQueue.putPendingUpload({ submissionId: uuid(), assignment, result });

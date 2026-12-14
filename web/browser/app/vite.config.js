@@ -22,6 +22,8 @@ const backendAssets = [
   "/upload-queue.js",
   "/assigned-unit-backend.js",
   "/evaluator-worker.js",
+  "/prefix-replay-worker.js",
+  "/prefix-replay-pool.js",
   "/wasm-completion-pool.js",
   "/wasm-completion-worker.js",
   "/wide-gpu-reduction.js",

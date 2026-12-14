@@ -25,6 +25,8 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const savedSpeedTest = loadLastSpeedTest();
   if (savedSpeedTest) state.speedTest = { state: "complete", result: savedSpeedTest, error: "", progress: null,
     histories: { cpu: savedSpeedTest.cpu?.history ?? [], "cpu-multicore": savedSpeedTest.cpuMulticore?.history ?? [],
+      "prefix-replay-single": savedSpeedTest.prefixReplaySingle?.history ?? [],
+      "prefix-replay-multicore": savedSpeedTest.prefixReplayMulticore?.history ?? [],
       webgpu: savedSpeedTest.gpu?.history ?? [] }, restoredFromStorage: true };
   let listeners = new Set();
   let cancelled = false;
@@ -316,12 +318,14 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
           if (result.recommendedBackend) {
             const saved = readSavedRunConfiguration() ?? {};
             saveRunConfiguration({ ...saved, backend: result.recommendedBackend,
-              ...(result.recommendedBackend === "cpu" ? {
-                cpuWorkers: result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1",
-              } : {}), recommendedBackend: result.recommendedBackend });
+              ...(result.recommendedBackend === "cpu" || result.recommendedBackend === "prefix-replay-single" ? { cpuWorkers: "1" } : {}),
+              ...(result.recommendedBackend === "prefix-replay-multicore" ? { cpuWorkers: String(result.cpuWorkers) } : {}),
+              recommendedBackend: result.recommendedBackend });
           }
           update({ speedTest: { state: "complete", result: persistedResult, error: "", progress: null,
-            histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
+            histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [],
+              "prefix-replay-single": result.prefixReplaySingle?.history ?? [],
+              "prefix-replay-multicore": result.prefixReplayMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
           return result;
         }
         return result;
