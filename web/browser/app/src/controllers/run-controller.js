@@ -322,7 +322,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     try {
       const concurrency = Math.max(1, Math.min(workerCount, Number(blockCount)));
       for (let index = 0; index < concurrency; index++) {
-        const current = new WorkerImpl(new URL("../../../prefix-replay-worker.js", import.meta.url), { type: "module" });
+        const current = new WorkerImpl("/prefix-replay-worker.js", { type: "module" });
         pool.push(current); workers.add(current);
         current.onmessage = ({ data }) => {
           if (settled) return;

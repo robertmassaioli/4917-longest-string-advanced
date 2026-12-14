@@ -21,7 +21,8 @@ import { CandidateScreeningSupervisor } from "./candidate-screening-supervisor.t
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
-  "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js",
+  "assigned-unit-backend.js", "evaluator-worker.js", "prefix-replay-worker.js", "prefix-replay-pool.js",
+  "wasm-completion-pool.js", "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js",
   "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl",
 ];
 
@@ -171,6 +172,8 @@ async function preflight(paths: LocalRuntimePaths): Promise<EvaluatorManifest> {
   try { manifest = parseEvaluatorManifest(JSON.parse(await readFile(paths.evaluatorManifestPath, "utf8")) as unknown); }
   catch (error) { throw new Error(`invalid evaluator/build manifest: ${String(error)}`, { cause: error }); }
   for (const asset of REQUIRED_STATIC_ASSETS) await ensureReadableFile(join(paths.staticDirectory, asset), `static asset ${asset}`);
+  await ensureReadableFile(join(paths.staticDirectory, "wasm", "prefix-replay.js"), "prefix replay WASM module");
+  await ensureReadableFile(join(paths.staticDirectory, "wasm", "prefix-replay.wasm"), "prefix replay WASM binary");
   const manifestWasmModule = resolve(paths.staticDirectory, manifest.wasmModule);
   const manifestWasmBinary = resolve(paths.staticDirectory, manifest.wasmBinary);
   if (manifestWasmModule !== paths.wasmModulePath || manifestWasmBinary !== paths.wasmBinaryPath) {
