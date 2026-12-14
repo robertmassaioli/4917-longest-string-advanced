@@ -173,10 +173,14 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     const current = Boolean(snapshot.runInfo?.activeAssignment) && phase !== "complete";
     const prefix = assignment.prefix ?? (assignment.length === 16 ? (BigInt(assignment.interval.startId) >> 36n).toString(16).padStart(7, "0") : undefined);
     const rangeKey = `${assignment.runId ?? snapshot.runInfo?.runId}:${assignment.jobId}:${assignment.lease.generation}`;
-    const previous = snapshot.progress?.rangeKey === rangeKey ? snapshot.progress.history ?? [] : [];
+    const sameRange = snapshot.progress?.rangeKey === rangeKey;
+    const previous = sameRange ? snapshot.progress.history ?? [] : [];
     const sample = { completed: String(completed), updatedAt: now() };
     const history = previous.at(-1)?.completed === sample.completed ? previous : [...previous, sample].slice(-60);
-    publish({ progress: { rangeKey, history,
+    const reportedElapsed = Number(extra.elapsedSeconds);
+    const startedAt = sameRange ? snapshot.progress.startedAt
+      : Number.isFinite(reportedElapsed) && reportedElapsed > 0 ? sample.updatedAt - reportedElapsed * 1000 : sample.updatedAt;
+    publish({ progress: { rangeKey, history, startedAt,
       prefix, allocatedRanges: Number(snapshot.runInfo?.activeBatchAllocated ?? (pending + Number(current))),
       rangesRemaining: pending + Number(current), completed: String(completed), total: String(total), backend, phase,
       updatedAt: now(), ...extra } });

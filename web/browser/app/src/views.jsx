@@ -639,7 +639,23 @@ function estimatedDuration(seconds) {
   return hours ? `${hours} hr${hours === 1 ? "" : "s"}${remainder ? ` ${remainder} min` : ""}` : `${minutes} min`;
 }
 
+function formatElapsedTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor(total % 86_400 / 3_600);
+  const minutes = Math.floor(total % 3_600 / 60);
+  const remainder = total % 60;
+  const clock = [hours, minutes, remainder].map(value => String(value).padStart(2, "0")).join(":");
+  return days ? `${days}d ${clock}` : clock;
+}
+
 function LiveRangeProgress({ state, progress }) {
+  const [clockNow, setClockNow] = React.useState(Date.now());
+  React.useEffect(() => {
+    if (state !== "running" || !progress?.startedAt) return undefined;
+    const timer = setInterval(() => setClockNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [state, progress?.startedAt]);
   const history = progress?.history ?? [];
   const completed = BigInt(progress?.completed ?? "0");
   const total = BigInt(progress?.total ?? "0");
@@ -655,7 +671,7 @@ function LiveRangeProgress({ state, progress }) {
     : progress?.elapsedSeconds >= 2 && Number.isFinite(progress?.rate) && progress.rate > 0 ? progress.rate : 0;
   const canEstimate = candidatesPerSecond > 0 && total > completed && state === "running";
   const remainingSeconds = canEstimate ? Number(total - completed) / candidatesPerSecond : 0;
-  const expectedAt = canEstimate ? new Date(Date.now() + remainingSeconds * 1000).toLocaleString(undefined, {
+  const expectedAt = canEstimate ? new Date((latest?.updatedAt ?? clockNow) + remainingSeconds * 1000).toLocaleString(undefined, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -664,6 +680,13 @@ function LiveRangeProgress({ state, progress }) {
     minute: "2-digit",
     timeZoneName: "short",
   }) : "—";
+  const startedAt = Number.isFinite(progress?.startedAt) ? new Date(progress.startedAt).toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }) : "—";
+  const elapsedEndAt = ["running", "paused"].includes(state)
+    ? clockNow : latest?.updatedAt ?? progress?.updatedAt ?? progress?.startedAt ?? clockNow;
+  const elapsedTime = Number.isFinite(progress?.startedAt)
+    ? formatElapsedTime((elapsedEndAt - progress.startedAt) / 1000) : "—";
   const points = recent.length > 1 ? recent : history.slice(-2);
   const maxValue = Math.max(Number(completed), 1);
   const path = points.map((point, index) => {
@@ -700,7 +723,7 @@ function LiveRangeProgress({ state, progress }) {
     </div>
     <div className="live-range-count"><strong>{percentage.toFixed(1)}%</strong><span>{waiting ? "Waiting for range details" : `${candidateCount(completed)} of ${candidateCount(total)} candidates checked`}</span></div>
     <div className="live-range-meter" role="progressbar" aria-label="Candidate range progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}><i style={{ width: `${percentage}%` }}/></div>
-    <div className="live-estimate-grid"><div className="live-estimate"><span className="eyebrow">ESTIMATED RANGE COMPLETION</span><strong>{expectedAt}</strong><small>{canEstimate ? `Your local time · about ${estimatedDuration(remainingSeconds)} left · updates as new progress arrives` : state === "paused" ? "Resume to refresh the estimate" : state === "uploading" ? "Range complete · waiting for the server receipt" : "Estimate appears after enough progress reports"}</small></div><div className="live-rate"><span className="eyebrow">RECENT SEARCH SPEED</span><strong>{candidatesPerSecond > 0 ? `${Math.round(candidatesPerSecond).toLocaleString()} candidates/s` : "Measuring…"}</strong><small>{candidatesPerSecond > 0 ? "Calculated from recent browser updates" : "Waiting for consecutive progress updates"}</small></div></div>
+    <div className="live-estimate-grid"><div className="live-estimate"><span className="eyebrow">ESTIMATED RANGE COMPLETION</span><strong>{expectedAt}</strong><small>{canEstimate ? `Your local time · about ${estimatedDuration(remainingSeconds)} left · updates as new progress arrives` : state === "paused" ? "Resume to refresh the estimate" : state === "uploading" ? "Range complete · waiting for the server receipt" : "Estimate appears after enough progress reports"}</small><div className="live-estimate-meta"><span><small>Started at</small><strong>{startedAt}</strong></span><span><small>Elapsed</small><strong>{elapsedTime}</strong></span></div></div><div className="live-rate"><span className="eyebrow">RECENT SEARCH SPEED</span><strong>{candidatesPerSecond > 0 ? `${Math.round(candidatesPerSecond).toLocaleString()} candidates/s` : "Measuring…"}</strong><small>{candidatesPerSecond > 0 ? "Calculated from recent browser updates" : "Waiting for consecutive progress updates"}</small></div></div>
     <div className="live-graph-heading"><div><h4>Progress over time</h4><p>Candidate checks reported by your browser</p></div><span>{latest ? `Updated ${Math.max(0, Math.round((Date.now() - latest.updatedAt) / 1000))} sec ago` : "No progress update yet"}</span></div>
     <div className="live-progress-graph" role="img" aria-label="Candidate progress over time"><svg viewBox="0 0 580 145" preserveAspectRatio="none"><path className="graph-grid" d="M30 23H565M30 58H565M30 93H565M30 128H565"/><path className="graph-line" d={path || "M30 128"}/>{latest && <circle className="graph-point" cx="550" cy={lastY} r="4"/>}</svg>{history.length < 2 && <span className="graph-empty">{waiting ? "Waiting for the first progress report." : "Collecting progress updates to draw the graph…"}</span>}</div>
     <div className="live-graph-axis"><span>{history.length > 1 ? "Earlier update" : "Range start"}</span><span>Now</span></div>
