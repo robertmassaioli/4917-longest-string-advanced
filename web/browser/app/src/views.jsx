@@ -454,7 +454,7 @@ function SpeedRateChart({ title, history = [], scale = "linear" }) {
       {scale === "log" && <><text x="15" y="110" textAnchor="start">{formatRate(minRate)}</text><text x="15" y={middleY - 2} textAnchor="start">{formatRate(middleRate)}</text></>}
       <polyline points={coords.join(" ")}/><circle cx={latest[0]} cy={latest[1]} r="3.5"/>
     </svg>
-    <small>{scale === "log" ? "Log scale · equal vertical steps represent equal rate multiples" : "Search throughput over the timed phase"}</small>
+    <small>{scale === "log" ? "Log scale · trailing 5-second rate; equal vertical steps represent equal rate multiples" : "Search throughput over the timed phase"}</small>
   </figure>;
 }
 
@@ -553,7 +553,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{progressRow("prefix-replay-single", "Prefix replay · 1 core")}{(speedTest.histories?.["prefix-replay-multicore"] || speedResult?.prefixReplayMulticore) && progressRow("prefix-replay-multicore", `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
           <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
             <span>Each phase has a 30-second wall-clock cap including initialization. CPU may stop early when WebGPU is much faster.</span></div>
-          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first and keeps its existing length-16 evaluation. The test compares single-worker WASM and prefix replay, then measures multicore prefix replay using the configured worker count or the automatic count when the saved setting is single-worker. Each phase has a 30-second wall-clock cap including startup. CPU may stop after 10 seconds when WebGPU is at least twice as fast.</p></details>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first and keeps its existing length-16 evaluation. The test compares single-worker WASM and prefix replay, then measures multicore prefix replay using the configured worker count or the automatic count when the saved setting is single-worker. Prefix replay uses K=6 for one worker and K=5 for multiple workers, matching the current workload sizing for each mode; K stays fixed throughout each 30-second phase. K is the number of free suffix nibbles, and a block contains 16^K candidates. Because K changes which program cells are fixed during prefix replay, higher K is not guaranteed to be faster. The displayed rate is completed candidates divided by elapsed wall-clock time; its graph shows the trailing five-second rate after startup. Each phase has a 30-second wall-clock cap including startup. CPU may stop after 10 seconds when WebGPU is at least twice as fast.</p></details>
         </aside>
       </div>
     </section>

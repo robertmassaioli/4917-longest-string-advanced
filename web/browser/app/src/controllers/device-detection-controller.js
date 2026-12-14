@@ -10,6 +10,7 @@ const SPEED_TEST_WASM_SHORT_SECONDS = 10;
 const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
+const PREFIX_REPLAY_GRAPH_WINDOW_SECONDS = 5;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
 const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
@@ -315,41 +316,59 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
     const inFlight = new Map();
     const fixtureStats = new Map();
     const histories = [];
+    const completionEvents = [];
+    const suffixCursors = new Map(PREFIX_REPLAY_FIXTURES.map(prefixId => [prefixId, 0n]));
     let settled = false;
     let nextTask = 0;
+    let nextFixture = 0;
     let completedBlocks = 0;
-    let nextGraphSampleMs = SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000;
-    let timer;
+    let completedCandidates = 0;
+    let graphTimer;
+    let deadlineTimer;
     const elapsed = () => Math.min(durationSeconds, Math.max(0, (performance.now() - startedAt) / 1000));
+    const averageRate = elapsedSeconds => Math.floor(completedCandidates / Math.max(0.001, elapsedSeconds));
+    const trailingRate = elapsedSeconds => {
+      const cutoff = elapsedSeconds - PREFIX_REPLAY_GRAPH_WINDOW_SECONDS;
+      while (completionEvents.length && completionEvents[0].elapsedSeconds < cutoff) completionEvents.shift();
+      const completedInWindow = completionEvents.reduce((sum, event) => sum + event.candidates, 0);
+      return Math.floor(completedInWindow / PREFIX_REPLAY_GRAPH_WINDOW_SECONDS);
+    };
+    const reportProgress = elapsedSeconds => {
+      // Hide the startup burst and report a trailing wall-clock window instead
+      // of a cumulative average, which naturally spikes on the first block.
+      if (elapsedSeconds < PREFIX_REPLAY_GRAPH_WINDOW_SECONDS) return;
+      const rate = trailingRate(elapsedSeconds);
+      histories.push({ elapsedSeconds: Number(elapsedSeconds.toFixed(2)), candidatesPerSecond: rate });
+      onProgress?.({ backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
+        workerCount, evaluator: "prefix-replay-wasm", measuredSeconds: elapsedSeconds, durationSeconds,
+        candidates: completedCandidates, completedBlocks, rate, history: [...histories],
+        freeSuffixNibbles });
+    };
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(deadlineTimer);
+      clearInterval(graphTimer);
       signal?.removeEventListener("abort", abort);
       for (const worker of workers) worker.terminate();
       const elapsedSeconds = Math.max(0.001, elapsed());
-      const candidates = completedBlocks * Number(blockSize);
+      const candidates = completedCandidates;
       callback(value ?? { backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
-        evaluator: "prefix-replay-wasm", ...(completedBlocks ? { rate: conservativeRate(candidates, elapsedSeconds) }
+        evaluator: "prefix-replay-wasm", ...(completedBlocks ? { rate: averageRate(elapsedSeconds) }
           : { reason: `No complete prefix replay block finished in ${elapsedSeconds.toFixed(1)} seconds with ${workerCount} worker${workerCount === 1 ? "" : "s"}. Check that prefix-replay-worker.js and its WASM module load successfully; browser console errors may show a worker startup failure.` }), elapsedSeconds,
         candidates, completedBlocks, workerCount, freeSuffixNibbles, length: 16,
         fixtureRates: Object.fromEntries([...fixtureStats].map(([prefixId, stats]) => [prefixId,
           Math.floor(stats.candidates / Math.max(0.001, stats.workerSeconds))])),
-        sampleKind: `length-16 prefix replay · k=${freeSuffixNibbles} · ${completedBlocks} complete blocks`,
+        sampleKind: `length-16 prefix replay · K=${freeSuffixNibbles} · ${completedBlocks} complete blocks`,
         history: histories });
     };
-    function conservativeRate(candidates, elapsedSeconds) {
-      const observedRate = candidates / elapsedSeconds;
-      const fixtureRates = [...fixtureStats.values()].filter(stats => stats.candidates > 0)
-        .map(stats => stats.candidates / Math.max(0.001, stats.workerSeconds));
-      return Math.floor(fixtureRates.length ? Math.min(observedRate, Math.min(...fixtureRates) * workerCount) : observedRate);
-    }
     const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
     const expired = () => finish(resolve);
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
     // Worker creation and WASM initialization consume the same hard wall-clock budget.
-    timer = setTimeout(expired, durationSeconds * 1000);
+    deadlineTimer = setTimeout(expired, durationSeconds * 1000);
+    graphTimer = setInterval(() => reportProgress(elapsed()), SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000);
     try {
       for (let index = 0; index < workerCount; index++) {
         const worker = new WorkerImpl("/prefix-replay-worker.js", { type: "module" });
@@ -370,26 +389,22 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
             return;
           }
           const represented = Object.values(partial.result.outcomes).reduce((sum, count) => sum + BigInt(count), 0n);
-          if (represented !== blockSize) {
+          if (represented !== expected.blockSize) {
             finish(reject, new Error("Prefix replay worker result did not account for the full block"));
             return;
           }
           inFlight.delete(data.taskId);
+          const taskElapsedSeconds = Math.max(0.001, (performance.now() - expected.startedAt) / 1000);
+          const taskCandidates = Number(expected.blockSize);
           const stats = fixtureStats.get(expected.prefixId) ?? { candidates: 0, workerSeconds: 0 };
-          stats.candidates += Number(blockSize);
-          stats.workerSeconds += Math.max(0.001, (performance.now() - expected.startedAt) / 1000);
+          stats.candidates += taskCandidates;
+          stats.workerSeconds += taskElapsedSeconds;
           fixtureStats.set(expected.prefixId, stats);
           completedBlocks++;
           const elapsedSeconds = elapsed();
-          const candidates = completedBlocks * Number(blockSize);
-          const rate = conservativeRate(candidates, Math.max(0.001, elapsedSeconds));
-          while (nextGraphSampleMs <= elapsedSeconds * 1000) {
-            histories.push({ elapsedSeconds: Number((nextGraphSampleMs / 1000).toFixed(2)), candidatesPerSecond: rate });
-            nextGraphSampleMs += SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000;
-          }
-          onProgress?.({ backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
-            workerCount, evaluator: "prefix-replay-wasm", measuredSeconds: elapsedSeconds, durationSeconds,
-            candidates, completedBlocks, rate, history: [...histories] });
+          completedCandidates += taskCandidates;
+          completionEvents.push({ elapsedSeconds, candidates: taskCandidates });
+          reportProgress(elapsedSeconds);
           dispatch(worker);
         };
         worker.onerror = event => {
@@ -409,10 +424,11 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
     function dispatch(worker) {
       if (settled || performance.now() >= deadline) { expired(); return; }
       const taskId = `device-prefix-${workerCount}-${nextTask}`;
-      const prefixId = PREFIX_REPLAY_FIXTURES[nextTask % PREFIX_REPLAY_FIXTURES.length];
-      const blockOrdinal = BigInt(Math.floor(nextTask / PREFIX_REPLAY_FIXTURES.length));
-      const blocksPerPrefix = 1n << (36n - BigInt(4 * freeSuffixNibbles));
-      const suffixStart = (blockOrdinal % blocksPerPrefix) * blockSize;
+      const prefixId = PREFIX_REPLAY_FIXTURES[nextFixture % PREFIX_REPLAY_FIXTURES.length];
+      nextFixture++;
+      const suffixStart = suffixCursors.get(prefixId);
+      if (suffixStart + blockSize > (1n << 36n)) { expired(); return; }
+      suffixCursors.set(prefixId, suffixStart + blockSize);
       const startId = (BigInt(prefixId) << 36n) + suffixStart;
       const interval = { startId: startId.toString(), endId: (startId + blockSize).toString() };
       const assignment = { protocolVersion: 3, kind: "assigned-interval", jobId: taskId,
@@ -420,7 +436,7 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
         interval, lease: { generation: "1" }, evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" } };
       const block = { prefixId: String(prefixId), suffixStart: suffixStart.toString(), freeSuffixNibbles, interval };
       nextTask++;
-      inFlight.set(taskId, { ...block, startedAt: performance.now() });
+      inFlight.set(taskId, { ...block, blockSize, startedAt: performance.now() });
       worker.postMessage({ type: "prefix-block", taskId, assignment, block });
     }
   });
