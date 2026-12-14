@@ -37,7 +37,7 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   await mkdir(wasmDirectory, { recursive: true });
   for (const asset of ["index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js",
     "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js", "wasm-completion-pool.js",
-    "wasm-completion-worker.js", "wide-gpu-reduction.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl"]) {
+    "wasm-completion-worker.js", "prefix-replay-pool.js", "prefix-replay-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl"]) {
     const sourceRoot = ["index.html", "app.js"].includes(asset)
       ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");
     const sourcePath = asset === "brand-mark.svg"
@@ -47,6 +47,8 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   }
   await writeFile(join(wasmDirectory, "machine.js"), "fixture wasm glue");
   await writeFile(join(wasmDirectory, "machine.wasm"), Buffer.from([0, 97, 115, 109]));
+  await writeFile(join(wasmDirectory, "prefix-replay.js"), "fixture browser prefix replay glue");
+  await writeFile(join(wasmDirectory, "prefix-replay.wasm"), Buffer.from([0, 97, 115, 109]));
   const nativeWorkerPath = join(directory, "fixture-worker");
   await writeFile(nativeWorkerPath, "#!/bin/sh\nexit 0\n");
   await chmod(nativeWorkerPath, 0o755);

@@ -192,6 +192,59 @@ test("run type and schedule settings save locally and stay separate from the cam
   await expect(page.locator(".run-configuration-page")).toBeHidden();
 });
 
+test("Run setup exposes and restores explicit single and multicore prefix replay choices", async ({ page }) => {
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
+  await page.goto("/run-configuration");
+  await expect(page.locator('#solve-backend option[value="prefix-replay-single"]')).toHaveText("Prefix replay · 1 worker");
+  await expect(page.locator('#solve-backend option[value="prefix-replay-multicore"]')).toHaveText("Prefix replay · multicore");
+  await page.locator("#solve-cpu-workers").selectOption("3");
+  await page.locator("#solve-backend").selectOption("prefix-replay-multicore");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("p18-run-configuration-v1")))).toMatchObject({
+    backend: "prefix-replay-multicore", cpuWorkers: "3",
+  });
+  await page.reload();
+  await expect(page.locator("#solve-backend")).toHaveValue("prefix-replay-multicore");
+  await expect(page.locator("#solve-cpu-workers")).toHaveValue("3");
+});
+
+test("prefix replay preflight calibrates the selected block size and describes only that backend", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__prefixCalibrationBlock = null;
+    const NativeWorker = window.Worker;
+    window.Worker = function(url, options) {
+      if (String(url).includes("prefix-replay-worker.js")) return {
+        postMessage(message) {
+          window.__prefixCalibrationBlock = message.block;
+          setTimeout(() => this.onmessage?.({ data: { taskId: message.taskId,
+            candidateCount: String(1n << BigInt(4 * message.block.freeSuffixNibbles)), elapsedMs: 1 } }), 1_500);
+        },
+        terminate() {},
+      };
+      return new NativeWorker(url, options);
+    };
+  });
+  await page.goto("/");
+  await page.locator("#solve-backend").waitFor({ state: "attached" });
+  await page.evaluate(() => {
+    let resolve, reject;
+    window.__preflightPromise = new Promise((accept, decline) => { resolve = accept; reject = decline; });
+    window.__preflightPromise.catch(() => {});
+    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: {
+      backend: "prefix-replay-single", cpuWorkers: "auto", speedTest: null,
+      planOptions: { leaseDurationMs: 86_400_000, configuredMaximum: 1, remainingRanges: 1 }, resolve, reject,
+    } }));
+  });
+  const dialog = page.getByRole("dialog", { name: "Calibrating prefix replay" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("We calibrate the selected prefix replay WASM workers");
+  await expect(dialog).not.toContainText("We test the available CPU and WebGPU evaluators");
+  await expect.poll(() => page.evaluate(() => window.__prefixCalibrationBlock?.freeSuffixNibbles)).toBe(6);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.locator("[role=dialog]")).toHaveCount(0);
+});
+
 test("scheduled run options show, save, and restore selected days, hours, and local time zone", async ({ page }) => {
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));

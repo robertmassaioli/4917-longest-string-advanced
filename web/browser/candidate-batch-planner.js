@@ -4,6 +4,11 @@ export const MAX_CANDIDATE_BATCH_SIZE = 10;
 export const MAX_SUBMISSION_BATCH_SIZE = 5;
 export const DEFAULT_BATCH_PROCESSING_WINDOW_MS = 30 * 60 * 1000;
 
+export function resolvePreflightBackend(requestedBackend, recommendedBackend) {
+  return typeof requestedBackend === "string" && requestedBackend.startsWith("prefix-replay-")
+    ? requestedBackend : recommendedBackend;
+}
+
 function validPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }

@@ -4,7 +4,10 @@ import { buildRunStopCondition, parsePositiveWholeNumber } from "./solve-config.
 import { deletePendingUploads, getPendingUpload, getPendingUploads, putPendingUpload, receiptMatchesPayload } from "./upload-queue.js";
 import { isWithinLocalSchedule } from "./run-schedule.js";
 import { MAX_CPU_WORKERS, mergeUnitResults, partitionCandidateInterval, resolveCpuWorkerCount } from "./cpu-worker-pool.js";
-import { DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS, planCandidateBatch } from "./candidate-batch-planner.js";
+import { partitionPrefixReplayInterval, pendingPrefixReplayBlockIndexes, prefixReplayFreeSuffixNibbles,
+  takeNextPrefixReplayBlockIndex } from "./prefix-replay-pool.js";
+import { DEFAULT_BATCH_PROCESSING_WINDOW_MS, DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+  planCandidateBatch, resolvePreflightBackend } from "./candidate-batch-planner.js";
 import { ApiError, CampaignListResponse, ConfigurationResponse, runsProtobuf } from "./protobuf-api.js";
 
 const output = document.querySelector("#output");
@@ -195,6 +198,11 @@ function remainingConfiguredRanges(config = solveRunInfo) {
 }
 
 function makeBatchPlan(speedTest, config, serverConfig) {
+  if (config?.backend?.startsWith("prefix-replay-") && Number.isSafeInteger(config.prefixReplayRate) && config.prefixReplayRate > 0) {
+    const workers = config.backend === "prefix-replay-single" ? 1 : resolveCpuWorkerCount(config.cpuWorkers);
+    speedTest = workers === 1 ? { cpu: { rate: config.prefixReplayRate }, cpuWorkers: 1 }
+      : { cpu: null, cpuMulticore: { rate: config.prefixReplayRate }, cpuWorkers: workers };
+  }
   return planCandidateBatch({ speedTest, leaseDurationMs: serverConfig.maxLeaseDurationMs ?? DEFAULT_CANDIDATE_RANGE_LEASE_MS,
     configuredMaximum: Number(solveRequestedRanges.value), remainingRanges: remainingConfiguredRanges(config),
     remainingTimeMs: configuredTimeRemainingMs(config) });
@@ -205,16 +213,20 @@ async function runStartPreflight(config) {
   const planOptions = { leaseDurationMs: serverConfig.maxLeaseDurationMs ?? DEFAULT_CANDIDATE_RANGE_LEASE_MS,
     configuredMaximum: Number(solveRequestedRanges.value), remainingRanges: remainingConfiguredRanges(config),
     remainingTimeMs: configuredTimeRemainingMs(config) };
+  const requestedBackend = config.backend ?? solveBackend.value;
   const savedSpeedTest = bestSavedSpeedTest();
   const { result, plan } = await new Promise((resolve, reject) => {
-    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: { planOptions, speedTest: savedSpeedTest, resolve, reject } }));
+    window.dispatchEvent(new CustomEvent("p18:run-preflight", { detail: { planOptions, speedTest: savedSpeedTest,
+      backend: requestedBackend, cpuWorkers: config.cpuWorkers ?? solveCpuWorkers.value, resolve, reject } }));
   });
   if (plan.batchSize < 1) throw new Error("Thank you for offering to help. This device cannot finish one full candidate range within the time remaining and the twofold lease safety margin. Choose a faster evaluator or adjust the run time settings.");
-  config.backend = result.recommendedBackend;
+  config.backend = resolvePreflightBackend(requestedBackend, result.recommendedBackend);
+  if (requestedBackend.startsWith("prefix-replay-")) config.prefixReplayRate = plan.fastest.rate;
   config.batchUploadEligible = plan.batchUploadEligible;
   config.requestedRanges = plan.batchSize;
-  activeSpeedTestResult = result;
-  config.cpuWorkers = result.recommendedBackend === "cpu" && result.fastestCpuBackend === "cpu"
+  if (!requestedBackend.startsWith("prefix-replay-")) activeSpeedTestResult = result;
+  config.cpuWorkers = requestedBackend.startsWith("prefix-replay-") ? String(config.cpuWorkers ?? solveCpuWorkers.value)
+    : result.recommendedBackend === "cpu" && result.fastestCpuBackend === "cpu"
     ? "1" : String(result.cpuWorkers ?? config.cpuWorkers ?? solveCpuWorkers.value);
   return plan;
 }
@@ -278,7 +290,7 @@ function restoreRunConfiguration() {
   if (["minutes", "hours", "days", "weeks"].includes(saved.durationUnit)) solveDurationUnit.value = saved.durationUnit;
   solveUntilCondition.value = solveMode.value === "deadline" ? "deadline" : "count";
   if (typeof saved.unitSize === "string") solveUnitSize.value = saved.unitSize;
-  if (["auto", "gpu", "cpu"].includes(saved.backend)) solveBackend.value = saved.backend;
+  if (["auto", "gpu", "cpu", "prefix-replay-single", "prefix-replay-multicore"].includes(saved.backend)) solveBackend.value = saved.backend;
   if (saved.cpuWorkers === "auto" || (Number.isInteger(Number(saved.cpuWorkers)) && Number(saved.cpuWorkers) >= 1 && Number(saved.cpuWorkers) <= MAX_CPU_WORKERS))
     solveCpuWorkers.value = String(saved.cpuWorkers);
   if (["low", "balanced", "high"].includes(saved.intensity)) solveIntensity.value = saved.intensity;
@@ -1057,6 +1069,103 @@ async function runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, i
   return completion;
 }
 
+async function runPrefixReplayWorkerPool(assignment, deadlineEpochMs, requestedBackend, requestedWorkers) {
+  if (assignment.length !== 16) throw new RangeError("prefix replay is only available for the length-16 7+9 campaign");
+  const key = cpuPoolSessionKey(assignment);
+  const workerCount = requestedBackend === "prefix-replay-multicore" ? resolveCpuWorkerCount(requestedWorkers) : 1;
+  const freeSuffixNibbles = prefixReplayFreeSuffixNibbles(workerCount);
+  let session = solvePoolSessions.get(key);
+  if (!session || session.algorithm !== "prefix-replay") {
+    session = { algorithm: "prefix-replay", chunks: partitionPrefixReplayInterval(assignment.interval, freeSuffixNibbles),
+      completed: new Map() };
+    solvePoolSessions.set(key, session);
+  } else if (session.chunks[0]?.freeSuffixNibbles !== freeSuffixNibbles) {
+    throw new Error("Prefix replay block size changed while an assigned range was paused; resume with the same worker selection.");
+  }
+  const queue = pendingPrefixReplayBlockIndexes(session.chunks.length, session.completed.keys());
+  const workers = new Set();
+  const active = new Map();
+  let settled = false;
+  let resolveRun;
+  let rejectRun;
+  const completion = new Promise((resolve, reject) => { resolveRun = resolve; rejectRun = reject; });
+  const stopRequested = () => solvePauseRequested || solveStopRequested;
+  const completedIds = () => [...session.completed.keys()].reduce((sum, index) => {
+    const block = session.chunks[index]; return sum + BigInt(block.interval.endId) - BigInt(block.interval.startId);
+  }, 0n);
+  const terminate = () => { for (const current of workers) current.terminate(); workers.clear(); active.clear(); };
+  const finish = async () => {
+    if (settled) return;
+    settled = true;
+    terminate();
+    if (solveWorker === poolControl) solveWorker = undefined;
+    if (session.completed.size === session.chunks.length) {
+      const partials = [...session.completed.values()];
+      const result = mergeUnitResults(assignment, partials);
+      solvePoolSessions.delete(key);
+      resolveRun({ result, backendUsed: workerCount > 1 ? "prefix-replay-multicore" : "prefix-replay-single",
+        cpuWorkers: workerCount, fallbackReason: null });
+    } else resolveRun(Date.now() >= deadlineEpochMs ? { expired: true } : null);
+  };
+  const fail = error => {
+    if (settled) return;
+    settled = true; terminate();
+    if (solveWorker === poolControl) solveWorker = undefined;
+    rejectRun(error);
+  };
+  const poolControl = { postMessage() {}, terminate };
+  solveWorker = poolControl;
+  const maybeFinish = () => {
+    if (settled) return;
+    if (stopRequested() && active.size === 0) { void finish(); return; }
+    if (Date.now() >= deadlineEpochMs && active.size === 0) { void finish(); return; }
+    if (session.completed.size === session.chunks.length) void finish().catch(fail);
+  };
+  const publish = () => {
+    const done = completedIds();
+    const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
+    solveOutput.textContent = `Prefix replay WASM · ${workerCount} worker${workerCount === 1 ? "" : "s"} · ${done} / ${total} IDs completed at block boundaries…\n${solveRunInfo.state}`;
+    publishRangeProgress(assignment, done, total, workerCount > 1 ? "prefix-replay-multicore" : "prefix-replay-single",
+      done === total ? "complete" : "searching", done === total, { workerCount });
+  };
+  const dispatch = current => {
+    if (settled) return;
+    const next = takeNextPrefixReplayBlockIndex(queue, { pauseRequested: solvePauseRequested,
+      stopRequested: solveStopRequested, deadlineEpochMs });
+    if (next.reason) { maybeFinish(); return; }
+    const index = next.index;
+    const block = session.chunks[index];
+    active.set(current, index);
+    current.postMessage({ type: "prefix-block", taskId: index, assignment, block, deadlineEpochMs });
+  };
+  const makeWorker = () => {
+    const current = new Worker(new URL("./prefix-replay-worker.js", import.meta.url), { type: "module" });
+    workers.add(current);
+    current.onmessage = ({ data }) => {
+      const index = active.get(current);
+      if (index === undefined || data.taskId !== index) return;
+      active.delete(current);
+      if (data.error) { fail(new Error(data.error)); return; }
+      const expected = session.chunks[index];
+      if (data.partial?.chunkInterval?.startId !== expected.interval.startId ||
+          data.partial?.chunkInterval?.endId !== expected.interval.endId) {
+        fail(new Error("Prefix replay worker returned a result for the wrong aligned block")); return;
+      }
+      session.completed.set(index, data.partial);
+      publish();
+      if (stopRequested() || Date.now() >= deadlineEpochMs) maybeFinish();
+      else dispatch(current);
+    };
+    current.onerror = event => fail(new Error(event.message || "Prefix replay worker failed"));
+    return current;
+  };
+  try {
+    for (let index = 0; index < Math.min(workerCount, queue.length); index++) dispatch(makeWorker());
+    if (!queue.length) maybeFinish();
+  } catch (error) { fail(error); }
+  return completion;
+}
+
 async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, backend, intensity) {
   solveWorker?.terminate();
   solveWorker = new Worker(new URL("./evaluator-worker.js", import.meta.url), { type: "module" });
@@ -1104,6 +1213,10 @@ async function runSingleSolveWorker(assignment, remainingMs, deadlineEpochMs, ba
 }
 
 async function runSolveWorker(assignment, remainingMs = Infinity, deadlineEpochMs = null, backend = "auto", intensity = "balanced", cpuWorkers = "auto") {
+  if (backend === "prefix-replay-single" || backend === "prefix-replay-multicore")
+    return runPrefixReplayWorkerPool(assignment,
+      Math.min(deadlineEpochMs ?? Infinity, Number.isFinite(remainingMs) ? Date.now() + remainingMs : Infinity),
+      backend, cpuWorkers);
   if (backend === "cpu") {
     if (resolveCpuWorkerCount(cpuWorkers) > 1)
       return runCpuSolveWorkerPool(assignment, remainingMs, deadlineEpochMs, intensity, cpuWorkers);
@@ -1263,7 +1376,7 @@ async function solveLoop(config) {
       }
       solveBackendStatus.textContent = evaluated.fallbackReason
         ? `Automatic WebGPU failed (${evaluated.fallbackReason}); the entire assigned candidate range was recomputed on CPU.`
-        : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.`;
+        : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : evaluated.backendUsed === "prefix-replay-multicore" ? `multicore prefix replay (${evaluated.cpuWorkers} workers)` : evaluated.backendUsed === "prefix-replay-single" ? "single-worker prefix replay" : "WASM CPU"}.`;
 
       solveCompletedLocal += to - from;
       solveRunInfo.completedLocal = solveCompletedLocal.toString();

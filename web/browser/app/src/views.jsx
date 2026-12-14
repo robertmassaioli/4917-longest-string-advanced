@@ -536,7 +536,7 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
           <label className="field" id="solve-count-label" hidden>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Stop after this many candidate ranges have been processed.</small></label>
           <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
         </fieldset>
-        <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
+        <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option><option value="prefix-replay-single">Prefix replay · 1 worker</option><option value="prefix-replay-multicore">Prefix replay · multicore</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. Prefix replay is a separate WASM search path for the length-16 campaign.</small></label>
         <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
         <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
           <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="5" step="1" defaultValue="5"/><small>A saved speed test chooses up to five sequential ranges that fit the remaining run limits. If the full batch is estimated to finish within 30 minutes, the browser uploads all results together; otherwise it uploads each completed range promptly.</small></label>
@@ -548,7 +548,8 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
   </div>;
 }
 
-export function RunPreflightView({ state = "idle", progress, histories = {}, plan, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
+export function RunPreflightView({ state = "idle", progress, histories = {}, plan, prefixReplay = false,
+  reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
   if (state === "idle") return null;
   const rate = plan?.fastest?.rate;
   const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
@@ -558,17 +559,17 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
     <section role="dialog" aria-modal="true" aria-labelledby="run-preflight-title" className="setup-card"
       style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
       <p className="eyebrow">BEFORE YOUR RUN</p>
-      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? prefixReplay ? "Calibrating prefix replay" : "Checking your device speed" : "Your run is ready"}</h2>
       {state === "testing" ? <>
-        <p>We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size.</p>
-        <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
+        <p>{prefixReplay ? "We calibrate the selected prefix replay WASM workers with a block matching the run’s scheduler before requesting any work. A 2× throughput haircut feeds the lease safety estimate." : "We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size."}</p>
+        <p role="status" aria-live="polite">{prefixReplay ? "Calibrating the selected prefix replay blocks before requesting a lease…" : progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
         <div className="speed-test-results speed-test-live-charts preflight-speed-test-live-charts" aria-label="Live throughput graphs">
           {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu}/></div>}
           {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]}/></div>}
           {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
         </div>
       </> : plan?.batchSize > 0 ? <>
-        <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
+        <p>{plan.prefixReplay ? "Prefix replay calibration estimates" : "The fastest measured evaluator is"} <strong>{plan.prefixReplay ? `prefix replay · ${plan.prefixReplayWorkers} worker${plan.prefixReplayWorkers === 1 ? "" : "s"}` : plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>{plan.prefixReplay ? " after a 2× safety haircut on a short WASM fixture block" : ""}.</p>
         <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong> and process them sequentially. The estimated processing time is {plan.estimatedBatchTimeMs < 60 * 60 * 1000 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
         <p>{plan.batchUploadEligible
           ? "The whole allocation fits within the 30-minute window, so the browser will save the completed results and send them together in one request."

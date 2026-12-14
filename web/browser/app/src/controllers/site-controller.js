@@ -277,14 +277,15 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
             try {
               const key = "p18-run-configuration-v1";
               const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
-              saved.backend = result.recommendedBackend;
-              if (result.recommendedBackend === "cpu")
+              const hasExplicitPrefixBackend = typeof saved.backend === "string" && saved.backend.startsWith("prefix-replay-");
+              if (!hasExplicitPrefixBackend) saved.backend = result.recommendedBackend;
+              if (!hasExplicitPrefixBackend && result.recommendedBackend === "cpu")
                 saved.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
               saved.recommendedBackend = result.recommendedBackend;
               globalThis.localStorage?.setItem(key, JSON.stringify(saved));
               const select = globalThis.document?.querySelector("#solve-backend");
-              if (select) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
-              if (result.recommendedBackend === "cpu") {
+              if (select && !hasExplicitPrefixBackend) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
+              if (!hasExplicitPrefixBackend && result.recommendedBackend === "cpu") {
                 const workers = globalThis.document?.querySelector("#solve-cpu-workers");
                 if (workers) { workers.value = saved.cpuWorkers; workers.dispatchEvent(new Event("change", { bubbles: true })); }
               }

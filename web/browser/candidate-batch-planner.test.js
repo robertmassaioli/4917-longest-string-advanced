@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CANDIDATE_RANGE_SIZE, planCandidateBatch } from "./candidate-batch-planner.js";
+import { CANDIDATE_RANGE_SIZE, planCandidateBatch, resolvePreflightBackend } from "./candidate-batch-planner.js";
+
+test("preflight keeps explicit prefix backends while legacy choices can accept recommendations", () => {
+  assert.equal(resolvePreflightBackend("prefix-replay-single", "gpu"), "prefix-replay-single");
+  assert.equal(resolvePreflightBackend("prefix-replay-multicore", "cpu"), "prefix-replay-multicore");
+  assert.equal(resolvePreflightBackend("auto", "gpu"), "gpu");
+  assert.equal(resolvePreflightBackend("cpu", "gpu"), "gpu");
+});
 
 const speedTest = (rate, backend = "cpu") => backend === "gpu"
   ? { cpu: { rate: Math.floor(rate / 2) }, cpuWorkers: 4, gpu: { rate } }

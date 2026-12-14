@@ -22,6 +22,8 @@ const backendAssets = [
   "/evaluator-worker.js",
   "/wasm-completion-pool.js",
   "/wasm-completion-worker.js",
+  "/prefix-replay-pool.js",
+  "/prefix-replay-worker.js",
   "/solver.wgsl",
   "/solver-search.wgsl",
   "/solver-search-wide.wgsl",

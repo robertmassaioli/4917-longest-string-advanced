@@ -124,6 +124,51 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   }
 });
 
+test("Device Performance recommendation does not replace an explicitly selected prefix replay backend", async () => {
+  const values = new Map([[
+    "p18-run-configuration-v1", JSON.stringify({ backend: "prefix-replay-multicore", cpuWorkers: "3" }),
+  ]]);
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+  const events = [];
+  const select = { value: "prefix-replay-multicore", dispatchEvent: event => events.push(event.type) };
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: () => select } });
+  class BenchmarkWorker {
+    postMessage(message) {
+      const rate = message.backend === "gpu" ? 200 : 100;
+      if (message.type === "solve-unit") {
+        const elapsedSeconds = message.warmup ? 1 : 30;
+        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
+          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: elapsedSeconds,
+          benchmarkCandidateCount: rate * elapsedSeconds } }));
+        return;
+      }
+      setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
+        backend: message.backend, candidateIdsPerSecond: rate,
+        elapsedSeconds: message.length === 1 ? 1 : 30, candidateIdsVisited: rate * (message.length === 1 ? 1 : 30),
+      } } }));
+    }
+    terminate() {}
+  }
+  try {
+    const controller = createSiteController({ WorkerImpl: BenchmarkWorker });
+    await controller.runSpeedTest();
+    assert.equal(select.value, "prefix-replay-multicore");
+    assert.deepEqual(events, []);
+    assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), {
+      backend: "prefix-replay-multicore", cpuWorkers: "3", recommendedBackend: "cpu",
+    });
+    controller.dispose();
+  } finally {
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else delete globalThis.localStorage;
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else delete globalThis.document;
+  }
+});
+
 test("speed test reads configured CPU workers and selects the fastest measured evaluator", async () => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ backend: "auto", cpuWorkers: "2" })]]);
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };

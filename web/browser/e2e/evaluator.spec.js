@@ -1402,6 +1402,38 @@ test("WebGPU exhaustive range totals match native C goldens for lengths one thro
   }
 });
 
+test("browser prefix replay worker returns an exact WASM fixture block with untruncated winners", async ({ page }) => {
+  await page.goto("/");
+  const expectedStart = 0x18ae41fn << 36n;
+  const partial = await page.evaluate(() => new Promise((resolve, reject) => {
+    const worker = new Worker("/prefix-replay-worker.js", { type: "module" });
+    const timer = setTimeout(() => { worker.terminate(); reject(new Error("prefix replay fixture block timed out")); }, 30_000);
+    worker.onmessage = ({ data }) => {
+      clearTimeout(timer); worker.terminate();
+      if (data.error) reject(new Error(data.error)); else resolve(data.partial);
+    };
+    const prefixId = 0x18ae41f;
+    const start = BigInt(prefixId) << 36n;
+    const assignment = { protocolVersion: 3, jobId: "fixture-job", campaignId: "fixture-campaign", length: 16,
+      interval: { startId: start.toString(), endId: (start + 16n).toString() },
+      lease: { generation: "1" }, evaluator: { semanticsRevision: "sem-v1", buildId: "fixture" } };
+    worker.postMessage({ type: "prefix-block", taskId: 0, assignment,
+      block: { prefixId, suffixStart: "0", freeSuffixNibbles: 1, interval: assignment.interval } });
+  }));
+  expect(partial.chunkInterval).toEqual({ startId: expectedStart.toString(), endId: (expectedStart + 16n).toString() });
+  expect(partial.result).toMatchObject({ protocolVersion: 3, kind: "unit-result", jobId: "fixture-job",
+    campaignId: "fixture-campaign", leaseGeneration: "1" });
+  expect(Object.values(partial.result.outcomes).reduce((sum, value) => sum + BigInt(value), 0n)).toBe(16n);
+  for (const [length, bucket] of Object.entries(partial.result.winnersByLength)) {
+    expect(Number(length)).toBeGreaterThan(0);
+    expect(bucket.winners.length).toBeGreaterThan(0);
+    for (const winner of bucket.winners) {
+      expect(BigInt(winner.id)).toBeGreaterThanOrEqual(BigInt(partial.chunkInterval.startId));
+      expect(BigInt(winner.id)).toBeLessThan(BigInt(partial.chunkInterval.endId));
+    }
+  }
+});
+
 test("account controls require sign-in before participation", async ({ page }) => {
   await page.route("**/api/v1/account/session", route => fulfillAccountSession(route, false));
   await page.goto("/");

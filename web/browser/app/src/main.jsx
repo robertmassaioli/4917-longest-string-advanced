@@ -6,6 +6,8 @@ import { AppStyles } from "./app-styles.jsx";
 import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, RunPreflightView, ProgramEmulatorPageView } from "./views.jsx";
 import { AdminPageView, loadAdminOverview } from "./admin-pages.jsx";
 import { planCandidateBatch } from "../../candidate-batch-planner.js";
+import { resolveCpuWorkerCount } from "../../cpu-worker-pool.js";
+import { prefixReplayFreeSuffixNibbles } from "../../prefix-replay-pool.js";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -23,6 +25,40 @@ function RoutedApp() {
   const [adminOverview, setAdminOverview] = useState(null);
   const [runPreflight, setRunPreflight] = useState({ state: "idle" });
   const preflightDecision = useRef(null);
+  const prefixCalibrationWorkers = useRef([]);
+  const calibratePrefixReplay = async (workers, freeSuffixNibbles, onProgress) => {
+    for (const worker of prefixCalibrationWorkers.current) worker.terminate();
+    prefixCalibrationWorkers.current = [];
+    const count = Math.max(1, Math.min(8, Number(workers) || 1));
+    const blockSize = 1n << BigInt(4 * freeSuffixNibbles);
+    const samples = await Promise.all(Array.from({ length: count }, (_, index) => new Promise((resolve, reject) => {
+      const worker = new Worker("/prefix-replay-worker.js", { type: "module" });
+      prefixCalibrationWorkers.current.push(worker);
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error("Prefix replay speed calibration timed out.")); }, 30_000);
+      worker.onmessage = ({ data }) => {
+        clearTimeout(timer);
+        if (data.error) reject(new Error(data.error));
+        else resolve({ candidates: Number(data.candidateCount), elapsedMs: data.elapsedMs });
+        worker.terminate();
+        prefixCalibrationWorkers.current = prefixCalibrationWorkers.current.filter(active => active !== worker);
+      };
+      worker.onerror = event => {
+        clearTimeout(timer); worker.terminate();
+        prefixCalibrationWorkers.current = prefixCalibrationWorkers.current.filter(active => active !== worker);
+        reject(new Error(event.message || "Prefix replay calibration worker failed."));
+      };
+      onProgress?.({ backend: "prefix-replay", workerCount: count, rate: null });
+      worker.postMessage({ type: "prefix-calibration-block", taskId: index, block: {
+        prefixId: (0x0deadbee + index) % 0x10000000, suffixStart: String(BigInt(index) * blockSize), freeSuffixNibbles,
+      } });
+    })));
+    const elapsed = Math.max(...samples.map(sample => sample.elapsedMs));
+    const rawRate = samples.reduce((total, sample) => total + sample.candidates * 1000 / sample.elapsedMs, 0);
+    // The fixture prefix is representative and deliberately receives a 2×
+    // throughput haircut before it is used to estimate a full 2^36 lease.
+    const rate = Math.max(1, Math.floor(Math.min(rawRate, count * samples[0].candidates * 1000 / elapsed) / 2));
+    return { rate, samples, workerCount: count };
+  };
   useEffect(() => {
     void controller.initialize();
     const onLiveRunState = event => setLiveRun(event.detail ?? { available: false, state: "idle" });
@@ -44,17 +80,32 @@ function RoutedApp() {
       const request = { resolve: event.detail.resolve, reject: event.detail.reject };
       preflightDecision.current = request;
       const savedSpeedTest = event.detail.speedTest;
-      setRunPreflight({ state: "testing" });
+      const isPrefixReplay = ["prefix-replay-single", "prefix-replay-multicore"].includes(event.detail.backend);
+      setRunPreflight({ state: "testing", prefixReplay: isPrefixReplay });
       try {
-        const result = savedSpeedTest ?? await controller.runSpeedTest();
+        let result;
+        if (isPrefixReplay) {
+          const workerCount = event.detail.backend === "prefix-replay-single" ? 1
+            : resolveCpuWorkerCount(event.detail.cpuWorkers);
+          const freeSuffixNibbles = prefixReplayFreeSuffixNibbles(workerCount);
+          const calibration = await calibratePrefixReplay(workerCount, freeSuffixNibbles,
+            progress => setRunPreflight({ state: "testing", prefixReplay: true, progress }));
+          result = { cpu: workerCount === 1 ? { rate: calibration.rate } : null,
+            cpuMulticore: workerCount > 1 ? { rate: calibration.rate } : null,
+            cpuWorkers: workerCount, recommendedBackend: "cpu",
+            fastestCpuBackend: workerCount > 1 ? "cpu-multicore" : "cpu", prefixReplay: true,
+            prefixReplaySamples: calibration.samples };
+        } else result = savedSpeedTest ?? await controller.runSpeedTest();
         if (preflightDecision.current !== request) return;
         if (!result) throw new Error(controller.getSnapshot().speedTest.error || "The speed test could not measure an evaluator.");
-        if (!savedSpeedTest) {
+        if (!savedSpeedTest && !isPrefixReplay) {
           try { localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
           catch { /* The result remains available for this run if browser storage is unavailable. */ }
         }
-        const plan = planCandidateBatch({ ...event.detail.planOptions, speedTest: result });
-        setRunPreflight({ state: "ready", plan, progress: null, reusedSavedSpeedTest: Boolean(savedSpeedTest) });
+        const plan = { ...planCandidateBatch({ ...event.detail.planOptions, speedTest: result }),
+          ...(isPrefixReplay ? { prefixReplay: true, prefixReplayWorkers: result.cpuWorkers } : {}) };
+        setRunPreflight({ state: "ready", plan, progress: null,
+          reusedSavedSpeedTest: !isPrefixReplay && Boolean(savedSpeedTest) });
         preflightDecision.current = { ...request, result, plan };
       } catch (error) {
         if (preflightDecision.current !== request) return;
@@ -64,6 +115,8 @@ function RoutedApp() {
       }
     };
     const onCancelRunPreflight = () => {
+      for (const worker of prefixCalibrationWorkers.current) worker.terminate();
+      prefixCalibrationWorkers.current = [];
       preflightDecision.current?.reject(new Error("Run start cancelled."));
       preflightDecision.current = null;
       controller.cancelSpeedTest();
@@ -96,6 +149,8 @@ function RoutedApp() {
       window.removeEventListener("p18:cancel-run-preflight", onCancelRunPreflight);
       window.removeEventListener("p18:continue-run-preflight", onContinueRunPreflight);
       controller.dispose();
+      for (const worker of prefixCalibrationWorkers.current) worker.terminate();
+      prefixCalibrationWorkers.current = [];
     };
   }, [controller]);
   useEffect(() => {
@@ -157,7 +212,7 @@ function RoutedApp() {
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
-    <RunPreflightView state={runPreflight.state} progress={state.speedTest.progress} histories={state.speedTest.histories} plan={runPreflight.plan} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
+    <RunPreflightView state={runPreflight.state} progress={runPreflight.progress ?? state.speedTest.progress} histories={state.speedTest.histories} plan={runPreflight.plan} prefixReplay={runPreflight.prefixReplay} reusedSavedSpeedTest={runPreflight.reusedSavedSpeedTest}
       onCancel={() => window.dispatchEvent(new Event("p18:cancel-run-preflight"))}
       onContinue={() => window.dispatchEvent(new Event("p18:continue-run-preflight"))}/>
   </AppShell>;
