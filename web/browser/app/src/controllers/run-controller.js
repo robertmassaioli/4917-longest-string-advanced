@@ -196,7 +196,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       current.onmessage = ({ data }) => {
         if (data.type === "solve-progress") updateProgress(assignment, data.completed, data.total, data.backend ?? backend,
           data.phase ?? "searching", { heartbeat: data.heartbeat === true, gpuCandidates: data.gpuCandidates,
-            gpuFallbackCandidates: data.gpuFallbackCandidates });
+            gpuFallbackCandidates: data.gpuFallbackCandidates, rate: data.rate, elapsedSeconds: data.elapsedSeconds });
         else if (data.type === "solve-result") {
           const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
           updateProgress(assignment, total, total, data.backend ?? backend, "complete");
@@ -207,7 +207,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       };
       current.onerror = error => { workers.delete(current); current.terminate(); reject(new Error(error.message || "Evaluator worker failed")); };
       current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null,
-        deadlineEpochMs, backend, intensity });
+        deadlineEpochMs, backend, intensity, progressIntervalMs: 5_000 });
     });
   }
 

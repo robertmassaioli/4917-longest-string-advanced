@@ -582,10 +582,11 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   // progress/cancellation responsive between batches.
   const batchLimit = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
     Math.floor(Number(requestedBatchSize) || WIDE_GPU_MAX_BATCH_SIZE)));
-  // Start with a short calibration batch, then grow toward a 7.5 second
-  // end-to-end batch. This keeps progress responsive without yielding inside
-  // the compute shader. `requestedBatchSize` remains an upper bound.
-  const targetBatchMs = 7_500;
+  // Start with a short calibration batch, then grow toward a four-second
+  // end-to-end batch. This provides a real throughput sample quickly while
+  // keeping progress responsive without yielding inside the compute shader.
+  // `requestedBatchSize` remains an upper bound.
+  const targetBatchMs = 4_000;
   let batchSize = Math.min(batchLimit, 1_024);
   const totals = createUnitTotals();
   const maxBatchLayout = wideGpuBatchLayout(batchLimit, tracePerformanceEnabled);

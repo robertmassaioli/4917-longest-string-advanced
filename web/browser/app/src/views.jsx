@@ -649,7 +649,10 @@ function LiveRangeProgress({ state, progress }) {
   const first = recent[0];
   const elapsedSeconds = first && latest ? (latest.updatedAt - first.updatedAt) / 1000 : 0;
   const delta = first && latest ? BigInt(latest.completed) - BigInt(first.completed) : 0n;
-  const candidatesPerSecond = elapsedSeconds >= 2 && delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  const recentCandidatesPerSecond = elapsedSeconds >= 2 && delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  const candidatesPerSecond = recentCandidatesPerSecond > 0
+    ? recentCandidatesPerSecond
+    : Number.isFinite(progress?.rate) && progress.rate > 0 ? progress.rate : 0;
   const canEstimate = candidatesPerSecond > 0 && total > completed && state === "running";
   const remainingSeconds = canEstimate ? Number(total - completed) / candidatesPerSecond : 0;
   const expectedAt = canEstimate ? new Date(Date.now() + remainingSeconds * 1000).toLocaleString(undefined, {
