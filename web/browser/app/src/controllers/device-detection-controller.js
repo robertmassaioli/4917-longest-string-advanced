@@ -1,5 +1,6 @@
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { partitionCandidateInterval, resolveCpuWorkerCount } from "../../../cpu-worker-pool.js";
+import { prefixReplayFreeSuffixNibbles } from "../../../prefix-replay-pool.js";
 
 const CALIBRATION_LENGTH = 4;
 const CALIBRATION_TIMEOUT_MS = 15_000;
@@ -12,6 +13,7 @@ const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
 const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
+const PREFIX_REPLAY_FIXTURES = [0x8888888, 0x7777777, 0xdeadbee, 0x18ae41f, 0x1234567, 0x0abcdef];
 let length16GpuSampleIndex = 0n;
 
 function workerErrorFromMessage(message) {
@@ -153,18 +155,21 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
 
 async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1,
   comparisonRate = null, shortDurationSeconds = SPEED_TEST_WASM_SHORT_SECONDS }) {
+  const wallClockStartedAt = performance.now();
   // CPU startup calibration uses a short search. WebGPU instead does its setup
   // as part of one long assigned-range run, matching real work and avoiding a
   // second worker/device initialization immediately before measurement.
   if (backend !== "webgpu") {
     await runBenchmark({ backend, workerCount, length: 1,
-      timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
+      timeoutMs: Math.min(CALIBRATION_TIMEOUT_MS, durationSeconds * 1000), WorkerImpl, signal, warmup: true });
   }
+  const timedDurationSeconds = Math.max(0, durationSeconds - (performance.now() - wallClockStartedAt) / 1000);
+  if (timedDurationSeconds <= 0) throw new Error(`${backend} initialization consumed the speed-test wall-clock budget`);
   let measuredSeconds = 0;
   const measurementStartedAt = performance.now();
   const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
   let targetDurationSeconds = comparisonRate > 0
-    ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
+    ? Math.min(shortDurationSeconds, timedDurationSeconds) : timedDurationSeconds;
   let candidates = 0;
   let evaluator = "";
   let latestRate = 0;
@@ -224,7 +229,7 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
       try {
         highestSearchLength = Math.max(highestSearchLength, searchLength);
         const sample = await runBenchmark({
-          backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
+          backend, length: searchLength, timeoutMs: Math.max(1, durationSeconds * 1000 - (performance.now() - wallClockStartedAt)),
           workerCount, WorkerImpl, signal: sampleAbort.signal, fullGpuRange: backend === "webgpu",
           onProgress: (_workerBackend, progress) => {
             latestProgress = progress;
@@ -300,6 +305,127 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
     history: graphBuffer };
 }
 
+function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal, durationSeconds }) {
+  return new Promise((resolve, reject) => {
+    const startedAt = performance.now();
+    const deadline = startedAt + durationSeconds * 1000;
+    const freeSuffixNibbles = prefixReplayFreeSuffixNibbles(workerCount);
+    const blockSize = 1n << BigInt(4 * freeSuffixNibbles);
+    const workers = [];
+    const inFlight = new Map();
+    const fixtureStats = new Map();
+    const histories = [];
+    let settled = false;
+    let nextTask = 0;
+    let completedBlocks = 0;
+    let nextGraphSampleMs = SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000;
+    let timer;
+    const elapsed = () => Math.min(durationSeconds, Math.max(0, (performance.now() - startedAt) / 1000));
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      for (const worker of workers) worker.terminate();
+      const elapsedSeconds = Math.max(0.001, elapsed());
+      const candidates = completedBlocks * Number(blockSize);
+      callback(value ?? { backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
+        evaluator: "prefix-replay-wasm", ...(completedBlocks ? { rate: conservativeRate(candidates, elapsedSeconds) }
+          : { reason: "No complete prefix replay block finished within the speed-test window." }), elapsedSeconds,
+        candidates, completedBlocks, workerCount, freeSuffixNibbles, length: 16,
+        fixtureRates: Object.fromEntries([...fixtureStats].map(([prefixId, stats]) => [prefixId,
+          Math.floor(stats.candidates / Math.max(0.001, stats.workerSeconds))])),
+        sampleKind: `length-16 prefix replay · k=${freeSuffixNibbles} · ${completedBlocks} complete blocks`,
+        history: histories });
+    };
+    function conservativeRate(candidates, elapsedSeconds) {
+      const observedRate = candidates / elapsedSeconds;
+      const fixtureRates = [...fixtureStats.values()].filter(stats => stats.candidates > 0)
+        .map(stats => stats.candidates / Math.max(0.001, stats.workerSeconds));
+      return Math.floor(fixtureRates.length ? Math.min(observedRate, Math.min(...fixtureRates) * workerCount) : observedRate);
+    }
+    const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
+    const expired = () => finish(resolve);
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener("abort", abort, { once: true });
+    // Worker creation and WASM initialization consume the same hard wall-clock budget.
+    timer = setTimeout(expired, durationSeconds * 1000);
+    try {
+      for (let index = 0; index < workerCount; index++) {
+        const worker = new WorkerImpl("/prefix-replay-worker.js", { type: "module" });
+        workers.push(worker);
+        worker.onmessage = ({ data }) => {
+          if (settled) return;
+          if (data.error) {
+            const error = workerErrorFromMessage(data.error);
+            error.diagnosticDetail = { message: error.message, file: "/prefix-replay-worker.js", line: 0, column: 0 };
+            finish(reject, error);
+            return;
+          }
+          const expected = inFlight.get(data.taskId);
+          const partial = data.partial;
+          if (!expected || partial?.chunkInterval?.startId !== expected.interval.startId ||
+              partial?.chunkInterval?.endId !== expected.interval.endId || !partial.result?.outcomes) {
+            finish(reject, new Error("Prefix replay worker returned an incomplete or mismatched block"));
+            return;
+          }
+          const represented = Object.values(partial.result.outcomes).reduce((sum, count) => sum + BigInt(count), 0n);
+          if (represented !== blockSize) {
+            finish(reject, new Error("Prefix replay worker result did not account for the full block"));
+            return;
+          }
+          inFlight.delete(data.taskId);
+          const stats = fixtureStats.get(expected.prefixId) ?? { candidates: 0, workerSeconds: 0 };
+          stats.candidates += Number(blockSize);
+          stats.workerSeconds += Math.max(0.001, (performance.now() - expected.startedAt) / 1000);
+          fixtureStats.set(expected.prefixId, stats);
+          completedBlocks++;
+          const elapsedSeconds = elapsed();
+          const candidates = completedBlocks * Number(blockSize);
+          const rate = conservativeRate(candidates, Math.max(0.001, elapsedSeconds));
+          while (nextGraphSampleMs <= elapsedSeconds * 1000) {
+            histories.push({ elapsedSeconds: Number((nextGraphSampleMs / 1000).toFixed(2)), candidatesPerSecond: rate });
+            nextGraphSampleMs += SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000;
+          }
+          onProgress?.({ backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
+            workerCount, evaluator: "prefix-replay-wasm", measuredSeconds: elapsedSeconds, durationSeconds,
+            candidates, completedBlocks, rate, history: [...histories] });
+          dispatch(worker);
+        };
+        worker.onerror = event => {
+          event.preventDefault?.();
+          const error = event.error instanceof Error ? event.error : new Error(event.message || "Prefix replay worker failed");
+          error.diagnosticDetail = { message: error.message, file: event.filename ? new URL(event.filename, globalThis.location?.href).pathname.split("/").pop() : "/prefix-replay-worker.js",
+            line: event.lineno ?? 0, column: event.colno ?? 0 };
+          finish(reject, error);
+        };
+      }
+      for (const worker of workers) dispatch(worker);
+    } catch (error) {
+      error.diagnosticDetail ??= { message: error.message, file: "/prefix-replay-worker.js", line: 0, column: 0 };
+      finish(reject, error);
+    }
+
+    function dispatch(worker) {
+      if (settled || performance.now() >= deadline) { expired(); return; }
+      const taskId = `device-prefix-${workerCount}-${nextTask}`;
+      const prefixId = PREFIX_REPLAY_FIXTURES[nextTask % PREFIX_REPLAY_FIXTURES.length];
+      const blockOrdinal = BigInt(Math.floor(nextTask / PREFIX_REPLAY_FIXTURES.length));
+      const blocksPerPrefix = 1n << (36n - BigInt(4 * freeSuffixNibbles));
+      const suffixStart = (blockOrdinal % blocksPerPrefix) * blockSize;
+      const startId = (BigInt(prefixId) << 36n) + suffixStart;
+      const interval = { startId: startId.toString(), endId: (startId + blockSize).toString() };
+      const assignment = { protocolVersion: 3, kind: "assigned-interval", jobId: taskId,
+        campaignId: "device-prefix-speed-test", runId: "device-prefix-speed-test", length: 16,
+        interval, lease: { generation: "1" }, evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" } };
+      const block = { prefixId: String(prefixId), suffixStart: suffixStart.toString(), freeSuffixNibbles, interval };
+      nextTask++;
+      inFlight.set(taskId, { ...block, startedAt: performance.now() });
+      worker.postMessage({ type: "prefix-block", taskId, assignment, block });
+    }
+  });
+}
+
 /** Measures WebGPU first, then WASM; WASM that is at least 2x slower than GPU is capped at 10 seconds. */
 export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, durationSeconds = SPEED_TEST_BACKEND_SECONDS,
   cpuWorkerSetting = "auto", hardwareConcurrency = globalThis.navigator?.hardwareConcurrency,
@@ -315,19 +441,26 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
   // comparing multicore when the machine supports it, or that saved choice
   // would permanently hide the multicore result on every later speed test.
   const cpuWorkers = configuredCpuWorkers > 1 ? configuredCpuWorkers : automaticCpuWorkers;
-  const backends = cpuWorkers > 1 ? ["webgpu", "cpu", "cpu-multicore"] : ["webgpu", "cpu"];
+  const backends = cpuWorkers > 1 ? ["webgpu", "cpu", "prefix-replay-single", "prefix-replay-multicore"]
+    : ["webgpu", "cpu", "prefix-replay-single"];
   for (const backend of backends) {
     if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
     try {
-      results[backend] = await measureBackend(backend, { WorkerImpl, signal, durationSeconds,
-        workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
-        comparisonRate: backend.startsWith("cpu") ? results.webgpu?.rate : null,
-        shortDurationSeconds: SPEED_TEST_WASM_SHORT_SECONDS,
-        onProgress: progress => {
-        histories[backend] = progress.history;
-        onProgress?.({ ...progress, workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
-          histories: { ...histories } });
-      } });
+      const workerCount = backend === "prefix-replay-multicore" ? cpuWorkers
+        : backend === "cpu-multicore" ? cpuWorkers : 1;
+      results[backend] = backend.startsWith("prefix-replay-")
+        ? await runPrefixReplayBenchmark({ WorkerImpl, signal, durationSeconds, workerCount,
+          onProgress: progress => {
+            histories[backend] = progress.history;
+            onProgress?.({ ...progress, histories: { ...histories } });
+          } })
+        : await measureBackend(backend, { WorkerImpl, signal, durationSeconds, workerCount,
+          comparisonRate: backend.startsWith("cpu") ? results.webgpu?.rate : null,
+          shortDurationSeconds: SPEED_TEST_WASM_SHORT_SECONDS,
+          onProgress: progress => {
+            histories[backend] = progress.history;
+            onProgress?.({ ...progress, workerCount, histories: { ...histories } });
+          } });
     }
     catch (error) {
       if (error.name === "AbortError") throw error;
@@ -336,21 +469,23 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
         ? "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration."
         : backend === "webgpu" && /webgpu unavailable in this worker/i.test(error.message)
           ? "WebGPU isn’t available in this browser’s compute worker."
-        : `${backend === "cpu-multicore" ? "Multicore WASM CPU" : backend === "cpu" ? "WASM CPU" : "WebGPU"} speed test could not complete.`;
+        : `${backend === "cpu-multicore" ? "Multicore WASM CPU" : backend === "prefix-replay-single" ? "Single-worker prefix replay" : backend === "prefix-replay-multicore" ? "Multicore prefix replay" : backend === "cpu" ? "WASM CPU" : "WebGPU"} speed test could not complete.`;
       results[backend] = { backend, history: histories[backend] ?? [], reason, diagnostic: encodeErrorDiagnostic(insecureContext ? new Error(reason) : error, {
-        code: insecureContext ? "INSECURE_CONTEXT" : backend.startsWith("cpu") ? "CPU_SPEED_TEST" : "WEBGPU_SPEED_TEST",
+        code: insecureContext ? "INSECURE_CONTEXT" : backend.startsWith("prefix") ? "PREFIX_SPEED_TEST" : backend.startsWith("cpu") ? "CPU_SPEED_TEST" : "WEBGPU_SPEED_TEST",
         detail: { ...error.diagnosticDetail, message: reason },
       }) };
     }
   }
-  const cpuChoices = [results.cpu, results["cpu-multicore"]].filter(result => result?.rate > 0);
+  const cpuChoices = [results.cpu, results["prefix-replay-single"], results["prefix-replay-multicore"]].filter(result => result?.rate > 0);
   const fastestCpu = cpuChoices.sort((left, right) => right.rate - left.rate)[0];
-  const fastestBackend = [fastestCpu, results.webgpu].filter(result => result?.rate > 0)
+  const measured = [...cpuChoices, results.webgpu].filter(result => result?.rate > 0)
     .sort((left, right) => right.rate - left.rate)[0] ?? null;
-  const recommendedBackend = fastestBackend === results.webgpu ? "gpu" : fastestBackend ? "cpu" : null;
+  const recommendedBackend = measured === results.webgpu ? "gpu" : measured?.backend ?? null;
   return {
-    cpu: results.cpu, cpuMulticore: results["cpu-multicore"] ?? null, cpuWorkers,
-    fastestCpuBackend: fastestCpu === results["cpu-multicore"] ? "cpu-multicore" : fastestCpu ? "cpu" : null,
+    cpu: results.cpu, cpuMulticore: null, cpuWorkers,
+    prefixReplaySingle: results["prefix-replay-single"] ?? null,
+    prefixReplayMulticore: results["prefix-replay-multicore"] ?? null,
+    fastestCpuBackend: fastestCpu?.backend ?? null,
     fastestBackend: recommendedBackend,
     gpu: results.webgpu, recommendedBackend, length: SPEED_TEST_LENGTH, gpuSampleLength: 16,
     environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration.",

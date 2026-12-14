@@ -14,11 +14,13 @@ function isBackendResult(value) {
 
 export function isSuccessfulSpeedTestResult(result) {
   if (!result || typeof result !== "object" || Array.isArray(result) ||
-    !["gpu", "cpu"].includes(result.recommendedBackend) ||
+    !["gpu", "cpu", "prefix-replay-single", "prefix-replay-multicore"].includes(result.recommendedBackend) ||
     !Number.isInteger(result.cpuWorkers) || result.cpuWorkers < 1 || result.cpuWorkers > 8 ||
-    !isBackendResult(result.gpu) || !isBackendResult(result.cpu) || !isBackendResult(result.cpuMulticore)) return false;
+    !isBackendResult(result.gpu) || !isBackendResult(result.cpu) || !isBackendResult(result.cpuMulticore) ||
+    !isBackendResult(result.prefixReplaySingle) || !isBackendResult(result.prefixReplayMulticore)) return false;
   const winner = result.recommendedBackend === "gpu" ? result.gpu
-    : result.fastestCpuBackend === "cpu-multicore" ? result.cpuMulticore : result.cpu;
+    : result.recommendedBackend === "prefix-replay-single" ? result.prefixReplaySingle
+      : result.recommendedBackend === "prefix-replay-multicore" ? result.prefixReplayMulticore : result.cpu;
   return Number.isFinite(winner?.rate) && winner.rate > 0;
 }
 
