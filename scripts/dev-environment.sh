@@ -276,6 +276,10 @@ start_environment() {
     printf 'Installing browser dependencies…\n'
     npm --prefix "$ROOT/web/browser" ci
   fi
+  if ! node -e "require.resolve('protoc-gen-js', { paths: ['$ROOT/shared'] })" >/dev/null 2>&1; then
+    printf 'Installing shared dependencies…\n'
+    npm --prefix "$ROOT/shared" ci
+  fi
   if [[ ! -f "$ROOT/web/browser/dist/index.html" || ! -f "$ROOT/build/native-proposal18/evaluator-manifest.json" ]]; then
     printf 'Building local runtime artifacts…\n'
     npm --prefix "$ROOT/web/local" run build:runtime
@@ -291,6 +295,7 @@ start_environment() {
 
   prepare_tunnel
 
+  mkdir -p "$ROOT/web/local/data"
   printf 'Provisioning local development accounts…\n'
   P18_PROFILE=local P18_PORT="$API_PORT" P18_PUBLIC_ORIGIN="$origin" BETTER_AUTH_BASE_URL="$origin" \
     P18_EMAIL_AUTH_ENABLED=true P18_DEV_MAGIC_LINKS_ENABLED=true \
