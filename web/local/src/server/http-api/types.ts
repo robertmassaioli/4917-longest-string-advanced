@@ -30,6 +30,7 @@ export interface LocalApiOptions {
 }
 
 export type LocalApiService = ApplicationPort & {
+  accountContributionSummary?: (accountId: string, campaignId: string) => AccountContributionSummary | Promise<AccountContributionSummary>;
   listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
   campaignOperationalSummary?: (campaignId: string) => CampaignOperationalSummary | Promise<CampaignOperationalSummary>;
   campaignDispatchState?: (campaignId: string) => { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined;
@@ -39,6 +40,14 @@ export type LocalApiService = ApplicationPort & {
   generalizedCoveragePage?: (campaignId: string, options?: { limit?: number; cursor?: string }) => unknown;
   generalizedFamilyCandidates?: (input: { campaignId: string; coverageId: string; effectiveLength: number; offset?: string; limit?: number }) => string[];
 };
+
+export interface AccountContributionSummary {
+  validatedRanges: number;
+  awaitingValidationRanges: number;
+  needsReviewRanges: number;
+  rejectedRanges: number;
+  recentRanges: Array<{ prefix: string; status: "validated" | "checking" | "needs-review" | "not-accepted" }>;
+}
 
 export interface ReadyRangeInventory {
   target: number;

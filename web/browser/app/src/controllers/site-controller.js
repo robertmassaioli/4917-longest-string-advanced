@@ -184,15 +184,41 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       return { state: rows.length ? "ready" : "empty", rows };
     } catch (error) { return { state: error.status === 404 || error.status === 503 ? "unavailable" : "error", rows: [] }; }
   };
+  const loadAccountContributions = async accountState => {
+    if (accountState !== "signed-in") return undefined;
+    try {
+      const { body } = await requestJson("/api/account/contributions");
+      const decimalCount = value => Number.isSafeInteger(value) && value >= 0;
+      const campaigns = body?.campaigns;
+      if (!Array.isArray(campaigns) || campaigns.length > 100 || campaigns.some(campaign =>
+        typeof campaign?.campaignId !== "string" || !campaign.campaignId ||
+        !decimalCount(campaign.validatedRanges) || !decimalCount(campaign.awaitingValidationRanges) ||
+        !decimalCount(campaign.needsReviewRanges) || !decimalCount(campaign.rejectedRanges) ||
+        !Array.isArray(campaign.recentRanges) || campaign.recentRanges.length > 10 || campaign.recentRanges.some(range =>
+          typeof range?.prefix !== "string" || !/^[0-9a-f]{7}$/.test(range.prefix) ||
+          !["validated", "checking", "needs-review", "not-accepted"].includes(range.status))))
+        throw new Error("Invalid account contribution response");
+      const normalized = campaigns.map(campaign => ({ ...campaign, recentRanges: campaign.recentRanges }));
+      const validatedRanges = normalized.reduce((sum, campaign) => sum + campaign.validatedRanges, 0);
+      const awaitingValidationRanges = normalized.reduce((sum, campaign) => sum + campaign.awaitingValidationRanges, 0);
+      const needsReviewRanges = normalized.reduce((sum, campaign) => sum + campaign.needsReviewRanges, 0);
+      const rejectedRanges = normalized.reduce((sum, campaign) => sum + campaign.rejectedRanges, 0);
+      return { validatedRanges, awaitingValidationRanges, needsReviewRanges, rejectedRanges, campaigns: normalized };
+    } catch { return null; }
+  };
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot() { return state; },
     async initialize() {
       const [account, campaigns, leaderboard, publicWinners] = await Promise.all([loadAccount(), loadCampaigns(), loadLeaderboard(), loadPublicWinners()]);
       if (cancelled) return;
-      const personalWinners = await loadPersonalWinners(account.state);
+      const [personalWinners, contributionSummary] = await Promise.all([
+        loadPersonalWinners(account.state), loadAccountContributions(account.state),
+      ]);
       if (cancelled) return;
-      update({ account, campaigns, leaderboard, publicWinners, personalWinners });
+      const accountWithContributions = contributionSummary ? { ...account, contributionSummary,
+        ...(account.processedRanges === undefined ? { processedRanges: contributionSummary.validatedRanges } : {}) } : account;
+      update({ account: accountWithContributions, campaigns, leaderboard, publicWinners, personalWinners });
     },
     async refreshLeaderboard() {
       update({ leaderboard: { ...state.leaderboard, state: "loading" } });

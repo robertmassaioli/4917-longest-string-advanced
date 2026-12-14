@@ -533,11 +533,26 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   </section>;
 }
 
-export function AccountView({ state = "guest", error = "", user, processedRanges = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
+export function AccountView({ state = "guest", error = "", user, processedRanges = null, contributionSummary = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
   if (state === "loading") return <section className="account-card"><p className="eyebrow">YOUR ACCOUNT</p><p id="account-status" role="status">Checking sign-in…</p></section>;
-  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p>{user?.email && <div className="account-identity"><span>Signed in as</span><strong>{user.name || user.email}</strong>{user.name && <span className="account-identity-email">{user.email}</span>}<span className="account-verified">Verified email</span></div>}<h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
+  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p>{user?.email && <div className="account-identity"><span>Signed in as</span><strong>{user.name || user.email}</strong>{user.name && <span className="account-identity-email">{user.email}</span>}<span className="account-verified">Verified email</span></div>}<h3>Individual contribution</h3><p id="account-status" role="status">{contributionSummary ? `We have received your work: ${contributionSummary.validatedRanges.toLocaleString()} ${contributionSummary.validatedRanges === 1 ? "range is" : "ranges are"} validated${contributionSummary.awaitingValidationRanges ? ` and ${contributionSummary.awaitingValidationRanges.toLocaleString()} ${contributionSummary.awaitingValidationRanges === 1 ? "is" : "are"} still being checked` : ""}.` : processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
     <div><strong>{processedRanges === null ? "—" : processedRanges.toLocaleString()}</strong><span>candidate ranges processed</span></div>
   </div>
+  <section className="account-range-status" aria-labelledby="account-range-status-heading">
+    <div className="personal-bests-heading"><h4 id="account-range-status-heading">Range receipt &amp; validation</h4><p>See what has reached us and what still needs checking.</p></div>
+    {contributionSummary ? <>
+      <div className="account-range-metrics" aria-label="Range validation status">
+        <div><strong>{contributionSummary.validatedRanges.toLocaleString()}</strong><span>validated</span></div>
+        <div><strong>{contributionSummary.awaitingValidationRanges.toLocaleString()}</strong><span>received · being checked</span></div>
+        {contributionSummary.needsReviewRanges > 0 && <div><strong>{contributionSummary.needsReviewRanges.toLocaleString()}</strong><span>under review</span></div>}
+        {contributionSummary.rejectedRanges > 0 && <div><strong>{contributionSummary.rejectedRanges.toLocaleString()}</strong><span>not accepted</span></div>}
+      </div>
+      {contributionSummary.campaigns.some(campaign => campaign.recentRanges.length) ? <ul className="account-range-list" aria-label="Recent candidate ranges">
+        {contributionSummary.campaigns.flatMap(campaign => campaign.recentRanges.map((range, index) => ({ ...range, campaignId: campaign.campaignId, key: `${campaign.campaignId}:${range.prefix}:${index}` })))
+          .slice(0, 10).map(range => <li key={range.key}><code>{range.prefix.toUpperCase()}</code><span>{range.status === "validated" ? "Validated" : range.status === "checking" ? "Received · validation in progress" : range.status === "needs-review" ? "Received · under review" : "Received · not accepted"}</span></li>)}
+      </ul> : <p className="personal-bests-empty">No completed or pending candidate ranges are recorded yet. Once a result reaches the server, it will appear here.</p>}
+    </> : <p className="personal-bests-empty">Range validation details are temporarily unavailable. This does not affect work already received by the server.</p>}
+  </section>
   <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
     {bestByProgramLength.length ? <div className="table-wrap"><table><caption className="visually-hidden">Your longest-output program for each program length and the candidate range where it was found</caption><thead><tr><th scope="col">Program length</th><th scope="col">Output length</th><th scope="col">Best program</th><th scope="col">Candidate range found</th></tr></thead><tbody>{bestByProgramLength.map(record => <tr key={record.programLength}><th scope="row">{record.programLength} nibbles</th><td className="total-cell">{record.outputLength?.toLocaleString() ?? "—"}</td><td className="program-cell"><code>{record.program ?? "—"}</code></td><td>{record.candidateRange ?? "—"}</td></tr>)}</tbody></table></div> : <p className="personal-bests-empty">No personal bests have been recorded yet. Completed candidate ranges will update this table.</p>}
   </div></div>{showSignOut && <form id="account-logout" action="/api/v1/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
@@ -878,7 +893,7 @@ export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
   </div>;
 }
 

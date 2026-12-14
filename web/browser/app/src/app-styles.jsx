@@ -30,6 +30,16 @@ export const AppStyles = createGlobalStyle`
 .account-metrics div{display:flex;flex-direction:column;gap:3px}
 .account-metrics strong{color:var(--mint);font:500 15px var(--mono)}
 .account-metrics span{color:var(--dim);font-size:9px}
+.account-range-status{margin-top:24px;padding:17px;border:1px solid rgba(113,229,211,.16);border-radius:10px;background:rgba(4,28,33,.48)}
+.account-range-status .personal-bests-heading p{margin-bottom:12px}
+.account-range-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px}
+.account-range-metrics div{display:flex;flex-direction:column;gap:5px;padding:12px;border:1px solid rgba(184,219,210,.1);border-radius:8px;background:rgba(12,39,45,.6)}
+.account-range-metrics strong{color:var(--mint);font:500 17px var(--mono)}
+.account-range-metrics span{color:var(--dim);font-size:9px;line-height:1.4}
+.account-range-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:7px;margin:12px 0 0;padding:0;list-style:none}
+.account-range-list li{display:flex;align-items:center;gap:9px;min-width:0;padding:9px 10px;border:1px solid rgba(184,219,210,.08);border-radius:7px;color:var(--muted);font-size:10px}
+.account-range-list code{flex:none;color:#d1f78b;font:500 11px var(--mono);letter-spacing:.1em}
+.account-range-list span{overflow-wrap:anywhere}
 .personal-bests{margin-top:24px}
 .personal-bests-heading h4{margin:0 0 4px;font-size:13px}
 .personal-bests-heading p,.personal-bests-empty{margin:0 0 12px;color:var(--muted);font-size:10px}
@@ -39,7 +49,7 @@ export const AppStyles = createGlobalStyle`
 .program-cell code{color:#c9ef8b;font:10px/1.5 var(--mono)}
 .account-history-grid{grid-template-columns:1fr}
 [hidden]{display:none!important}
-@media(max-width:760px){.account-metrics{gap:18px;flex-wrap:wrap}}
+@media(max-width:760px){.account-metrics{gap:18px;flex-wrap:wrap}.account-range-status{padding:13px}.account-range-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.account-range-list{grid-template-columns:1fr}}
 .calibration-results{flex-wrap:wrap}
 .calibration-results .calibration-backend{min-width:160px}
 .calibration-results small{margin-top:7px;color:var(--dim);font-size:9px;text-transform:uppercase;letter-spacing:.08em}

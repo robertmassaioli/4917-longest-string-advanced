@@ -1069,6 +1069,42 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     };
   }
 
+  /** A small account-scoped summary of work received and its range validation outcome. */
+  accountContributionSummary(accountIdValue: string, campaignIdValue: string) {
+    const accountId = requireText(accountIdValue, "accountId"), campaignId = requireText(campaignIdValue, "campaignId");
+    const campaignPrefix = `${campaignId}:`;
+    const rangeCte = `WITH account_ranges AS (
+      SELECT vr.range_id, vr.state, v.state AS primary_state, v.cycle, v.rowid AS validation_order,
+        ROW_NUMBER() OVER (PARTITION BY vr.range_id ORDER BY v.cycle DESC, v.rowid DESC) AS attempt_rank
+      FROM validation_ranges vr JOIN validation_jobs v ON v.range_id=vr.range_id AND v.role='primary'
+      WHERE v.account_id=? AND substr(vr.range_id,1,?)=?
+    )`;
+    const grouped = this.#db.prepare(`${rangeCte} SELECT state, primary_state, COUNT(*) AS count
+      FROM account_ranges WHERE attempt_rank=1 GROUP BY state, primary_state`).all(accountId, campaignPrefix.length, campaignPrefix) as
+      Array<{ state: string; primary_state: string; count: number }>;
+    const isReceived = (primaryState: string) => ["submitted", "passed", "accepted", "rejected"].includes(primaryState);
+    const validatedRanges = grouped.filter(row => row.state === "accepted").reduce((sum, row) => sum + row.count, 0);
+    const awaitingValidationRanges = grouped.filter(row => isReceived(row.primary_state) &&
+      ["primary_assigned", "awaiting_replay", "tie_break_assigned"].includes(row.state)).reduce((sum, row) => sum + row.count, 0);
+    const needsReviewRanges = grouped.filter(row => isReceived(row.primary_state) && row.state === "needs_review")
+      .reduce((sum, row) => sum + row.count, 0);
+    const rejectedRanges = grouped.filter(row => isReceived(row.primary_state) && row.state === "rejected")
+      .reduce((sum, row) => sum + row.count, 0);
+    const recent = this.#db.prepare(`${rangeCte} SELECT range_id, state FROM account_ranges
+      WHERE attempt_rank=1 AND primary_state IN ('submitted','passed','accepted','rejected')
+      ORDER BY validation_order DESC LIMIT 10`).all(accountId, campaignPrefix.length, campaignPrefix) as
+      Array<{ range_id: string; state: string }>;
+    const recentRanges = recent.flatMap(range => {
+      const rangeStart = range.range_id.slice(campaignPrefix.length).split(":")[0] ?? "";
+      if (!/^(0|[1-9][0-9]*)$/.test(rangeStart)) return [];
+      return [{ prefix: (BigInt(rangeStart) >> 36n).toString(16).padStart(7, "0"),
+        status: range.state === "accepted" ? "validated" as const : range.state === "needs_review" ? "needs-review" as const :
+          range.state === "rejected" ? "not-accepted" as const : "checking" as const }];
+    });
+    return { validatedRanges,
+      awaitingValidationRanges, needsReviewRanges, rejectedRanges, recentRanges };
+  }
+
   sweepExpiredLeases(limit = 32): number {
     if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1024) throw new RangeError("maintenance page size must be from 1 to 1024");
     const now = this.#clock();
