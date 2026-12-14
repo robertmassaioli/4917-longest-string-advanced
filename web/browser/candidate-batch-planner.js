@@ -18,6 +18,10 @@ export function fastestMeasuredBackend(speedTest) {
     { backend: "cpu", label: "WASM CPU (one worker)", rate: speedTest?.cpu?.rate, cpuWorkers: 1 },
     { backend: "cpu", label: `WASM CPU (${speedTest?.cpuWorkers ?? 1} workers)`, rate: speedTest?.cpuMulticore?.rate,
       cpuWorkers: speedTest?.cpuWorkers ?? 1 },
+    { backend: "prefix-replay-single", label: "Prefix replay (one worker)", rate: speedTest?.prefixReplaySingle?.rate,
+      cpuWorkers: 1 },
+    { backend: "prefix-replay-multicore", label: `Prefix replay (${speedTest?.cpuWorkers ?? 1} workers)`,
+      rate: speedTest?.prefixReplayMulticore?.rate, cpuWorkers: speedTest?.cpuWorkers ?? 1 },
     { backend: "gpu", label: "WebGPU", rate: speedTest?.gpu?.rate },
   ].filter(candidate => validPositiveInteger(candidate.rate));
   candidates.sort((left, right) => right.rate - left.rate);
