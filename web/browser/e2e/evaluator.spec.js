@@ -1377,16 +1377,17 @@ test("length-16 Floyd searches a seven-nibble prefix's nine-nibble suffix withou
   // 2^36-candidate suffix and contains programs with a fixed-point cycle.
   const start = 0x80d2_0000_0000_0000n;
   expect(start >> 36n).toBe(0x80d2000n);
-  const assignment = syntheticAssignment(16, start, start + 131_072n);
+  const candidateCount = 1_048_576n;
+  const assignment = syntheticAssignment(16, start, start + candidateCount);
   const result = await evaluateAssignedUnit(page, assignment, "gpu", "low", 10, 1024);
   expect(result.backendUsed).toBe("webgpu");
   expect(result.gpuFallbackCandidates).toBe(0);
   expect(result.wasmFallbackMs).toBe(0);
-  expect(result.gpuCandidates).toBe(131_072);
-  expect(result.result.outcomes).toEqual({ halted: "0", cycled: "131072", pruned: "0", errors: "0" });
+  expect(result.gpuCandidates).toBe(Number(candidateCount));
+  expect(result.result.outcomes).toEqual({ halted: "0", cycled: candidateCount.toString(), pruned: "0", errors: "0" });
   expect(result.progressMessages.some(message => message.heartbeat && message.phase === "webgpu-batch" &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
-    message.gpuFallbackCandidates === 0)).toBe(true);
+    message.gpuFallbackCandidates === 0), JSON.stringify(result.progressMessages.slice(0, 5))).toBe(true);
 });
 
 test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {

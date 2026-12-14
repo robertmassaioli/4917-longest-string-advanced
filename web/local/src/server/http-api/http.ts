@@ -149,12 +149,13 @@ export async function serveStatic(directory: string, pathname: string): Promise<
   const routePath = normalized.replace(/\/+$/, "");
   const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
-    "index.html", "app.js", "app.css", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
-    "wasm-completion-pool.js", "wasm-completion-worker.js", "prefix-replay-pool.js", "prefix-replay-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js", "protobuf-api.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl", "machine.wasm", "machine.js",
+    "index.html", "app.js", "app.css", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
+    "wasm-completion-pool.js", "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js", "protobuf-api.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl", "machine.wasm", "machine.js",
   ]);
+  const hashedBuildAsset = /^assets\/(?:program-emulator\.worker|generalization\.worker|evaluator-worker|machine)-[A-Za-z0-9_-]+\.(?:js|wasm)$/;
   if (assetPath.startsWith("wasm/")) {
-    if (!/^wasm\/(?:machine|prefix-replay)\.(?:js|wasm)$/.test(assetPath)) throw new HttpError(404, "file not found");
-  } else if (!publicAssets.has(assetPath)) throw new HttpError(404, "file not found");
+    if (!/^wasm\/machine\.(?:js|wasm)$/.test(assetPath)) throw new HttpError(404, "file not found");
+  } else if (!publicAssets.has(assetPath) && !hashedBuildAsset.test(assetPath)) throw new HttpError(404, "file not found");
   const root = resolve(directory);
   const target = resolve(root, assetPath);
   const pathFromRoot = relative(root, target);

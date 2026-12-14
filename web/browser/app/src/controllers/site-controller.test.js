@@ -82,12 +82,8 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
   };
-  const events = [];
-  const select = { value: "auto", dispatchEvent: event => events.push(event.type) };
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { querySelector: () => select } });
   class BenchmarkWorker {
     postMessage(message) {
       const { backend, length } = message;
@@ -110,8 +106,6 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   try {
     const controller = createSiteController({ WorkerImpl: BenchmarkWorker });
     await controller.runSpeedTest();
-    assert.equal(select.value, "gpu");
-    assert.deepEqual(events, ["change"]);
     assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "gpu", recommendedBackend: "gpu" });
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
     assert.equal(JSON.parse(values.get("p18-last-speed-test-v1")).recommendedBackend, "gpu");
@@ -119,8 +113,6 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   } finally {
     if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
     else delete globalThis.localStorage;
-    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
-    else delete globalThis.document;
   }
 });
 

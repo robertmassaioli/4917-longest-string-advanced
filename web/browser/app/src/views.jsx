@@ -3,10 +3,12 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
 import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
+import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
 import { encodeProgramId } from "../../candidate-range.js";
 import { ApiError, DevMagicLinkRequest, DevMagicLinkResponse } from "../../protobuf-api.js";
+import { readSavedRunConfiguration, saveRunConfiguration } from "../../run-configuration-storage.js";
 
 function ErrorDiagnosticCopy({ diagnostic }) {
   const [copyStatus, setCopyStatus] = React.useState("");
@@ -446,43 +448,111 @@ function SpeedRateChart({ title, history = [] }) {
   </figure>;
 }
 
-export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
+export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", restoredFromStorage = false, speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
   const speedRunning = speedTest.state === "running";
   const beginSpeedTestWakeLock = useWakeLockWhile(speedRunning);
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
+  const winningResult = recommendation === "gpu" ? speedResult?.gpu
+    : speedResult?.fastestCpuBackend === "cpu-multicore" ? speedResult?.cpuMulticore : speedResult?.cpu;
+  const winningRangeEstimate = winningResult?.rate ? formatFullRangeEstimate(winningResult.rate) : null;
   const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
-  return <section className={`device-card state-${state}`} aria-labelledby="device-heading">
-    <div className="device-copy"><p className="eyebrow">OPTIONAL DEVICE CHECK</p><h2 id="device-heading">See how your browser performs</h2>
-      <p>Check that the browser can start the WASM CPU and WebGPU evaluators. Before a run starts, its speed test selects the fastest measured path and uses that rate to size sequential candidate-range requests.</p>
-      {state === "error" && <div className="device-error" role="alert"><p className="inline-error">{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
-      {checking && <p className="inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
-      {state === "complete" && result && <div className="calibration-results" role="status">
-        <div className="calibration-backend"><span>CPU (WASM)</span><strong>{result.cpu?.available ? "Available" : "Unavailable"}</strong>{!result.cpu?.available && <><p>{result.cpu?.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu?.diagnostic}/></>}</div>
-        <div className="calibration-backend"><span>WebGPU</span><strong>{result.gpu?.available ? "Available" : "Unavailable"}</strong>{!result.gpu?.available && <><p>{result.gpu?.reason || "WebGPU could not start."}</p><ErrorDiagnosticCopy diagnostic={result.gpu?.diagnostic}/></>}</div>
-        {result.environmentNotice && <p className="environment-notice">{result.environmentNotice}</p>}
-      </div>}
-      <div className="speed-test-panel" aria-labelledby="speed-test-heading">
-        <h3 id="speed-test-heading">Compare evaluator speed</h3>
-        <p>Measures single-worker WASM, then WASM with the configured CPU worker count, then WebGPU. Each available backend runs for 30 seconds after warm-up. If only one CPU worker is configured, the duplicate multicore phase is skipped. Quick searches advance to longer program lengths to reduce restarts and smooth the graph. The fastest measured evaluator is selected for the run.</p>
-        {speedRunning && <><div className="speed-test-status" role="status"><span>{speedTest.progress?.backend === "webgpu" ? "WebGPU" : speedTest.progress?.backend === "cpu-multicore" ? `WASM CPU · ${speedTest.progress?.workerCount ?? "configured"} workers` : "WASM CPU · 1 worker"} speed test{speedTest.progress ? ` · ${Math.min(30, Math.floor(speedTest.progress.measuredSeconds))} of 30 seconds measured` : " · preparing the evaluator"}.</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open."}</span></div><div className="speed-test-results speed-test-live-charts">{speedTest.histories?.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {speedTest.progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={speedTest.histories.cpu}/></div>}{speedTest.histories?.["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {speedTest.progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={speedTest.histories["cpu-multicore"]}/></div>}{speedTest.histories?.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {speedTest.progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={speedTest.histories.webgpu}/></div>}</div></>}
-        {speedResult && <div className="speed-test-results" role="status">{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{rateView("WebGPU", speedResult.gpu)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. The run will use this evaluator, and its measured rate determines how many candidate ranges are requested sequentially.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
-        {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
-        <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-quiet" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Run speed test again" : "Run configured-backend speed test"}</button>}<span>Up to 90 seconds measured when single CPU, multicore CPU, and WebGPU are available, plus warm-up.</span></div>
+  const cpuAvailable = result?.cpu?.available;
+  const gpuAvailable = result?.gpu?.available;
+  const capabilityLabel = available => available === undefined ? "Not checked" : available ? "Ready" : "Unavailable";
+  const currentBackend = speedTest.progress?.backend;
+  const historyFor = backend => speedTest.histories?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.history : backend === "cpu" ? speedResult?.cpu?.history : speedResult?.cpuMulticore?.history) ?? [];
+  const hasHistory = backend => historyFor(backend).length > 0;
+  const phaseLabel = backend => !backend ? "Preparing evaluator" : backend === "webgpu" ? "WebGPU" : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
+  const progressRow = (backend, label) => {
+    const active = speedRunning && currentBackend === backend;
+    const done = hasHistory(backend) && !active;
+    const history = historyFor(backend);
+    return <div className={`speed-phase-row${active ? " is-active" : ""}${done ? " is-done" : ""}`} key={backend}>
+      <span className="speed-phase-mark" aria-hidden="true">{done ? "✓" : active ? "●" : "·"}</span>
+      <span className="speed-phase-name">{label}</span>
+      <span className="speed-phase-state">{active ? `${Math.floor(speedTest.progress?.measuredSeconds ?? 0)} / ${speedTest.progress?.durationSeconds ?? 30}s` : done ? "Measured" : speedRunning ? "Up next" : "Ready"}</span>
+      {Number.isFinite(history.at(-1)?.candidatesPerSecond) && <small>{history.at(-1).candidatesPerSecond.toLocaleString()} candidates/s</small>}
+    </div>;
+  };
+  const bannerHeading = checking ? "Checking this browser" : state === "error" ? "The device check needs attention" : state === "complete" ? (cpuAvailable || gpuAvailable ? "Your browser is ready to help" : "No evaluator could start") : "Get your browser ready";
+  const bannerCopy = checking
+    ? "Checking whether this browser can start the CPU and GPU evaluators."
+    : state === "error"
+      ? "The quick check did not complete. Review the details below; the speed comparison remains available."
+      : state === "complete"
+        ? cpuAvailable || gpuAvailable
+          ? `At least one evaluator is ready. CPU is ${capabilityLabel(cpuAvailable).toLowerCase()}; WebGPU is ${capabilityLabel(gpuAvailable).toLowerCase()}. Compare their speed before starting a run.`
+          : "This browser may not be able to contribute until an evaluator is available. See the details below."
+        : "A quick check shows which evaluators this browser supports. You can also compare speed before starting a run.";
+  return <section className={`device-page device-state-${state}`} aria-labelledby="device-heading">
+    <header className="device-page-heading">
+      <div><p className="eyebrow">DEVICE DIAGNOSTICS</p><h2 id="device-heading">Device check &amp; speed test</h2><p>Check support and compare real search speed. These checks never reserve campaign work.</p></div>
+    </header>
+    <section className={`device-ready-banner${state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? " has-issue" : ""}`} aria-live="polite">
+      <span className="device-ready-icon" aria-hidden="true">{checking ? "…" : state === "error" || (state === "complete" && !cpuAvailable && !gpuAvailable) ? "!" : state === "complete" ? "✓" : "○"}</span>
+      <div className="device-ready-copy"><p className="eyebrow">{state === "complete" ? restoredFromStorage ? "PREVIOUS DEVICE CHECK" : "DEVICE STATUS" : "OPTIONAL DEVICE CHECK"}</p><h3>{bannerHeading}</h3><p>{bannerCopy}</p>
+        <div className="device-capabilities" aria-label="Evaluator availability"><span className={cpuAvailable === false ? "unavailable" : cpuAvailable ? "available" : "unknown"}>CPU · WASM <b>{capabilityLabel(cpuAvailable)}</b></span><span className={gpuAvailable === false ? "unavailable" : gpuAvailable ? "available" : "unknown"}>WebGPU <b>{capabilityLabel(gpuAvailable)}</b></span></div>
       </div>
-    </div>
-    <div className="device-actions">{checking ? <button className="button button-secondary" onClick={onCancel}>Cancel check</button> :
-      <button className="button button-secondary" disabled={speedRunning} onClick={onCheck}>{state === "complete" ? "Check again" : "Check my device"}</button>}
-      <span>Quick capability check · no speed result</span></div>
+      <div className="device-ready-actions">
+        {checking ? <button className="button button-secondary" type="button" onClick={onCancel}>Cancel check</button> : <button className="button button-secondary" type="button" disabled={speedRunning} onClick={onCheck}>{state === "complete" ? "Check again" : "Check my device"}</button>}
+        <Link className="button button-quiet" to="/run-configuration">Run setup <span aria-hidden="true">→</span></Link>
+      </div>
+      {state === "error" && <div className="device-banner-detail" role="alert"><p>{error || "The device check could not complete."}</p><ErrorDiagnosticCopy diagnostic={diagnostic}/></div>}
+      {state === "complete" && restoredFromStorage && Number.isFinite(result?.checkedAt) && <p className="device-banner-detail">Showing your previous device check from {new Date(result.checkedAt).toLocaleString()}.</p>}
+      {checking && <p className="device-banner-detail inline-status" role="status">Checking whether the WASM and WebGPU evaluators can start…</p>}
+      {state === "complete" && result?.environmentNotice && <p className="device-banner-detail environment-notice">{result.environmentNotice}</p>}
+      {state === "complete" && !cpuAvailable && result?.cpu && <div className="device-banner-detail" role="status"><p>{result.cpu.reason || "The WASM CPU evaluator could not start."}</p><ErrorDiagnosticCopy diagnostic={result.cpu.diagnostic}/></div>}
+      {state === "complete" && gpuAvailable === false && result?.gpu && <div className="device-banner-detail" role="status"><p>WebGPU is unavailable: {result.gpu.reason || "This browser could not start the WebGPU evaluator."}</p><ErrorDiagnosticCopy diagnostic={result.gpu.diagnostic}/></div>}
+    </section>
+    <section className="speed-test-section" aria-labelledby="speed-test-heading">
+      <div className="speed-test-heading-row"><div><p className="eyebrow">OPTIONAL · NO WORK RESERVED</p><h3 id="speed-test-heading">Find your fastest search method</h3><p>Compare WebGPU and CPU speed. The fastest measured evaluator is selected for your next run.</p></div>
+        <div className="speed-test-heading-status">{speedRunning ? <span className="speed-live-pill"><i/> Test in progress</span> : speedResult ? <span className="speed-complete-pill">{speedTest.restoredFromStorage ? "Previous comparison" : "Comparison complete"}</span> : <span className="speed-idle-pill">Usually under 90 seconds</span>}</div>
+      </div>
+      <div className="speed-test-layout">
+        <div className="speed-test-main">
+          {speedRunning && <div className="speed-test-status" role="status"><strong>{phaseLabel(currentBackend)} speed test</strong><span>{speedTest.progress ? `${Math.floor(speedTest.progress.measuredSeconds)} of ${speedTest.progress.durationSeconds ?? 30} seconds measured` : "Preparing the evaluator…"}</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open while the test runs."}</span><div className="speed-progress-track" aria-hidden="true"><i style={{ width: `${Math.min(100, (speedTest.progress?.measuredSeconds ?? 0) / (speedTest.progress?.durationSeconds ?? 30) * 100)}%` }}/></div></div>}
+          {!speedRunning && !speedResult && speedTest.state !== "error" && <div className="speed-test-empty"><span aria-hidden="true">↗</span><div><strong>See what this device can do</strong><p>Run a speed comparison to see estimated time per candidate range and a graph for each evaluator.</p></div></div>}
+          {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
+          {speedRunning && <div className="speed-test-results speed-test-live-charts" aria-label="Live evaluator throughput graphs">
+            {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")}/></div>}
+            {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")}/></div>}
+            {hasHistory("cpu-multicore") && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={historyFor("cpu-multicore")}/></div>}
+          </div>}
+          {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
+        </div>
+        <aside className="speed-test-side" aria-label="Speed test phases and controls">
+          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{(speedTest.histories?.["cpu-multicore"] || speedResult?.cpuMulticore) && progressRow("cpu-multicore", `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
+          <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
+            <span>Warm-up is extra. CPU measurements may stop early when WebGPU is much faster.</span></div>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Quick searches advance to longer program lengths to smooth the graph. The timer keeps running between GPU batch reports.</p></details>
+        </aside>
+      </div>
+    </section>
   </section>;
 }
 
-export function AccountView({ state = "guest", error = "", user, processedRanges = null, bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
+export function AccountView({ state = "guest", error = "", user, processedRanges = null, contributionSummary = null, contributionSummaryError = "", bestByProgramLength = [], onSignOut = () => {}, showSignOut = true }) {
   if (state === "loading") return <section className="account-card"><p className="eyebrow">YOUR ACCOUNT</p><p id="account-status" role="status">Checking sign-in…</p></section>;
-  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p>{user?.email && <div className="account-identity"><span>Signed in as</span><strong>{user.name || user.email}</strong>{user.name && <span className="account-identity-email">{user.email}</span>}<span className="account-verified">Verified email</span></div>}<h3>Individual contribution</h3><p id="account-status" role="status">{processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
+  if (state === "signed-in") return <section className="account-card account-signed"><div className="account-overview"><p className="eyebrow">YOUR ACCOUNT</p>{user?.email && <div className="account-identity"><span>Signed in as</span><strong>{user.name || user.email}</strong>{user.name && <span className="account-identity-email">{user.email}</span>}<span className="account-verified">Verified email</span></div>}<h3>Individual contribution</h3><p id="account-status" role="status">{contributionSummary ? `We have received your work: ${contributionSummary.validatedRanges.toLocaleString()} ${contributionSummary.validatedRanges === 1 ? "range is" : "ranges are"} validated${contributionSummary.awaitingValidationRanges ? ` and ${contributionSummary.awaitingValidationRanges.toLocaleString()} ${contributionSummary.awaitingValidationRanges === 1 ? "is" : "are"} still being checked` : ""}.` : processedRanges === null ? "Your account is signed in. Individual search stats are not available yet." : "Your accepted search results are credited to this account."}</p><div className="account-metrics" aria-label="Your search results">
     <div><strong>{processedRanges === null ? "—" : processedRanges.toLocaleString()}</strong><span>candidate ranges processed</span></div>
   </div>
+  <section className="account-range-status" aria-labelledby="account-range-status-heading">
+    <div className="personal-bests-heading"><h4 id="account-range-status-heading">Range receipt &amp; validation</h4><p>See what has reached us and what still needs checking.</p></div>
+    {contributionSummary ? <>
+      <div className="account-range-metrics" aria-label="Range validation status">
+        <div><strong>{contributionSummary.validatedRanges.toLocaleString()}</strong><span>validated</span></div>
+        <div><strong>{contributionSummary.awaitingValidationRanges.toLocaleString()}</strong><span>received · being checked</span></div>
+        {contributionSummary.needsReviewRanges > 0 && <div><strong>{contributionSummary.needsReviewRanges.toLocaleString()}</strong><span>under review</span></div>}
+        {contributionSummary.rejectedRanges > 0 && <div><strong>{contributionSummary.rejectedRanges.toLocaleString()}</strong><span>not accepted</span></div>}
+      </div>
+      {contributionSummary.campaigns.some(campaign => campaign.recentRanges.length) ? <ul className="account-range-list" aria-label="Recent candidate ranges">
+        {contributionSummary.campaigns.flatMap(campaign => campaign.recentRanges.map((range, index) => ({ ...range, campaignId: campaign.campaignId, key: `${campaign.campaignId}:${range.prefix}:${index}` })))
+          .slice(0, 10).map(range => <li key={range.key}><code>{range.prefix.toUpperCase()}</code><span>{range.status === "validated" ? "Validated" : range.status === "checking" ? "Received · validation in progress" : range.status === "needs-review" ? "Received · under review" : "Received · not accepted"}</span></li>)}
+      </ul> : <p className="personal-bests-empty">No completed or pending candidate ranges are recorded yet. Once a result reaches the server, it will appear here.</p>}
+    </> : <p className="personal-bests-empty" role="status">{contributionSummaryError || "Range validation details are temporarily unavailable. This does not affect work already received by the server."}</p>}
+  </section>
   <div className="personal-bests"><div className="personal-bests-heading"><h4>Personal bests by program length</h4><p>Each row is your longest-output program found at that length.</p></div>
     {bestByProgramLength.length ? <div className="table-wrap"><table><caption className="visually-hidden">Your longest-output program for each program length and the candidate range where it was found</caption><thead><tr><th scope="col">Program length</th><th scope="col">Output length</th><th scope="col">Best program</th><th scope="col">Candidate range found</th></tr></thead><tbody>{bestByProgramLength.map(record => <tr key={record.programLength}><th scope="row">{record.programLength} nibbles</th><td className="total-cell">{record.outputLength?.toLocaleString() ?? "—"}</td><td className="program-cell"><code>{record.program ?? "—"}</code></td><td>{record.candidateRange ?? "—"}</td></tr>)}</tbody></table></div> : <p className="personal-bests-empty">No personal bests have been recorded yet. Completed candidate ranges will update this table.</p>}
   </div></div>{showSignOut && <form id="account-logout" action="/api/v1/account/logout" method="post" onSubmit={event => { event.preventDefault(); onSignOut(); }}><button className="button button-quiet" type="submit">Sign out</button></form>}</section>;
@@ -492,7 +562,7 @@ export function AccountView({ state = "guest", error = "", user, processedRanges
   </section>;
 }
 
-export function RunLaunchView({ campaignState = "loading", accountState = "guest" }) {
+export function RunLaunchView({ campaignState = "loading", accountState = "guest", onStartRun = () => {} }) {
   const accountRequired = accountState !== "signed-in";
   return <section id="run-launch" className="solve-section" aria-labelledby="solve-heading">
     <div className="section-heading solve-heading"><div><p className="eyebrow">YOUR CONTRIBUTION</p><h2 id="solve-heading">Ready to run?</h2></div><Link className="text-link" to="/run-configuration">Review run configuration →</Link></div>
@@ -500,12 +570,63 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
     </div>
   </section>;
 }
 
 export function RunConfigurationView({ campaignState = "loading", accountState = "guest" }) {
+  const [settings, setSettings] = React.useState(() => {
+    const saved = readSavedRunConfiguration() ?? {};
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const deadline = new Date(Date.now() + 30 * 60_000);
+    const localParts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(deadline);
+    const parts = Object.fromEntries(localParts.filter(part => part.type !== "literal").map(part => [part.type, part.value]));
+    const defaultMode = ["manual", "schedule", "duration", "count", "deadline"].includes(saved.mode) ? saved.mode : "manual";
+    return { ...saved, mode: defaultMode,
+      untilCondition: saved.untilCondition === "deadline" || defaultMode === "deadline" ? "deadline" : "count",
+      count: saved.count ?? "100", allowance: saved.allowance ?? "268435456",
+      durationValue: saved.durationValue ?? saved.durationMinutes ?? "10", durationUnit: saved.durationUnit ?? "minutes",
+      requestedRanges: String(saved.requestedRanges ?? 5), sendResultsImmediately: saved.sendResultsImmediately === true,
+      backend: saved.backend ?? "auto", cpuWorkers: saved.cpuWorkers ?? "auto", intensity: saved.intensity ?? "balanced",
+      scheduleStart: saved.scheduleStart ?? "09:00", scheduleEnd: saved.scheduleEnd ?? "17:00",
+      scheduleWeekdays: saved.scheduleWeekdays ?? ["mon", "tue", "wed", "thu", "fri"],
+      scheduleTimeZone: saved.scheduleTimeZone ?? timeZone,
+      deadlineDate: saved.deadlineDate ?? `${parts.year}-${parts.month}-${parts.day}`,
+      deadlineTime: saved.deadlineTime ?? `${parts.hour}:${parts.minute}`,
+      deadlineTimeZone: saved.deadlineTimeZone ?? timeZone,
+      deadlineOffset: saved.deadlineOffset ?? "" };
+  });
+  React.useEffect(() => {
+    saveRunConfiguration({ ...settings, durationMinutes: settings.durationUnit === "minutes" ? settings.durationValue : undefined,
+      untilCondition: ["count", "deadline"].includes(settings.mode) ? settings.mode : settings.untilCondition,
+      unitSize: "68719476736" });
+  }, []);
+  const { mode, untilCondition } = settings;
+  const updateSettings = (key, value) => setSettings(previous => {
+    const next = { ...previous, [key]: value };
+    const stored = { ...next, durationMinutes: next.durationUnit === "minutes" ? next.durationValue : undefined,
+      untilCondition: ["count", "deadline"].includes(next.mode) ? next.mode : next.untilCondition,
+      unitSize: "68719476736" };
+    saveRunConfiguration(stored);
+    return next;
+  });
+  const updateMode = value => {
+    const nextMode = value === "deadline" ? "deadline" : value;
+    setSettings(previous => {
+      const next = { ...previous, mode: nextMode,
+        untilCondition: ["count", "deadline"].includes(nextMode) ? nextMode : previous.untilCondition };
+      saveRunConfiguration({ ...next, durationMinutes: next.durationUnit === "minutes" ? next.durationValue : undefined,
+        unitSize: "68719476736" });
+      return next;
+    });
+  };
+  const updateWeekday = (day, checked) => {
+    const selected = new Set(settings.scheduleWeekdays);
+    if (checked) selected.add(day); else selected.delete(day);
+    updateSettings("scheduleWeekdays", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].filter(value => selected.has(value)));
+  };
   return <div className="page-container route-page run-configuration-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Run configuration</h1><p>Choose how your browser should contribute. Settings save on this device and are used when you start a run.</p></header>
     {campaignState === "unavailable" && <p className="inline-error" role="alert">Campaign settings are unavailable. Please try again later.</p>}
@@ -515,41 +636,40 @@ export function RunConfigurationView({ campaignState = "loading", accountState =
         <div className="campaign-summary field-wide" aria-label="Campaign details"><span className="campaign-mark" aria-hidden="true">16</span><div><strong>Longest-program search</strong><p>One campaign · server-selected 7-nibble prefix · browser searches assigned ranges across the remaining 9 nibbles.</p><small>Each range may contain programs with different lengths. You do not choose a length.</small></div></div>
         <label className="field field-wide visually-hidden" id="solve-length-label" aria-hidden="true">Campaign<select id="solve-length" defaultValue=""><option value="">Loading campaign…</option></select><small id="solve-length-help">Campaign selected by server.</small></label>
         <fieldset className="run-mode-picker field-wide"><legend>Choose a run type</legend>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="manual" defaultChecked/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule"/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="duration"/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
-          <label className="run-mode-option"><input type="radio" name="run-type" value="count"/><span><strong>Run until</strong><small>Stop after a number of complete candidate ranges or at a date and time.</small></span></label>
-          <select id="solve-mode" defaultValue="manual" aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidate ranges</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="manual" checked={mode === "manual"} onChange={event => updateMode(event.target.value)}/><span><strong>Just keep going</strong><small>Continue requesting ranges until you pause or stop.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="schedule" checked={mode === "schedule"} onChange={event => updateMode(event.target.value)}/><span><strong>Scheduled</strong><small>Run only during the days and hours you choose.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="duration" checked={mode === "duration"} onChange={event => updateMode(event.target.value)}/><span><strong>Run for</strong><small>Choose how long this run should stay active.</small></span></label>
+          <label className="run-mode-option"><input type="radio" name="run-type" value="count" checked={mode === "count" || mode === "deadline"} onChange={() => updateMode("count")}/><span><strong>Run until</strong><small>Stop after a number of complete candidate ranges or at a date and time.</small></span></label>
+          <select id="solve-mode" value={mode} onChange={event => updateMode(event.target.value)} aria-label="Run type" className="visually-hidden"><option value="manual">Just keep going</option><option value="schedule">Schedules</option><option value="count">Run until X candidate ranges</option><option value="duration">Run for X minutes</option><option value="deadline">Run until a date and time</option></select>
         </fieldset>
-        <label className="field" id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputMode="numeric" defaultValue="268435456"/></label>
-        <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden><legend>Run duration</legend>
-          <div className="duration-control"><label className="field">Run for<input id="solve-duration" type="number" min="1" step="1" defaultValue="10"/></label><label className="field">Duration unit<select id="solve-duration-unit" defaultValue="minutes"><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="weeks">Weeks</option></select></label></div>
+        <label className="field" id="solve-allowance-label" hidden>Maximum candidate ranges <input id="solve-allowance" type="text" inputMode="numeric" value={settings.allowance} onChange={event => updateSettings("allowance", event.target.value)}/></label>
+        <fieldset className="field field-wide mode-fields duration-fields" id="solve-duration-label" hidden={mode !== "duration"}><legend>Run duration</legend>
+          <div className="duration-control"><label className="field">Run for<input id="solve-duration" type="number" min="1" step="1" value={settings.durationValue} onChange={event => updateSettings("durationValue", event.target.value)}/></label><label className="field">Duration unit<select id="solve-duration-unit" value={settings.durationUnit} onChange={event => updateSettings("durationUnit", event.target.value)}><option value="minutes">Minutes</option><option value="hours">Hours</option><option value="days">Days</option><option value="weeks">Weeks</option></select></label></div>
           <small>The timer starts when you start the run and pauses when you pause it.</small>
         </fieldset>
-        <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden><legend>Weekly schedule · <span id="schedule-time-zone-label">your local time</span></legend>
-          <div className="schedule-days">{[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]].map(([value,label])=><label key={value}><input type="checkbox" name="schedule-day" value={value} defaultChecked={value !== "sat" && value !== "sun"}/><span>{label}</span></label>)}</div>
-          <div className="setup-grid schedule-time-grid"><label className="field">Start time<input id="solve-schedule-start" type="time" defaultValue="09:00"/></label><label className="field">End time<input id="solve-schedule-end" type="time" defaultValue="17:00"/></label></div>
+        <fieldset className="field field-wide schedule-fields" id="solve-schedule-fields" hidden={mode !== "schedule"}><legend>Weekly schedule · <span id="schedule-time-zone-label">{settings.scheduleTimeZone}</span></legend>
+          <div className="schedule-days">{[["mon","Monday"],["tue","Tuesday"],["wed","Wednesday"],["thu","Thursday"],["fri","Friday"],["sat","Saturday"],["sun","Sunday"]].map(([value,label])=><label key={value}><input type="checkbox" name="schedule-day" value={value} checked={settings.scheduleWeekdays.includes(value)} onChange={event => updateWeekday(value, event.target.checked)}/><span>{label}</span></label>)}</div>
+          <div className="setup-grid schedule-time-grid"><label className="field">Start time<input id="solve-schedule-start" type="time" value={settings.scheduleStart} onChange={event => updateSettings("scheduleStart", event.target.value)}/></label><label className="field">End time<input id="solve-schedule-end" type="time" value={settings.scheduleEnd} onChange={event => updateSettings("scheduleEnd", event.target.value)}/></label></div>
           <small>Scheduled runs start and pause automatically while this page is open and visible. Your device’s local time zone is used.</small>
         </fieldset>
-        <fieldset className="field field-wide mode-fields until-fields" id="solve-until-fields" hidden><legend>Stop when</legend>
-          <label className="field until-condition">Stop condition<select id="solve-until-condition" defaultValue="count"><option value="count">After a number of candidate ranges</option><option value="deadline">At a date and time</option></select></label>
-          <label className="field" id="solve-count-label" hidden>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" defaultValue="100"/><small>Stop after this many candidate ranges have been processed.</small></label>
-          <div className="field field-wide" id="solve-deadline-fields" hidden><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date"/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60"/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off"/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset"/></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
+        <fieldset className="field field-wide mode-fields until-fields" id="solve-until-fields" hidden={!['count', 'deadline'].includes(mode)}><legend>Stop when</legend>
+          <label className="field until-condition">Stop condition<select id="solve-until-condition" value={untilCondition} onChange={event => updateMode(event.target.value)}><option value="count">After a number of candidate ranges</option><option value="deadline">At a date and time</option></select></label>
+          <label className="field" id="solve-count-label" hidden={mode !== "count" || untilCondition !== "count"}>Candidate ranges<input id="solve-count" type="number" min="1" max="65536" step="1" value={settings.count} onChange={event => updateSettings("count", event.target.value)}/><small>Stop after this many candidate ranges have been processed.</small></label>
+          <div className="field field-wide" id="solve-deadline-fields" hidden={mode !== "deadline" || untilCondition !== "deadline"}><div className="setup-grid deadline-grid"><label className="field">Local date<input id="solve-deadline-date" type="date" value={settings.deadlineDate} onChange={event => updateSettings("deadlineDate", event.target.value)}/></label><label className="field">Local time<input id="solve-deadline-time" type="time" step="60" value={settings.deadlineTime} onChange={event => updateSettings("deadlineTime", event.target.value)}/></label><label className="field">IANA time zone<input id="solve-time-zone" type="text" autoComplete="off" value={settings.deadlineTimeZone} onChange={event => updateSettings("deadlineTimeZone", event.target.value)}/></label><label className="field" id="solve-offset-label" hidden>Repeated time offset<select id="solve-offset" value={settings.deadlineOffset} onChange={event => updateSettings("deadlineOffset", event.target.value)}><option value="">Choose an offset</option></select></label></div><pre id="solve-deadline-preview" className="deadline-preview" aria-live="polite">Choose a local date, time, and IANA zone.</pre></div>
         </fieldset>
-        <label className="field">Compute method <select id="solve-backend" defaultValue="auto"><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option><option value="prefix-replay-single">Prefix replay · 1 worker</option><option value="prefix-replay-multicore">Prefix replay · multicore</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. Prefix replay is a separate WASM search path for the length-16 campaign.</small></label>
-        <label className="field">CPU workers <select id="solve-cpu-workers" defaultValue="auto"><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
-        <label className="field">Intensity <select id="solve-intensity" defaultValue="balanced"><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
-          <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="5" step="1" defaultValue="5"/><small>A saved speed test chooses up to five sequential ranges that fit the remaining run limits. If the full batch is estimated to finish within 30 minutes, the browser uploads all results together; otherwise it uploads each completed range promptly.</small></label>
-          <label className="field field-wide run-mode-option"><input id="solve-immediate-results" type="checkbox"/><span><strong>Send results immediately</strong><small>For testing, upload each completed range as soon as it finishes. Results still use the batch API, with one result in each request.</small></span></label>
-        <input id="solve-unit-size" type="hidden" defaultValue="68719476736"/>
+        <label className="field">Compute method <select id="solve-backend" value={settings.backend} onChange={event => updateSettings("backend", event.target.value)}><option value="auto">Automatic</option><option value="gpu">WebGPU</option><option value="cpu">CPU (WASM)</option></select><small>Automatic tries WebGPU first, then uses your configured CPU worker count if WebGPU is unavailable. CPU remains available even when WebGPU works.</small></label>
+        <label className="field">CPU workers <select id="solve-cpu-workers" value={settings.cpuWorkers} onChange={event => updateSettings("cpuWorkers", event.target.value)}><option value="auto">Auto · recommended</option>{Array.from({ length: 8 }, (_, index) => index + 1).map(count => <option key={count} value={count}>{count} {count === 1 ? "worker" : "workers"}</option>)}</select><small>Auto uses max(1, reported logical processors − 2), capped at 8. The speed test measures this configured count.</small></label>
+        <label className="field">Intensity <select id="solve-intensity" value={settings.intensity} onChange={event => updateSettings("intensity", event.target.value)}><option value="low">Low</option><option value="balanced">Balanced</option><option value="high">High</option></select></label>
+          <label className="field">Maximum ranges requested per lease<input id="solve-requested-ranges" type="number" min="1" max="5" step="1" value={settings.requestedRanges} onChange={event => updateSettings("requestedRanges", event.target.value)}/><small>A saved speed test chooses up to five sequential ranges that fit the remaining run limits. If the full batch is estimated to finish within 30 minutes, the browser uploads all results together; otherwise it uploads each completed range promptly.</small></label>
+          <label className="field field-wide run-mode-option"><input id="solve-immediate-results" type="checkbox" checked={settings.sendResultsImmediately} onChange={event => updateSettings("sendResultsImmediately", event.target.checked)}/><span><strong>Send results immediately</strong><small>For testing, upload each completed range as soon as it finishes. Results still use the batch API, with one result in each request.</small></span></label>
+        <input id="solve-unit-size" type="hidden" value="68719476736" readOnly/>
       </div>
       <div className="setup-footer"><p><strong>{accountState !== "signed-in" ? "Sign in before starting." : "Changes save automatically."}</strong> {accountState !== "signed-in" ? "Create an account or sign in to reserve candidate ranges." : "Return to the campaign and start when you are ready."}</p><Link className="button button-primary button-large" to="/">Back to campaign</Link></div>
     </div>
   </div>;
 }
 
-export function RunPreflightView({ state = "idle", progress, histories = {}, plan, prefixReplay = false,
-  reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
+export function RunPreflightView({ state = "idle", progress, histories = {}, plan, error, reusedSavedSpeedTest = false, onContinue = () => {}, onCancel = () => {} }) {
   if (state === "idle") return null;
   const rate = plan?.fastest?.rate;
   const durationHours = plan?.estimatedBatchTimeMs === null || plan?.estimatedBatchTimeMs === undefined
@@ -559,17 +679,18 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
     <section role="dialog" aria-modal="true" aria-labelledby="run-preflight-title" className="setup-card"
       style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
       <p className="eyebrow">BEFORE YOUR RUN</p>
-      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? prefixReplay ? "Calibrating prefix replay" : "Checking your device speed" : "Your run is ready"}</h2>
+      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      {state === "error" && <p role="alert">{error || "The run check failed. Review your settings and try again."}</p>}
       {state === "testing" ? <>
-        <p>{prefixReplay ? "We calibrate the selected prefix replay WASM workers with a block matching the run’s scheduler before requesting any work. A 2× throughput haircut feeds the lease safety estimate." : "We test the available CPU and WebGPU evaluators before requesting any work. The fastest measured option determines the sequential batch size."}</p>
-        <p role="status" aria-live="polite">{prefixReplay ? "Calibrating the selected prefix replay blocks before requesting a lease…" : progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
+        <p>We measure WebGPU first, then compare the available WASM CPU paths. A CPU path below half of WebGPU’s measured rate stops after 10 seconds; otherwise it runs for up to 30 seconds. The fastest measured option determines the sequential batch size.</p>
+        <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
         <div className="speed-test-results speed-test-live-charts preflight-speed-test-live-charts" aria-label="Live throughput graphs">
+          {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
           {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu}/></div>}
           {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]}/></div>}
-          {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
         </div>
       </> : plan?.batchSize > 0 ? <>
-        <p>{plan.prefixReplay ? "Prefix replay calibration estimates" : "The fastest measured evaluator is"} <strong>{plan.prefixReplay ? `prefix replay · ${plan.prefixReplayWorkers} worker${plan.prefixReplayWorkers === 1 ? "" : "s"}` : plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>{plan.prefixReplay ? " after a 2× safety haircut on a short WASM fixture block" : ""}.</p>
+        <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
         <p>This run will request <strong>{plan.batchSize} candidate range{plan.batchSize === 1 ? "" : "s"} at a time</strong> and process them sequentially. The estimated processing time is {plan.estimatedBatchTimeMs < 60 * 60 * 1000 ? `${Math.max(1, Math.round(plan.estimatedBatchTimeMs / 60_000))} minutes` : `${durationHours.toFixed(1)} hours`}.</p>
         <p>{plan.batchUploadEligible
           ? "The whole allocation fits within the 30-minute window, so the browser will save the completed results and send them together in one request."
@@ -658,16 +779,17 @@ function LiveRangeProgress({ state, progress }) {
   </section>;
 }
 
-export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", uploadMessage = "No pending candidate-range upload.", progress = null, legacyManaged = false }) {
-  const live = state === "running" || state === "active" || state === "paused" || state === "uploading" || state === "scheduled";
+export function RunDashboardView({ state = "idle", message = "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.", technicalMessage = message, backendMessage = message, uploadMessage = "No pending candidate-range upload.", progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause = () => {}, onResume = () => {}, onStop = () => {}, onSwitchToCpu = () => {} }) {
+  const live = ["starting", "waiting", "running", "active", "paused", "stopping", "failed", "uploading", "scheduled"].includes(state);
   return <section id="run-dashboard" className="run-section" aria-labelledby="run-heading">
     <div className="section-heading"><div><p className="eyebrow">LIVE RUN</p><h2 id="run-heading">Your browser’s contribution</h2></div><span className="run-indicator"><i/> {state === "idle" ? "Ready" : state === "uploading" ? "Submitting result" : state[0].toUpperCase() + state.slice(1)}</span></div>
     <div className="run-card">
-      <div className="run-controls"><button id="pause-solve" className="button button-light" disabled={!live || state === "paused"}>Pause</button><button id="resume-solve" className="button button-light" disabled={state !== "paused"}>Resume</button><button id="stop-solve" className="button button-stop" disabled={!live}>Stop</button><button id="solve-switch-cpu" className="button button-light" hidden>Switch to CPU</button><button id="new-solve-run" type="button" hidden>New run</button></div>
-      <p id="solve-backend-status" className="run-message" aria-live="polite">{legacyManaged ? null : message}</p>
-      {(state === "running" || state === "active" || state === "paused" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
-      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{legacyManaged ? null : uploadMessage}</p>
-      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{legacyManaged ? null : state === "idle" ? "Ready. Review your saved run configuration, then start." : message}</pre></details>
+      <div className="run-controls"><button id="pause-solve" type="button" className="button button-light" disabled={!canPause} onClick={onPause}>Pause</button><button id="resume-solve" type="button" className="button button-light" disabled={!canResume} onClick={onResume}>Resume</button><button id="stop-solve" type="button" className="button button-stop" disabled={!canStop} onClick={onStop}>Stop</button><button id="solve-switch-cpu" type="button" className="button button-light" hidden={!canSwitchToCpu} onClick={onSwitchToCpu}>Switch to CPU</button></div>
+      <p id="run-status-message" className="run-message" aria-live="polite">{message}</p>
+      <p id="solve-backend-status" className="run-message" aria-live="polite">{backendMessage}</p>
+      {(state === "starting" || state === "waiting" || state === "running" || state === "active" || state === "paused" || state === "stopping" || state === "failed" || state === "uploading") && <LiveRangeProgress state={state} progress={progress}/>}
+      <p id="solve-upload-status" className="run-message run-message-muted" aria-live="polite">{uploadMessage}</p>
+      <details className="run-technical-details"><summary>Technical details</summary><pre id="solve-output" className="run-output" aria-live="polite">{state === "idle" ? "Ready. Review your saved run configuration, then start." : technicalMessage}</pre></details>
     </div>
   </section>;
 }
@@ -694,23 +816,66 @@ export function CapabilityNotice({ state = "supported", error = "", diagnostic =
 }
 
 export function DiagnosticLabView() {
+  const workerRef = React.useRef(null);
+  const [output, setOutput] = React.useState("Diagnostic ready.");
+  const [running, setRunning] = React.useState(false);
+  React.useEffect(() => () => workerRef.current?.terminate(), []);
+  const cancel = () => {
+    workerRef.current?.postMessage({ type: "cancel" });
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setRunning(false);
+    setOutput("Evaluation cancelled.");
+  };
+  const evaluate = () => {
+    workerRef.current?.terminate();
+    const worker = new Worker("/evaluator-worker.js", { type: "module" });
+    workerRef.current = worker;
+    setRunning(true);
+    setOutput("Evaluating candidate…");
+    worker.onmessage = ({ data }) => {
+      if (data.type === "result") {
+        const status = data.status ?? data.gpu?.status;
+        setOutput(JSON.stringify({ outcome: status === 0 ? "halted" : status === 1 ? "cycled" : "unknown",
+          backend: data.backend, steps: data.steps, outputCharacters: data.outputCharacters,
+          ...(data.gpu?.reason ? { gpuUnavailableReason: data.gpu.reason } : {}) }, null, 2));
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        setRunning(false);
+      } else if (data.type === "error") {
+        setOutput(data.message || "Evaluator failed.");
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        setRunning(false);
+      }
+    };
+    worker.onerror = event => {
+      setOutput(event.message || "Evaluator worker failed to start.");
+      worker.terminate();
+      if (workerRef.current === worker) workerRef.current = null;
+      setRunning(false);
+    };
+    worker.postMessage({ type: "evaluate", id: document.querySelector("#id").value.trim(),
+      length: Number(document.querySelector("#length").value), backend: document.querySelector("#backend").value });
+  };
   return <details className="diagnostic-lab"><summary>Evaluator diagnostics</summary>
-    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><label className="field">Backend<select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label><button id="start" className="button button-light">Evaluate candidate</button> <button id="cancel" className="button button-quiet" disabled>Cancel</button><pre id="output" className="run-output" aria-live="polite">Diagnostic ready.</pre></section>
+    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><label className="field">Backend<select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label><button id="start" className="button button-light" onClick={evaluate} disabled={running}>Evaluate candidate</button> <button id="cancel" className="button button-quiet" onClick={cancel} disabled={!running}>Cancel</button><pre id="output" className="run-output" aria-live="polite">{output}</pre></section>
     <section className="diagnostic-card"><h3>Full-space benchmark</h3><p>Developer-only exhaustive search. This can take a long time and use substantial device power.</p><label className="field">Program length<select id="search-length" defaultValue="6">{[1,2,3,4,5,6,7,8].map(length=><option key={length} value={length}>{length}</option>)}</select></label><label className="field">Backend<select id="search-backend"><option value="auto">Automatic</option><option value="webgpu">WebGPU</option><option value="cpu">WASM CPU</option></select></label><button id="search" className="button button-light">Search full space</button><pre id="search-output" className="run-output" aria-live="polite">Ready. Full-space search is a developer diagnostic.</pre></section>
   </details>;
 }
 
-export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", onConfigureRun }) {
+export function CampaignPageView({ account = { state: "guest" }, campaignState = "ready", onConfigureRun, onStartRun }) {
   return <div className="page-container">
     <LandingView accountState={account.state} onGetStarted={onConfigureRun}/>
     <CapabilityNotice state="supported"/>
-    <RunLaunchView campaignState={campaignState} accountState={account.state}/>
+    <RunLaunchView campaignState={campaignState} accountState={account.state} onStartRun={onStartRun}/>
     <HowItWorksView/>
     <DiagnosticLabView/>
   </div>;
 }
 
-export function LiveRunPageView({ state = "idle", message, uploadMessage, progress = null, legacyManaged = false }) {
+export function LiveRunPageView({ state = "idle", message, technicalMessage, backendMessage, uploadMessage, progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause, onResume, onStop, onSwitchToCpu }) {
+  useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
@@ -720,7 +885,7 @@ export function LiveRunPageView({ state = "idle", message, uploadMessage, progre
         : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
-    <RunDashboardView state={state} message={statusMessage} uploadMessage={uploadMessage} progress={progress} legacyManaged={legacyManaged}/>
+    <RunDashboardView state={state} message={message ?? statusMessage} technicalMessage={technicalMessage} backendMessage={backendMessage ?? message ?? statusMessage} uploadMessage={uploadMessage} progress={progress} canPause={canPause} canResume={canResume} canStop={canStop} canSwitchToCpu={canSwitchToCpu} onPause={onPause} onResume={onResume} onStop={onStop} onSwitchToCpu={onSwitchToCpu}/>
   </div>;
 }
 
@@ -770,7 +935,7 @@ export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} contributionSummaryError={account.contributionSummaryError ?? ""} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
   </div>;
 }
 
@@ -830,7 +995,7 @@ function EmailAccountForm() {
     try {
       const response = await fetch("/api/auth/sign-in/magic-link", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, name: email.split("@")[0], callbackURL: `${window.location.origin}/` }) });
-      const result = await response.json().catch(() => ({}));
+      const result = await parseJsonApiResponse(response, { url: "/api/auth/sign-in/magic-link", method: "POST", fallback: {} });
       if (!response.ok) throw new Error(result.message || result.error || "The request could not be completed.");
       setNotice("If this address can sign in, a sign-in link is on its way. Check your email.");
     } catch (err) {
