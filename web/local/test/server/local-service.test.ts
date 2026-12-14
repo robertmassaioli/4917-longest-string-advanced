@@ -14,7 +14,7 @@ interface Harness {
   databasePath: string;
   services: LocalDomainService[];
   now: { value: number };
-  makeService(): LocalDomainService;
+  makeService(options?: { preparedCandidateRangesOnly?: boolean }): LocalDomainService;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -23,8 +23,8 @@ async function harness(context: TestContext): Promise<Harness> {
   let id = 0;
   const services: LocalDomainService[] = [];
   const databasePath = join(directory, "campaign.sqlite");
-  const makeService = () => {
-    const service = new LocalDomainService(databasePath, { clock: () => now.value, idFactory: () => `generated-${++id}` });
+  const makeService = (options: { preparedCandidateRangesOnly?: boolean } = {}) => {
+    const service = new LocalDomainService(databasePath, { clock: () => now.value, idFactory: () => `generated-${++id}`, ...options });
     services.push(service);
     return service;
   };
@@ -69,6 +69,85 @@ function reportFor(assignment: AssignedInterval) {
   assert.equal(tables.has("runs"), false);
   assert.equal(tables.has("run_lifecycle"), false);
   db.close();
+});
+
+test("background screening generalizes untouched suffixes and only leases prepared ranges", async context => {
+  const h = await harness(context), service = h.makeService({ preparedCandidateRangesOnly: true }); setup(service);
+  const input = { accountId: "account-a", campaignId: "campaign-1", requestId: "before-ready", requestedRanges: 1 };
+  assert.deepEqual(service.requestCandidateRanges(input), { status: "waiting" }, "request path does not screen virgin work");
+  const generalized = service.claimCandidateScreening("campaign-1");
+  assert.ok(generalized);
+  const firstUncertifiedRange = (0x1100000n * RANGE).toString();
+  assert.equal(generalized.rangeStart, firstUncertifiedRange, "checked trivial prefix certificates are skipped before WASM screening");
+  assert.equal(service.completeCandidateScreening({ claimId: generalized.claimId, termination: "halted", outputCharacters: "0", steps: "1",
+    accessMask: 0x7f, outputOperandMask: 0, latencyMs: 3 }), "generalized");
+  assert.ok(BigInt(service.readyRangeInventory("campaign-1").generalizedCandidates) >= RANGE,
+    "the full range is included in compact generalized coverage accounting");
+  const coverage = service.generalizedCoveragePage("campaign-1");
+  const screened = coverage.items.find(item => item.proofId === "wasm-access-trace-suffix-untouched-v1");
+  assert.ok(screened);
+  const length2 = screened.families.find(family => family.effectiveLength === 2);
+  const length8 = screened.families.find(family => family.effectiveLength === 8);
+  assert.equal(length2?.candidateCount, "1");
+  assert.equal(length2?.firstCandidateId, "17");
+  assert.equal(length8?.candidateCount, "15");
+  assert.deepEqual(service.generalizedFamilyCandidates({ campaignId: "campaign-1", coverageId: screened.coverageId,
+    effectiveLength: 8, limit: 2 }), ["285212673", "285212674"]);
+
+  const clientWork = service.claimCandidateScreening("campaign-1");
+  assert.ok(clientWork);
+  assert.equal(clientWork.rangeStart, (BigInt(firstUncertifiedRange) + RANGE).toString());
+  assert.equal(service.completeCandidateScreening({ claimId: clientWork.claimId, termination: "halted", outputCharacters: "2", steps: "4",
+    accessMask: 1 << 7, outputOperandMask: 0, latencyMs: 4 }), "ready");
+  const assignment = service.requestCandidateRanges(input);
+  assert.equal(assignment.status, "leased");
+  if (assignment.status === "leased") assert.equal(assignment.assignment.interval.startId, (BigInt(firstUncertifiedRange) + RANGE).toString());
+
+  const winningFamily = service.claimCandidateScreening("campaign-1");
+  assert.ok(winningFamily);
+  assert.equal(winningFamily.rangeStart, (BigInt(firstUncertifiedRange) + 2n * RANGE).toString());
+  service.completeCandidateScreening({ claimId: winningFamily.claimId, termination: "halted", outputCharacters: "16", steps: "20",
+    accessMask: 0x7f, outputOperandMask: 0, latencyMs: 5 });
+  assert.equal(service.verifiedBest("machine-1", 7)?.score, "16");
+  assert.equal(service.verifiedBest("machine-1", 8)?.score, "16");
+  assert.equal(service.verifiedBest("machine-1", 16)?.score, "16");
+});
+
+test("screening failures fall back to complete ready ranges and target bounds are enforced", async context => {
+  const h = await harness(context), service = h.makeService({ preparedCandidateRangesOnly: true }); setup(service);
+  assert.throws(() => service.setReadyRangeTarget({ campaignId: "campaign-1", target: 9, expectedVersion: 1,
+    reason: "test target bounds", actorAccountId: "admin" }), /10 through 10000/);
+  assert.equal(service.setReadyRangeTarget({ campaignId: "campaign-1", target: 10, expectedVersion: 1,
+    reason: "lower target", actorAccountId: "admin" }).target, 10);
+  const claim = service.claimCandidateScreening("campaign-1", 100);
+  assert.ok(claim);
+  assert.equal(service.failCandidateScreening(claim.claimId, "test timeout", true), true);
+  const inventory = service.readyRangeInventory("campaign-1");
+  assert.equal(inventory.readyRanges, "1");
+  assert.equal(inventory.screening.status, "degraded");
+  assert.equal(inventory.screening.timeouts, 1);
+  const assignment = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "fallback-ready", requestedRanges: 1 });
+  assert.equal(assignment.status, "leased");
+});
+
+test("screening claims recover after expiry and share one durable evaluator slot across connections", async context => {
+  const h = await harness(context), first = h.makeService({ preparedCandidateRangesOnly: true });
+  const second = h.makeService({ preparedCandidateRangesOnly: true });
+  setup(first, "campaign-1");
+  setup(first, "campaign-2");
+  const claim = first.claimCandidateScreening("campaign-1", 100);
+  assert.ok(claim);
+  assert.equal(second.claimCandidateScreening("campaign-2"), undefined,
+    "a second service connection cannot exceed the shared one-worker screening limit");
+
+  h.now.value += 101;
+  assert.equal(second.recoverCandidateScreeningClaims(), 1);
+  assert.equal(first.readyRangeInventory("campaign-1").readyRanges, "1");
+  assert.equal(first.failCandidateScreening(claim.claimId, "late worker result"), false,
+    "a stale worker cannot replace recovered inventory");
+  const assignment = first.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "recovered-range", requestedRanges: 1 });
+  assert.equal(assignment.status, "leased");
+  if (assignment.status === "leased") assert.equal(assignment.assignment.interval.startId, claim.rangeStart);
 });
 
 test("account limits span campaigns and expiry immediately requeues the same range", async context => {

@@ -13,6 +13,10 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
       try { return await service.campaignOperationalSummary(campaign.campaignId); }
       catch { return undefined; }
     }));
+    const readyInventory = campaigns.map(campaign => {
+      if (!service.readyRangeInventory || campaign.length !== 16) return undefined;
+      try { return service.readyRangeInventory(campaign.campaignId); } catch { return undefined; }
+    });
     return context.json({
       principal: { accountId: principal.accountId, role: principal.authorization.role, capabilities: principal.authorization.capabilities },
       campaigns: campaigns.map((campaign, index) => {
@@ -26,6 +30,7 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
           expiredLeases: operations?.expiredLeases ?? null, expiredLeasesStatus: operationalStatus,
           pendingIngestion: operations?.pendingIngestion ?? null, pendingIngestionStatus: operationalStatus,
           pendingValidation: operations?.pendingValidation ?? null, pendingValidationStatus: operationalStatus,
+          readyInventory: readyInventory[index] ?? null,
           pendingReviews: null, pendingReviewsStatus: "unknown", operationalObservedAt: operations?.observedAt ?? null,
           serviceHealth: { api: "available", allocator: "unknown", replay: "unknown",
             operationalReadModel: operationalStatus } };
@@ -172,6 +177,50 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
     try {
       return context.json(await service.setCampaignDispatch({ campaignId: context.req.param("campaignId"), paused: body.paused,
         reason: body.reason.trim(), actorAccountId: principal.accountId }));
+    } catch (error) {
+      if (error instanceof RangeError) throw new HttpError(404, error.message);
+      if (error instanceof TypeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+  });
+  app.post("/api/admin/campaigns/:campaignId/ready-range-target", async context => {
+    const principal = await requireCapability(context.req.raw, options, "campaign.manage");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["target", "expectedVersion", "reason"]);
+    if (typeof body.target !== "number" || !Number.isSafeInteger(body.target)) throw new HttpError(400, "target must be an integer");
+    if (typeof body.expectedVersion !== "number" || !Number.isSafeInteger(body.expectedVersion)) throw new HttpError(400, "expectedVersion must be an integer");
+    if (typeof body.reason !== "string") throw new HttpError(400, "reason is required");
+    if (!service.setReadyRangeTarget) throw new HttpError(501, "ready range inventory controls are unavailable in this service");
+    try {
+      return context.json(await service.setReadyRangeTarget({ campaignId: context.req.param("campaignId"), target: body.target,
+        expectedVersion: body.expectedVersion, reason: body.reason,
+        actorAccountId: principal.accountId }));
+    } catch (error) {
+      if (error instanceof RangeError) throw new HttpError(error.message.includes("changed since") ? 409 : error.message.includes("does not exist") ? 404 : 400, error.message);
+      if (error instanceof TypeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+  });
+  app.get("/api/admin/campaigns/:campaignId/generalized-coverage", async context => {
+    await requireCapability(context.req.raw, options, "campaign.manage");
+    if (!service.generalizedCoveragePage) throw new HttpError(501, "generalized coverage reads are unavailable in this service");
+    const limitText = context.req.query("limit");
+    const limit = limitText === undefined ? 50 : Number(limitText);
+    const cursor = context.req.query("cursor");
+    if (cursor !== undefined && cursor.length > 2048) throw new HttpError(400, "cursor is too long");
+    try { return context.json(service.generalizedCoveragePage(context.req.param("campaignId"), { limit, cursor })); }
+    catch (error) {
+      if (error instanceof RangeError || error instanceof TypeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+  });
+  app.get("/api/admin/campaigns/:campaignId/generalized-coverage/:coverageId/candidates", async context => {
+    await requireCapability(context.req.raw, options, "campaign.manage");
+    if (!service.generalizedFamilyCandidates) throw new HttpError(501, "generalized candidate paging is unavailable in this service");
+    const effectiveLength = Number(context.req.query("length"));
+    const limit = context.req.query("limit") === undefined ? 50 : Number(context.req.query("limit"));
+    try {
+      return context.json({ items: service.generalizedFamilyCandidates({ coverageId: context.req.param("coverageId"),
+        campaignId: context.req.param("campaignId"), effectiveLength, offset: context.req.query("offset"), limit }) });
     } catch (error) {
       if (error instanceof RangeError) throw new HttpError(404, error.message);
       if (error instanceof TypeError) throw new HttpError(400, error.message);

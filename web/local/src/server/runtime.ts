@@ -17,9 +17,10 @@ import { SqliteContributionStore } from "../stores/contribution-store.ts";
 import { SqliteWinnerReadStore } from "../stores/winner-read-store.ts";
 import { ContributionService } from "../../../../shared/contribution.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
+import { CandidateScreeningSupervisor } from "./candidate-screening-supervisor.ts";
 
 const REQUIRED_STATIC_ASSETS = [
-  "index.html", "app.js", "brand-mark.svg", "ui.js", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
+  "index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
   "assigned-unit-backend.js", "evaluator-worker.js", "wasm-completion-pool.js", "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js",
   "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl",
 ];
@@ -229,7 +230,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new RangeError("port must be an integer from 0 through 65535");
   if (!Number.isSafeInteger(shutdownDeadlineMs) || shutdownDeadlineMs <= 0) throw new RangeError("shutdownDeadlineMs must be positive");
   const manifest = await preflight(paths);
-  const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory) });
+  const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory),
+    preparedCandidateRangesOnly: true });
   const accountStore = new SqliteAccountStore(paths.databasePath);
   const contributionStore = new SqliteContributionStore(paths.databasePath);
   const winnerReadStore = new SqliteWinnerReadStore(paths.databasePath);
@@ -250,6 +252,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   let contributionRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let contributionRefreshInFlight: Promise<void> | undefined;
   let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
+  let candidateScreening: Pick<CandidateScreeningSupervisor, "start" | "stop"> | undefined;
   let signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
   let shutdownExitCode: number | undefined;
   let shutdownPromise: Promise<number> | undefined;
@@ -288,6 +291,11 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     replay = options.replaySupervisorFactory
       ? options.replaySupervisorFactory(service, replayOptions)
       : new ReplaySupervisor(service, replayOptions);
+    candidateScreening = new CandidateScreeningSupervisor(service, {
+      modulePath: paths.nodeWasmModulePath, binaryPath: paths.nodeWasmBinaryPath,
+      onError: error => console.error("Candidate range screening failed; the full range was returned to the ready queue", error),
+    });
+    candidateScreening.start();
     const refreshContributions = (): Promise<void> => {
       if (contributionRefreshInFlight) return contributionRefreshInFlight;
       contributionRefreshInFlight = contributions.refreshSnapshot({ nowMs: Date.now() }).then(() => undefined)
@@ -308,10 +316,11 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         contributionRefreshTimer = undefined;
         const serverClose = closeServer(server!);
         const replayStop = replay!.stop();
+        const candidateScreeningStop = candidateScreening!.stop();
         const contributionRefreshStop = contributionRefreshInFlight ?? Promise.resolve();
         let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
         const results = await Promise.race([
-          Promise.allSettled([serverClose, replayStop, contributionRefreshStop]).then(result => ({ timedOut: false as const, result })),
+          Promise.allSettled([serverClose, replayStop, candidateScreeningStop, contributionRefreshStop]).then(result => ({ timedOut: false as const, result })),
           new Promise<{ timedOut: true; result?: never }>(resolveTimeout => {
             deadlineTimer = setTimeout(() => {
               failed = true;

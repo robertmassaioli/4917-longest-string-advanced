@@ -1,53 +1,64 @@
 import { expect, test } from "@playwright/test";
-import { AccountSessionResponse, CampaignListResponse, ContributionLeaderboardResponse, WinnerLeaderboardResponse } from "../../protobuf-api.js";
+import { AccountSessionResponse, Campaign, CampaignListResponse, ConfigurationResponse, ContributionLeaderboardResponse, runsProtobuf } from "../../protobuf-api.js";
 
 const fulfillProto = (route, message, status = 200) => route.fulfill({ status, contentType: "application/protobuf",
   body: Buffer.from(message.serializeBinary()) });
 
-test("speed test keeps the screen awake while measuring and releases it when finished", async ({ page }) => {
+test("live run keeps the screen awake and releases the lock when stopped", async ({ page }) => {
   await page.addInitScript(() => {
-    window.__wakeLockStats = { requests: 0, releases: 0, held: 0, heldDuringMeasurement: false, types: [] };
+    window.__wakeLockStats = { requests: 0, releases: 0, held: 0, heldDuringRun: false };
     Object.defineProperty(navigator, "wakeLock", { configurable: true, value: {
-      request: async type => {
+      request: async () => {
         const stats = window.__wakeLockStats;
         stats.requests++;
-        stats.types.push(type);
         stats.held++;
-        return {
-          addEventListener() {},
-          release: async () => { stats.releases++; stats.held--; },
-        };
+        return { addEventListener() {}, release: async () => { stats.releases++; stats.held--; } };
       },
     } });
-    window.localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ backend: "auto", cpuWorkers: "2" }));
+    localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
+    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
+      cpuWorkers: 1, cpu: { rate: 100_000_000, elapsedSeconds: 30 } }));
     window.Worker = class {
       postMessage(message) {
-        if (message.length > 1 && window.__wakeLockStats.held > 0) window.__wakeLockStats.heldDuringMeasurement = true;
-        const elapsedSeconds = message.length === 1 ? 0.01 : 30;
-        if (message.length > 1) {
-          setTimeout(() => this.onmessage?.({ data: { type: "search-progress", backend: "wasm-cpu-packed-aggregate",
-            elapsedSeconds, processed: 3_000_000, total: 3_000_000, rate: 100_000 } }), 0);
+        if (message.type === "solve-unit") {
+          window.__wakeLockStats.heldDuringRun = window.__wakeLockStats.held > 0;
+          this.onmessage?.({ data: { type: "solve-progress", completed: "0", total: "68719476736", backend: "cpu", phase: "searching" } });
+        } else if (message.type === "cancel") {
+          setTimeout(() => this.onmessage?.({ data: { type: "solve-cancelled" } }), 0);
         }
-        setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
-          backend: message.backend, elapsedSeconds, candidateIdsVisited: 100_000,
-        } } }), 0);
       }
       terminate() {}
     };
   });
-  await page.route("**/api/v1/account/session", route => fulfillProto(route, new AccountSessionResponse().setAuthenticated(false), 401));
-  await page.route("**/api/v1/campaigns", route => fulfillProto(route, new CampaignListResponse()));
-  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, new ContributionLeaderboardResponse().setRefreshedAtMs("0")));
-  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, new WinnerLeaderboardResponse().setRefreshedAtMs("0")));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, new AccountSessionResponse().setAuthenticated(true)));
+  await page.route("**/api/v1/campaigns", route => {
+    const value = new CampaignListResponse().setItemsList([new Campaign().setCampaignId("longest-program-search").setLength(16)]);
+    return fulfillProto(route, value);
+  });
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route,
+    new ContributionLeaderboardResponse().setRefreshedAtMs("0")));
+  await page.route("**/api/v1/config", route => fulfillProto(route, new ConfigurationResponse().setMaxLeaseDurationMs("86400000")));
+  await page.route("**/api/v1/campaigns/longest-program-search", route => fulfillProto(route,
+    new runsProtobuf.ReadAccountCampaignResponse()));
+  await page.route("**/api/v1/campaigns/longest-program-search/leases", route => {
+    const assignment = new runsProtobuf.AssignedCandidateRange().setJobId("00000000-0000-4000-8000-000000000001")
+      .setCampaignId("longest-program-search").setPrefix("0000000")
+      .setLease(new runsProtobuf.LeaseMetadata().setGeneration("1").setToken("test-token")
+        .setExpiresAtMs(String(Date.now() + 60 * 60 * 1000)))
+      .setEvaluator(new runsProtobuf.EvaluatorIdentity().setSemanticsRevision("test-v1").setBuildId("test-build"));
+    return fulfillProto(route, new runsProtobuf.LeaseCandidateRangesResponse()
+      .setOutcome(runsProtobuf.LeaseOutcome.LEASE_OUTCOME_LEASED).setAssignmentsList([assignment]));
+  });
 
   await page.goto("/");
-  await page.getByRole("link", { name: "Device & speed" }).click();
-  await page.getByRole("button", { name: "Run configured-backend speed test" }).click();
-  await expect(page.getByText(/Fastest measured:/)).toBeVisible();
+  await page.getByRole("button", { name: "Start run" }).click();
+  await expect(page.getByRole("dialog", { name: "Your run is ready" })).toBeVisible();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page).toHaveURL(/\/live-run$/);
+  await expect(page.getByLabel("Current candidate range progress")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__wakeLockStats.held)).toBe(1);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__wakeLockStats.releases)).toBe(1);
-  const stats = await page.evaluate(() => window.__wakeLockStats);
-  expect(stats.requests).toBe(1);
-  expect(stats.types).toEqual(["screen"]);
-  expect(stats.heldDuringMeasurement).toBe(true);
-  expect(stats.held).toBe(0);
+  expect(await page.evaluate(() => window.__wakeLockStats)).toMatchObject({ requests: 1, releases: 1, held: 0, heldDuringRun: true });
 });

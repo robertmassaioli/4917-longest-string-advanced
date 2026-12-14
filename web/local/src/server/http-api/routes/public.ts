@@ -13,6 +13,23 @@ const { CampaignListResponse, Campaign: ProtoCampaign, Evaluator: ProtoEvaluator
 
 export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> },
   options: LocalApiOptions, maxOutstandingUnits: number, maxOutstandingCandidates: bigint): void {
+  app.get("/api/account/contributions", async context => {
+    const accountId = await accountForRequest(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "account sign-in required");
+    const summaryService = service as typeof service & {
+      accountContributionSummary?: (accountId: string, campaignId: string) => unknown | Promise<unknown>;
+    };
+    if (!summaryService.accountContributionSummary) throw new HttpError(503, "account contribution details are unavailable");
+    const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
+    try {
+      const summaries = await Promise.all(campaigns.map(async campaign => ({ campaignId: campaign.campaignId,
+        ...(await summaryService.accountContributionSummary!(accountId, campaign.campaignId) as object) })));
+      return context.json({ campaigns: summaries });
+    } catch {
+      throw new HttpError(503, "account contribution details are temporarily unavailable");
+    }
+  });
+
   app.get("/api/v1/leaderboard/contributions", async context => {
     if (!options.contributions) throw new HttpError(503, "contribution snapshot is unavailable");
     const limit = boundedLimit(context.req.query("limit"), 100, 500, "limit must be an integer from 1 through 500");
