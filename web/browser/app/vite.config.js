@@ -8,7 +8,9 @@ const backend = process.env.P18_API_TARGET ?? "http://127.0.0.1:8000";
 const publicOrigin = process.env.P18_PUBLIC_ORIGIN ? new URL(process.env.P18_PUBLIC_ORIGIN) : undefined;
 const protobufDirectory = resolve(fileURLToPath(new URL("../../../shared/generated/proto/longest_string/v1", import.meta.url)));
 const backendAssets = [
-  "/ui.js",
+  "/run-api.js",
+  "/run-configuration.js",
+  "/run-configuration-storage.js",
   "/protobuf-api.js",
   "/candidate-batch-planner.js",
   "/candidate-range.js",
@@ -22,9 +24,14 @@ const backendAssets = [
   "/evaluator-worker.js",
   "/wasm-completion-pool.js",
   "/wasm-completion-worker.js",
+  "/wide-gpu-reduction.js",
+  "/assigned-cpu-progress.js",
   "/solver.wgsl",
   "/solver-search.wgsl",
   "/solver-search-wide.wgsl",
+  "/solver-search-wide-tiled.wgsl",
+  "/machine.js",
+  "/machine.wasm",
   "/wasm",
 ];
 
@@ -85,7 +92,7 @@ export default defineConfig({
     host: "0.0.0.0",
     port: 5174,
     strictPort: true,
-    allowedHosts: [".ngrok-free.app"],
+    allowedHosts: [".ngrok-free.app", ".rmdev.uk"],
     proxy: localServiceProxy(),
   },
 });

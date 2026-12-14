@@ -7,25 +7,8 @@
 - After creating or renaming a proposal, run `bun run ai-planning/validate-proposals.ts` and resolve any reported numbering errors.
 - The validator checks filenames, duplicate numbers, and gaps; it does not verify chronological creation order.
 
-## Local magic-link login URLs
+## Local HTTPS development environment
 
-To run the local service behind HTTPS and generate a development sign-in URL:
+Use `./scripts/dev-environment.sh start` to detect the current branch, create or reuse its `4917-<branch>.rmdev.uk` Cloudflare Tunnel, choose free local API and Vite ports, set the local auth/origin environment, seed the development accounts, and start the services. It requires `cloudflared` installed and authenticated, and `rmdev.uk` active in Cloudflare DNS. The script stores local logs and process state in the ignored `.dev-environment/` directory.
 
-1. Build the local runtime once with `npm --prefix web/local run build:runtime` (install dependencies first with `npm --prefix web/local ci` and `npm --prefix web/browser ci` if needed).
-2. Start ngrok against the IPv4 loopback listener: `ngrok http http://127.0.0.1:8000`. Copy its HTTPS URL. Use `127.0.0.1` explicitly because the service listens there; `localhost` can resolve to IPv6 and reach a different local service.
-3. Start the service with email auth enabled and the exact ngrok origin:
-
-   ```sh
-   P18_PUBLIC_ORIGIN=https://<ngrok-host> P18_EMAIL_AUTH_ENABLED=true npm --prefix web/local start
-   ```
-
-   Keep both ngrok and the service running. Start Mailpit with `npm --prefix web/local run mailpit` if testing the login form's email delivery.
-4. Seed the verified local fixtures and generate a five-minute, single-use URL for one of them:
-
-   ```sh
-   P18_PUBLIC_ORIGIN=https://<ngrok-host> npm --prefix web/local run auth:seed-dev-users
-   P18_PUBLIC_ORIGIN=https://<ngrok-host> npm --prefix web/local run auth:magic-link -- --email new-volunteer@example.test
-   ```
-
-   The magic-link command prints the URL. Open it using the same HTTPS origin. These commands use the local profile and local SQLite database; they do not send the generated link by email.
-   For browser sign-in, use the login page's **Get a development link (no email)** button instead. Select a seeded fixture; opening the resulting link signs that account into the browser. No guest session is created or linked. This local-only shortcut is limited to seeded accounts and can be disabled with `P18_DEV_MAGIC_LINKS_ENABLED=false`.
+Use `./scripts/dev-environment.sh status` to inspect the running environment and `./scripts/dev-environment.sh stop` to stop only the services launched for this worktree. To print a short-lived link for a seeded local account with the correct HTTPS callback, run `./scripts/dev-environment.sh magic-link --email new-volunteer@example.test`. The login page also provides **Get a development link (no email)**. These local shortcuts use seeded test identities and should not be used with real accounts or real data.

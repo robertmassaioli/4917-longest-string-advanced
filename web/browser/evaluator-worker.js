@@ -580,10 +580,15 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   // 21-word tile summaries (352 KiB in round-profiling mode), 8 MiB compacted records, and 4,096 groups.
   // Those sizes fit the WebGPU default storage binding limits while keeping
   // progress/cancellation responsive between batches.
-  const batchSize = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
+  const batchLimit = Math.max(1024, Math.min(WIDE_GPU_MAX_BATCH_SIZE,
     Math.floor(Number(requestedBatchSize) || WIDE_GPU_MAX_BATCH_SIZE)));
+  // Start with a short calibration batch, then grow toward a 7.5 second
+  // end-to-end batch. This keeps progress responsive without yielding inside
+  // the compute shader. `requestedBatchSize` remains an upper bound.
+  const targetBatchMs = 7_500;
+  let batchSize = Math.min(batchLimit, 1_024);
   const totals = createUnitTotals();
-  const maxBatchLayout = wideGpuBatchLayout(batchSize, tracePerformanceEnabled);
+  const maxBatchLayout = wideGpuBatchLayout(batchLimit, tracePerformanceEnabled);
   const summaryBytes = maxBatchLayout.summaryBytes;
   const scanBytes = maxBatchLayout.scanBytes;
   let searchUniform, tileUniform, candidateResults, candidateIds, tileSummaries, summaryReadback;
@@ -658,14 +663,14 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   let started = 0;
   let completedCandidates = 0n;
   let phase = "preparing";
-  let lastProgressAt = 0;
+  let lastHeartbeatAt = 0;
   const reportProgress = (heartbeat = false) => {
     const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
     self.postMessage({ type: "solve-progress", completed: completedCandidates.toString(), total: (end - start).toString(),
       backend: "webgpu", phase, heartbeat, elapsedSeconds,
       rate: Math.round(Number(completedCandidates) / elapsedSeconds), gpuCandidates, gpuFallbackCandidates,
       gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs });
-    lastProgressAt = performance.now();
+    if (heartbeat) lastHeartbeatAt = performance.now();
   };
   try {
     const shaderText = await gpuTimeout(fetch(new URL("./solver-search-wide-tiled.wgsl", import.meta.url)).then(response => {
@@ -682,14 +687,14 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       compute: { module: shader, entryPoint: "search", constants: { PROFILE_FLOYD_ROUNDS: tracePerformanceEnabled ? 1 : 0 } } });
     searchUniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     tileUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    candidateResults = device.createBuffer({ size: batchSize * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    candidateIds = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    candidateResults = device.createBuffer({ size: batchLimit * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    candidateIds = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     tileSummaries = device.createBuffer({ size: summaryBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
     summaryReadback = device.createBuffer({ size: summaryBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     bestScores = device.createBuffer({ size: 16 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     scanData = device.createBuffer({ size: scanBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
-    compactRecords = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    compactReadback = device.createBuffer({ size: batchSize * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    compactRecords = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    compactReadback = device.createBuffer({ size: batchLimit * 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     scanReadback = device.createBuffer({ size: scanBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const searchBind = device.createBindGroup({ layout: pipelines.search.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: searchUniform } },
@@ -818,15 +823,16 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
 
     const total = end - start;
     started = performance.now();
-    lastProgressAt = started;
+    lastHeartbeatAt = started;
     const heartbeatMs = Math.max(10, Math.min(10_000, Number(progressIntervalMs) || 10_000));
     heartbeatTimer = setInterval(() => {
-      if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
+      if (performance.now() - lastHeartbeatAt >= heartbeatMs) reportProgress(true);
     }, Math.min(1_000, heartbeatMs));
     for (let batchStart = start; batchStart < end;) {
       gpuBatchIndex++;
       const batchTrace = traceStart("WebGPU batch host processing");
       const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
+      const batchStartedAt = performance.now();
       phase = "webgpu-batch";
       const result = await dispatchSearch(batchStart, count);
       if (result.stop) return { [result.stop]: true };
@@ -878,7 +884,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       completedCandidates += BigInt(count);
       batchStart += BigInt(count);
       phase = "webgpu-batch";
-      if (performance.now() - lastProgressAt >= heartbeatMs) reportProgress(true);
+      const batchElapsedMs = Math.max(1, performance.now() - batchStartedAt);
+      const growthFactor = Math.max(0.5, Math.min(8, targetBatchMs / batchElapsedMs));
+      batchSize = Math.max(1024, Math.min(batchLimit, Math.floor(count * growthFactor)));
+      reportProgress(performance.now() - lastHeartbeatAt >= heartbeatMs);
       await new Promise(resolve => setTimeout(resolve, 0));
       traceEnd(batchTrace);
     }
@@ -1066,14 +1075,14 @@ self.onmessage = async ({ data }) => {
     }
     let gpu = null;
     if (data.backend !== "cpu") {
-      try { gpu = await tryGpu(data.id, data.length, data.gpuBudget); }
+      try { gpu = await tryGpu(data.id, data.length, data.gpuBudget ?? 256); }
       catch (error) { gpu = { available: false, reason: error.message }; }
     }
     if (gpu?.available && gpu.status !== 2 && gpu.status !== 3) {
       self.postMessage({ type: "result", backend: "webgpu", ...gpu });
       return;
     }
-    const cpu = await runCpu(data.id, data.length, data.cpuBudget);
+    const cpu = await runCpu(data.id, data.length, data.cpuBudget ?? 10_000);
     if (!cpu.cancelled) self.postMessage({ type: "result", backend: "wasm", gpu, ...cpu });
   } catch (error) {
     self.postMessage({ type: "error", message: error?.stack || String(error) });

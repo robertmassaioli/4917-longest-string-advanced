@@ -95,6 +95,18 @@ test("unit result canonicalizes all tied winners in deterministic ID order", () 
   assert.deepEqual(parsed.outcomes, { halted: "2", cycled: "0", pruned: "0", errors: "0" });
 });
 
+test("unit result may have halted candidates but no retained winners", () => {
+  // The worker can omit halts below the long-program winner score threshold
+  // while keeping exhaustive outcome accounting.
+  const longAssignment = { ...assignment, length: 16, interval: { startId: "0", endId: "100" } };
+  const parsed = parseCanonicalUnitResult(result({
+    outcomes: { halted: "2", cycled: "0", pruned: "98", errors: "0" },
+    winnersByLength: {},
+  }), longAssignment);
+  assert.deepEqual(parsed.winnersByLength, {});
+  assert.equal(parsed.outcomes.halted, "2");
+});
+
 test("unit result rejects duplicate, out-of-range, and wrong-length winners", () => {
   assert.throws(() => parseCanonicalUnitResult(result({ winnersByLength: { "2": {
     bestScore: "9", winners: [{ id: "14" }, { id: "14" }],

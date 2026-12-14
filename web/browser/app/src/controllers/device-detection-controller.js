@@ -5,10 +5,13 @@ const CALIBRATION_LENGTH = 4;
 const CALIBRATION_TIMEOUT_MS = 15_000;
 const SPEED_TEST_LENGTH = 6;
 const SPEED_TEST_BACKEND_SECONDS = 30;
+const SPEED_TEST_WASM_SHORT_SECONDS = 10;
+const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
+const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
 let length16GpuSampleIndex = 0n;
 
 function workerErrorFromMessage(message) {
@@ -23,17 +26,21 @@ function workerErrorFromMessage(message) {
   return error;
 }
 
-function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup = false }) {
+function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup = false, fullRange = false }) {
   return new Promise((resolve, reject) => {
-    const prefixStart = 0x18ae41fn << 36n;
-    const suffixSize = 1n << 36n;
-    const suffixStart = (length16GpuSampleIndex++ * LENGTH16_GPU_SAMPLE_SIZE) % suffixSize;
+    const prefixStart = BigInt("0xdeadbee") << 36n;
+    // The speed comparison runs one real 7/9 assignment so the worker and GPU
+    // stay alive for the timed window and reach the production batch size. The
+    // separate capability check stays short and only verifies initialization.
+    const sampleSize = fullRange ? LENGTH16_GPU_SUFFIX_SIZE : LENGTH16_GPU_SAMPLE_SIZE;
+    const suffixStart = fullRange ? 0n
+      : (length16GpuSampleIndex++ * LENGTH16_GPU_SAMPLE_SIZE) % LENGTH16_GPU_SUFFIX_SIZE;
     const startId = prefixStart + suffixStart;
-    const endId = startId + LENGTH16_GPU_SAMPLE_SIZE;
+    const endId = startId + sampleSize;
     const assignment = {
       protocolVersion: 3,
       kind: "assigned-interval",
-      jobId: `device-check-length16-${length16GpuSampleIndex}`,
+      jobId: `device-check-length16-${fullRange ? "full-range" : length16GpuSampleIndex}`,
       campaignId: "device-check-length16",
       runId: "device-check-length16",
       length: 16,
@@ -59,11 +66,11 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
     worker.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
         onProgress?.("webgpu", { ...data, processed: Number(data.completed), total: Number(data.total),
-          backend: "webgpu", sampleKind: "assigned length-16 range" });
+          backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe" });
       } else if (data.type === "solve-result") {
         const elapsedSeconds = data.benchmarkElapsedSeconds;
         const candidates = data.benchmarkCandidateCount;
-        finish(resolve, { backend: "webgpu", sampleKind: "assigned length-16 range",
+        finish(resolve, { backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe",
           length: 16, rate: data.benchmarkCandidatesPerSecond, elapsedSeconds, candidates });
       } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
       else if (data.type === "solve-cancelled" || data.type === "solve-time-expired")
@@ -79,9 +86,9 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
 }
 
 function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, timeoutMs = CALIBRATION_TIMEOUT_MS,
-  WorkerImpl, onProgress, signal, warmup = false }) {
+  WorkerImpl, onProgress, signal, warmup = false, fullGpuRange = false }) {
   if (backend === "webgpu" && length === 16)
-    return runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup });
+    return runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup, fullRange: fullGpuRange });
   return new Promise((resolve, reject) => {
     const workers = [];
     const progress = new Map();
@@ -144,11 +151,20 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
   });
 }
 
-async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1 }) {
-  // Exercise module loading, pipeline setup and the evaluator once before timing.
-  await runBenchmark({ backend, workerCount, length: backend === "webgpu" ? 16 : 1,
-    timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
+async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1,
+  comparisonRate = null, shortDurationSeconds = SPEED_TEST_WASM_SHORT_SECONDS }) {
+  // CPU startup calibration uses a short search. WebGPU instead does its setup
+  // as part of one long assigned-range run, matching real work and avoiding a
+  // second worker/device initialization immediately before measurement.
+  if (backend !== "webgpu") {
+    await runBenchmark({ backend, workerCount, length: 1,
+      timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
+  }
   let measuredSeconds = 0;
+  const measurementStartedAt = performance.now();
+  const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
+  let targetDurationSeconds = comparisonRate > 0
+    ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
   let candidates = 0;
   let evaluator = "";
   let latestRate = 0;
@@ -169,84 +185,122 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
       nextGraphSampleSeconds += SPEED_TEST_GRAPH_SAMPLE_SECONDS;
     }
   };
+  const considerWasmDuration = (currentRate, elapsedSeconds) => {
+    if (backend === "webgpu" || !(comparisonRate > 0) || targetDurationSeconds >= durationSeconds
+      || elapsedSeconds < targetDurationSeconds) return;
+    const significantlySlower = currentRate * SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO <= comparisonRate;
+    targetDurationSeconds = significantlySlower ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
+  };
   const report = (extra = {}) => onProgress?.({ backend, evaluator, measuredSeconds,
-    durationSeconds, candidates, rate: latestRate, history: [...graphBuffer], ...extra });
+    durationSeconds: targetDurationSeconds, candidates, rate: latestRate, history: [...graphBuffer], ...extra });
   let smoothedSampleRate = null;
-  while (measuredSeconds < durationSeconds) {
-    if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
-    const sampleAbort = new AbortController();
-    const abortFromCaller = () => sampleAbort.abort();
-    signal?.addEventListener("abort", abortFromCaller, { once: true });
-    let latestProgress = null;
-    let previousProgress = null;
-    let reachedDuration = false;
-    try {
-      highestSearchLength = Math.max(highestSearchLength, searchLength);
-      const sample = await runBenchmark({
-        backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
-        workerCount, WorkerImpl, signal: sampleAbort.signal,
-        onProgress: (_workerBackend, progress) => {
-          latestProgress = progress;
-          if (previousProgress) {
-            const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
-            const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
-            if (elapsedDelta > 0 && candidateDelta >= 0) {
-              const intervalRate = candidateDelta / elapsedDelta;
-              smoothedSampleRate = smoothedSampleRate === null ? intervalRate
-                : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
-              latestRate = Math.round(smoothedSampleRate);
+  let activeSampleAbort = null;
+  let latestSampleCandidates = 0;
+  let activeSampleReachedDuration = false;
+  const clockTimer = setInterval(() => {
+    const elapsed = elapsedSinceStart();
+    considerWasmDuration(latestRate, elapsed);
+    measuredSeconds = Math.min(elapsed, targetDurationSeconds);
+    recordPoint(measuredSeconds, latestRate);
+    report({ measuredSeconds, candidates: candidates + latestSampleCandidates, rate: latestRate });
+    if (elapsed >= targetDurationSeconds) {
+      activeSampleReachedDuration = true;
+      activeSampleAbort?.abort();
+    }
+  }, SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000);
+  report();
+  try {
+    while (measuredSeconds < targetDurationSeconds) {
+      if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
+      const sampleAbort = new AbortController();
+      activeSampleAbort = sampleAbort;
+      activeSampleReachedDuration = false;
+      latestSampleCandidates = 0;
+      const sampleStartedAt = elapsedSinceStart();
+      const abortFromCaller = () => sampleAbort.abort();
+      signal?.addEventListener("abort", abortFromCaller, { once: true });
+      let latestProgress = null;
+      let previousProgress = null;
+      try {
+        highestSearchLength = Math.max(highestSearchLength, searchLength);
+        const sample = await runBenchmark({
+          backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
+          workerCount, WorkerImpl, signal: sampleAbort.signal, fullGpuRange: backend === "webgpu",
+          onProgress: (_workerBackend, progress) => {
+            latestProgress = progress;
+            if (previousProgress) {
+              const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
+              const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
+              if (elapsedDelta > 0 && candidateDelta >= 0) {
+                const intervalRate = candidateDelta / elapsedDelta;
+                smoothedSampleRate = smoothedSampleRate === null ? intervalRate
+                  : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
+                latestRate = Math.round(smoothedSampleRate);
+              }
             }
-          }
-          previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
-          const totalProgressSeconds = measuredSeconds + (progress.elapsedSeconds ?? 0);
-          evaluator = progress.backend ?? evaluator;
-          if (smoothedSampleRate !== null) recordPoint(totalProgressSeconds, latestRate);
-          report({ measuredSeconds: Math.min(totalProgressSeconds, durationSeconds),
-            candidates: candidates + (progress.processed ?? 0), rate: latestRate });
-          if (totalProgressSeconds >= durationSeconds) {
-            reachedDuration = true;
-            sampleAbort.abort();
-          }
-        },
-      });
-      evaluator = sample.backend;
-      const remaining = durationSeconds - measuredSeconds;
-      const measured = Math.min(sample.elapsedSeconds, remaining);
-      measuredSeconds += measured;
-      candidates += sample.elapsedSeconds > remaining ? Math.round(sample.rate * measured) : sample.candidates;
-      if (!latestProgress) latestRate = sample.rate;
-    recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
-    if (measuredSeconds >= durationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(durationSeconds.toFixed(2))) {
-      graphBuffer.push({ elapsedSeconds: Number(durationSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
-    }
-      report();
-      if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
-        searchLength++;
-    } catch (error) {
-      if (!reachedDuration) throw error;
-      const remaining = durationSeconds - measuredSeconds;
-      const elapsed = latestProgress?.elapsedSeconds ?? 0;
-      measuredSeconds += Math.min(elapsed, remaining);
-      candidates += elapsed > remaining
-        ? Math.round((latestProgress?.rate ?? 0) * remaining)
-        : latestProgress?.processed ?? 0;
-      evaluator = latestProgress?.backend ?? evaluator;
-      recordPoint(measuredSeconds, latestRate);
-      if (measuredSeconds >= durationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(durationSeconds.toFixed(2))) {
-        graphBuffer.push({ elapsedSeconds: Number(durationSeconds.toFixed(2)), candidatesPerSecond: latestRate });
+            previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
+            const totalProgressSeconds = elapsedSinceStart();
+            latestSampleCandidates = progress.processed ?? 0;
+            evaluator = progress.backend ?? evaluator;
+            if (smoothedSampleRate === null) latestRate = Math.round(progress.rate ?? 0);
+            recordPoint(totalProgressSeconds, latestRate);
+            considerWasmDuration(latestRate, totalProgressSeconds);
+            report({ measuredSeconds: Math.min(totalProgressSeconds, targetDurationSeconds),
+              candidates: candidates + (progress.processed ?? 0), rate: latestRate });
+            if (totalProgressSeconds >= targetDurationSeconds) {
+              activeSampleReachedDuration = true;
+              sampleAbort.abort();
+            }
+          },
+        });
+        activeSampleAbort = null;
+        evaluator = sample.backend;
+        const elapsed = elapsedSinceStart() - sampleStartedAt;
+        considerWasmDuration(sample.rate, elapsedSinceStart());
+        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
+        const measured = Math.min(elapsed, remaining);
+        measuredSeconds = Math.min(sampleStartedAt + measured, targetDurationSeconds);
+        candidates += elapsed > remaining || measured < sample.elapsedSeconds
+          ? Math.round(sample.rate * measured) : sample.candidates;
+        latestSampleCandidates = 0;
+        if (!latestProgress) latestRate = sample.rate;
+        recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
+        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
+          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
+        }
+        report();
+        if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
+          searchLength++;
+      } catch (error) {
+        if (!activeSampleReachedDuration) throw error;
+        const elapsed = Math.max(0, elapsedSinceStart() - sampleStartedAt);
+        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
+        measuredSeconds = Math.min(sampleStartedAt + elapsed, targetDurationSeconds);
+        candidates += elapsed > remaining
+          ? Math.round((latestProgress?.rate ?? 0) * remaining)
+          : latestProgress?.processed ?? 0;
+        latestSampleCandidates = 0;
+        evaluator = latestProgress?.backend ?? evaluator;
+        recordPoint(measuredSeconds, latestRate);
+        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
+          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestRate });
+        }
+        report();
+      } finally {
+        activeSampleAbort = null;
+        signal?.removeEventListener("abort", abortFromCaller);
       }
-      report();
-    } finally {
-      signal?.removeEventListener("abort", abortFromCaller);
     }
+  } finally {
+    clearInterval(clockTimer);
   }
   return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
     candidates, length: highestSearchLength,
-    sampleKind: backend === "webgpu" ? "assigned length-16 range" : `length-${highestSearchLength} full-space sample`,
+    sampleKind: backend === "webgpu" ? "full 9-nibble suffix range" : `length-${highestSearchLength} full-space sample`,
     history: graphBuffer };
 }
 
-/** Measures each backend serially for 30 seconds of active search work, excluding startup. */
+/** Measures WebGPU first, then WASM; WASM that is at least 2x slower than GPU is capped at 10 seconds. */
 export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, durationSeconds = SPEED_TEST_BACKEND_SECONDS,
   cpuWorkerSetting = "auto", hardwareConcurrency = globalThis.navigator?.hardwareConcurrency,
   secureContext = globalThis.isSecureContext === true } = {}) {
@@ -255,13 +309,21 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
     throw new RangeError("Speed test duration per backend must be between 1 and 30 seconds");
   const results = {};
   const histories = {};
-  const cpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
-  const backends = cpuWorkers > 1 ? ["cpu", "cpu-multicore", "webgpu"] : ["cpu", "webgpu"];
+  const configuredCpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
+  const automaticCpuWorkers = resolveCpuWorkerCount("auto", hardwareConcurrency);
+  // A previous recommendation can save "1" as the selected run setting. Keep
+  // comparing multicore when the machine supports it, or that saved choice
+  // would permanently hide the multicore result on every later speed test.
+  const cpuWorkers = configuredCpuWorkers > 1 ? configuredCpuWorkers : automaticCpuWorkers;
+  const backends = cpuWorkers > 1 ? ["webgpu", "cpu", "cpu-multicore"] : ["webgpu", "cpu"];
   for (const backend of backends) {
     if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
     try {
       results[backend] = await measureBackend(backend, { WorkerImpl, signal, durationSeconds,
-        workerCount: backend === "cpu-multicore" ? cpuWorkers : 1, onProgress: progress => {
+        workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
+        comparisonRate: backend.startsWith("cpu") ? results.webgpu?.rate : null,
+        shortDurationSeconds: SPEED_TEST_WASM_SHORT_SECONDS,
+        onProgress: progress => {
         histories[backend] = progress.history;
         onProgress?.({ ...progress, workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
           histories: { ...histories } });

@@ -1,5 +1,6 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
+import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 
 const CAPABILITIES = [
   ["accounts.grant_admin", "Grant administrator role"],
@@ -13,8 +14,9 @@ const CAPABILITIES = [
 ];
 
 export async function loadAdminOverview() {
-  const response = await fetch("/api/admin/overview", { credentials: "same-origin", cache: "no-store" });
-  const body = await response.json().catch(() => ({}));
+  const url = "/api/admin/overview";
+  const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+  const body = await parseJsonApiResponse(response, { url, fallback: {} });
   if (!response.ok) {
     const error = new Error(body?.error || `Server returned ${response.status}`);
     error.status = response.status;
@@ -26,7 +28,7 @@ export async function loadAdminOverview() {
 async function adminRequest(url, init = {}) {
   const response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...init,
     headers: { "Content-Type": "application/json", ...init.headers } });
-  const body = response.status === 204 ? null : await response.json().catch(() => null);
+  const body = await parseJsonApiResponse(response, { url, method: init.method ?? "GET" });
   if (!response.ok) {
     const error = new Error(body?.error || `Request failed (${response.status})`);
     error.status = response.status;
@@ -116,6 +118,52 @@ function Metric({ label, value, hint }) {
   return <article className="admin-metric"><span>{label}</span><strong>{value ?? "—"}</strong>{hint && <small>{hint}</small>}</article>;
 }
 
+function GeneralizedCoverage({ campaignId }) {
+  const [items, setItems] = React.useState([]);
+  const [cursor, setCursor] = React.useState(null);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [candidatePages, setCandidatePages] = React.useState({});
+  const load = async (next = null, append = false) => {
+    setLoading(true); setError("");
+    try {
+      const query = new URLSearchParams({ limit: "10" });
+      if (next) query.set("cursor", next);
+      const result = await adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/generalized-coverage?${query}`);
+      setItems(current => append ? [...current, ...(result.items || [])] : result.items || []);
+      setCursor(result.nextCursor || null);
+    } catch (exception) { setError(exception.message || "Coverage could not be loaded."); }
+    finally { setLoading(false); }
+  };
+  React.useEffect(() => { setItems([]); setCandidatePages({}); void load(); }, [campaignId]);
+  const showFamily = async (coverageId, length) => {
+    const key = `${coverageId}:${length}`;
+    try {
+      const query = new URLSearchParams({ length: String(length), limit: "20", offset: "0" });
+      const result = await adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/generalized-coverage/${encodeURIComponent(coverageId)}/candidates?${query}`);
+      setCandidatePages(current => ({ ...current, [key]: result.items || [] }));
+    } catch (exception) { setError(exception.message || "Candidate IDs could not be loaded."); }
+  };
+  return <section className="admin-card"><p className="eyebrow">SERVER COVERAGE</p><h2>Generalized candidate families</h2>
+    <p>Each row records a screened range compactly. Length counts and candidate IDs are derived from the exact represented interval; only halted families that meet the length threshold can compete with the current verified best.</p>
+    {error && <p role="alert" className="admin-muted">{error}</p>}
+    {items.map(item => <details className="admin-coverage-item" key={item.coverageId}>
+      <summary><strong>{item.termination === "halted" ? `Halted · ${item.outputCharacters} output` : "Exact cycle"}</strong><span>{item.rangeStart}–{item.rangeEnd}</span><small>{item.proofId}</small></summary>
+      <p>Representative {item.representativeId} · {item.steps} steps · screened {new Date(item.screenedAt).toLocaleString()}</p>
+      <div className="admin-coverage-families">{item.families.map(family => <div key={family.effectiveLength}>
+        <span>Length {family.effectiveLength}</span><strong>{family.candidateCount} candidates</strong>
+        <small>{family.winnerEligible ? family.competitive ? "Competitive with current best" : "Eligible; below current best" : "Not winner eligible"}</small>
+        {family.firstCandidateId && <><code>First ID {family.firstCandidateId}</code><button type="button" className="button button-quiet" onClick={() => void showFamily(item.coverageId, family.effectiveLength)}>Show first IDs</button>
+          {candidatePages[`${item.coverageId}:${family.effectiveLength}`] && <code>{candidatePages[`${item.coverageId}:${family.effectiveLength}`].join(", ")}</code>}</>}
+      </div>)}</div>
+    </details>)}
+    {items.length === 0 && !loading && <p className="admin-muted">No generalized coverage has been recorded yet.</p>}
+    <div className="admin-actions"><button className="button button-quiet" disabled={loading} onClick={() => void load()}>Refresh coverage</button>
+      {cursor && <button className="button button-quiet" disabled={loading} onClick={() => void load(cursor, true)}>Load older coverage</button>}
+      {loading && <span role="status">Loading coverage…</span>}</div>
+  </section>;
+}
+
 function CampaignOperations({ overview, refresh }) {
   const campaigns = Array.isArray(overview?.campaigns) ? overview.campaigns : [];
   const [selectedId, setSelectedId] = React.useState(campaigns[0]?.campaignId || "");
@@ -127,11 +175,24 @@ function CampaignOperations({ overview, refresh }) {
   const [preview, setPreview] = React.useState(null);
   const [resetConfirmation, setResetConfirmation] = React.useState("");
   const [resetReason, setResetReason] = React.useState("");
+  const [rangeTarget, setRangeTarget] = React.useState(String(campaign?.readyInventory?.target ?? 100));
+  const [rangeTargetReason, setRangeTargetReason] = React.useState("");
   const allowed = capability => capabilities.has(capability);
   const campaignId = campaign?.campaignId;
+  React.useEffect(() => { setRangeTarget(String(campaign?.readyInventory?.target ?? 100)); }, [campaignId, campaign?.readyInventory?.target]);
   const sendDispatch = async paused => {
     if (!campaignId || !reason.trim()) return;
     await api.run(() => adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/dispatch`, { method: "POST", body: JSON.stringify({ paused, reason: reason.trim() }) }), paused ? "Dispatch paused." : "Dispatch resumed.");
+    await refresh();
+  };
+  const saveRangeTarget = async () => {
+    if (!campaignId) return;
+    const target = Number(rangeTarget);
+    if (!Number.isSafeInteger(target) || target < 10 || target > 10000) return;
+    if (!rangeTargetReason.trim() || !campaign?.readyInventory?.targetVersion) return;
+    await api.run(() => adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/ready-range-target`, { method: "POST", body: JSON.stringify({ target,
+      expectedVersion: campaign.readyInventory.targetVersion, reason: rangeTargetReason.trim() }) }), "Ready range target saved.");
+    setRangeTargetReason("");
     await refresh();
   };
   const requestPreview = async () => {
@@ -152,8 +213,24 @@ function CampaignOperations({ overview, refresh }) {
         <section className="admin-card"><p className="eyebrow">DISPATCH</p><h2>Campaign availability</h2><p>Pause dispatch to stop new candidate assignments. Existing leases remain active unless the service reports otherwise.</p><div className="admin-inline-meta"><span>Current state</span><strong>{campaign.status || "Unknown"}</strong></div>
           {allowed("campaign.manage") ? campaignOperationsSupported ? <><label className="field">Reason for this change<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} required placeholder="Add an operational reason"/></label><div className="admin-actions"><button className="button button-secondary" disabled={api.pending || !reason.trim()} onClick={() => void sendDispatch(true)}>Pause dispatch</button><button className="button button-quiet" disabled={api.pending || !reason.trim()} onClick={() => void sendDispatch(false)}>Resume dispatch</button></div></> : <p className="admin-muted" role="status">Dispatch controls are unavailable until campaign lifecycle operations are implemented by the service.</p> : <p className="admin-muted">Your account does not have campaign.manage.</p>}
         </section>
+        {campaign.length === 16 && <section className="admin-card"><p className="eyebrow">READY INVENTORY</p><h2>Prepared candidate ranges</h2><p>A background WASM worker screens ranges before they are offered to contributors. If the queue is empty, new requests wait while screening continues.</p>
+          <div className="admin-inline-meta"><span>Ready now</span><strong>{campaign.readyInventory?.readyRanges ?? "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Inventory state</span><strong>{campaign.readyInventory?.inventoryStatus ?? "Unknown"}</strong></div>
+          <div className="admin-inline-meta"><span>Ranges below target</span><strong>{campaign.readyInventory?.deficit ?? "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Active screening slots</span><strong>{campaign.readyInventory?.reservedScreeningSlots ?? "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Generalized ranges</span><strong>{campaign.readyInventory?.generalizedRanges ?? "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Generalized candidates covered</span><strong>{campaign.readyInventory?.generalizedCandidates ?? "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Worker status</span><strong>{campaign.readyInventory?.screening?.status ?? "Unknown"}</strong></div>
+          <div className="admin-inline-meta"><span>Last representative time</span><strong>{campaign.readyInventory?.screening?.lastLatencyMs == null ? "—" : `${campaign.readyInventory.screening.lastLatencyMs} ms`}</strong></div>
+          <div className="admin-inline-meta"><span>Last completed screening</span><strong>{campaign.readyInventory?.screening?.lastScreenedAt ? new Date(campaign.readyInventory.screening.lastScreenedAt).toLocaleString() : "—"}</strong></div>
+          <div className="admin-inline-meta"><span>Oldest active claim</span><strong>{campaign.readyInventory?.screening?.oldestClaimAgeMs == null ? "—" : `${Math.round(campaign.readyInventory.screening.oldestClaimAgeMs / 1000)} s`}</strong></div>
+          <div className="admin-inline-meta"><span>Screening attempts / timeouts</span><strong>{campaign.readyInventory?.screening ? `${campaign.readyInventory.screening.attempts} / ${campaign.readyInventory.screening.timeouts}` : "—"}</strong></div>
+          {campaign.readyInventory?.screening?.lastError && <p className="admin-muted" role="status">Last screening issue: {campaign.readyInventory.screening.lastError}. Its full range was returned to the ready queue.</p>}
+          {allowed("campaign.manage") ? <><label className="field">Ready range target (10–10,000)<input type="number" min="10" max="10000" step="1" value={rangeTarget} onChange={event => setRangeTarget(event.target.value)}/></label><label className="field">Reason for this change<input value={rangeTargetReason} onChange={event => setRangeTargetReason(event.target.value)} minLength={3} maxLength={500} placeholder="Explain why the inventory target is changing"/></label><p className="admin-muted">Lowering the target keeps ready ranges and pauses new claims until ready ranges plus active screening claims falls below the new target. The edit saves against version {campaign.readyInventory?.targetVersion ?? "—"}; refresh and retry if another administrator changed it first.</p><button className="button button-secondary" disabled={api.pending || !rangeTargetReason.trim() || Number(rangeTarget) < 10 || Number(rangeTarget) > 10000} onClick={() => void saveRangeTarget()}>Save inventory target</button></> : <p className="admin-muted">Your account does not have campaign.manage.</p>}
+        </section>}
         <section className="admin-card"><p className="eyebrow">SERVICE HEALTH</p><h2>Validation and workers</h2><p>Service health is informational and does not certify that campaign work is complete or independently verified.</p><div className="health-list">{Object.entries(campaign.serviceHealth || {}).map(([name, health]) => <div key={name}><span>{name}</span><strong>{typeof health === "string" ? health : health?.status || "Unknown"}</strong>{health?.checkedAt && <small>{new Date(health.checkedAt).toLocaleString()}</small>}</div>)}{!Object.keys(campaign.serviceHealth || {}).length && <p className="admin-muted">Health information is not available from this service.</p>}</div>{allowed("validation.read") && <p className="admin-muted">Pending validation: {campaign.pendingReviews ?? "not reported"}</p>}</section>
       </div>
+      {campaign.length === 16 && allowed("campaign.manage") && <GeneralizedCoverage campaignId={campaignId}/>}
       <section className="admin-card admin-danger-zone"><p className="eyebrow">DANGER ZONE</p><h2>Reset campaign results</h2><p>A reset clears campaign results and progress, then starts a new generation. Accounts, sessions, trust decisions, roles, and audit history are retained. A reset preview from the service is required before execution.</p>
         {allowed("campaign.reset") ? campaignOperationsSupported ? <><label className="field">Reason for reset<input value={resetReason} onChange={event => setResetReason(event.target.value)} maxLength={500} placeholder="Explain why this campaign must be reset"/></label><button className="button button-stop" disabled={api.pending || !resetReason.trim()} onClick={() => void requestPreview()}>Preview reset</button>
           {preview && <div className="reset-preview"><h3>Review reset preview</h3><p>{preview.summary || "The server returned this reset preview."}</p>{Array.isArray(preview.counts) ? <ul>{preview.counts.map(count => <li key={count.category}><span>{count.category}</span><strong>{count.count}</strong></li>)}</ul> : <pre>{JSON.stringify(preview.counts || preview.records || {}, null, 2)}</pre>}<p>Retained: {Array.isArray(preview.retained) ? preview.retained.join(", ") : preview.retained || "The server will report retained records."}</p><label className="field">Type <strong>{campaign.name || campaignId}</strong> to confirm<input value={resetConfirmation} onChange={event => setResetConfirmation(event.target.value)} autoComplete="off"/></label><button className="button button-stop" disabled={api.pending || resetConfirmation !== (campaign.name || campaignId)} onClick={() => void executeReset()}>Execute campaign reset</button></div>}</> : <p className="admin-muted" role="status">Reset controls are unavailable until campaign reset and its preview safeguards are implemented by the service.</p> : <p className="admin-muted">Your account does not have campaign.reset.</p>}

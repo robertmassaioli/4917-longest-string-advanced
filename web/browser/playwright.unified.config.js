@@ -32,10 +32,10 @@ const projects = [
   },
   {
     name: "service",
-    testDir: "./e2e",
-    fullyParallel: false,
-    timeout: 30_000,
-    grepInvert: /@webgpu/,
+    testDir: "./app/e2e",
+    fullyParallel: true,
+    workers: 2,
+    timeout: 20_000,
     use: { baseURL: serviceOrigin },
   },
   {

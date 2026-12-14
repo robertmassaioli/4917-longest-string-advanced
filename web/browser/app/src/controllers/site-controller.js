@@ -1,8 +1,11 @@
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
+import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSpeedTest } from "../../../speed-test-storage.js";
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
   PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
+import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
+import { parseJsonApiResponse } from "./api-response-log.js";
 
 const initialState = {
   account: { state: "loading" },
@@ -17,6 +20,12 @@ const initialState = {
 
 export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, onDeviceProgress } = {}) {
   let state = structuredClone(initialState);
+  const savedDeviceCheck = loadLastDeviceCheck();
+  if (savedDeviceCheck) state.device = { state: "complete", result: savedDeviceCheck, error: "", restoredFromStorage: true };
+  const savedSpeedTest = loadLastSpeedTest();
+  if (savedSpeedTest) state.speedTest = { state: "complete", result: savedSpeedTest, error: "", progress: null,
+    histories: { cpu: savedSpeedTest.cpu?.history ?? [], "cpu-multicore": savedSpeedTest.cpuMulticore?.history ?? [],
+      webgpu: savedSpeedTest.gpu?.history ?? [] }, restoredFromStorage: true };
   let listeners = new Set();
   let cancelled = false;
   let deviceCheckAbort;
@@ -25,7 +34,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
   const update = patch => { state = { ...state, ...patch }; notify(); };
   const requestJson = async (url, init) => {
     const response = await fetchImpl(url, { credentials: "same-origin", cache: "no-store", ...init });
-    const body = response.status === 204 ? null : await response.json().catch(() => null);
+    const body = await parseJsonApiResponse(response, { url, method: init?.method ?? "GET" });
     if (!response.ok) {
       const error = new Error(body?.error || `Server returned ${response.status}`);
       error.status = response.status;
@@ -175,15 +184,47 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       return { state: rows.length ? "ready" : "empty", rows };
     } catch (error) { return { state: error.status === 404 || error.status === 503 ? "unavailable" : "error", rows: [] }; }
   };
+  const loadAccountContributions = async accountState => {
+    if (accountState !== "signed-in") return undefined;
+    try {
+      const { body } = await requestJson("/api/account/contributions");
+      const decimalCount = value => Number.isSafeInteger(value) && value >= 0;
+      const campaigns = body?.campaigns;
+      if (!Array.isArray(campaigns) || campaigns.length > 100 || campaigns.some(campaign =>
+        typeof campaign?.campaignId !== "string" || !campaign.campaignId ||
+        !decimalCount(campaign.validatedRanges) || !decimalCount(campaign.awaitingValidationRanges) ||
+        !decimalCount(campaign.needsReviewRanges) || !decimalCount(campaign.rejectedRanges) ||
+        !Array.isArray(campaign.recentRanges) || campaign.recentRanges.length > 10 || campaign.recentRanges.some(range =>
+          typeof range?.prefix !== "string" || !/^[0-9a-f]{7}$/.test(range.prefix) ||
+          !["validated", "checking", "needs-review", "not-accepted"].includes(range.status))))
+        throw new Error("Invalid account contribution response");
+      const normalized = campaigns.map(campaign => ({ ...campaign, recentRanges: campaign.recentRanges }));
+      const validatedRanges = normalized.reduce((sum, campaign) => sum + campaign.validatedRanges, 0);
+      const awaitingValidationRanges = normalized.reduce((sum, campaign) => sum + campaign.awaitingValidationRanges, 0);
+      const needsReviewRanges = normalized.reduce((sum, campaign) => sum + campaign.needsReviewRanges, 0);
+      const rejectedRanges = normalized.reduce((sum, campaign) => sum + campaign.rejectedRanges, 0);
+      return { validatedRanges, awaitingValidationRanges, needsReviewRanges, rejectedRanges, campaigns: normalized };
+    } catch (error) {
+      const errorText = error.status ? `Range details could not be loaded (HTTP ${error.status}: ${error.message}).` :
+        error.message === "Invalid account contribution response" ? "The server returned account range details in an unexpected format." :
+          "The server could not load account range details. Please try again shortly.";
+      return { error: errorText };
+    }
+  };
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot() { return state; },
     async initialize() {
       const [account, campaigns, leaderboard, publicWinners] = await Promise.all([loadAccount(), loadCampaigns(), loadLeaderboard(), loadPublicWinners()]);
       if (cancelled) return;
-      const personalWinners = await loadPersonalWinners(account.state);
+      const [personalWinners, contributionSummary] = await Promise.all([
+        loadPersonalWinners(account.state), loadAccountContributions(account.state),
+      ]);
       if (cancelled) return;
-      update({ account, campaigns, leaderboard, publicWinners, personalWinners });
+      const accountWithContributions = contributionSummary && !contributionSummary.error ? { ...account, contributionSummary,
+        ...(account.processedRanges === undefined ? { processedRanges: contributionSummary.validatedRanges } : {}) } :
+          contributionSummary?.error ? { ...account, contributionSummaryError: contributionSummary.error } : account;
+      update({ account: accountWithContributions, campaigns, leaderboard, publicWinners, personalWinners });
     },
     async refreshLeaderboard() {
       update({ leaderboard: { ...state.leaderboard, state: "loading" } });
@@ -240,8 +281,11 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       deviceCheckAbort = abortController;
       try {
         const result = await runDeviceDetection({ WorkerImpl, onProgress: onDeviceProgress, signal: abortController.signal });
-        if (!cancelled) update({ device: { state: "complete", result, error: "" },
-          unsupported: !result.cpu.available && !result.gpu.available });
+        if (!cancelled) {
+          const persistedResult = saveLastDeviceCheck(result) || result;
+          update({ device: { state: "complete", result: persistedResult, error: "" },
+            unsupported: !result.cpu.available && !result.gpu.available });
+        }
       } catch (error) {
         if (!cancelled && error.name !== "AbortError") update({ device: {
           state: "error", result: null, error: error.message,
@@ -261,36 +305,22 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       try {
         const result = await runSpeedTest({
           WorkerImpl, signal: abortController.signal,
-          cpuWorkerSetting: (() => {
-            try { return JSON.parse(globalThis.localStorage?.getItem("p18-run-configuration-v1") ?? "null")?.cpuWorkers ?? "auto"; }
-            catch { return "auto"; }
-          })(),
+          cpuWorkerSetting: readSavedRunConfiguration()?.cpuWorkers ?? "auto",
           onProgress: progress => { if (!cancelled) update({ speedTest: {
             ...state.speedTest, state: "running", result: null, error: "", progress,
             histories: progress.histories ?? { ...state.speedTest.histories, [progress.backend]: progress.history },
           } }); },
         });
         if (!cancelled) {
-          try { globalThis.localStorage?.setItem("p18-last-speed-test-v1", JSON.stringify(result)); }
-          catch { /* The result remains available in memory for this page. */ }
+          const persistedResult = saveLastSpeedTest(result) || result;
           if (result.recommendedBackend) {
-            try {
-              const key = "p18-run-configuration-v1";
-              const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") ?? {};
-              saved.backend = result.recommendedBackend;
-              if (result.recommendedBackend === "cpu")
-                saved.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
-              saved.recommendedBackend = result.recommendedBackend;
-              globalThis.localStorage?.setItem(key, JSON.stringify(saved));
-              const select = globalThis.document?.querySelector("#solve-backend");
-              if (select) { select.value = result.recommendedBackend; select.dispatchEvent(new Event("change", { bubbles: true })); }
-              if (result.recommendedBackend === "cpu") {
-                const workers = globalThis.document?.querySelector("#solve-cpu-workers");
-                if (workers) { workers.value = saved.cpuWorkers; workers.dispatchEvent(new Event("change", { bubbles: true })); }
-              }
-            } catch { /* The recommendation remains visible if browser storage is unavailable. */ }
+            const saved = readSavedRunConfiguration() ?? {};
+            saveRunConfiguration({ ...saved, backend: result.recommendedBackend,
+              ...(result.recommendedBackend === "cpu" ? {
+                cpuWorkers: result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1",
+              } : {}), recommendedBackend: result.recommendedBackend });
           }
-          update({ speedTest: { state: "complete", result, error: "", progress: null,
+          update({ speedTest: { state: "complete", result: persistedResult, error: "", progress: null,
             histories: { cpu: result.cpu?.history ?? [], "cpu-multicore": result.cpuMulticore?.history ?? [], webgpu: result.gpu?.history ?? [] } } });
           return result;
         }
