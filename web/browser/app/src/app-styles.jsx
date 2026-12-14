@@ -402,7 +402,7 @@ export const AppStyles = createGlobalStyle`
 .uncredited-label{padding:3px 6px;border:1px solid rgba(255,209,102,.25);border-radius:5px;color:#ffd166;font:9px var(--mono);white-space:nowrap}
 .public-winner-row{display:flex;align-items:center;gap:8px;margin:8px 0}
 .public-winner-row .text-link{text-align:left}
-.topbar.account-menu-open{position:relative;z-index:60}
+.topbar.account-menu-open{position:relative;z-index:60;backdrop-filter:none;-webkit-backdrop-filter:none}
 .account-nav{position:relative}
 .account-menu-trigger{display:flex;align-items:center;gap:9px;min-height:44px;padding:4px 9px 4px 4px;border:1px solid transparent;border-radius:13px;background:transparent;color:var(--ink);text-align:left}
 .account-menu-trigger:hover,.account-menu-trigger[aria-expanded=true]{border-color:#52736b;background:#102f33}
@@ -443,7 +443,7 @@ export const AppStyles = createGlobalStyle`
   .account-menu-trigger .account-avatar{width:36px;height:36px}
   .account-trigger-copy,.account-trigger-chevron{display:none}
   .contributor-menu-backdrop{background:rgba(2,13,16,.56)}
-  .contributor-menu{position:fixed;top:auto;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:10px;width:auto;max-height:min(76vh,600px);overflow:auto;padding:15px;border-radius:18px;box-shadow:0 0 0 100vmax rgba(2,13,16,.18),0 18px 54px rgba(0,0,0,.58);animation:contributor-sheet-in .18s ease-out}
+  .contributor-menu{position:fixed;top:auto;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:10px;width:auto;max-height:min(76vh,600px);max-height:min(76dvh,600px);overflow:auto;overscroll-behavior:contain;padding:15px;border-radius:18px;box-shadow:0 0 0 100vmax rgba(2,13,16,.18),0 18px 54px rgba(0,0,0,.58);animation:contributor-sheet-in .18s ease-out}
   @keyframes contributor-sheet-in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
   .contributor-menu-close{position:absolute;top:11px;right:11px;display:grid;place-items:center;width:32px;height:32px;border:1px solid var(--line);border-radius:50%;background:#10282d;color:var(--muted);font-size:20px;line-height:1}
   .contributor-menu-profile{padding:4px 43px 14px 3px}
