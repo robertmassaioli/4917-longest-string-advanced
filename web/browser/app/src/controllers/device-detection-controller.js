@@ -10,7 +10,6 @@ const SPEED_TEST_WASM_SHORT_SECONDS = 10;
 const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
-const PREFIX_REPLAY_GRAPH_WINDOW_SECONDS = 5;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
 const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
@@ -316,7 +315,6 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
     const inFlight = new Map();
     const fixtureStats = new Map();
     const histories = [];
-    const completionEvents = [];
     const suffixCursors = new Map(PREFIX_REPLAY_FIXTURES.map(prefixId => [prefixId, 0n]));
     let settled = false;
     let nextTask = 0;
@@ -327,17 +325,12 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
     let deadlineTimer;
     const elapsed = () => Math.min(durationSeconds, Math.max(0, (performance.now() - startedAt) / 1000));
     const averageRate = elapsedSeconds => Math.floor(completedCandidates / Math.max(0.001, elapsedSeconds));
-    const trailingRate = elapsedSeconds => {
-      const cutoff = elapsedSeconds - PREFIX_REPLAY_GRAPH_WINDOW_SECONDS;
-      while (completionEvents.length && completionEvents[0].elapsedSeconds < cutoff) completionEvents.shift();
-      const completedInWindow = completionEvents.reduce((sum, event) => sum + event.candidates, 0);
-      return Math.floor(completedInWindow / PREFIX_REPLAY_GRAPH_WINDOW_SECONDS);
-    };
     const reportProgress = elapsedSeconds => {
-      // Hide the startup burst and report a trailing wall-clock window instead
-      // of a cumulative average, which naturally spikes on the first block.
-      if (elapsedSeconds < PREFIX_REPLAY_GRAPH_WINDOW_SECONDS) return;
-      const rate = trailingRate(elapsedSeconds);
+      // WASM reports only when a full block completes. Omit startup samples so
+      // the first completion cannot dominate the chart, then plot the same
+      // aggregate completed-candidates-per-wall-second metric as the result.
+      if (elapsedSeconds < 5 || completedBlocks === 0) return;
+      const rate = averageRate(elapsedSeconds);
       histories.push({ elapsedSeconds: Number(elapsedSeconds.toFixed(2)), candidatesPerSecond: rate });
       onProgress?.({ backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
         workerCount, evaluator: "prefix-replay-wasm", measuredSeconds: elapsedSeconds, durationSeconds,
@@ -353,6 +346,9 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
       for (const worker of workers) worker.terminate();
       const elapsedSeconds = Math.max(0.001, elapsed());
       const candidates = completedCandidates;
+      if (completedBlocks && elapsedSeconds >= 5 &&
+          histories.at(-1)?.elapsedSeconds !== Number(elapsedSeconds.toFixed(2)))
+        histories.push({ elapsedSeconds: Number(elapsedSeconds.toFixed(2)), candidatesPerSecond: averageRate(elapsedSeconds) });
       callback(value ?? { backend: workerCount === 1 ? "prefix-replay-single" : "prefix-replay-multicore",
         evaluator: "prefix-replay-wasm", ...(completedBlocks ? { rate: averageRate(elapsedSeconds) }
           : { reason: `No complete prefix replay block finished in ${elapsedSeconds.toFixed(1)} seconds with ${workerCount} worker${workerCount === 1 ? "" : "s"}. Check that prefix-replay-worker.js and its WASM module load successfully; browser console errors may show a worker startup failure.` }), elapsedSeconds,
@@ -403,7 +399,6 @@ function runPrefixReplayBenchmark({ workerCount, WorkerImpl, onProgress, signal,
           completedBlocks++;
           const elapsedSeconds = elapsed();
           completedCandidates += taskCandidates;
-          completionEvents.push({ elapsedSeconds, candidates: taskCandidates });
           reportProgress(elapsedSeconds);
           dispatch(worker);
         };

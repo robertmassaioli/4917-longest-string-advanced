@@ -431,18 +431,24 @@ export function HowItWorksView() {
 function SpeedRateChart({ title, history = [], scale = "linear" }) {
   const points = history.filter(point => Number.isFinite(point.elapsedSeconds) && Number.isFinite(point.candidatesPerSecond));
   if (!points.length) return null;
-  const maxRate = Math.max(...points.map(point => point.candidatesPerSecond), 1);
   const positiveRates = points.map(point => point.candidatesPerSecond).filter(rate => rate > 0);
   const minRate = Math.max(1, positiveRates.length ? Math.min(...positiveRates) : 1);
-  const logMin = Math.log10(minRate);
-  const logMax = Math.max(logMin + 1, Math.log10(maxRate));
+  const maxRate = Math.max(...positiveRates, 1);
+  const rawLogMin = Math.log10(minRate);
+  const rawLogMax = Math.log10(maxRate);
+  const logSpan = Math.max(1, rawLogMax - rawLogMin);
+  const logCenter = (rawLogMin + rawLogMax) / 2;
+  const logMin = logCenter - logSpan / 2;
+  const logMax = logCenter + logSpan / 2;
+  const logAxisMin = 10 ** logMin;
+  const logAxisMax = 10 ** logMax;
   const yForRate = rate => scale === "log"
-    ? 112 - (Math.log10(Math.max(1, rate)) - logMin) / (logMax - logMin) * 82
+    ? rate <= 0 ? 112 : 112 - (Math.log10(rate) - logMin) / (logMax - logMin) * 82
     : 112 - rate / maxRate * 82;
   const coords = points.map(point => `${18 + Math.min(point.elapsedSeconds / 30, 1) * 324},${yForRate(point.candidatesPerSecond)}`);
   const latest = coords.at(-1).split(",").map(Number);
   const formatRate = value => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${(value / 1_000).toFixed(0)}k` : String(Math.round(value));
-  const middleRate = scale === "log" ? Math.sqrt(minRate * maxRate) : maxRate / 2;
+  const middleRate = scale === "log" ? Math.sqrt(logAxisMin * logAxisMax) : maxRate / 2;
   const middleY = yForRate(middleRate);
   return <figure className="speed-rate-chart">
     <figcaption>{title} <span>{formatRate(points.at(-1).candidatesPerSecond)} candidates/s</span></figcaption>
@@ -450,11 +456,11 @@ function SpeedRateChart({ title, history = [], scale = "linear" }) {
       <line x1="18" y1="20" x2="18" y2="112"/><line x1="18" y1="112" x2="342" y2="112"/>
       <line className="speed-chart-gridline" x1="18" y1={middleY} x2="342" y2={middleY}/>
       <text x="18" y="132">0s</text><text x="342" y="132" textAnchor="end">30s</text>
-      <text x="15" y="15" textAnchor="start">{formatRate(maxRate)}</text>
-      {scale === "log" && <><text x="15" y="110" textAnchor="start">{formatRate(minRate)}</text><text x="15" y={middleY - 2} textAnchor="start">{formatRate(middleRate)}</text></>}
+      <text x="15" y="15" textAnchor="start">{formatRate(scale === "log" ? logAxisMax : maxRate)}</text>
+      {scale === "log" && <><text x="15" y="110" textAnchor="start">{formatRate(logAxisMin)}</text><text x="15" y={middleY - 2} textAnchor="start">{formatRate(middleRate)}</text></>}
       <polyline points={coords.join(" ")}/><circle cx={latest[0]} cy={latest[1]} r="3.5"/>
     </svg>
-    <small>{scale === "log" ? "Log scale · trailing 5-second rate; equal vertical steps represent equal rate multiples" : "Search throughput over the timed phase"}</small>
+    <small>{scale === "log" ? "Log scale · average completed candidates per second after 5s warm-up" : "Search throughput over the timed phase"}</small>
   </figure>;
 }
 
@@ -550,10 +556,10 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.prefixReplaySingle && rateView("Prefix replay · 1 worker", speedResult.prefixReplaySingle)}{speedResult.prefixReplayMulticore && rateView(`Prefix replay · ${speedResult.cpuWorkers} workers`, speedResult.prefixReplayMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{backendLabel(recommendation)}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         </div>
         <aside className="speed-test-side" aria-label="Speed test phases and controls">
-          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{progressRow("prefix-replay-single", "Prefix replay · 1 core")}{(speedTest.histories?.["prefix-replay-multicore"] || speedResult?.prefixReplayMulticore) && progressRow("prefix-replay-multicore", `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
+          <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{progressRow("prefix-replay-single", "Prefix replay · 1 worker")}{(speedTest.histories?.["prefix-replay-multicore"] || speedResult?.prefixReplayMulticore) && progressRow("prefix-replay-multicore", `Prefix replay · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers`)}</div>
           <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
             <span>Each phase has a 30-second wall-clock cap including initialization. CPU may stop early when WebGPU is much faster.</span></div>
-          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first and keeps its existing length-16 evaluation. The test compares single-worker WASM and prefix replay, then measures multicore prefix replay using the configured worker count or the automatic count when the saved setting is single-worker. Prefix replay uses K=6 for one worker and K=5 for multiple workers, matching the current workload sizing for each mode; K stays fixed throughout each 30-second phase. K is the number of free suffix nibbles, and a block contains 16^K candidates. Because K changes which program cells are fixed during prefix replay, higher K is not guaranteed to be faster. The displayed rate is completed candidates divided by elapsed wall-clock time; its graph shows the trailing five-second rate after startup. Each phase has a 30-second wall-clock cap including startup. CPU may stop after 10 seconds when WebGPU is at least twice as fast.</p></details>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first and keeps its existing length-16 evaluation. The test compares single-worker WASM and prefix replay, then measures multicore prefix replay using the configured worker count or the automatic count when the saved setting is single-worker. Prefix replay uses K=6 for one worker and K=5 for multiple workers, matching the current workload sizing for each mode; K stays fixed throughout each 30-second phase. K is the number of free suffix nibbles, and a block contains 16^K candidates. Because K changes which program cells are fixed during prefix replay, higher K is not guaranteed to be faster. The displayed rate and graph both use completed candidates divided by elapsed wall-clock time; graph samples begin after a five-second warm-up to reduce first-block spikes. Each phase has a 30-second wall-clock cap including startup. CPU may stop after 10 seconds when WebGPU is at least twice as fast.</p></details>
         </aside>
       </div>
     </section>
