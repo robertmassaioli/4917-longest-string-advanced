@@ -16,10 +16,11 @@ if (process.env.P18_PROFILE !== "local" || process.env.AWS_LAMBDA_FUNCTION_NAME 
   throw new Error("Development fixtures can only be provisioned by the local development command.");
 }
 
-const fixtures = [
+const fixtures: Array<{ name: string; email: string; role?: "administrator"; trustStatus?: "trusted" }> = [
   { name: "New Volunteer", email: "new-volunteer@example.test" },
   { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
-  { name: "Development Administrator", email: "admin@example.test", role: "administrator" as const },
+  { name: "Development Administrator", email: "admin@example.test", role: "administrator" },
+  { name: "Trusted Volunteer", email: "trusted-volunteer@example.test", trustStatus: "trusted" },
 ];
 // Initialize the domain schema first, matching the normal runtime startup order, so this also
 // works against a brand-new development database.
@@ -28,6 +29,7 @@ const store = new SqliteAccountStore(databasePath);
 const accounts = new AccountService(store);
 const database = new Database(databasePath);
 const captures: Array<{ to: string; subject: string; url: string }> = [];
+const accountIds = new Map<string, string>();
 let emailAuth: Awaited<ReturnType<typeof createLocalEmailAuth>> | undefined;
 
 try {
@@ -45,10 +47,18 @@ try {
     if (!user?.emailVerified) throw new Error(`Magic link did not verify ${fixture.email}`);
     const accountId = await accounts.accountForBetterAuthUser(user.id);
     if (!accountId) throw new Error(`Application account mapping was not created for ${fixture.email}`);
-    const authorization = await accounts.ensureAuthorization(accountId, fixture.role === "administrator"
+    let authorization = await accounts.ensureAuthorization(accountId, fixture.role === "administrator"
       ? { role: "administrator", capabilities: [...ADMIN_CAPABILITIES] }
       : { role: "user", capabilities: [] });
-    console.log(`${fixture.email}: ready for magic-link sign-in (account ${accountId}, role ${authorization.role})`);
+    accountIds.set(fixture.email, accountId);
+    if (fixture.trustStatus === "trusted" && authorization.trustStatus !== "trusted") {
+      const actorAccountId = accountIds.get("admin@example.test");
+      if (!actorAccountId) throw new Error("Seed the development administrator before trusted fixtures.");
+      authorization = await accounts.setTrustStatus({ actorAccountId, targetAccountId: accountId,
+        reason: "Trusted development fixture provisioning", requestId: `seed-trust:${accountId}:${authorization.authorizationVersion}`,
+        expectedVersion: authorization.authorizationVersion, trustStatus: "trusted" });
+    }
+    console.log(`${fixture.email}: ready for magic-link sign-in (account ${accountId}, role ${authorization.role}, trust ${authorization.trustStatus})`);
   }
 } finally {
   emailAuth?.close();
