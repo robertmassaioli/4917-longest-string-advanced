@@ -816,8 +816,50 @@ export function CapabilityNotice({ state = "supported", error = "", diagnostic =
 }
 
 export function DiagnosticLabView() {
+  const workerRef = React.useRef(null);
+  const [output, setOutput] = React.useState("Diagnostic ready.");
+  const [running, setRunning] = React.useState(false);
+  React.useEffect(() => () => workerRef.current?.terminate(), []);
+  const cancel = () => {
+    workerRef.current?.postMessage({ type: "cancel" });
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    setRunning(false);
+    setOutput("Evaluation cancelled.");
+  };
+  const evaluate = () => {
+    workerRef.current?.terminate();
+    const worker = new Worker("/evaluator-worker.js", { type: "module" });
+    workerRef.current = worker;
+    setRunning(true);
+    setOutput("Evaluating candidate…");
+    worker.onmessage = ({ data }) => {
+      if (data.type === "result") {
+        const status = data.status ?? data.gpu?.status;
+        setOutput(JSON.stringify({ outcome: status === 0 ? "halted" : status === 1 ? "cycled" : "unknown",
+          backend: data.backend, steps: data.steps, outputCharacters: data.outputCharacters,
+          ...(data.gpu?.reason ? { gpuUnavailableReason: data.gpu.reason } : {}) }, null, 2));
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        setRunning(false);
+      } else if (data.type === "error") {
+        setOutput(data.message || "Evaluator failed.");
+        worker.terminate();
+        if (workerRef.current === worker) workerRef.current = null;
+        setRunning(false);
+      }
+    };
+    worker.onerror = event => {
+      setOutput(event.message || "Evaluator worker failed to start.");
+      worker.terminate();
+      if (workerRef.current === worker) workerRef.current = null;
+      setRunning(false);
+    };
+    worker.postMessage({ type: "evaluate", id: document.querySelector("#id").value.trim(),
+      length: Number(document.querySelector("#length").value), backend: document.querySelector("#backend").value });
+  };
   return <details className="diagnostic-lab"><summary>Evaluator diagnostics</summary>
-    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><label className="field">Backend<select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label><button id="start" className="button button-light">Evaluate candidate</button> <button id="cancel" className="button button-quiet" disabled>Cancel</button><pre id="output" className="run-output" aria-live="polite">Diagnostic ready.</pre></section>
+    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><label className="field">Backend<select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label><button id="start" className="button button-light" onClick={evaluate} disabled={running}>Evaluate candidate</button> <button id="cancel" className="button button-quiet" onClick={cancel} disabled={!running}>Cancel</button><pre id="output" className="run-output" aria-live="polite">{output}</pre></section>
     <section className="diagnostic-card"><h3>Full-space benchmark</h3><p>Developer-only exhaustive search. This can take a long time and use substantial device power.</p><label className="field">Program length<select id="search-length" defaultValue="6">{[1,2,3,4,5,6,7,8].map(length=><option key={length} value={length}>{length}</option>)}</select></label><label className="field">Backend<select id="search-backend"><option value="auto">Automatic</option><option value="webgpu">WebGPU</option><option value="cpu">WASM CPU</option></select></label><button id="search" className="button button-light">Search full space</button><pre id="search-output" className="run-output" aria-live="polite">Ready. Full-space search is a developer diagnostic.</pre></section>
   </details>;
 }

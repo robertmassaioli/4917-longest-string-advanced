@@ -87,6 +87,7 @@ test('wide GPU batch scratch layout is bounded and accounts for partial tiles', 
   assert.equal(max.tileCount, 4096);
   assert.equal(max.candidateBytes, 4 * 1024 * 1024);
   assert.equal(max.summaryBytes, 4096 * 21 * 4);
+  assert.equal(wideGpuBatchLayout(1_048_576, true).summaryBytes, 4096 * 22 * 4);
   assert.equal(max.scanBytes, (4096 * 2 + 1) * 4);
   assert.equal(max.compactBytes, 8 * 1024 * 1024);
   assert.throws(() => wideGpuBatchLayout(0), RangeError);
@@ -123,23 +124,26 @@ test('full wide GPU lane permutation is bijective, covers every candidate, and p
   assert.match(shader, /candidate_results\[candidate_index\]/);
 });
 
-test('wide GPU tile summary merges all outcomes and sixteen independent maxima', () => {
-  const words = new Uint32Array(2 * 21);
+test('wide GPU tile summary merges outcomes, sixteen maxima, and Floyd round diagnostics', () => {
+  const words = new Uint32Array(2 * 22);
   words.set([3, 10, 20, 4, 2], 0);
   words[5] = 1;
   words[6] = 10;
   words[20] = 42;
-  words.set([7, 11, 9, 1, 5], 21);
-  words[21 + 5] = 2;
-  words[21 + 6] = 8;
-  words[21 + 20] = 99;
-  const result = mergeWideGpuTileSummaries(words, 2);
+  words[21] = 40;
+  words.set([7, 11, 9, 1, 5], 22);
+  words[22 + 5] = 2;
+  words[22 + 6] = 8;
+  words[22 + 20] = 99;
+  words[43] = 60;
+  const result = mergeWideGpuTileSummaries(words, 2, true);
   assert.deepEqual(result.outcomes, [10, 21, 29, 5, 7]);
   assert.equal(result.pendingCount, 7);
   assert.equal(result.bestByLength[0], 2);
   assert.equal(result.bestByLength[1], 10);
   assert.equal(result.bestByLength[15], 99);
-  assert.throws(() => mergeWideGpuTileSummaries(new Uint32Array(20), 1), RangeError);
+  assert.deepEqual(result.tileMaxFloydRounds, new Uint32Array([40, 60]));
+  assert.throws(() => mergeWideGpuTileSummaries(new Uint32Array(21), 1, true), RangeError);
 });
 
 test('wide GPU compact records preserve stable local offsets and unsigned 64-bit IDs', () => {

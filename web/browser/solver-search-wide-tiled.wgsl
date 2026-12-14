@@ -1,6 +1,7 @@
 struct State { lo: u32, hi: u32, r0: u32, r1: u32, pc: u32 };
 struct SearchParams { start_lo: u32, start_hi: u32, count: u32, length: u32, budget: u32, id_mode: u32 };
 struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
+override PROFILE_FLOYD_ROUNDS: bool = false;
 
 @group(0) @binding(0) var<uniform> search_params: SearchParams;
 // One packed word per candidate: status in bits 0..2, 14-bit score in bits 3..16,
@@ -8,7 +9,7 @@ struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
 @group(0) @binding(1) var<storage, read_write> candidate_results: array<u32>;
 // Twenty-one words per 256-candidate tile: four outcome counts, one unresolved
 // count (which must remain zero with exact cycle detection), and sixteen
-// effective-length best scores.
+// effective-length best scores. Trace mode appends one round-count word per tile.
 @group(0) @binding(2) var<storage, read_write> tile_summaries: array<u32>;
 @group(0) @binding(3) var<storage, read> candidate_ids: array<vec2<u32>>;
 
@@ -19,7 +20,7 @@ struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
 @group(1) @binding(4) var<storage, read_write> compact_records: array<vec2<u32>>;
 
 var<workgroup> local_scan: array<u32, 256>;
-var<workgroup> local_summary: array<atomic<u32>, 21>;
+var<workgroup> local_summary: array<atomic<u32>, 22>;
 
 fn cell(s: State, address: u32) -> u32 {
   if (address < 8u) { return (s.lo >> (address * 4u)) & 15u; }
@@ -92,7 +93,7 @@ fn permute_full_batch_index(physical_index: u32) -> u32 {
     ((physical_index & 0x000ffu) << 12u) |
     ((physical_index >> 12u) & 0x000ffu);
 }
-fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
+fn evaluate(id_lo: u32, id_hi: u32) -> vec3<u32> {
   var initial = State(0u, 0u, 0u, 0u, 0u);
   var has_output_or_store = false;
   for (var i = 0u; i < 16u; i += 1u) {
@@ -100,30 +101,32 @@ fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
     write_cell(&initial, i, digit);
     has_output_or_store = has_output_or_store || digit == 8u || digit == 11u || digit == 12u;
   }
-  if (!has_output_or_store) { return vec2<u32>(4u, 0u); }
+  if (!has_output_or_store) { return vec3<u32>(4u, 0u, 0u); }
   var tortoise = initial;
   var hare = initial;
   var tortoise_output_lo = 0u;
   var tortoise_output_hi = 0u;
   var hare_output_lo = 0u;
   var hare_output_hi = 0u;
+  var rounds = 0u;
   // Exact Floyd detection: advance the tortoise once and hare twice per round.
   // Track output alongside both paths so a halt reports its exact score without
   // a second evaluator or a CPU/WASM completion pass.
   loop {
+    if (PROFILE_FLOYD_ROUNDS && rounds < 0xffffffffu) { rounds += 1u; }
     let tortoise_terminal = advance(&tortoise, &tortoise_output_lo, &tortoise_output_hi);
     if (tortoise_terminal != 0u) {
-      return vec2<u32>(select(0u, 3u, tortoise_terminal == 3u), tortoise_output_lo);
+      return vec3<u32>(select(0u, 3u, tortoise_terminal == 3u), tortoise_output_lo, rounds);
     }
     let hare_first_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
     if (hare_first_terminal != 0u) {
-      return vec2<u32>(select(0u, 3u, hare_first_terminal == 3u), hare_output_lo);
+      return vec3<u32>(select(0u, 3u, hare_first_terminal == 3u), hare_output_lo, rounds);
     }
     let hare_second_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
     if (hare_second_terminal != 0u) {
-      return vec2<u32>(select(0u, 3u, hare_second_terminal == 3u), hare_output_lo);
+      return vec3<u32>(select(0u, 3u, hare_second_terminal == 3u), hare_output_lo, rounds);
     }
-    if (same(tortoise, hare)) { return vec2<u32>(1u, 0u); }
+    if (same(tortoise, hare)) { return vec3<u32>(1u, 0u, rounds); }
   }
 }
 
@@ -131,8 +134,9 @@ fn evaluate(id_lo: u32, id_hi: u32) -> vec2<u32> {
 fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>,
           @builtin(global_invocation_id) invocation: vec3<u32>) {
   let lane = local.x;
-  let tile_base = group.x * 21u;
-  if (lane < 21u) { atomicStore(&local_summary[lane], 0u); }
+  let summary_stride = select(21u, 22u, PROFILE_FLOYD_ROUNDS);
+  let tile_base = group.x * summary_stride;
+  if (lane < summary_stride) { atomicStore(&local_summary[lane], 0u); }
   workgroupBarrier();
   let index = invocation.x;
   if (index < search_params.count) {
@@ -162,9 +166,12 @@ fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id)
     if (status == 0u) {
       atomicMax(&local_summary[5u + length_index], score);
     }
+    if (PROFILE_FLOYD_ROUNDS) {
+      atomicMax(&local_summary[21], value.z);
+    }
   }
   workgroupBarrier();
-  if (lane < 21u) { tile_summaries[tile_base + lane] = atomicLoad(&local_summary[lane]); }
+  if (lane < summary_stride) { tile_summaries[tile_base + lane] = atomicLoad(&local_summary[lane]); }
 }
 
 fn is_kept(index: u32) -> vec2<u32> {
