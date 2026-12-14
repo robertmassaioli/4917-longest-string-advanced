@@ -27,154 +27,72 @@ function GeneralizationInfo({ title, children }) {
   </details>;
 }
 
-function KeepScreenOnControl() {
-  const [status, setStatus] = React.useState({ active: false, message: "" });
-  const sentinel = React.useRef(null);
-  const requested = React.useRef(false);
-  const wasHidden = React.useRef(false);
-  const secureContext = typeof window !== "undefined" && window.isSecureContext;
-  const supported = typeof navigator !== "undefined" && typeof navigator.wakeLock?.request === "function";
-  const canRequest = secureContext && supported;
-
-  React.useEffect(() => {
-    if (!canRequest) return undefined;
-    let mounted = true;
-    const acquire = async () => {
-      if (!requested.current || document.visibilityState !== "visible" || sentinel.current) return;
-      try {
-        const lock = await navigator.wakeLock.request("screen");
-        if (!requested.current || !mounted) {
-          await lock.release();
-          return;
-        }
-        sentinel.current = lock;
-        setStatus({ active: true, message: "The screen will stay on while this page is visible." });
-        lock.addEventListener("release", () => {
-          if (sentinel.current === lock) sentinel.current = null;
-          if (mounted) setStatus({ active: false, message: requested.current
-            ? "The browser released the screen lock. It will be requested again if you return to this page."
-            : "The screen lock is off." });
-        }, { once: true });
-      } catch {
-        if (mounted) setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
-      }
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        wasHidden.current = true;
-        return;
-      }
-      if (requested.current && wasHidden.current) {
-        wasHidden.current = false;
-        void acquire();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      mounted = false;
-      requested.current = false;
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      const lock = sentinel.current;
-      sentinel.current = null;
-      if (lock) void lock.release();
-    };
-  }, [canRequest]);
-
-  const toggle = async () => {
-    if (!canRequest) return;
-    if (requested.current) {
-      requested.current = false;
-      const lock = sentinel.current;
-      sentinel.current = null;
-      if (lock) await lock.release();
-      setStatus({ active: false, message: "The screen lock is off." });
-    } else {
-      requested.current = true;
-      wasHidden.current = false;
-      if (document.visibilityState !== "visible") {
-        setStatus({ active: false, message: "Return to this page to keep the screen on." });
-      } else {
-        try {
-          const lock = await navigator.wakeLock.request("screen");
-          if (!requested.current) { await lock.release(); return; }
-          sentinel.current = lock;
-          setStatus({ active: true, message: "The screen will stay on while this page is visible." });
-          lock.addEventListener("release", () => {
-            if (sentinel.current === lock) sentinel.current = null;
-            setStatus({ active: false, message: requested.current
-              ? "The browser released the screen lock. It will be requested again if you return to this page."
-              : "The screen lock is off." });
-          }, { once: true });
-        } catch {
-          requested.current = false;
-          setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
-        }
-      }
-    }
-  };
-
-  const unavailableMessage = !secureContext
-    ? "Open this site over HTTPS to request screen wake lock."
-    : "This browser does not support screen wake lock. The run can continue while the page is open.";
-  return <div className="keep-screen-on-control">
-    <button className="button button-light" type="button" onClick={toggle} disabled={!canRequest} aria-pressed={requested.current}>
-      {status.active ? "Screen on · Turn off" : requested.current ? "Screen lock paused · Turn off" : "Keep screen on"}
-    </button>
-    <small role="status" aria-live="polite">{status.message || (canRequest ? "Prevents the screen from dimming during a run." : unavailableMessage)} This may use more battery.</small>
-  </div>;
-}
-
 function useWakeLockWhile(active) {
   const activeRef = React.useRef(active);
   const lockRef = React.useRef(null);
   const pendingRef = React.useRef(false);
-  const release = React.useCallback(() => {
+  const mountedRef = React.useRef(false);
+  const [status, setStatus] = React.useState(active ? "requesting" : "inactive");
+  const updateStatus = React.useCallback(next => { if (mountedRef.current) setStatus(next); }, []);
+  const supported = typeof navigator !== "undefined" && typeof navigator.wakeLock?.request === "function";
+  const release = React.useCallback((nextStatus = "inactive") => {
     activeRef.current = false;
     const lock = lockRef.current;
     lockRef.current = null;
     if (lock) void lock.release().catch(() => {});
-  }, []);
+    updateStatus(nextStatus);
+  }, [updateStatus]);
   const acquire = React.useCallback(async () => {
-    if (!activeRef.current || pendingRef.current || lockRef.current ||
-        document.visibilityState !== "visible" || typeof navigator.wakeLock?.request !== "function") return;
+    if (!activeRef.current) return;
+    if (!supported) { updateStatus("unsupported"); return; }
+    if (document.visibilityState !== "visible") { updateStatus("hidden"); return; }
+    if (pendingRef.current || lockRef.current) return;
     pendingRef.current = true;
+    updateStatus("requesting");
     try {
       const lock = await navigator.wakeLock.request("screen");
       if (!activeRef.current || document.visibilityState !== "visible") {
         await lock.release();
+        if (activeRef.current) updateStatus("hidden");
         return;
       }
       lockRef.current = lock;
+      updateStatus("active");
       lock.addEventListener("release", () => {
         if (lockRef.current === lock) lockRef.current = null;
         if (activeRef.current && document.visibilityState === "visible") void acquire();
+        else if (activeRef.current) updateStatus("hidden");
       }, { once: true });
     } catch {
-      // Wake lock is optional. The speed test continues if the browser refuses it.
+      if (activeRef.current) updateStatus("unavailable");
     } finally {
       pendingRef.current = false;
     }
-  }, []);
+  }, [supported, updateStatus]);
   const begin = React.useCallback(() => {
     activeRef.current = true;
+    updateStatus("requesting");
     void acquire();
-  }, [acquire]);
+  }, [acquire, updateStatus]);
   React.useEffect(() => {
+    mountedRef.current = true;
     activeRef.current = active;
     if (active) void acquire();
     else release();
+    return () => { mountedRef.current = false; };
   }, [active, acquire, release]);
   React.useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible" && activeRef.current) void acquire();
+      else if (activeRef.current) updateStatus("hidden");
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       release();
     };
-  }, [acquire, release]);
-  return begin;
+  }, [acquire, release, updateStatus]);
+  return { begin, status };
 }
 
 export function AppShell({ account, leaderboard = { state: "loading", rows: [] }, personalWinners = { state: "hidden", rows: [] }, onSignOut, liveRun = { available: false, state: "idle" }, adminOverview, children }) {
@@ -451,7 +369,7 @@ function SpeedRateChart({ title, history = [] }) {
 export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", restoredFromStorage = false, speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
   const speedRunning = speedTest.state === "running";
-  const beginSpeedTestWakeLock = useWakeLockWhile(speedRunning);
+  const { begin: beginSpeedTestWakeLock } = useWakeLockWhile(speedRunning);
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
   const winningResult = recommendation === "gpu" ? speedResult?.gpu
@@ -570,7 +488,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button></div></div>
     </div>
   </section>;
 }
@@ -875,7 +793,15 @@ export function CampaignPageView({ account = { state: "guest" }, campaignState =
 }
 
 export function LiveRunPageView({ state = "idle", message, technicalMessage, backendMessage, uploadMessage, progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause, onResume, onStop, onSwitchToCpu }) {
-  useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
+  const wakeLock = useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
+  const wakeLockCopy = {
+    active: ["Keeping screen awake", "The browser will keep the screen awake while this page is visible and the run is active."],
+    requesting: ["Turning screen on for this run…", "Requesting the browser’s screen wake lock."],
+    hidden: ["Screen lock paused in background", "The browser releases the screen lock while this page is hidden and will request it again when you return."],
+    unsupported: ["Screen may dim", "This browser does not support screen wake lock. Your run can continue while the page is open."],
+    unavailable: ["Screen may dim", "The browser could not keep the screen awake. Your run can continue while the page is open."],
+    inactive: ["Screen lock is off", state === "paused" ? "The run is paused; resume it to request the screen lock again." : "The screen lock is only requested while work is active."],
+  }[wakeLock.status];
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
@@ -885,6 +811,7 @@ export function LiveRunPageView({ state = "idle", message, technicalMessage, bac
         : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
+    <div className={`live-run-wake-lock live-run-wake-lock-${wakeLock.status}`} role="status" aria-live="polite"><span className="live-run-wake-lock-dot" aria-hidden="true"/><strong>{wakeLockCopy[0]}</strong><span>{wakeLockCopy[1]}</span></div>
     <RunDashboardView state={state} message={message ?? statusMessage} technicalMessage={technicalMessage} backendMessage={backendMessage ?? message ?? statusMessage} uploadMessage={uploadMessage} progress={progress} canPause={canPause} canResume={canResume} canStop={canStop} canSwitchToCpu={canSwitchToCpu} onPause={onPause} onResume={onResume} onStop={onStop} onSwitchToCpu={onSwitchToCpu}/>
   </div>;
 }

@@ -6,7 +6,8 @@ export const AppStyles = createGlobalStyle`
 @media(max-width:760px){.topbar{height:64px;padding:0 18px}.topbar nav{display:none}.account-nav{min-width:0}.page-container{padding:0 18px}.hero-section{grid-template-columns:1fr;gap:35px;padding:58px 0 48px}.hero-copy h1{font-size:clamp(42px,12vw,65px)}.hero-card{max-width:500px;width:100%;justify-self:center}.program-art{height:210px}.device-card{align-items:flex-start;flex-direction:column;margin-bottom:62px}.device-actions{align-items:flex-start}.steps-grid{grid-template-columns:1fr}.step-card{min-height:0}.solve-section,.run-section,.leaderboard-section{padding:52px 0}.setup-grid{grid-template-columns:1fr}.field-wide{grid-column:auto}.setup-footer{align-items:flex-start;flex-direction:column}.setup-footer .button{width:100%}.section-heading{align-items:flex-start;flex-direction:column}.account-history-grid{grid-template-columns:1fr}.account-card{align-items:flex-start;flex-direction:column}.provider-actions{width:100%}.calibration-results{flex-wrap:wrap}.footer{flex-direction:column;gap:5px}.table-wrap{margin-right:-4px}th,td{padding:12px 11px}.deadline-grid{grid-template-columns:1fr}}
 
 @media(max-width:760px){.topbar{height:auto;min-height:64px;flex-wrap:wrap;padding:8px 18px 0}.topbar nav{display:flex;order:3;flex:0 0 100%;gap:22px;overflow-x:auto;padding:10px 0 12px;white-space:nowrap;scrollbar-width:thin}.topbar nav a{flex:none;font-size:12px}.device-performance-page .device-card{margin-top:22px}}
-.setup-actions{display:flex;align-items:center;gap:10px}
+.setup-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:max-content}
+.setup-actions .button{min-width:170px}
 @media(max-width:760px){.setup-actions{width:100%;flex-direction:column}.setup-actions .button{width:100%}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important}}
 
@@ -264,30 +265,13 @@ export const AppStyles = createGlobalStyle`
 .emulator-editor :focus-visible,.emulator-tabs button:focus-visible,.emulator-trace-row:focus-visible{outline:3px solid #71e5d3;outline-offset:3px}
 @media(max-width:760px){.emulator-layout{grid-template-columns:1fr}.emulator-page{padding:20px 12px}.emulator-registers{grid-template-columns:repeat(2,minmax(0,1fr))}.emulator-memory{grid-template-columns:repeat(4,minmax(40px,1fr))}.emulator-trace-row span{font-size:12px;overflow-wrap:anywhere}.emulator-editor,.emulator-machine,.emulator-history,.emulator-trace,.emulator-output{padding:15px}}
 
-.keep-screen-on-control {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  max-width: 260px;
-}
-
-.keep-screen-on-control small {
-  color: var(--dim);
-  font-size: 9px;
-  line-height: 1.45;
-}
-
-.keep-screen-on-control button[aria-pressed="true"] {
-  border-color: var(--aqua);
-  color: var(--aqua);
-}
-
-@media (max-width: 600px) {
-  .keep-screen-on-control {
-    flex-basis: 100%;
-  }
-}
+.live-run-wake-lock{display:flex;align-items:center;flex-wrap:wrap;gap:7px 10px;padding:11px 14px;margin:-10px 0 22px;border:1px solid rgba(184,219,210,.17);border-radius:10px;background:rgba(11,37,43,.64);color:var(--muted);font-size:11px}
+.live-run-wake-lock strong{color:var(--ink);font-size:11px}
+.live-run-wake-lock-dot{width:8px;height:8px;flex:none;border-radius:50%;background:#849b98}
+.live-run-wake-lock-active{border-color:rgba(183,243,74,.28);background:rgba(183,243,74,.045)}
+.live-run-wake-lock-active .live-run-wake-lock-dot{background:var(--mint);box-shadow:0 0 10px rgba(183,243,74,.5)}
+.live-run-wake-lock-requesting .live-run-wake-lock-dot{background:#ffd166}
+.live-run-wake-lock-hidden .live-run-wake-lock-dot,.live-run-wake-lock-unsupported .live-run-wake-lock-dot,.live-run-wake-lock-unavailable .live-run-wake-lock-dot{background:var(--danger)}
 
 
 /* Version 3B execution trace: compact, selectable rows across the full page width. */
