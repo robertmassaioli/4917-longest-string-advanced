@@ -944,13 +944,14 @@ function DevelopmentQuickLogin() {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const [devLink, setDevLink] = React.useState("");
+  const [copyStatus, setCopyStatus] = React.useState("");
   const users = [
     { name: "New Volunteer", email: "new-volunteer@example.test" },
     { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
     { name: "Development Administrator", email: "admin@example.test" },
   ];
   const getDevelopmentLink = async () => {
-    setBusy(true); setError(""); setDevLink("");
+    setBusy(true); setError(""); setDevLink(""); setCopyStatus("");
     try {
       const response = await fetch("/api/v1/dev/magic-link", { method: "POST", credentials: "same-origin",
         headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf" },
@@ -966,21 +967,36 @@ function DevelopmentQuickLogin() {
       setError(err instanceof Error ? err.message : "Could not create a development sign-in link.");
     } finally { setBusy(false); }
   };
+  const copyDevelopmentLink = async () => {
+    const copied = await copyTextToClipboard(devLink);
+    setCopyStatus(copied
+      ? "Link copied. Paste it into the browser or device where you want to sign in."
+      : "Copy was blocked. Select the link below and copy it manually.");
+  };
   const selectedUser = users.find(user => user.email === email);
   return <section className="account-card dev-quick-login-card">
     <div><p className="eyebrow">DEVELOPMENT ONLY</p><h2>Development quick login</h2>
       <p>Generate a one-time sign-in link for a seeded account. No email access is needed.</p>
       {error && <p className="inline-error" role="alert">{error}</p>}
-      {devLink && <p className="auth-notice" role="status"><a href={devLink}>Open magic link for {selectedUser?.name}</a></p>}
     </div>
     <div className="dev-quick-login-controls">
-      <label className="field">Test user<select value={email} onChange={event => { setEmail(event.target.value); setDevLink(""); }} disabled={busy}>
+      <label className="field">Test user<select value={email} onChange={event => { setEmail(event.target.value); setDevLink(""); setCopyStatus(""); }} disabled={busy}>
         {users.map(user => <option key={user.email} value={user.email}>{user.name} ({user.email})</option>)}
       </select></label>
       <button className="button button-primary" type="button" onClick={getDevelopmentLink} disabled={busy}>
         {busy ? "Creating link…" : "Get magic link"}
       </button>
     </div>
+    {devLink && <div className="dev-login-ready" aria-label={`Development sign-in link for ${selectedUser?.name}`}>
+      <div className="dev-login-ready-heading"><div><strong>Sign-in link ready</strong><span>One-time link for {selectedUser?.name}</span></div><span className="dev-login-one-time">SINGLE USE</span></div>
+      <div className="dev-login-actions">
+        <button className="button button-primary" type="button" onClick={() => window.location.assign(devLink)}>Open link and sign in</button>
+        <button className="button button-quiet" type="button" onClick={copyDevelopmentLink}>Copy link</button>
+      </div>
+      <label className="field dev-login-url">Link to use elsewhere<input aria-label="Development sign-in link" type="text" readOnly value={devLink}
+        onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}/></label>
+      <p className="dev-login-copy-status" role="status" aria-live="polite">{copyStatus || "Open it here to sign in now, or copy it to use in another browser or device."}</p>
+    </div>}
   </section>;
 }
 

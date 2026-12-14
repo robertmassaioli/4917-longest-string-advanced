@@ -142,6 +142,18 @@ export const AppStyles = createGlobalStyle`
 .dev-quick-login-card h2{margin:0 0 8px;font-size:17px}
 .dev-quick-login-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end}
 .dev-quick-login-controls .button{min-height:42px;white-space:nowrap}
+.dev-login-ready{display:grid;gap:14px;margin-top:4px;padding:16px;border:1px solid rgba(113,229,211,.3);border-radius:11px;background:rgba(4,23,27,.42)}
+.dev-login-ready-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.dev-login-ready-heading strong,.dev-login-ready-heading span{display:block}
+.dev-login-ready-heading strong{font-size:14px;color:var(--ink)}
+.dev-login-ready-heading>div>span{margin-top:2px;color:var(--muted);font-size:11px}
+.dev-login-one-time{flex:none;padding:5px 8px;border:1px solid rgba(183,243,74,.25);border-radius:20px;color:var(--mint);font:9px var(--mono);letter-spacing:.08em}
+.dev-login-actions{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+.dev-login-actions .button{min-height:44px}
+.dev-login-url{min-width:0;gap:6px;font-size:10px}
+.dev-login-url input{width:100%;min-width:0;min-height:40px;border:1px solid rgba(184,219,210,.2);border-radius:7px;padding:9px 11px;background:#061b20;color:#c2ded7;font:11px/1.5 ui-monospace,SFMono-Regular,monospace}
+.dev-login-copy-status{margin:0!important;color:var(--muted)!important;font-size:11px!important}
+.dev-login-copy-status:not(:empty){color:var(--aqua)!important}
 .auth-card{align-items:stretch!important;flex-direction:column!important;max-width:760px;margin-bottom:16px}
 .auth-card h2{margin:0 0 8px;font-size:17px}
 .auth-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:end}
@@ -152,7 +164,7 @@ export const AppStyles = createGlobalStyle`
 .legacy-provider-auth{max-width:760px;padding:17px 0;border-top:1px solid var(--line)}
 .legacy-provider-auth>p:not(.eyebrow){color:var(--muted);font-size:11px}
 .legacy-provider-auth .account-card{padding:0;border:0;background:transparent}
-@media(max-width:760px){.auth-form,.dev-quick-login-controls{grid-template-columns:1fr}}
+@media(max-width:760px){.auth-form,.dev-quick-login-controls{grid-template-columns:1fr}.dev-login-actions{grid-template-columns:1fr}.dev-login-ready{padding:13px}}
 .leaderboard-page .leaderboard-section{padding-top:24px;border-top:1px solid var(--line)}
 .run-launch-card .setup-grid{display:block}
 .run-launch-card .campaign-summary{margin-bottom:0}
