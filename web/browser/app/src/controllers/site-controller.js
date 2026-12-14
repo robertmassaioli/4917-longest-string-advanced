@@ -204,7 +204,12 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const needsReviewRanges = normalized.reduce((sum, campaign) => sum + campaign.needsReviewRanges, 0);
       const rejectedRanges = normalized.reduce((sum, campaign) => sum + campaign.rejectedRanges, 0);
       return { validatedRanges, awaitingValidationRanges, needsReviewRanges, rejectedRanges, campaigns: normalized };
-    } catch { return null; }
+    } catch (error) {
+      const errorText = error.status ? `Range details could not be loaded (HTTP ${error.status}: ${error.message}).` :
+        error.message === "Invalid account contribution response" ? "The server returned account range details in an unexpected format." :
+          "The server could not load account range details. Please try again shortly.";
+      return { error: errorText };
+    }
   };
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
@@ -216,8 +221,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         loadPersonalWinners(account.state), loadAccountContributions(account.state),
       ]);
       if (cancelled) return;
-      const accountWithContributions = contributionSummary ? { ...account, contributionSummary,
-        ...(account.processedRanges === undefined ? { processedRanges: contributionSummary.validatedRanges } : {}) } : account;
+      const accountWithContributions = contributionSummary && !contributionSummary.error ? { ...account, contributionSummary,
+        ...(account.processedRanges === undefined ? { processedRanges: contributionSummary.validatedRanges } : {}) } :
+          contributionSummary?.error ? { ...account, contributionSummaryError: contributionSummary.error } : account;
       update({ account: accountWithContributions, campaigns, leaderboard, publicWinners, personalWinners });
     },
     async refreshLeaderboard() {
