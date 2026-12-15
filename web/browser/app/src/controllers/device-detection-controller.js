@@ -11,6 +11,7 @@ const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
+const SPEED_TEST_WORKER_TIMEOUT_GUARD_MS = 1_000;
 const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
 const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
 const PREFIX_REPLAY_FIXTURES = [0x8888888, 0x7777777, 0xdeadbee, 0x18ae41f, 0x1234567, 0x0abcdef];
@@ -51,8 +52,10 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
       evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" },
     };
     const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
+    const startedAt = performance.now();
     let settled = false;
     let timeout;
+    let latestProgress = null;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
@@ -64,11 +67,20 @@ function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, wa
     const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
-    timeout = setTimeout(() => finish(reject, new Error(`webgpu check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
+    timeout = setTimeout(() => {
+      if (fullRange && latestProgress?.completed > 0) {
+        finish(resolve, { backend: "webgpu", sampleKind: "length-16 timed 9-nibble sample", length: 16,
+          rate: Math.round(latestProgress.completed / latestProgress.elapsedSeconds),
+          elapsedSeconds: latestProgress.elapsedSeconds, candidates: latestProgress.completed, partial: true });
+      } else finish(reject, new Error(`webgpu check exceeded ${timeoutMs / 1000} seconds`));
+    }, timeoutMs);
     worker.onmessage = ({ data }) => {
       if (data.type === "solve-progress") {
+        const elapsedSeconds = Math.max(0.001, (performance.now() - startedAt) / 1000);
+        latestProgress = { completed: Number(data.completed), elapsedSeconds };
         onProgress?.("webgpu", { ...data, processed: Number(data.completed), total: Number(data.total),
-          backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe" });
+          elapsedSeconds, rate: Math.round(latestProgress.completed / elapsedSeconds), backend: "webgpu",
+          sampleKind: fullRange ? "length-16 timed 9-nibble sample" : "short length-16 device probe" });
       } else if (data.type === "solve-result") {
         const elapsedSeconds = data.benchmarkElapsedSeconds;
         const candidates = data.benchmarkCandidateCount;
@@ -229,7 +241,8 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
       try {
         highestSearchLength = Math.max(highestSearchLength, searchLength);
         const sample = await runBenchmark({
-          backend, length: searchLength, timeoutMs: Math.max(1, durationSeconds * 1000 - (performance.now() - wallClockStartedAt)),
+          backend, length: searchLength, timeoutMs: Math.max(1,
+            durationSeconds * 1000 - (performance.now() - wallClockStartedAt) + SPEED_TEST_WORKER_TIMEOUT_GUARD_MS),
           workerCount, WorkerImpl, signal: sampleAbort.signal, fullGpuRange: backend === "webgpu",
           onProgress: (_workerBackend, progress) => {
             latestProgress = progress;
@@ -277,7 +290,8 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
         if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
           searchLength++;
       } catch (error) {
-        if (!activeSampleReachedDuration) throw error;
+        if (!activeSampleReachedDuration && elapsedSinceStart() < targetDurationSeconds) throw error;
+        activeSampleReachedDuration = true;
         const elapsed = Math.max(0, elapsedSinceStart() - sampleStartedAt);
         const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
         measuredSeconds = Math.min(sampleStartedAt + elapsed, targetDurationSeconds);
@@ -301,7 +315,7 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
   }
   return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
     candidates, length: highestSearchLength,
-    sampleKind: backend === "webgpu" ? "full 9-nibble suffix range" : `length-${highestSearchLength} full-space sample`,
+    sampleKind: backend === "webgpu" ? "length-16 timed 9-nibble sample" : `length-${highestSearchLength} full-space sample`,
     history: graphBuffer };
 }
 

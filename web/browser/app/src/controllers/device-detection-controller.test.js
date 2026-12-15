@@ -126,6 +126,58 @@ test("speed test measures WebGPU before CPU separately for the requested duratio
   }
 });
 
+test("speed test preserves progress when a timed CPU or WebGPU range cannot finish", async () => {
+  class TimedWorker {
+    constructor(url) { this.url = url; this.timers = new Set(); }
+    postMessage(message) {
+      if (this.url === "/prefix-replay-worker.js") {
+        const blockSize = 1n << BigInt(4 * message.block.freeSuffixNibbles);
+        const timer = setTimeout(() => this.onmessage?.({ data: { taskId: message.taskId,
+          partial: { chunkInterval: message.block.interval, result: { outcomes: {
+            halted: "0", cycled: "0", pruned: blockSize.toString(), errors: "0",
+          } } } } }), 25);
+        this.timers.add(timer);
+        return;
+      }
+      if (message.type === "solve-unit") {
+        let completed = 0;
+        const timer = setInterval(() => {
+          completed += 10_000;
+          this.onmessage?.({ data: { type: "solve-progress", completed: String(completed),
+            total: "68719476736", backend: "webgpu" } });
+        }, 20);
+        this.timers.add(timer);
+        return;
+      }
+      if (message.length === 1) {
+        const timer = setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
+          backend: "wasm-cpu-packed-aggregate", elapsedSeconds: 0.02, candidateIdsVisited: 100,
+        } } }), 5);
+        this.timers.add(timer);
+        return;
+      }
+      const startedAt = performance.now();
+      let processed = 0;
+      const timer = setInterval(() => {
+        processed += 10_000;
+        const elapsedSeconds = (performance.now() - startedAt) / 1000;
+        this.onmessage?.({ data: { type: "search-progress", backend: "wasm-cpu-packed-aggregate",
+          elapsedSeconds, processed, total: 251_658_240, rate: Math.round(processed / elapsedSeconds) } });
+      }, 20);
+      this.timers.add(timer);
+    }
+    terminate() { for (const timer of this.timers) { clearInterval(timer); clearTimeout(timer); } }
+  }
+
+  const result = await runSpeedTest({ WorkerImpl: TimedWorker, durationSeconds: 1,
+    cpuWorkerSetting: "1", hardwareConcurrency: 1 });
+  assert.ok(result.gpu.rate > 0, "WebGPU progress before the time cap is a measured sample");
+  assert.ok(result.cpu.rate > 0, "CPU progress before the time cap is a measured sample");
+  assert.ok(result.prefixReplaySingle.rate > 0);
+  assert.equal(result.gpu.reason, undefined);
+  assert.equal(result.cpu.reason, undefined);
+});
+
 test("speed test recommends the fastest measured evaluator, including multicore CPU", async () => {
   const requests = [];
   class MulticoreWorker {
