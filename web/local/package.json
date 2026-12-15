@@ -13,7 +13,7 @@
     "auth:magic-link:returning-volunteer": "npm run auth:magic-link -- --email returning-volunteer@example.test",
     "mailpit": "docker compose -f docker-compose.mailpit.yml up -d",
     "build:replay": "cmake -S ../../c-impl -B ../../build/native-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/native-proposal18 --target 4917-replay-worker -j4",
-    "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm i4917-wasm-node i4917-prefix-replay-wasm -j4",
+    "build:wasm": "emcmake cmake -S ../../c-impl -B ../../build/wasm-proposal18 -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_TESTS=OFF && cmake --build ../../build/wasm-proposal18 --target i4917-wasm i4917-wasm-node i4917-prefix-replay-wasm i4917-prefix-replay-wasm-node i4917-prefix-replay-exact-wasm-node -j4",
     "build:manifest": "node --experimental-strip-types src/artifacts/write-evaluator-manifest.ts",
     "build:ui": "npm --prefix ../browser run build:ui",
     "build:runtime": "npm run build:replay && npm run build:wasm && npm run build:ui && npm run build:manifest",

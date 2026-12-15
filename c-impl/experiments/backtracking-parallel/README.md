@@ -79,3 +79,22 @@ Candidate sources and length-8 evidence:
 - [Adaptive frontier](adaptive_frontier.c) · [results](results/adaptive_frontier.json)
 - [Centralized dynamic queue](global_queue.c) · [results](results/global_queue.json)
 - [Work stealing](work_stealing.c) · [results](results/work_stealing.json)
+
+## Exact-source WebAssembly check
+
+The browser speed-test adapter measures a different block workload. For an
+apples-to-apples implementation comparison, `i4917-prefix-replay-exact-wasm-node`
+compiles this `prefix_replay.c` file directly with Emscripten and a five-thread
+WASM pthread pool. The search logic and CLI are unchanged from native C. Build
+it with `npm --prefix web/local run build:wasm`, then run three paired length-8
+measurements and check semantic parity with:
+
+```sh
+python3 c-impl/experiments/backtracking-parallel/benchmark_exact_wasm.py
+```
+
+The harness measures process wall time outside the WASM program because its
+`clock()` CPU timer does not report useful elapsed time in Emscripten. It
+alternates execution order and compares the full semantic result before
+reporting the native-to-WASM timing ratio. The three-run length-8 results are
+recorded in [the exact-source WASM report](../../benchmarks/prefix-replay-exact-wasm-2026-12-15.md).

@@ -110,6 +110,21 @@ if(EMSCRIPTEN)
   set_target_properties(i4917-prefix-replay-wasm-node PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
     OUTPUT_NAME prefix-replay SUFFIX .js)
+
+  # Compile the standalone native prefix-replay program itself to WASM. This
+  # keeps the search algorithm and CLI identical for native-vs-WASM benchmarks.
+  add_executable(i4917-prefix-replay-exact-wasm-node
+    experiments/backtracking-parallel/prefix_replay.c)
+  target_include_directories(i4917-prefix-replay-exact-wasm-node PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_features(i4917-prefix-replay-exact-wasm-node PRIVATE c_std_11)
+  target_compile_options(i4917-prefix-replay-exact-wasm-node PRIVATE -pthread)
+  target_link_options(i4917-prefix-replay-exact-wasm-node PRIVATE
+    "-pthread" "-sENVIRONMENT=node" "-sPTHREAD_POOL_SIZE=5"
+    "-sPTHREAD_POOL_SIZE_STRICT=2" "-sINITIAL_MEMORY=67108864" "-sEXIT_RUNTIME=1")
+  set_target_properties(i4917-prefix-replay-exact-wasm-node PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
+    OUTPUT_NAME prefix-replay-exact SUFFIX .cjs)
 endif()
 
 # Apple GPU search backend. It runs bounded batches on Metal and sends every
