@@ -203,6 +203,8 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   const worker = React.useRef(null);
   const currentRef = React.useRef(null), traceRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
   const parsed = parseProgram(input);
+  const emulatorParams = new URLSearchParams(window.location.search);
+  const requestedProgram = emulatorParams.get("program");
   const snapshots = [state?.initial, ...trace.map(row => row.after)].filter(Boolean);
   const shown = snapshots[Math.min(selected, snapshots.length - 1)] || null;
   const tortoiseSnapshot = snapshots[cyclePointers.tortoiseIndex] || null;
@@ -243,6 +245,20 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
     };
     activeWorker.onerror = event => { if(worker.current!==activeWorker)return;const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(event.message||"Emulator worker failed.");runningRef.current=false;setRunning(false); };
   };
+  React.useEffect(() => {
+    if (!requestedProgram) return;
+    const program = parseProgram(requestedProgram);
+    if (program.error) { setError("The leaderboard link contains an invalid program."); return; }
+    if (loaded?.nibbles === program.nibbles) return;
+    resetRun(program, {
+      label: emulatorParams.get("label") || "Leaderboard winner",
+      ...(emulatorParams.get("outputScore") ? { outputScore: emulatorParams.get("outputScore") } : {}),
+      ...(emulatorParams.get("candidateId") ? { candidateId: emulatorParams.get("candidateId") } : {}),
+      ...(emulatorParams.get("candidateRange") ? { candidateRange: emulatorParams.get("candidateRange") } : {}),
+      ...(emulatorParams.get("semanticsRevision") ? { semanticsRevision: emulatorParams.get("semanticsRevision") } : {}),
+      ...(emulatorParams.get("contributors") ? { alias: emulatorParams.get("contributors") } : {}),
+    });
+  }, [requestedProgram, loaded?.nibbles]);
   const step = () => {
     const current = currentRef.current, rows = traceRef.current;
     if (!current || current.status !== "running" || busyRef.current) { runningRef.current=false; setRunning(false); return; }
@@ -746,14 +762,50 @@ export function RunDashboardView({ state = "idle", message = "Automatic tries We
   </section>;
 }
 
-export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null, onRetry = () => {} }) {
+export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null,
+  currentWinners = { state: "loading", lengths: [] }, onRetry = () => {}, onRetryCurrentWinners = () => {} }) {
   return <section id="leaderboard" className="leaderboard-section" aria-labelledby="credits-heading"><div id="credits-section">
     <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Anonymous RoboHash avatars</span></div>
+    <CurrentWinnersView {...currentWinners} onRetry={onRetryCurrentWinners} />
     <p className="section-intro">All accepted contributions and winning results are shown. When someone has not chosen a public alias, they appear as “No alias selected” and are marked uncredited.</p>
     <p id="credits-status" className="table-state" role="status" aria-live="polite">{state === "loading" ? "Loading the latest snapshot…" : state === "not-ready" ? "No public contribution snapshot is available yet." : state === "empty" ? "No public contributors are listed yet." : state === "error" ? "Leaderboard is temporarily unavailable." : "Current public contribution snapshot."}</p>
     {state === "error" && <div className="table-error"><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
     {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.robohashId}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell"><div className="leaderboard-contributor"><img className="robohash-avatar" src={robohashUrl(row.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><span>{row.alias}</span>{!row.aliasSelected && <small className="uncredited-label">uncredited</small>}</div></td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
   </div></section>;
+}
+
+export function CurrentWinnersView({ state = "loading", lengths = [], readAt = null, onRetry = () => {} }) {
+  const winnerCount = lengths.reduce((total, group) => total + group.winners.length, 0);
+  return <section className="current-winners" aria-labelledby="current-winners-heading">
+    <div className="current-winners-heading">
+      <div><p className="eyebrow">THE BEST FOUND SO FAR</p><h3 id="current-winners-heading">Current best programs</h3><p>Every tied winner, grouped by program length.</p></div>
+      {state === "ready" && <span className="current-winners-count">{lengths.length} lengths · {winnerCount} winning programs</span>}
+    </div>
+    {state === "loading" && <p className="current-winners-empty" role="status">Loading current winning programs…</p>}
+    {state === "not-ready" && <p className="current-winners-empty">Current winning programs are not available yet.</p>}
+    {state === "error" && <div className="current-winners-empty current-winners-error" role="alert"><span>Current winning programs could not be loaded.</span><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
+    {state === "empty" && <p className="current-winners-empty">No winning programs have been recorded yet.</p>}
+    {state === "ready" && <><div className="winner-length-list">
+      {lengths.map(({ programLength, winners }) => <section className="winner-length-card" key={programLength} aria-labelledby={`winner-length-${programLength}`}>
+        <div className="winner-length-heading"><h4 id={`winner-length-${programLength}`}>{programLength}<span>nibbles</span></h4><span>{winners.length === 1 ? "1 winner" : `${winners.length} tied winners`}</span></div>
+        <ul className="winner-program-list">{winners.map(winner => {
+          const contributorNames = winner.contributors.map(contributor => contributor.alias).join(", ");
+          const candidateRange = `${winner.candidateRange.startId}–${winner.candidateRange.endId}`;
+          const params = new URLSearchParams({ program: winner.program, outputScore: winner.outputLength,
+            candidateId: winner.candidateId, candidateRange, semanticsRevision: winner.semanticsRevision,
+            label: "Current leaderboard winner", ...(contributorNames ? { contributors: contributorNames } : {}) });
+          return <li className="winner-program" key={`${winner.semanticsRevision}-${winner.candidateId}`}>
+            <Link className="winner-program-link" to={`/emulator?${params}`} aria-label={`Run program ${winner.program} in the emulator`}>
+              <code>{winner.program}</code><span className="winner-run-label">Run in emulator <span aria-hidden="true">↗</span></span>
+            </Link>
+            <div className="winner-contributors">{winner.contributors.length ? winner.contributors.map(contributor => <div className="winner-contributor" key={contributor.robohashId}>
+              <img className="robohash-avatar" src={robohashUrl(contributor.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><span>{contributor.alias}</span>{!contributor.aliasSelected && <small className="uncredited-label">uncredited</small>}
+            </div>) : <span className="winner-no-contributor">No public contributor recorded</span>}</div>
+          </li>;
+        })}</ul>
+      </section>)}
+    </div>{readAt && <p className="snapshot-time">Winner standings read {new Date(readAt).toLocaleString()}</p>}</>}
+  </section>;
 }
 
 export function HistoryView({ state = "unavailable", items = [] }) {
@@ -1001,10 +1053,11 @@ export function LoginPageView({ account = { state: "guest" } }) {
   </div>;
 }
 
-export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: [] }, onRetry }) {
+export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: [] },
+  currentWinners = { state: "loading", lengths: [] }, onRetry, onRetryCurrentWinners }) {
   return <div className="page-container route-page leaderboard-page">
     <h1 className="visually-hidden">Volunteer leaderboard</h1>
-    <LeaderboardView {...leaderboard} onRetry={onRetry}/>
+    <LeaderboardView {...leaderboard} currentWinners={currentWinners} onRetry={onRetry} onRetryCurrentWinners={onRetryCurrentWinners}/>
   </div>;
 }
 

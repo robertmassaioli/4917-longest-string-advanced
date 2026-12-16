@@ -9,7 +9,8 @@ import { protobufResponse } from "../../../../../../shared/protobuf.ts";
 import { decodeProtobufRequest } from "../../../../../../shared/protobuf.ts";
 const { CampaignListResponse, Campaign: ProtoCampaign, Evaluator: ProtoEvaluator, ConfigurationResponse,
   ContributionLeaderboardResponse, ContributionRow, ContributionTotals, WinnerLeaderboardResponse,
-  PersonalWinnersResponse, ValidatedWinner, CandidateRange, SetAliasRequest, SetAliasResponse } = Protobuf;
+  PersonalWinnersResponse, ValidatedWinner, CandidateRange, CurrentWinnerLeaderboardResponse,
+  ProgramLengthWinners, CurrentWinningProgram, WinnerContributor, SetAliasRequest, SetAliasResponse } = Protobuf;
 
 export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort & { listCampaigns?: () => Campaign[] | Promise<Campaign[]> },
   options: LocalApiOptions, maxOutstandingUnits: number, maxOutstandingCandidates: bigint): void {
@@ -59,6 +60,31 @@ export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort 
       return protobufResponse(response);
     } catch {
       throw new HttpError(503, "validated winner examples are temporarily unavailable");
+    }
+  });
+
+  app.get("/api/v1/leaderboard/current-winners", async context => {
+    if (!options.winnerReads) throw new HttpError(503, "current winners are unavailable");
+    try {
+      const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
+      const response = new CurrentWinnerLeaderboardResponse();
+      for (const lengthGroup of options.winnerReads.readCurrentWinners(campaigns)) {
+        const encodedLength = new ProgramLengthWinners().setProgramLength(lengthGroup.programLength);
+        for (const winner of lengthGroup.winners) {
+          const encodedWinner = new CurrentWinningProgram().setProgram(winner.program)
+            .setCandidateId(winner.candidateId).setOutputLength(winner.outputLength)
+            .setSemanticsRevision(winner.semanticsRevision)
+            .setCandidateRange(new CandidateRange().setStartId(winner.candidateRange.startId).setEndId(winner.candidateRange.endId));
+          for (const contributor of winner.contributors) encodedWinner.addContributors(new WinnerContributor()
+            .setAlias(contributor.alias).setAliasSelected(contributor.aliasSelected).setRobohashId(contributor.robohashId));
+          encodedLength.addWinners(encodedWinner);
+        }
+        response.addLengths(encodedLength);
+      }
+      response.setReadAtMs(String(Date.now()));
+      return protobufResponse(response);
+    } catch {
+      throw new HttpError(503, "current winners are temporarily unavailable");
     }
   });
 

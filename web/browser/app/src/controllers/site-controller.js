@@ -3,7 +3,7 @@ import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
 import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSpeedTest } from "../../../speed-test-storage.js";
 import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
-  PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
+  CurrentWinnerLeaderboardResponse, PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
 import { parseJsonApiResponse } from "./api-response-log.js";
 
@@ -11,6 +11,7 @@ const initialState = {
   account: { state: "loading" },
   campaigns: { state: "loading", items: [] },
   leaderboard: { state: "loading", rows: [] },
+  currentWinners: { state: "loading", lengths: [] },
   publicWinners: { state: "loading", rows: [] },
   personalWinners: { state: "loading", rows: [] },
   device: { state: "idle", result: null, error: "" },
@@ -175,6 +176,53 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       return { state: refreshedAtMs === 0 ? "not-ready" : rows.length ? "ready" : "empty", rows, refreshedAt: refreshedAtMs };
     } catch (error) { return { state: error.status === 404 || error.status === 503 ? "not-ready" : "error", rows: [] }; }
   };
+  const loadCurrentWinners = async () => {
+    try {
+      const { body } = await requestProtobuf("/api/v1/leaderboard/current-winners", CurrentWinnerLeaderboardResponse);
+      const readAtMs = Number(body?.readAtMs);
+      const groups = body?.lengthsList;
+      if (!Number.isSafeInteger(readAtMs) || readAtMs <= 0 || !Array.isArray(groups) || groups.length > 16) throw new Error("Invalid current winner response");
+      const seenLengths = new Set();
+      const lengths = groups.map(group => {
+        if (!Number.isInteger(group?.programLength) || group.programLength < 1 || group.programLength > 16 ||
+            seenLengths.has(group.programLength) || !Array.isArray(group.winnersList) || group.winnersList.length === 0)
+          throw new Error("Invalid current winner length group");
+        seenLengths.add(group.programLength);
+        const seenPrograms = new Set();
+        const winners = group.winnersList.map(record => {
+          const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+          const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+          if (typeof record?.semanticsRevision !== "string" || !record.semanticsRevision || record.semanticsRevision.length > 128 ||
+              !decimal(record.candidateId) || !decimal(record.outputLength) ||
+              typeof record.candidateRange?.startId !== "string" || typeof record.candidateRange?.endId !== "string" ||
+              !decimal(record.candidateRange.startId) || !decimal(record.candidateRange.endId) ||
+              BigInt(record.candidateRange.startId) >= BigInt(record.candidateRange.endId) ||
+              BigInt(record.candidateId) < BigInt(record.candidateRange.startId) || BigInt(record.candidateId) >= BigInt(record.candidateRange.endId))
+            throw new Error("Invalid current winner provenance");
+          const program = parseProgram(record.program);
+          const candidateProgram = BigInt(record.candidateId).toString(16).toUpperCase().padStart(group.programLength, "0");
+          if (program.error || program.length !== group.programLength || program.nibbles !== candidateProgram || seenPrograms.has(record.candidateId))
+            throw new Error("Invalid current winner program");
+          seenPrograms.add(record.candidateId);
+          if (!Array.isArray(record.contributorsList)) throw new Error("Invalid current winner contributors");
+          const seenContributors = new Set();
+          const contributors = record.contributorsList.map(contributor => {
+            if (typeof contributor?.alias !== "string" || !contributor.alias.trim() || contributor.alias.length > 40 ||
+                /[<>\u0000-\u001f]/.test(contributor.alias) || typeof contributor.aliasSelected !== "boolean" ||
+                !uuid(contributor.robohashId) || seenContributors.has(contributor.robohashId))
+              throw new Error("Invalid current winner contributor");
+            seenContributors.add(contributor.robohashId);
+            return { alias: contributor.alias, aliasSelected: contributor.aliasSelected, robohashId: contributor.robohashId };
+          });
+          return { program: program.nibbles, candidateId: record.candidateId, outputLength: record.outputLength,
+            semanticsRevision: record.semanticsRevision,
+            candidateRange: { startId: record.candidateRange.startId, endId: record.candidateRange.endId }, contributors };
+        });
+        return { programLength: group.programLength, winners };
+      }).sort((left, right) => left.programLength - right.programLength);
+      return { state: lengths.length ? "ready" : "empty", lengths, readAt: readAtMs };
+    } catch { return { state: "error", lengths: [] }; }
+  };
   const loadPersonalWinners = async accountState => {
     if (accountState !== "signed-in") return { state: "hidden", rows: [] };
     try {
@@ -215,7 +263,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot() { return state; },
     async initialize() {
-      const [account, campaigns, leaderboard, publicWinners] = await Promise.all([loadAccount(), loadCampaigns(), loadLeaderboard(), loadPublicWinners()]);
+      const [account, campaigns, leaderboard, currentWinners, publicWinners] = await Promise.all([
+        loadAccount(), loadCampaigns(), loadLeaderboard(), loadCurrentWinners(), loadPublicWinners(),
+      ]);
       if (cancelled) return;
       const [personalWinners, contributionSummary] = await Promise.all([
         loadPersonalWinners(account.state), loadAccountContributions(account.state),
@@ -224,12 +274,17 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
       const accountWithContributions = contributionSummary && !contributionSummary.error ? { ...account, contributionSummary,
         ...(account.processedRanges === undefined ? { processedRanges: contributionSummary.validatedRanges } : {}) } :
           contributionSummary?.error ? { ...account, contributionSummaryError: contributionSummary.error } : account;
-      update({ account: accountWithContributions, campaigns, leaderboard, publicWinners, personalWinners });
+      update({ account: accountWithContributions, campaigns, leaderboard, currentWinners, publicWinners, personalWinners });
     },
     async refreshLeaderboard() {
       update({ leaderboard: { ...state.leaderboard, state: "loading" } });
       const leaderboard = await loadLeaderboard();
       if (!cancelled) update({ leaderboard });
+    },
+    async refreshCurrentWinners() {
+      update({ currentWinners: { ...state.currentWinners, state: "loading" } });
+      const currentWinners = await loadCurrentWinners();
+      if (!cancelled) update({ currentWinners });
     },
     async refreshPersonalWinners() {
       update({ personalWinners: { ...state.personalWinners, state: "loading" } });
@@ -242,8 +297,8 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         if (alias !== null) request.setAlias(alias);
         await requestProtobuf("/api/v1/account/alias", SetAliasResponse, { method: "POST",
           headers: { "Content-Type": "application/protobuf" }, body: request.serializeBinary() });
-        const [account, leaderboard] = await Promise.all([loadAccount(), loadLeaderboard()]);
-        if (!cancelled) update({ account, leaderboard });
+        const [account, leaderboard, currentWinners] = await Promise.all([loadAccount(), loadLeaderboard(), loadCurrentWinners()]);
+        if (!cancelled) update({ account, leaderboard, currentWinners });
         return { ok: true };
       } catch (error) {
         const message = error.status === 409 && /alias is already in use/i.test(error.message)

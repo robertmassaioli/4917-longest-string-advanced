@@ -95,6 +95,27 @@ message WinnerLeaderboardResponse {
   uint64 refreshed_at_ms = 1 [jstype = JS_STRING];
   repeated ValidatedWinner rows = 2;
 }
+message WinnerContributor {
+  string alias = 1;
+  bool alias_selected = 2;
+  string robohash_id = 3;
+}
+message CurrentWinningProgram {
+  string program = 1;
+  uint64 candidate_id = 2 [jstype = JS_STRING];
+  uint64 output_length = 3 [jstype = JS_STRING];
+  string semantics_revision = 4;
+  CandidateRange candidate_range = 5;
+  repeated WinnerContributor contributors = 6;
+}
+message ProgramLengthWinners {
+  uint32 program_length = 1;
+  repeated CurrentWinningProgram winners = 2;
+}
+message CurrentWinnerLeaderboardResponse {
+  uint64 read_at_ms = 1 [jstype = JS_STRING];
+  repeated ProgramLengthWinners lengths = 2;
+}
 message PersonalWinnersResponse { repeated ValidatedWinner rows = 1; }
 message SetAliasRequest {
   optional string alias = 1;

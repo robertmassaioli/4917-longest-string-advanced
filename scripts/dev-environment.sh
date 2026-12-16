@@ -7,6 +7,8 @@ STATE_DIR="$ROOT/.dev-environment"
 CLOUDFLARED_DIR="${HOME}/.cloudflared"
 CONFIG_FILE="$STATE_DIR/cloudflared.yml"
 ENV_FILE="$STATE_DIR/environment.sh"
+STORYBOOK_CONFIG_FILE="$STATE_DIR/storybook-cloudflared.yml"
+STORYBOOK_ENV_FILE="$STATE_DIR/storybook-environment.sh"
 
 usage() {
   cat <<'EOF'
@@ -14,6 +16,7 @@ Usage: ./scripts/dev-environment.sh <command>
 
 Commands:
   start                 Prepare and start this worktree's API, Vite app, and Cloudflare tunnel.
+  storybook             Start and share this worktree's Storybook on a branch-specific rmdev.uk URL.
   stop                  Stop only the processes started for this worktree.
   status                Show this worktree's URL, local ports, and process status.
   magic-link [options]  Print a local fixture sign-in link using this worktree's HTTPS origin.
@@ -21,6 +24,7 @@ Commands:
 
 Example:
   ./scripts/dev-environment.sh start
+  ./scripts/dev-environment.sh storybook
   ./scripts/dev-environment.sh magic-link --email new-volunteer@example.test
 EOF
 }
@@ -39,6 +43,11 @@ branch_slug="${branch_slug%-}"
 tunnel_name="4917-$branch_slug"
 hostname="$tunnel_name.rmdev.uk"
 origin="https://$hostname"
+storybook_slug="${branch_slug:0:47}"
+storybook_slug="${storybook_slug%-}"
+storybook_tunnel_name="4917-$storybook_slug-storybook"
+storybook_hostname="$storybook_tunnel_name.rmdev.uk"
+storybook_origin="https://$storybook_hostname"
 launch_domain="gui/$(id -u)"
 
 [[ -d "$CLOUDFLARED_DIR" ]] || mkdir -p "$CLOUDFLARED_DIR"
@@ -85,8 +94,26 @@ stop_one() {
   fi
 }
 
+stop_storybook_services() {
+  if command -v launchctl >/dev/null 2>&1 && [[ "$(uname -s)" == Darwin ]]; then
+    for name in storybook-tunnel storybook; do
+      label="com.rmdev.$tunnel_name.$name"
+      if launchctl print "$launch_domain/$label" >/dev/null 2>&1; then
+        launchctl bootout "$launch_domain/$label" >/dev/null 2>&1 || true
+        printf 'Stopped managed %s service.\n' "$name"
+      fi
+      rm -f "$STATE_DIR/$name.plist" "$STATE_DIR/$name.pid"
+    done
+  else
+    stop_one "Storybook tunnel" "$STATE_DIR/storybook-tunnel.pid" "cloudflared tunnel --config $STORYBOOK_CONFIG_FILE run $storybook_tunnel_name"
+    stop_one "Storybook" "$STATE_DIR/storybook.pid" "dispatcher.js dev --host 127.0.0.1"
+  fi
+  rm -f "$STORYBOOK_ENV_FILE" "$STORYBOOK_CONFIG_FILE"
+}
+
 stop_environment() {
   [[ -d "$STATE_DIR" ]] || { printf 'No managed dev environment is recorded for %s.\n' "$branch"; return 0; }
+  stop_storybook_services
   if command -v launchctl >/dev/null 2>&1; then
     for name in tunnel vite api; do
       label="com.rmdev.$tunnel_name.$name"
@@ -131,8 +158,9 @@ find_free_port() {
 }
 
 find_tunnel_id() {
+  local name="${1:-$tunnel_name}"
   local tunnel_json
-  tunnel_json="$(cloudflared tunnel list --output json --name "$tunnel_name" 2>/dev/null || printf '[]')"
+  tunnel_json="$(cloudflared tunnel list --output json --name "$name" 2>/dev/null || printf '[]')"
   printf '%s' "$tunnel_json" | node -e '
 let input = "";
 process.stdin.setEncoding("utf8");
@@ -143,7 +171,7 @@ process.stdin.on("end", () => {
     const tunnel = tunnels.find(item => item.name === process.argv[1] && !item.deleted_at?.startsWith("2"));
     if (tunnel?.id) process.stdout.write(tunnel.id);
   } catch {}
-});' "$tunnel_name"
+});' "$name"
 }
 
 prepare_tunnel() {
@@ -176,6 +204,35 @@ ingress:
   - service: http_status:404
 EOF
   cloudflared tunnel --config "$CONFIG_FILE" ingress validate
+}
+
+prepare_storybook_tunnel() {
+  require_command cloudflared
+  if [[ ! -f "$CLOUDFLARED_DIR/cert.pem" ]]; then
+    printf 'No Cloudflare CLI certificate found; opening the Cloudflare login flow…\n'
+    cloudflared tunnel login
+  fi
+
+  local tunnel_id
+  tunnel_id="$(find_tunnel_id "$storybook_tunnel_name")"
+  if [[ -z "$tunnel_id" ]]; then
+    printf 'Creating Cloudflare tunnel %s…\n' "$storybook_tunnel_name"
+    cloudflared tunnel create "$storybook_tunnel_name"
+    tunnel_id="$(find_tunnel_id "$storybook_tunnel_name")"
+  fi
+  [[ -n "$tunnel_id" ]] || fail "Could not find Cloudflare tunnel '$storybook_tunnel_name' after creation."
+  [[ -f "$CLOUDFLARED_DIR/$tunnel_id.json" ]] || fail "Missing credentials file $CLOUDFLARED_DIR/$tunnel_id.json."
+
+  cloudflared tunnel route dns --overwrite-dns "$storybook_tunnel_name" "$storybook_hostname"
+  cat > "$STORYBOOK_CONFIG_FILE" <<EOF
+tunnel: $tunnel_id
+credentials-file: $CLOUDFLARED_DIR/$tunnel_id.json
+ingress:
+  - hostname: $storybook_hostname
+    service: http://127.0.0.1:$STORYBOOK_PORT
+  - service: http_status:404
+EOF
+  cloudflared tunnel --config "$STORYBOOK_CONFIG_FILE" ingress validate
 }
 
 start_background() {
@@ -251,6 +308,16 @@ wait_for_http() {
     else
       code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || true)"
     fi
+    if [[ "$code" != "$expected_code" && "$label" == *tunnel && "$url" == https://* ]] && command -v dig >/dev/null 2>&1; then
+      local host ip
+      host="${url#https://}"
+      host="${host%%/*}"
+      host="${host%%:*}"
+      ip="$(dig +short "$host" A | awk '/^[0-9.]+$/ {print; exit}')"
+      if [[ -n "$ip" ]]; then
+        code="$(curl -sS --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' --max-time 3 "$url" 2>/dev/null || true)"
+      fi
+    fi
     if [[ "$code" == "$expected_code" ]]; then return 0; fi
     sleep 1
   done
@@ -325,17 +392,69 @@ start_environment() {
   printf 'Logs:         %s/*.log\n' "$STATE_DIR"
 }
 
+start_storybook() {
+  require_command git
+  require_command node
+  require_command npm
+  require_command curl
+  require_command cloudflared
+  mkdir -p "$STATE_DIR"
+  stop_storybook_services
+
+  if [[ ! -x "$ROOT/web/browser/node_modules/.bin/storybook" ]]; then
+    printf 'Installing browser dependencies…\n'
+    npm --prefix "$ROOT/web/browser" ci
+  fi
+  if ! node -e "require.resolve('protoc-gen-js', { paths: ['$ROOT/shared'] })" >/dev/null 2>&1; then
+    printf 'Installing shared dependencies…\n'
+    npm --prefix "$ROOT/shared" ci
+  fi
+
+  npm --prefix "$ROOT/shared" run generate
+  STORYBOOK_PORT="$(find_free_port 6006 6099 127.0.0.1)"
+  export STORYBOOK_PORT
+  printf 'export DEV_BRANCH=%q\nexport DEV_STORYBOOK_HOSTNAME=%q\nexport DEV_STORYBOOK_ORIGIN=%q\nexport DEV_STORYBOOK_PORT=%q\n' \
+    "$branch" "$storybook_hostname" "$storybook_origin" "$STORYBOOK_PORT" > "$STORYBOOK_ENV_FILE"
+  prepare_storybook_tunnel
+
+  start_background "storybook" "$STATE_DIR/storybook.pid" "$STATE_DIR/storybook.log" "$ROOT/web/browser" \
+    env STORYBOOK_ALLOWED_HOST="$storybook_hostname" \
+      "$ROOT/web/browser/node_modules/.bin/storybook" dev --host 127.0.0.1 --port "$STORYBOOK_PORT" --config-dir app/.storybook
+  start_background "storybook-tunnel" "$STATE_DIR/storybook-tunnel.pid" "$STATE_DIR/storybook-tunnel.log" "$ROOT" \
+    cloudflared tunnel --config "$STORYBOOK_CONFIG_FILE" run "$storybook_tunnel_name"
+
+  wait_for_http "http://127.0.0.1:$STORYBOOK_PORT/?path=/story/volunteer-experience-leaderboard--populated" 200 storybook || { stop_storybook_services; fail "Storybook did not start."; }
+  wait_for_http "$storybook_origin/?path=/story/volunteer-experience-leaderboard--populated" 200 storybook-tunnel || { stop_storybook_services; fail "The Storybook tunnel did not serve the story."; }
+
+  printf '\nStorybook is ready to share.\n'
+  printf 'Branch:       %s\n' "$branch"
+  printf 'Storybook:    %s/?path=/story/volunteer-experience-leaderboard--populated\n' "$storybook_origin"
+  printf 'Local port:   %s\n' "$STORYBOOK_PORT"
+  printf 'Stop:         ./scripts/dev-environment.sh stop\n'
+  printf 'Logs:         %s/storybook*.log\n' "$STATE_DIR"
+}
+
 command_name="${1:-start}"
 case "$command_name" in
   start) start_environment ;;
+  storybook) start_storybook ;;
   stop) stop_environment ;;
   status)
-    if [[ ! -f "$ENV_FILE" ]]; then printf 'No managed dev environment is recorded for %s.\n' "$branch"; exit 0; fi
-    # shellcheck disable=SC1090
-    source "$ENV_FILE"
-    printf 'Branch:       %s\nPublic URL:   %s\nAPI port:     %s\nVite port:    %s\n' \
-      "$DEV_BRANCH" "$DEV_ORIGIN" "$DEV_API_PORT" "$DEV_VITE_PORT"
-    for pair in "Cloudflare tunnel:tunnel" "Vite:vite" "local API:api"; do
+    if [[ -f "$ENV_FILE" ]]; then
+      # shellcheck disable=SC1090
+      source "$ENV_FILE"
+      printf 'Branch:       %s\nPublic URL:   %s\nAPI port:     %s\nVite port:    %s\n' \
+        "$DEV_BRANCH" "$DEV_ORIGIN" "$DEV_API_PORT" "$DEV_VITE_PORT"
+    else
+      printf 'No local app environment is recorded for %s.\n' "$branch"
+    fi
+    if [[ -f "$STORYBOOK_ENV_FILE" ]]; then
+      # shellcheck disable=SC1090
+      source "$STORYBOOK_ENV_FILE"
+      printf 'Storybook:    %s/?path=/story/volunteer-experience-leaderboard--populated\n' "$DEV_STORYBOOK_ORIGIN"
+      printf 'Storybook port: %s\n' "$DEV_STORYBOOK_PORT"
+    fi
+    for pair in "Cloudflare tunnel:tunnel" "Vite:vite" "local API:api" "Storybook:storybook" "Storybook tunnel:storybook-tunnel"; do
       label="${pair%%:*}"; name="${pair#*:}"
       if command -v launchctl >/dev/null 2>&1 && [[ "$(uname -s)" == Darwin ]]; then
         pid="$( (launchctl print "$launch_domain/com.rmdev.$tunnel_name.$name" 2>/dev/null || true) | awk '/^[[:space:]]*pid = / {print $3; exit}')"

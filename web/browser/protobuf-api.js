@@ -11,13 +11,17 @@ export const {
   ContributionLeaderboardResponse,
   ContributionRow,
   ContributionTotals,
+  CurrentWinnerLeaderboardResponse,
+  CurrentWinningProgram,
   DevMagicLinkRequest,
   DevMagicLinkResponse,
   Evaluator,
+  ProgramLengthWinners,
   PersonalWinnersResponse,
   SetAliasRequest,
   SetAliasResponse,
   ValidatedWinner,
+  WinnerContributor,
   WinnerLeaderboardResponse,
 } = Protobuf;
 
