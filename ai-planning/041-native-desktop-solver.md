@@ -229,9 +229,9 @@ Stages should leave a usable, testable result at each boundary.
 
 ### Stage 1 — Native assigned-range solver contract
 
-- [ ] Specify the exact mapping from the server's seven-nibble prefix and lease interval to native candidate IDs.
-- [ ] Cover zero/leading-zero prefixes and the final prefix whose exclusive endpoint is `2^64`; do not inherit the standalone CLI's nonzero-leading search-domain shortcut.
-- [ ] Add a native range API with deterministic output, winner ties, cancellation/progress boundaries, and versioned checkpoints.
+- [x] Specify the exact mapping from the server's seven-nibble prefix and lease interval to native candidate IDs.
+- [x] Cover zero/leading-zero prefixes and the final prefix whose exclusive endpoint is `2^64`; do not inherit the standalone CLI's nonzero-leading search-domain shortcut.
+- [x] Add a native range API with deterministic output, winner ties, cancellation/progress boundaries, and versioned checkpoints.
 - [ ] Connect the existing C++/Metal implementations through a `SolverBackend` adapter without duplicating machine semantics.
 - [ ] Add conformance tests against shared canonical fixtures and the existing server/browser result validator.
 - [ ] Benchmark equivalent assigned ranges on macOS and record backend, hardware, evaluator identity, throughput, and completion time.

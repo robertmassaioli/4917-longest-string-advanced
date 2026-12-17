@@ -1,0 +1,207 @@
+#include "4917/range_search.hpp"
+
+#include "candidate_range.hpp"
+#include "machine_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace i4917 {
+namespace {
+
+constexpr std::array<uint8_t, 8> kMagic{'4', '9', '1', '7', 'R', 'N', 'G', 0};
+constexpr uint32_t kCheckpointVersion = 1;
+constexpr size_t kMaxCheckpointBytes = 64U * 1024U * 1024U;
+
+uint64_t candidate_id(const CandidateRange &range, uint64_t suffixOffset) {
+    return (static_cast<uint64_t>(range.prefix) << kCandidateSuffixBits) | suffixOffset;
+}
+
+uint32_t effective_length(uint64_t id) {
+    uint32_t length = 16;
+    while (length > 1 && (id & 15U) == 0) {
+        id >>= 4U;
+        --length;
+    }
+    return length;
+}
+
+void append_u32(std::vector<uint8_t> &out, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>(value >> (8U * i)));
+}
+void append_u64(std::vector<uint8_t> &out, uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) out.push_back(static_cast<uint8_t>(value >> (8U * i)));
+}
+
+class Reader {
+public:
+    explicit Reader(const std::vector<uint8_t> &bytes) : bytes_(bytes) {
+        if (bytes.size() > kMaxCheckpointBytes) throw std::range_error("range checkpoint is too large");
+    }
+    void expect(const std::array<uint8_t, 8> &expected) {
+        for (uint8_t byte : expected) if (u8() != byte) throw std::range_error("invalid range checkpoint magic");
+    }
+    uint8_t u8() {
+        require(1);
+        return bytes_[cursor_++];
+    }
+    uint32_t u32() {
+        uint32_t value = 0;
+        for (unsigned i = 0; i < 4; ++i) value |= static_cast<uint32_t>(u8()) << (8U * i);
+        return value;
+    }
+    uint64_t u64() {
+        uint64_t value = 0;
+        for (unsigned i = 0; i < 8; ++i) value |= static_cast<uint64_t>(u8()) << (8U * i);
+        return value;
+    }
+    bool finished() const noexcept { return cursor_ == bytes_.size(); }
+private:
+    void require(size_t count) const {
+        if (count > bytes_.size() - cursor_) throw std::range_error("truncated range checkpoint");
+    }
+    const std::vector<uint8_t> &bytes_;
+    size_t cursor_ = 0;
+};
+
+void validate_progress(const RangeProgress &progress) {
+    const auto &range = progress.range;
+    if (range.prefix > 0x0fffffffU || range.suffixStart > kCandidateSuffixSize ||
+        range.suffixCount > kCandidateSuffixSize - range.suffixStart ||
+        progress.completedCandidates > range.suffixCount)
+        throw std::range_error("invalid range checkpoint bounds");
+    if (progress.complete != (progress.completedCandidates == range.suffixCount))
+        throw std::range_error("range checkpoint completion flag does not match its cursor");
+    uint64_t accounted = 0;
+    for (uint64_t count : {progress.outcomes.halted, progress.outcomes.cycled,
+                           progress.outcomes.pruned, progress.outcomes.errors}) {
+        if (count > progress.completedCandidates - accounted)
+            throw std::range_error("range checkpoint outcome totals exceed its cursor");
+        accounted += count;
+    }
+    if (accounted != progress.completedCandidates)
+        throw std::range_error("range checkpoint outcome totals do not match its cursor");
+    for (uint32_t length = 1; length <= 16; ++length) {
+        const auto &bucket = progress.winnersByLength[length];
+        uint64_t previous = 0;
+        bool first = true;
+        if (!bucket.candidateIds.empty() && (length < 7 || bucket.bestScore <= 15))
+            throw std::range_error("range checkpoint contains an ineligible winner bucket");
+        for (uint64_t id : bucket.candidateIds) {
+            const uint64_t start = candidate_id(range, range.suffixStart);
+            if (id < start || id - start >= range.suffixCount || effective_length(id) != length ||
+                (!first && id <= previous))
+                throw std::range_error("range checkpoint contains an invalid winner ID");
+            previous = id;
+            first = false;
+        }
+    }
+}
+
+} // namespace
+
+RangeSearch::RangeSearch(CandidateRange range) {
+    if (range.prefix > 0x0fffffffU || range.suffixStart > kCandidateSuffixSize ||
+        range.suffixCount > kCandidateSuffixSize - range.suffixStart)
+        throw std::range_error("candidate range must fit one seven-nibble prefix");
+    progress_.range = range;
+    progress_.complete = range.suffixCount == 0;
+}
+
+void RangeSearch::advance(uint64_t candidateBudget) {
+    if (candidateBudget == 0 || progress_.complete) return;
+    const uint64_t remaining = progress_.range.suffixCount - progress_.completedCandidates;
+    const uint64_t count = std::min(candidateBudget, remaining);
+    for (uint64_t offset = 0; offset < count; ++offset) {
+        const uint64_t suffix = progress_.range.suffixStart + progress_.completedCandidates;
+        const uint64_t id = candidate_id(progress_.range, suffix);
+        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, 16);
+        switch (result.termination) {
+        case I4917_HALTED: {
+            ++progress_.outcomes.halted;
+            const uint32_t length = effective_length(id);
+            if (length >= 7 && result.output_characters > 15) {
+                WinnerBucket &bucket = progress_.winnersByLength[length];
+                if (result.output_characters > bucket.bestScore) {
+                    bucket.bestScore = result.output_characters;
+                    bucket.candidateIds.clear();
+                    bucket.candidateIds.push_back(id);
+                } else if (result.output_characters == bucket.bestScore) {
+                    bucket.candidateIds.push_back(id);
+                }
+            }
+            break;
+        }
+        case I4917_CYCLE:
+            ++progress_.outcomes.cycled;
+            break;
+        default:
+            ++progress_.outcomes.errors;
+            break;
+        }
+        ++progress_.completedCandidates;
+    }
+    progress_.complete = progress_.completedCandidates == progress_.range.suffixCount;
+}
+
+std::vector<uint8_t> RangeSearch::checkpoint() const {
+    validate_progress(progress_);
+    std::vector<uint8_t> bytes;
+    bytes.reserve(128);
+    bytes.insert(bytes.end(), kMagic.begin(), kMagic.end());
+    append_u32(bytes, kCheckpointVersion);
+    append_u32(bytes, progress_.range.prefix);
+    append_u64(bytes, progress_.range.suffixStart);
+    append_u64(bytes, progress_.range.suffixCount);
+    append_u64(bytes, progress_.completedCandidates);
+    append_u64(bytes, progress_.outcomes.halted);
+    append_u64(bytes, progress_.outcomes.cycled);
+    append_u64(bytes, progress_.outcomes.pruned);
+    append_u64(bytes, progress_.outcomes.errors);
+    bytes.push_back(progress_.complete ? 1U : 0U);
+    for (uint32_t length = 1; length <= 16; ++length) {
+        const WinnerBucket &bucket = progress_.winnersByLength[length];
+        append_u64(bytes, bucket.bestScore);
+        append_u64(bytes, static_cast<uint64_t>(bucket.candidateIds.size()));
+        for (uint64_t id : bucket.candidateIds) append_u64(bytes, id);
+        if (bytes.size() > kMaxCheckpointBytes) throw std::range_error("range checkpoint exceeds size limit");
+    }
+    return bytes;
+}
+
+RangeSearch RangeSearch::restore(const std::vector<uint8_t> &checkpointBytes) {
+    Reader reader(checkpointBytes);
+    reader.expect(kMagic);
+    if (reader.u32() != kCheckpointVersion) throw std::range_error("unsupported range checkpoint version");
+    RangeProgress progress;
+    progress.range.prefix = reader.u32();
+    progress.range.suffixStart = reader.u64();
+    progress.range.suffixCount = reader.u64();
+    progress.completedCandidates = reader.u64();
+    progress.outcomes.halted = reader.u64();
+    progress.outcomes.cycled = reader.u64();
+    progress.outcomes.pruned = reader.u64();
+    progress.outcomes.errors = reader.u64();
+    const uint8_t complete = reader.u8();
+    if (complete > 1U) throw std::range_error("invalid range checkpoint completion flag");
+    progress.complete = complete == 1U;
+    for (uint32_t length = 1; length <= 16; ++length) {
+        WinnerBucket &bucket = progress.winnersByLength[length];
+        bucket.bestScore = reader.u64();
+        const uint64_t winnerCount = reader.u64();
+        const uint64_t remainingBytes = checkpointBytes.size();
+        if (winnerCount > (remainingBytes / sizeof(uint64_t)))
+            throw std::range_error("invalid range checkpoint winner count");
+        bucket.candidateIds.reserve(static_cast<size_t>(winnerCount));
+        for (uint64_t i = 0; i < winnerCount; ++i) bucket.candidateIds.push_back(reader.u64());
+    }
+    if (!reader.finished()) throw std::range_error("unexpected trailing bytes in range checkpoint");
+    validate_progress(progress);
+    return RangeSearch(std::move(progress), 0);
+}
+
+} // namespace i4917
