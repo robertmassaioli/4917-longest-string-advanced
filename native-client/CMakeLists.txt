@@ -16,8 +16,10 @@ protobuf_generate_cpp(RUNS_PROTO_SOURCES RUNS_PROTO_HEADERS "${RUNS_PROTO}")
 
 add_library(4917-native-core
   include/4917-client/device-authorization.hpp
+  include/4917-client/native-auth-session.hpp
   src/credential-store.cpp
   src/device-authorization.cpp
+  src/native-auth-session.cpp
   ${RUNS_PROTO_SOURCES}
   ${RUNS_PROTO_HEADERS})
 target_include_directories(4917-native-core PUBLIC include "${CMAKE_CURRENT_BINARY_DIR}")

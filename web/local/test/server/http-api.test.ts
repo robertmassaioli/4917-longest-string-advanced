@@ -128,23 +128,51 @@ test("native device authorization approves a worker and bearer credentials are r
     body: JSON.stringify({ grantType: "urn:ietf:params:oauth:grant-type:device_code", deviceCode: authorization.deviceCode }),
   });
   assert.equal(tokenResponse.status, 200);
-  const token = await tokenResponse.json() as { accessToken: string; accountId: string; scope: string };
+  const token = await tokenResponse.json() as { accessToken: string; refreshToken: string; accountId: string; scope: string };
   assert.equal(token.accountId, "test-account");
   assert.match(token.scope, /campaign:lease/);
 
-  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("native-request").setRequestedRanges(1);
+  const identity = new RunsProtobuf.EvaluatorIdentity().setSemanticsRevision("machine-1").setBuildId("native-build-1");
+  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("native-request").setRequestedRanges(1)
+    .setSupportedEvaluatorsList([identity]);
   const leased = await fetch(`${api.baseUrl}/api/v1/campaigns/campaign-1/leases`, {
     method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
       Authorization: `Bearer ${token.accessToken}` }, body: leaseRequest.serializeBinary(),
   });
-  assert.equal(leased.status, 403, "native clients must not lease until evaluator certification and build selection exist");
+  assert.equal(leased.status, 403, "unregistered native evaluator builds cannot lease work");
   const leaseError = Protobuf.ApiError.deserializeBinary(new Uint8Array(await leased.arrayBuffer())).toObject();
-  assert.match(leaseError.message, /certification and build selection/);
+  assert.match(leaseError.message, /certified for the campaign/);
+
+  service.certifyEvaluator({ campaignId: "campaign-1", semanticsRevision: "machine-1", buildId: "native-build-1",
+    backend: "C++ CPU", platform: "macOS", reason: "Conformance suite passed", actorAccountId: "admin-account" });
+  const approvedLease = await fetch(`${api.baseUrl}/api/v1/campaigns/campaign-1/leases`, {
+    method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
+      Authorization: `Bearer ${token.accessToken}` },
+    body: new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("native-request-approved").setRequestedRanges(1)
+      .setSupportedEvaluatorsList([identity]).serializeBinary(),
+  });
+  assert.equal(approvedLease.status, 200);
+  const approvedBody = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(new Uint8Array(await approvedLease.arrayBuffer())).toObject();
+  assert.equal(approvedBody.assignmentsList[0]?.evaluator?.buildId, "native-build-1");
+  assert.deepEqual(service.listCertifiedEvaluators("campaign-1").map(item => item.backend), ["C++ CPU"]);
+  assert.equal(service.revokeEvaluator({ campaignId: "campaign-1", semanticsRevision: "machine-1", buildId: "native-build-1",
+    reason: "Revoked by test", actorAccountId: "admin-account" }), true);
+  const afterRevoke = await fetch(`${api.baseUrl}/api/v1/campaigns/campaign-1/leases`, {
+    method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
+      Authorization: `Bearer ${token.accessToken}` },
+    body: new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("native-request-after-revoke").setRequestedRanges(1)
+      .setSupportedEvaluatorsList([identity]).serializeBinary(),
+  });
+  assert.equal(afterRevoke.status, 403, "revoked evaluator builds cannot receive new leases");
 
   const accountSession = await fetch(`${api.baseUrl}/api/v1/account/session`, {
     headers: { Accept: "application/protobuf", Authorization: `Bearer ${token.accessToken}` },
   });
   assert.equal(accountSession.status, 401, "native campaign credentials must not authenticate unrelated account routes");
+  const revoked = await fetch(`${api.baseUrl}/api/native/device-revoke`, { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: token.refreshToken }) });
+  assert.equal(revoked.status, 204);
+  assert.equal(nativeAuth.accountForAccessToken(token.accessToken), undefined, "revocation invalidates access tokens immediately");
 });
 
 test("versioned campaign listing uses the generated Protobuf contract", async context => {

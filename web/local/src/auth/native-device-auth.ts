@@ -125,6 +125,11 @@ export class SqliteNativeDeviceAuth {
     return changed.changes === 1;
   }
 
+  revokeRefreshToken(refreshToken: string, now = Date.now()): void {
+    this.#db.prepare(`UPDATE native_device_credentials SET revoked_at_ms=? WHERE refresh_token_hash=? AND revoked_at_ms IS NULL`)
+      .run(now, digest(refreshToken));
+  }
+
   close(): void { this.#db.close(); }
 }
 

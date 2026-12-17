@@ -29,6 +29,14 @@ export function registerAuthRoutes(app: LocalApiApp, options: LocalApiOptions, m
       tokenType: "Bearer", expiresIn: result.expiresIn, accountId: result.accountId, deviceId: result.deviceId, scope: result.scopes.join(" ") });
   });
 
+  app.post("/api/native/device-revoke", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device authorization is unavailable");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["refreshToken"]);
+    if (typeof body.refreshToken !== "string" || !body.refreshToken) throw new HttpError(400, "refreshToken is required");
+    options.nativeDeviceAuth.revokeRefreshToken(body.refreshToken);
+    return context.body(null, 204);
+  });
+
   app.get("/api/native/device/verify", async context => {
     const code = context.req.query("user_code") ?? "";
     const escapedCode = escapeHtml(code);

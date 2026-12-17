@@ -33,16 +33,24 @@ export function registerAccountCampaignRoutes(app: LocalApiApp, service: Account
 
   app.post("/api/v1/campaigns/:campaignId/leases", async context => {
     const accountId = context.get("accountId"), campaignId = context.req.param("campaignId");
-    if (context.req.header("authorization")?.startsWith("Bearer "))
-      throw new HttpError(403, "native evaluator certification and build selection are not configured; native clients cannot lease campaign work yet");
     assertCampaignAvailable(options.campaigns, campaignId);
     const body = (await decodeProtobufRequest(context.req.raw, options.maxRequestBytes, LeaseCandidateRangesRequest)).toObject();
     if (!body.requestId) throw new HttpError(400, "requestId is required");
     if (!Number.isSafeInteger(body.requestedRanges) || body.requestedRanges < 1 || body.requestedRanges > 10)
       throw new HttpError(400, "requestedRanges must be an integer from 1 through 10");
+    let evaluator: { semanticsRevision: string; buildId: string } | undefined;
+    if (context.req.header("authorization")?.startsWith("Bearer ")) {
+      const supported = body.supportedEvaluatorsList ?? [];
+      if (!supported.length || supported.length > 16) throw new HttpError(400, "native clients must report 1 to 16 supported evaluator builds");
+      for (const candidate of supported) {
+        if (!candidate.semanticsRevision || !candidate.buildId) throw new HttpError(400, "supported evaluator identity is incomplete");
+        if (service.certifiedEvaluator?.(campaignId, candidate)) { evaluator = candidate; break; }
+      }
+      if (!evaluator) throw new HttpError(403, "none of this client's evaluator builds are certified for the campaign");
+    }
     const outcome = await service.requestCandidateRanges({ accountId, campaignId, requestId: body.requestId,
       requestedRanges: body.requestedRanges, maxOutstandingUnits: options.maxOutstandingUnits,
-      maxOutstandingCandidates: options.maxOutstandingCandidates.toString() });
+      maxOutstandingCandidates: options.maxOutstandingCandidates.toString(), evaluator });
     const response = new LeaseCandidateRangesResponse().setOutcome(leaseOutcome(outcome.status));
     if (outcome.status === "leased") response.setAssignmentsList((outcome.assignments ?? [outcome.assignment]).map(assignmentMessage));
     else if (outcome.status === "waiting" && outcome.reason === "reservation-limit")

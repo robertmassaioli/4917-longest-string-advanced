@@ -41,6 +41,10 @@ export type LocalApiService = ApplicationPort & {
   setReadyRangeTarget?: (input: { campaignId: string; target: number; expectedVersion: number; reason: string; actorAccountId: string }) => unknown;
   generalizedCoveragePage?: (campaignId: string, options?: { limit?: number; cursor?: string }) => unknown;
   generalizedFamilyCandidates?: (input: { campaignId: string; coverageId: string; effectiveLength: number; offset?: string; limit?: number }) => string[];
+  listCertifiedEvaluators?: (campaignId: string) => Array<{ semanticsRevision: string; buildId: string; backend: string; platform: string; enabled: boolean; certifiedAt: string }>;
+  certifyEvaluator?: (input: { campaignId: string; semanticsRevision: string; buildId: string; backend: string; platform: string; reason: string; actorAccountId: string }) => unknown;
+  revokeEvaluator?: (input: { campaignId: string; semanticsRevision: string; buildId: string; reason: string; actorAccountId: string }) => boolean;
+  certifiedEvaluator?: (campaignId: string, identity: { semanticsRevision: string; buildId: string }) => { semanticsRevision: string; buildId: string; backend: string; platform: string; enabled: boolean; certifiedAt: string } | undefined;
 };
 
 export interface AccountContributionSummary {

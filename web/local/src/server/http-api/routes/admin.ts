@@ -4,6 +4,47 @@ import { accountForRequest, HttpError, readJson, parseObject } from "../http.ts"
 import { AccountAuthorizationError, ADMIN_CAPABILITIES, type AdminCapability, type AccountAuthorization, type AccountAuthorizationListItem } from "../../../../../../shared/account.ts";
 
 export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, options: LocalApiOptions, maxRequestBytes: number): void {
+  app.get("/api/admin/campaigns/:campaignId/evaluators", async context => {
+    await requireCapability(context.req.raw, options, "campaign.manage");
+    const campaignId = context.req.param("campaignId");
+    if (!options.campaigns?.some(campaign => campaign.campaignId === campaignId)) throw new HttpError(404, "campaign not found");
+    if (!service.listCertifiedEvaluators) throw new HttpError(503, "evaluator certification is unavailable");
+    return context.json({ items: service.listCertifiedEvaluators(campaignId) });
+  });
+
+  app.post("/api/admin/campaigns/:campaignId/evaluators", async context => {
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes),
+      ["semanticsRevision", "buildId", "backend", "platform", "reason"]);
+    for (const key of ["semanticsRevision", "buildId", "backend", "platform", "reason"])
+      if (typeof body[key] !== "string" || !(body[key] as string).trim() || (body[key] as string).length > 200)
+        throw new HttpError(400, `${key} must contain 1 to 200 characters`);
+    const principal = await requireCapability(context.req.raw, options, "campaign.manage");
+    const campaignId = context.req.param("campaignId");
+    if (!options.campaigns?.some(campaign => campaign.campaignId === campaignId)) throw new HttpError(404, "campaign not found");
+    if (!service.certifyEvaluator) throw new HttpError(503, "evaluator certification is unavailable");
+    try {
+      service.certifyEvaluator({ campaignId, semanticsRevision: body.semanticsRevision as string, buildId: body.buildId as string,
+        backend: body.backend as string, platform: body.platform as string, reason: (body.reason as string).trim(), actorAccountId: principal.accountId });
+    } catch (error) {
+      if (error instanceof TypeError || error instanceof RangeError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    return context.json({ items: service.listCertifiedEvaluators?.(campaignId) ?? [] });
+  });
+
+  app.post("/api/admin/campaigns/:campaignId/evaluators/:buildId/revoke", async context => {
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["semanticsRevision", "reason"]);
+    if (typeof body.semanticsRevision !== "string" || !body.semanticsRevision || typeof body.reason !== "string" || body.reason.trim().length < 3)
+      throw new HttpError(400, "semanticsRevision and a reason of at least 3 characters are required");
+    const principal = await requireCapability(context.req.raw, options, "campaign.manage");
+    const campaignId = context.req.param("campaignId");
+    if (!service.revokeEvaluator) throw new HttpError(503, "evaluator certification is unavailable");
+    const revoked = service.revokeEvaluator({ campaignId, semanticsRevision: body.semanticsRevision, buildId: context.req.param("buildId"),
+      reason: body.reason.trim(), actorAccountId: principal.accountId });
+    if (!revoked) throw new HttpError(404, "certified evaluator build not found");
+    return context.json({ items: service.listCertifiedEvaluators?.(campaignId) ?? [] });
+  });
+
   app.get("/api/admin/overview", async context => {
     const principal = await requireAdministrator(context.req.raw, options);
     const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);

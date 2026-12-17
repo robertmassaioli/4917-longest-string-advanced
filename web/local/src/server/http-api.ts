@@ -34,7 +34,7 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
       const origin = requestHostUrl(context.req.raw, listeningPort, options.publicOrigin);
       context.set("requestOrigin", origin);
       const nativePublicPost = context.req.method === "POST" &&
-        ["/api/native/device-authorization", "/api/native/device-token"].includes(context.req.path);
+        ["/api/native/device-authorization", "/api/native/device-token", "/api/native/device-revoke"].includes(context.req.path);
       const nativeWorkerPost = context.req.method === "POST" && /^\/api\/v1\/campaigns\/[^/]+(?:\/leases|\/results:batch)$/.test(context.req.path) &&
         /^Bearer [A-Za-z0-9_-]{32,}$/.test(context.req.header("authorization") ?? "");
       if (context.req.method === "POST" && !context.req.path.startsWith("/api/auth/") && !nativePublicPost && !nativeWorkerPost)

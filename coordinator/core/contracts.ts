@@ -26,6 +26,8 @@ export interface LeaseRequest {
   maxOutstandingUnits?: number;
   /** Maximum concurrent candidate IDs for this account across all sessions. */
   maxOutstandingCandidates?: DecimalUint;
+  /** Exact client build identity; accepted only when server-certified for this campaign. */
+  evaluator?: { semanticsRevision: string; buildId: string };
 }
 
 /** User-facing request for candidate work; the application fixes range size and lease duration. */
@@ -40,6 +42,7 @@ export interface RequestCandidateRangesInput {
   maxOutstandingUnits?: number;
   /** Maximum concurrent candidate IDs for this account across all sessions. */
   maxOutstandingCandidates?: DecimalUint;
+  evaluator?: { semanticsRevision: string; buildId: string };
 }
 
 export interface ReservationLimits {

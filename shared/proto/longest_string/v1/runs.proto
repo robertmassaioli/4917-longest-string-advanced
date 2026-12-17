@@ -76,6 +76,9 @@ message LeaseCandidateRangesRequest {
   // Stable across retries of one logical request, unique per account. After
   // the lease expires, clients must use a new ID after the 24-hour retry window.
   string request_id = 2;
+  // Native clients report actual binaries they can run. The server selects
+  // only from its administrator-certified allowlist for the campaign.
+  repeated EvaluatorIdentity supported_evaluators = 3;
 }
 message LeaseCandidateRangesResponse {
   LeaseOutcome outcome = 1;

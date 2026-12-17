@@ -248,6 +248,17 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         reason TEXT NOT NULL,
         occurred_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS certified_evaluators (
+        campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id), semantics_revision TEXT NOT NULL,
+        build_id TEXT NOT NULL, backend TEXT NOT NULL, platform TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        certified_by TEXT NOT NULL, certified_at_ms INTEGER NOT NULL, reason TEXT NOT NULL,
+        PRIMARY KEY(campaign_id, semantics_revision, build_id), CHECK(enabled IN (0,1))
+      );
+      CREATE TABLE IF NOT EXISTS certified_evaluator_events (
+        event_id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, semantics_revision TEXT NOT NULL,
+        build_id TEXT NOT NULL, backend TEXT NOT NULL, platform TEXT NOT NULL, actor_account_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('certified','revoked')), reason TEXT NOT NULL, occurred_at_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS jobs (
         job_id TEXT PRIMARY KEY,
         campaign_id TEXT NOT NULL REFERENCES campaigns(campaign_id),
@@ -712,6 +723,58 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       .all() as Array<Pick<CampaignRow, "campaign_id" | "length" | "semantics_revision" | "build_id">>;
     return rows.map(row => ({ campaignId: row.campaign_id, length: row.length,
       evaluator: { semanticsRevision: row.semantics_revision, buildId: row.build_id } }));
+  }
+
+  listCertifiedEvaluators(campaignId: string): Array<{ semanticsRevision: string; buildId: string; backend: string; platform: string; enabled: boolean; certifiedAt: string }> {
+    requireText(campaignId, "campaignId");
+    return (this.#db.prepare(`SELECT semantics_revision,build_id,backend,platform,enabled,certified_at_ms
+      FROM certified_evaluators WHERE campaign_id=? ORDER BY certified_at_ms DESC,build_id`).all(campaignId) as
+      Array<{ semantics_revision: string; build_id: string; backend: string; platform: string; enabled: number; certified_at_ms: number }>).map(row => ({
+        semanticsRevision: row.semantics_revision, buildId: row.build_id, backend: row.backend, platform: row.platform,
+        enabled: row.enabled === 1, certifiedAt: isoTime(row.certified_at_ms),
+      }));
+  }
+
+  certifiedEvaluator(campaignId: string, identity: { semanticsRevision: string; buildId: string }) {
+    const row = this.#db.prepare(`SELECT semantics_revision,build_id,backend,platform,enabled,certified_at_ms
+      FROM certified_evaluators WHERE campaign_id=? AND semantics_revision=? AND build_id=? AND enabled=1`)
+      .get(campaignId, identity.semanticsRevision, identity.buildId) as
+      { semantics_revision: string; build_id: string; backend: string; platform: string; enabled: number; certified_at_ms: number } | undefined;
+    return row ? { semanticsRevision: row.semantics_revision, buildId: row.build_id, backend: row.backend, platform: row.platform,
+      enabled: true, certifiedAt: isoTime(row.certified_at_ms) } : undefined;
+  }
+
+  certifyEvaluator(input: { campaignId: string; semanticsRevision: string; buildId: string; backend: string; platform: string; reason: string; actorAccountId: string }): void {
+    const campaignId = requireText(input.campaignId, "campaignId"), semanticsRevision = requireText(input.semanticsRevision, "semanticsRevision");
+    const buildId = requireText(input.buildId, "buildId"), backend = requireText(input.backend, "backend"), platform = requireText(input.platform, "platform");
+    const reason = requireText(input.reason, "reason"), actor = requireText(input.actorAccountId, "actorAccountId");
+    const now = this.#clock(); isoTime(now);
+    this.#db.transaction(() => {
+      const campaign = this.#db.prepare("SELECT semantics_revision FROM campaigns WHERE campaign_id=?").get(campaignId) as { semantics_revision: string } | undefined;
+      if (!campaign) throw new RangeError("campaign does not exist");
+      if (campaign.semantics_revision !== semanticsRevision) throw new RangeError("evaluator semantics revision does not match the campaign");
+      this.#db.prepare(`INSERT INTO certified_evaluators(campaign_id,semantics_revision,build_id,backend,platform,enabled,certified_by,certified_at_ms,reason)
+        VALUES(?,?,?,?,?,1,?,?,?) ON CONFLICT(campaign_id,semantics_revision,build_id) DO UPDATE SET backend=excluded.backend,
+        platform=excluded.platform,enabled=1,certified_by=excluded.certified_by,certified_at_ms=excluded.certified_at_ms,reason=excluded.reason`)
+        .run(campaignId, semanticsRevision, buildId, backend, platform, actor, now, reason);
+      this.#db.prepare(`INSERT INTO certified_evaluator_events(event_id,campaign_id,semantics_revision,build_id,backend,platform,actor_account_id,action,reason,occurred_at_ms)
+        VALUES(?,?,?,?,?,?,?,'certified',?,?)`).run(this.#idFactory(), campaignId, semanticsRevision, buildId, backend, platform, actor, reason, now);
+    }).immediate();
+  }
+
+  revokeEvaluator(input: { campaignId: string; semanticsRevision: string; buildId: string; reason: string; actorAccountId: string }): boolean {
+    const now = this.#clock(); isoTime(now);
+    return this.#db.transaction(() => {
+      const row = this.#db.prepare(`SELECT backend,platform FROM certified_evaluators WHERE campaign_id=? AND semantics_revision=? AND build_id=? AND enabled=1`)
+        .get(input.campaignId, input.semanticsRevision, input.buildId) as { backend: string; platform: string } | undefined;
+      if (!row) return false;
+      this.#db.prepare(`UPDATE certified_evaluators SET enabled=0 WHERE campaign_id=? AND semantics_revision=? AND build_id=?`)
+        .run(input.campaignId, input.semanticsRevision, input.buildId);
+      this.#db.prepare(`INSERT INTO certified_evaluator_events(event_id,campaign_id,semantics_revision,build_id,backend,platform,actor_account_id,action,reason,occurred_at_ms)
+        VALUES(?,?,?,?,?,?,?,'revoked',?,?)`).run(this.#idFactory(), input.campaignId, input.semanticsRevision, input.buildId,
+          row.backend, row.platform, input.actorAccountId, input.reason, now);
+      return true;
+    }).immediate();
   }
 
   setReadyRangeTarget(input: { campaignId: string; target: number; expectedVersion: number; reason: string; actorAccountId: string }):
@@ -1195,6 +1258,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         } | undefined;
       if (prior) {
         if (prior.campaign_id !== campaignId) throw new RangeError("lease request belongs to another campaign");
+        if (input.evaluator && (prior.semantics_revision !== input.evaluator.semanticsRevision || prior.build_id !== input.evaluator.buildId))
+          throw new RangeError("lease request ID was reused with a different evaluator identity");
         if (prior.state !== "leased" || Number(prior.request_expires_at_ms) <= now ||
             prior.generation !== prior.request_generation ||
             this.#db.prepare("SELECT 1 FROM returned_jobs WHERE job_id = ?").get(prior.job_id)) return { status: "waiting" };
@@ -1214,6 +1279,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
       const campaign = this.#db.prepare("SELECT * FROM campaigns WHERE campaign_id = ?").get(campaignId) as CampaignRow | undefined;
       if (!campaign) throw new RangeError("campaign does not exist");
+      const evaluator = input.evaluator ?? { semanticsRevision: campaign.semantics_revision, buildId: campaign.build_id };
+      if (evaluator.semanticsRevision !== campaign.semantics_revision)
+        throw new RangeError("evaluator semantics revision does not match the campaign");
+      if (input.evaluator && !this.certifiedEvaluator(campaignId, evaluator))
+        throw new RangeError("evaluator build is not certified for this campaign");
       if (campaign.dispatch_paused) return { status: "waiting" };
       const fixedRangeSize = CANDIDATE_RANGE_SIZE;
       if (campaign.length !== 16 || requested !== fixedRangeSize)
@@ -1291,7 +1361,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         start_id: intervalStart.toString(), end_id: end.toString(),
         generation: ready ? (BigInt(ready.generation) + 1n).toString() : "1",
         lease_token: this.#idFactory(), lease_expires_at_ms: expiresAtMs, state: "leased",
-        semantics_revision: campaign.semantics_revision, build_id: campaign.build_id,
+        semantics_revision: evaluator.semanticsRevision, build_id: evaluator.buildId,
         validation_range_id: validationRangeId, validation_job_id: validationJobId ?? undefined, validation_role: validationRole,
       };
       if (!queuedValidation) this.#candidateValidation.createRange(validationRangeId, job.job_id);
