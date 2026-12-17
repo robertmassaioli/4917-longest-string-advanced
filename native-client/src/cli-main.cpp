@@ -101,7 +101,21 @@ int main(int argc, char **argv) {
         else { QTextStream(stderr) << "--backend must be auto or cpu." << Qt::endl; return 2; }
         if (!solver) { QTextStream(stderr) << "No compatible native solver backend is available." << Qt::endl; return 1; }
         QElapsedTimer timer; timer.start();
-        while (!solver->progress().complete) solver->advance(1'048'576);
+        QElapsedTimer reportTimer; reportTimer.start();
+        uint64_t lastReportedCandidates = 0;
+        while (!solver->progress().complete) {
+            solver->advance(1'048'576);
+            if (reportTimer.elapsed() >= 5'000) {
+                const uint64_t completed = solver->progress().completedCandidates;
+                const double rate = static_cast<double>(completed - lastReportedCandidates) * 1000.0 /
+                    static_cast<double>(reportTimer.elapsed());
+                const double percent = static_cast<double>(completed) * 100.0 / static_cast<double>(count);
+                QTextStream(stderr) << QStringLiteral("%1 · %2% · %3 candidates/s\n")
+                    .arg(solver->name()).arg(percent, 0, 'f', 2).arg(QLocale().toString(rate, 'f', 0));
+                lastReportedCandidates = completed;
+                reportTimer.restart();
+            }
+        }
         const double seconds = static_cast<double>(timer.nsecsElapsed()) / 1'000'000'000.0;
         const double rate = static_cast<double>(count) / seconds;
         const auto identity = currentEvaluatorIdentity();
