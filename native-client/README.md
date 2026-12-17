@@ -25,6 +25,37 @@ cmake -S native-client -B build/native-cli-only -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/native-cli-only --parallel
 ```
 
+To stage an installable build under a chosen prefix:
+
+```sh
+cmake --install build/native-client --prefix "$PWD/build/native-stage"
+```
+
+On macOS, the desktop target is an `.app` bundle. Build and stage a release
+bundle with:
+
+```sh
+cmake -S native-client -B build/native-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native-release --parallel
+cmake --install build/native-release --prefix "$PWD/build/native-stage"
+"$(brew --prefix qt)/bin/macdeployqt" build/native-stage/4917-desktop.app -always-overwrite
+```
+
+Before distributing a macOS build, sign the app and the separately installed
+CLI with the developer's Developer ID certificate, verify the signatures, then
+submit and staple the notarization ticket using Apple's `notarytool` and
+`stapler`. Signing credentials and team identifiers belong in the developer's
+local signing setup or CI secrets, never in this repository. The current
+project does not yet produce an automated signed/notarized release artifact.
+The `macdeployqt` path may differ for a Qt installer installation.
+
+The CMake install target also stages native executables and this guide on Linux
+and Windows. Linux headless builds are supported by the portable CPU backend.
+Windows credential ACL code is present, but packaging and its ACL tests have
+not yet been verified on a Windows runner. Neither macOS nor other platforms
+currently ship a campaign-certified Metal backend; the app reports the C++ CPU
+backend accurately.
+
 ## Sign in and run
 
 Set the website URL once for the shell, or pass `--server` to `login` and

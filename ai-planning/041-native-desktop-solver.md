@@ -265,7 +265,7 @@ Stages should leave a usable, testable result at each boundary.
 
 - [x] Build the Qt 6 desktop UI over the same coordinator and command/status interface as the CLI.
 - [x] Add sign-in, the initial campaign adapter, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
-- [ ] Add Q6-compliant per-user credential-file handling and macOS application packaging/signing instructions.
+- [x] Add Q6-compliant per-user credential-file handling, macOS `.app` bundle/install support, and documented signing/notarization commands.
 - [ ] Add reduced-resource and battery-aware run controls.
 - [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.
 

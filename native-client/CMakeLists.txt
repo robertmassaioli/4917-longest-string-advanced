@@ -61,7 +61,26 @@ target_link_libraries(4917-agent PRIVATE 4917-native-core)
 if(I4917_BUILD_GUI)
   add_executable(4917-desktop src/gui-main.cpp)
   target_link_libraries(4917-desktop PRIVATE 4917-native-core Qt6::Gui Qt6::Widgets)
+  if(APPLE)
+    set_target_properties(4917-desktop PROPERTIES
+      MACOSX_BUNDLE TRUE
+      MACOSX_BUNDLE_GUI_IDENTIFIER "uk.rmdev.4917.desktop"
+      MACOSX_BUNDLE_BUNDLE_NAME "4917 Volunteer Search"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
+  endif()
 endif()
+
+include(GNUInstallDirs)
+install(TARGETS 4917-agent RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(I4917_BUILD_GUI)
+  if(APPLE)
+    install(TARGETS 4917-desktop BUNDLE DESTINATION ".")
+  else()
+    install(TARGETS 4917-desktop RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  endif()
+endif()
+install(FILES README.md DESTINATION "${CMAKE_INSTALL_DOCDIR}" RENAME native-client-README.md)
 
 include(CTest)
 if(BUILD_TESTING)
