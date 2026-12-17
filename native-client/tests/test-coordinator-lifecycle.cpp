@@ -54,6 +54,9 @@ private:
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    const QString scenario = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("retry");
+    const bool expiredLease = scenario == QStringLiteral("expired-lease");
+    const bool rejectResult = scenario == QStringLiteral("reject-result");
     QCoreApplication::setOrganizationName(QStringLiteral("4917-lifecycle-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     QCoreApplication::setApplicationName(QStringLiteral("native-lifecycle"));
     QStandardPaths::setTestModeEnabled(true);
@@ -104,7 +107,7 @@ int main(int argc, char **argv) {
                 assignment.set_campaign_id("longest-program-search-v1"); assignment.set_job_id("fixture-job");
                 assignment.set_prefix("0123456"); assignment.mutable_lease()->set_generation(8);
                 assignment.mutable_lease()->set_token("fixture-lease");
-                assignment.mutable_lease()->set_expires_at_ms(static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000));
+                assignment.mutable_lease()->set_expires_at_ms(static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch() + (expiredLease ? -1 : 60 * 60 * 1000)));
                 assignment.mutable_evaluator()->set_semantics_revision(identity.semanticsRevision.toStdString());
                 assignment.mutable_evaluator()->set_build_id(identity.buildId.toStdString());
                 LeaseCandidateRangesResponse response;
@@ -121,12 +124,17 @@ int main(int argc, char **argv) {
                 assert(entry.assignment().job_id() == "fixture-job");
                 assert(entry.result().outcomes().halted() == i4917::kCandidateSuffixSize);
                 assert(entry.result().outcomes().errors() == 0);
+                if (resultRequests == 1) firstSubmissionId = QString::fromStdString(entry.submission_id());
+                else assert(QString::fromStdString(entry.submission_id()) == firstSubmissionId);
+                if (rejectResult) {
+                    respond(socket, 422, "text/plain", "permanent fixture rejection");
+                    return;
+                }
                 if (resultRequests == 1) {
                     firstSubmissionId = QString::fromStdString(entry.submission_id());
                     respond(socket, 503, "text/plain", "temporary fixture outage");
                     return;
                 }
-                assert(QString::fromStdString(entry.submission_id()) == firstSubmissionId);
                 SubmissionReceipt receipt;
                 receipt.set_submission_id(entry.submission_id()); receipt.set_job_id("fixture-job");
                 receipt.set_state(SUBMISSION_STATE_RECEIVED); receipt.set_validation(SUBMISSION_VALIDATION_PENDING);
@@ -148,6 +156,7 @@ int main(int argc, char **argv) {
     CampaignCoordinator coordinator(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())), nullptr,
                                     std::move(dependencies));
     bool received = false;
+    bool failed = false;
     QEventLoop loop;
     QTimer timeout; timeout.setSingleShot(true);
     QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
@@ -155,6 +164,9 @@ int main(int argc, char **argv) {
         if (status.value(QStringLiteral("state")).toString() == QStringLiteral("received")) {
             received = !status.value(QStringLiteral("lastReceipt")).toString().isEmpty();
             coordinator.pause();
+            loop.quit();
+        } else if (status.value(QStringLiteral("state")).toString() == QStringLiteral("error")) {
+            failed = true;
             loop.quit();
         }
     });
@@ -169,9 +181,19 @@ int main(int argc, char **argv) {
     coordinator.setReducedResourceMode(false);
     timeout.start(10'000);
     loop.exec();
-    assert(received);
     assert(leaseRequests == 1);
-    assert(resultRequests == 2);
+    if (expiredLease) {
+        assert(failed && !received);
+        assert(resultRequests == 0);
+        assert(coordinator.status().value(QStringLiteral("detail")).toString().contains(QStringLiteral("expired")));
+    } else if (rejectResult) {
+        assert(failed && !received);
+        assert(resultRequests == 1);
+        assert(!firstSubmissionId.isEmpty());
+    } else {
+        assert(received);
+        assert(resultRequests == 2);
+    }
     credentials.remove();
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();

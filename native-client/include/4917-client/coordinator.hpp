@@ -6,6 +6,7 @@
 
 #include <QJsonObject>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
 
@@ -75,6 +76,7 @@ private:
     QByteArray resultBytes_;
     QDateTime leaseExpiresAt_;
     QDateTime startedAt_;
+    QElapsedTimer progressClock_;
     std::unique_ptr<SolverBackend> solver_;
     qint64 lastProgressMs_ = 0;
     uint64_t lastProgressCandidates_ = 0;

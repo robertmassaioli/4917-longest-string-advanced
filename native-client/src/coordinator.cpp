@@ -318,7 +318,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
     if (!solver_) { updateStatus(QStringLiteral("error"), QStringLiteral("No compatible native solver backend is available.")); running_ = false; return; }
     requestId_.clear();
     if (!persistCheckpoint()) { updateStatus(QStringLiteral("error"), QStringLiteral("Could not persist the assignment checkpoint.")); running_ = false; return; }
-    lastProgressMs_ = QDateTime::currentMSecsSinceEpoch(); lastProgressCandidates_ = 0; candidatesPerSecond_ = 0;
+    progressClock_.start(); lastProgressMs_ = 0; lastProgressCandidates_ = 0; candidatesPerSecond_ = 0;
     updateStatus(QStringLiteral("searching"));
     if (running_) solverTimer_.start();
 }
@@ -330,7 +330,7 @@ void CampaignCoordinator::solveChunk() {
     }
     solver_->advance(solver_->preferredBatchSize());
     const auto &progress = solver_->progress();
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = progressClock_.elapsed();
     const qint64 elapsed = now - lastProgressMs_;
     if (elapsed >= 1'000) {
         const uint64_t delta = progress.completedCandidates - lastProgressCandidates_;
@@ -420,6 +420,8 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         currentPrefix_ = QString::fromStdString(assignment.prefix());
         evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
         startedAt_ = work.startedAt > 0 ? QDateTime::fromMSecsSinceEpoch(work.startedAt, QTimeZone::UTC) : QDateTime{};
+        progressClock_.start(); lastProgressMs_ = 0;
+        lastProgressCandidates_ = solver_->progress().completedCandidates; candidatesPerSecond_ = 0;
         leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(work.expiresAt, QTimeZone::UTC);
         const auto identity = currentEvaluatorIdentity();
         if (assignment.evaluator().build_id() != identity.buildId.toStdString() ||

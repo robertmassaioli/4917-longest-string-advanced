@@ -248,7 +248,7 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Exercise the successful lease → solve → submit → receipt lifecycle against a local mock HTTP server and injected deterministic solver.
 - [x] Exercise transient upload retry and verify the submission ID stays stable until a server receipt arrives.
 - [x] Pause between solver chunks, restart the coordinator, and verify it resumes the persisted progress without taking a second lease.
-- [ ] Exercise lease expiry and permanent result rejection lifecycle paths against fake API services.
+- [x] Exercise lease expiry and permanent result rejection lifecycle paths against the local mock HTTP API.
 - [x] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
 
 **Exit criteria:** A test account and fake coordinator can run the complete lease → solve → submit lifecycle from a terminal, including interruption and retry tests.
