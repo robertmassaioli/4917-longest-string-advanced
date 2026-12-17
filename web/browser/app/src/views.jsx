@@ -944,11 +944,41 @@ function AliasSettingsView({ account, onSaveAlias = async () => ({ ok: false, er
   </section>;
 }
 
+function NativeDeviceSettings() {
+  const [state, setState] = React.useState({ status: "loading", devices: [], message: "" });
+  const refresh = React.useCallback(async () => {
+    setState(current => ({ ...current, status: "loading", message: "" }));
+    try {
+      const response = await fetch("/api/account/native-devices", { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.json();
+      if (!Array.isArray(body.devices) || body.devices.some(device => typeof device.deviceId !== "string" || typeof device.name !== "string")) throw new Error("Invalid device list");
+      setState({ status: body.devices.length ? "ready" : "empty", devices: body.devices, message: "" });
+    } catch { setState({ status: "error", devices: [], message: "Authorized devices could not be loaded." }); }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  const revoke = async device => {
+    if (!window.confirm(`Revoke access for ${device.name}?`)) return;
+    try {
+      const response = await fetch(`/api/account/native-devices/${encodeURIComponent(device.deviceId)}/revoke`, { method: "POST", credentials: "same-origin" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      setState(current => { const devices = current.devices.filter(item => item.deviceId !== device.deviceId); return { status: devices.length ? "ready" : "empty", devices, message: `${device.name} was revoked.` }; });
+    } catch { setState(current => ({ ...current, message: `Could not revoke ${device.name}. Try again.` })); }
+  };
+  return <section className="account-card native-device-settings"><div><p className="eyebrow">NATIVE CLIENT ACCESS</p><h3>Authorized desktop and CLI devices</h3><p>These devices can request campaign work for your account. Revoke any device you no longer use.</p></div>
+    {state.status === "loading" && <p role="status">Loading authorized devices…</p>}
+    {state.status === "error" && <div><p role="alert">{state.message}</p><button className="button button-quiet" type="button" onClick={() => void refresh()}>Try again</button></div>}
+    {state.status === "empty" && <p>No native devices are authorized.</p>}
+    {state.devices.length > 0 && <ul className="native-device-list">{state.devices.map(device => <li key={device.deviceId}><div><strong>{device.name}</strong><span>Authorized {new Date(device.lastAuthorizedAt).toLocaleString()}</span></div><button className="button button-quiet" type="button" onClick={() => void revoke(device)}>Revoke</button></li>)}</ul>}
+    {state.message && state.status !== "error" && <p role="status">{state.message}</p>}
+  </section>;
+}
+
 export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} contributionSummaryError={account.contributionSummaryError ?? ""} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} contributionSummaryError={account.contributionSummaryError ?? ""} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/><NativeDeviceSettings/></div>}
   </div>;
 }
 

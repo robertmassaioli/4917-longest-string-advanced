@@ -135,6 +135,14 @@ export const AppStyles = createGlobalStyle`
 .route-heading h1{margin:0 0 12px;font-size:clamp(34px,5vw,54px);line-height:1.08;letter-spacing:-.06em}
 .route-heading>p:last-child{max-width:620px;margin:0;color:var(--muted);font-size:13px}
 .account-page .account-history-grid{padding:0;gap:14px}
+.native-device-settings{align-items:stretch!important;flex-direction:column!important;gap:12px}
+.native-device-settings h3{margin:0 0 6px}
+.native-device-settings>div:first-child>p:last-child{max-width:620px;color:var(--muted);font-size:12px}
+.native-device-list{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.native-device-list li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px;border:1px solid rgba(184,219,210,.12);border-radius:10px;background:rgba(4,23,27,.42)}
+.native-device-list li>div{display:grid;gap:4px;min-width:0}
+.native-device-list li span{color:var(--dim);font-size:10px}
+@media(max-width:520px){.native-device-list li{align-items:flex-start;flex-direction:column}.native-device-list li .button{width:100%}}
 .account-page-prompt{min-height:160px}
 .account-page-prompt h2{margin:0 0 7px;font-size:18px}
 .account-page-prompt .button{flex:none}
