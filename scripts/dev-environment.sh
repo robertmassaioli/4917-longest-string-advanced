@@ -347,6 +347,8 @@ start_environment() {
     printf 'Installing shared dependencies…\n'
     npm --prefix "$ROOT/shared" ci
   fi
+  printf 'Generating shared Protobuf bindings…\n'
+  npm --prefix "$ROOT/shared" run generate
   if [[ ! -f "$ROOT/web/browser/dist/index.html" || ! -f "$ROOT/build/native-proposal18/evaluator-manifest.json" ]]; then
     printf 'Building local runtime artifacts…\n'
     npm --prefix "$ROOT/web/local" run build:runtime
