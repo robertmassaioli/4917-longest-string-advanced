@@ -25,6 +25,10 @@ void NativeAuthSession::refreshAccessToken() {
         emit failed(error.isEmpty() ? QStringLiteral("Sign in before requesting a campaign access token.") : error);
         return;
     }
+    if (!expectedAccountId_.isEmpty() && credential.accountId != expectedAccountId_) {
+        emit failed(QStringLiteral("The saved sign-in belongs to a different account than the running coordinator. Stop it and sign in again."));
+        return;
+    }
     QNetworkRequest request(endpoint(QStringLiteral("api/native/device-token")));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     const QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("grantType"), QStringLiteral("refresh_token")},
@@ -35,6 +39,11 @@ void NativeAuthSession::refreshAccessToken() {
         const QJsonObject response = QJsonDocument::fromJson(reply->readAll()).object();
         reply->deleteLater();
         if (status < 200 || status >= 300) { emit failed(QStringLiteral("Native sign-in expired or was revoked. Sign in again (HTTP %1). ").arg(status)); return; }
+        if (response.value(QStringLiteral("accountId")).toString() != credential.accountId ||
+            response.value(QStringLiteral("deviceId")).toString() != credential.deviceId) {
+            emit failed(QStringLiteral("The refreshed credential belongs to a different account or device; it was not saved."));
+            return;
+        }
         StoredCredential rotated{response.value(QStringLiteral("refreshToken")).toString(), credential.accountId, credential.deviceId};
         QString saveError;
         if (!store_.save(rotated, &saveError)) {

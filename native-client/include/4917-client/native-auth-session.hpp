@@ -12,6 +12,7 @@ class NativeAuthSession : public QObject {
     Q_OBJECT
 public:
     explicit NativeAuthSession(QUrl serverBaseUrl, CredentialStore store = {}, QObject *parent = nullptr);
+    void setExpectedAccountId(QString accountId) { expectedAccountId_ = std::move(accountId); }
     void refreshAccessToken();
     void logout();
 
@@ -25,6 +26,7 @@ private:
     QUrl baseUrl_;
     CredentialStore store_;
     QNetworkAccessManager network_;
+    QString expectedAccountId_;
 };
 
 } // namespace i4917::client

@@ -164,6 +164,52 @@ function GeneralizedCoverage({ campaignId }) {
   </section>;
 }
 
+function CertifiedEvaluators({ campaignId }) {
+  const api = useAdminRequest();
+  const [items, setItems] = React.useState([]);
+  const [semanticsRevision, setSemanticsRevision] = React.useState("machine-1");
+  const [buildId, setBuildId] = React.useState("");
+  const [backend, setBackend] = React.useState("C++ CPU");
+  const [platform, setPlatform] = React.useState(navigator.platform || "unknown");
+  const [reason, setReason] = React.useState("");
+  const load = React.useCallback(async () => {
+    const result = await api.run(() => adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/evaluators`), "Evaluator certifications refreshed.");
+    if (result) setItems(Array.isArray(result.items) ? result.items : []);
+  }, [campaignId]);
+  React.useEffect(() => { void load(); }, [load]);
+  const certify = async () => {
+    if (!buildId.trim() || reason.trim().length < 3) return;
+    const result = await api.run(() => adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/evaluators`, {
+      method: "POST", body: JSON.stringify({ semanticsRevision: semanticsRevision.trim(), buildId: buildId.trim(), backend: backend.trim(), platform: platform.trim(), reason: reason.trim() }),
+    }), "Evaluator build certified for this campaign.");
+    if (result) { setItems(Array.isArray(result.items) ? result.items : []); setBuildId(""); setReason(""); }
+  };
+  const revoke = async item => {
+    if (!reason.trim() || !window.confirm(`Revoke ${item.buildId.slice(0, 16)}… for ${item.backend}?\n\nReason: ${reason.trim()}`)) return;
+    const result = await api.run(() => adminRequest(`/api/admin/campaigns/${encodeURIComponent(campaignId)}/evaluators/${encodeURIComponent(item.buildId)}/revoke`, {
+      method: "POST", body: JSON.stringify({ semanticsRevision: item.semanticsRevision, reason: reason.trim() }),
+    }), "Evaluator certification revoked.");
+    if (result) { setItems(Array.isArray(result.items) ? result.items : []); setReason(""); }
+  };
+  return <section className="admin-card">
+    <p className="eyebrow">NATIVE SOLVER SAFETY</p><h2>Certified evaluator builds</h2>
+    <p>Native clients may lease work only with a certified binary whose evaluator semantics match this campaign. Certify a build only after its conformance suite passes.</p>
+    {items.length ? <div className="health-list">{items.map(item => <div key={`${item.semanticsRevision}:${item.buildId}`}>
+      <span><strong>{item.backend}</strong> · {item.platform} · {item.enabled ? "enabled" : "revoked"}<br/><code>{item.semanticsRevision} · {item.buildId}</code></span>
+      {item.enabled && <button className="button button-stop" disabled={api.pending || reason.trim().length < 3} onClick={() => void revoke(item)}>Revoke</button>}
+    </div>)}</div> : <p className="admin-muted">No native builds are certified for this campaign.</p>}
+    <div className="admin-grid">
+      <label className="field">Semantics revision<input value={semanticsRevision} onChange={event => setSemanticsRevision(event.target.value)}/></label>
+      <label className="field">Build SHA-256<input value={buildId} onChange={event => setBuildId(event.target.value)} placeholder="Copy from 4917-agent identity"/></label>
+      <label className="field">Backend<input value={backend} onChange={event => setBackend(event.target.value)}/></label>
+      <label className="field">Platform<input value={platform} onChange={event => setPlatform(event.target.value)}/></label>
+    </div>
+    <label className="field">Audit reason<input value={reason} onChange={event => setReason(event.target.value)} minLength={3} maxLength={200} placeholder="Conformance suite and benchmark reference"/></label>
+    <button className="button button-secondary" disabled={api.pending || !buildId.trim() || reason.trim().length < 3} onClick={() => void certify()}>Certify evaluator</button>
+    {(api.error || api.status) && <p role={api.error ? "alert" : "status"} className={api.error ? "inline-error" : "admin-muted"}>{api.error || api.status}</p>}
+  </section>;
+}
+
 function CampaignOperations({ overview, refresh }) {
   const campaigns = Array.isArray(overview?.campaigns) ? overview.campaigns : [];
   const [selectedId, setSelectedId] = React.useState(campaigns[0]?.campaignId || "");
@@ -230,6 +276,7 @@ function CampaignOperations({ overview, refresh }) {
         </section>}
         <section className="admin-card"><p className="eyebrow">SERVICE HEALTH</p><h2>Validation and workers</h2><p>Service health is informational and does not certify that campaign work is complete or independently verified.</p><div className="health-list">{Object.entries(campaign.serviceHealth || {}).map(([name, health]) => <div key={name}><span>{name}</span><strong>{typeof health === "string" ? health : health?.status || "Unknown"}</strong>{health?.checkedAt && <small>{new Date(health.checkedAt).toLocaleString()}</small>}</div>)}{!Object.keys(campaign.serviceHealth || {}).length && <p className="admin-muted">Health information is not available from this service.</p>}</div>{allowed("validation.read") && <p className="admin-muted">Pending validation: {campaign.pendingReviews ?? "not reported"}</p>}</section>
       </div>
+      {allowed("campaign.manage") && <CertifiedEvaluators campaignId={campaignId}/>}
       {campaign.length === 16 && allowed("campaign.manage") && <GeneralizedCoverage campaignId={campaignId}/>}
       <section className="admin-card admin-danger-zone"><p className="eyebrow">DANGER ZONE</p><h2>Reset campaign results</h2><p>A reset clears campaign results and progress, then starts a new generation. Accounts, sessions, trust decisions, roles, and audit history are retained. A reset preview from the service is required before execution.</p>
         {allowed("campaign.reset") ? campaignOperationsSupported ? <><label className="field">Reason for reset<input value={resetReason} onChange={event => setResetReason(event.target.value)} maxLength={500} placeholder="Explain why this campaign must be reset"/></label><button className="button button-stop" disabled={api.pending || !resetReason.trim()} onClick={() => void requestPreview()}>Preview reset</button>

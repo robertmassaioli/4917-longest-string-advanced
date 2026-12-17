@@ -1,16 +1,53 @@
+#include "4917-client/agent-ipc.hpp"
+#include "4917-client/credential-store.hpp"
 #include "4917-client/device-authorization.hpp"
 
 #include <QApplication>
 #include <QDesktopServices>
 #include <QFont>
+#include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
+#include <QMessageBox>
+#include <QProgressBar>
 #include <QPushButton>
-#include <QTextBrowser>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QProcess>
 
 using namespace i4917::client;
+
+namespace {
+QJsonObject agentStatus() {
+    QJsonObject status;
+    if (!sendAgentCommand(QStringLiteral("status"), &status, 700))
+        return {{QStringLiteral("state"), QStringLiteral("offline")}, {QStringLiteral("detail"), QStringLiteral("Coordinator is not running.")}};
+    return status;
+}
+void ensureCoordinator(const QUrl &serverUrl, QLabel *status) {
+    QJsonObject response;
+    StoredCredential credential;
+    QString credentialError;
+    if (!CredentialStore().load(&credential, &credentialError)) { status->setText(credentialError); return; }
+    if (sendAgentCommand(QStringLiteral("status"), &response, 300) &&
+        response.value(QStringLiteral("accountId")).toString() == credential.accountId) return;
+    if (!response.isEmpty()) {
+        QJsonObject ignored;
+        sendAgentCommand(QStringLiteral("shutdown"), &ignored, 300);
+        QThread::msleep(400);
+    }
+    if (!QProcess::startDetached(QCoreApplication::applicationDirPath() + QStringLiteral("/4917-agent"),
+                                 {QStringLiteral("daemon"), QStringLiteral("--server"), serverUrl.toString()})) {
+        status->setText(QStringLiteral("Signed in, but could not start the background coordinator."));
+    }
+}
+}
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -18,41 +55,103 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("4917-agent"));
     QWidget window;
     window.setWindowTitle(QStringLiteral("4917 volunteer solver"));
-    window.resize(560, 360);
+    window.resize(720, 620);
     auto *layout = new QVBoxLayout(&window);
-    auto *heading = new QLabel(QStringLiteral("Connect your native solver"));
-    QFont headingFont = heading->font(); headingFont.setPointSize(20); headingFont.setBold(true); heading->setFont(headingFont);
+    auto *heading = new QLabel(QStringLiteral("4917 native volunteer"));
+    QFont headingFont = heading->font(); headingFont.setPointSize(22); headingFont.setBold(true); heading->setFont(headingFont);
     layout->addWidget(heading);
-    layout->addWidget(new QLabel(QStringLiteral("Sign in with your website account. Device credentials stay on this computer.")));
+    layout->addWidget(new QLabel(QStringLiteral("The coordinator manages candidate ranges and submissions for this user account.")));
+
     auto *server = new QLineEdit(qEnvironmentVariable("P18_SERVER_URL"));
     server->setPlaceholderText(QStringLiteral("https://your-domain"));
+    layout->addWidget(new QLabel(QStringLiteral("Website")));
     layout->addWidget(server);
-    auto *button = new QPushButton(QStringLiteral("Sign in"));
-    layout->addWidget(button);
-    auto *status = new QLabel(QStringLiteral("Not signed in"));
-    status->setWordWrap(true); layout->addWidget(status);
-    auto *details = new QTextBrowser(); details->setOpenExternalLinks(true); layout->addWidget(details, 1);
+    auto *login = new QPushButton(QStringLiteral("Sign in with website"));
+    layout->addWidget(login);
+    auto *identity = new QLabel;
+    identity->setWordWrap(true);
+    layout->addWidget(identity);
 
-    auto *flow = new DeviceAuthorizationFlow(QUrl(), {}, &window);
-    QObject::connect(button, &QPushButton::clicked, &window, [flow, server, status, details, button] {
-        flow->deleteLater();
-        auto *nextFlow = new DeviceAuthorizationFlow(QUrl(server->text()), {}, server);
-        button->setEnabled(false);
-        QObject::connect(nextFlow, &DeviceAuthorizationFlow::verificationRequired, details,
-          [status, details](const QUrl &url, const QString &code) {
+    auto *progress = new QProgressBar;
+    progress->setRange(0, 1000);
+    progress->setFormat(QStringLiteral("%p%"));
+    layout->addWidget(progress);
+    auto *status = new QLabel(QStringLiteral("Not signed in"));
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    auto *range = new QLabel(QStringLiteral("No active candidate range"));
+    range->setWordWrap(true);
+    layout->addWidget(range);
+
+    auto *controls = new QHBoxLayout;
+    auto *run = new QPushButton(QStringLiteral("Run"));
+    auto *pause = new QPushButton(QStringLiteral("Pause"));
+    auto *resume = new QPushButton(QStringLiteral("Resume"));
+    auto *stop = new QPushButton(QStringLiteral("Stop"));
+    controls->addWidget(run); controls->addWidget(pause); controls->addWidget(resume); controls->addWidget(stop);
+    layout->addLayout(controls);
+    auto *detail = new QLabel(QStringLiteral("No server receipt yet."));
+    detail->setWordWrap(true);
+    layout->addWidget(detail);
+    layout->addStretch(1);
+
+    const auto refresh = [status, range, identity, progress, detail] {
+        const QJsonObject current = agentStatus();
+        const QString state = current.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
+        status->setText(QStringLiteral("%1 — %2").arg(state, current.value(QStringLiteral("detail")).toString()));
+        const QString prefix = current.value(QStringLiteral("prefix")).toString();
+        const double percent = current.value(QStringLiteral("percentage")).toDouble();
+        progress->setValue(qBound(0, static_cast<int>(percent * 10.0), 1000));
+        const double speed = current.value(QStringLiteral("candidatesPerSecond")).toDouble();
+        const QString speedText = speed > 0 ? QStringLiteral("%1 candidates/s").arg(QLocale().toString(speed, 'f', 0)) : QStringLiteral("measuring speed");
+        const QString eta = current.value(QStringLiteral("estimatedCompletion")).toString();
+        const QString started = current.value(QStringLiteral("startedAt")).toString();
+        const qint64 elapsed = current.value(QStringLiteral("elapsedSeconds")).toInteger();
+        range->setText(prefix.isEmpty() ? QStringLiteral("No active candidate range") :
+            QStringLiteral("Prefix %1 · %2% · %3 checked · %4\nStarted %5 · elapsed %6s · ETA %7 · lease expires %8")
+              .arg(prefix).arg(percent, 0, 'f', 2).arg(current.value(QStringLiteral("completedCandidates")).toString())
+              .arg(speedText, started, QString::number(elapsed), eta.isEmpty() ? QStringLiteral("estimating") : eta,
+                   current.value(QStringLiteral("leaseExpiresAt")).toString()));
+        identity->setText(QStringLiteral("Evaluator: C++ CPU · build %1").arg(current.value(QStringLiteral("evaluatorBuildId")).toString(QStringLiteral("not assigned"))));
+        const QString receipt = current.value(QStringLiteral("lastReceipt")).toString();
+        detail->setText(receipt.isEmpty() ? QStringLiteral("No server receipt recorded yet.") : QStringLiteral("Latest server receipt: %1").arg(receipt));
+    };
+    QTimer poll; poll.setInterval(1000);
+    QObject::connect(&poll, &QTimer::timeout, &window, refresh);
+    poll.start();
+    QObject::connect(login, &QPushButton::clicked, &window, [&, login, status] {
+        auto *flow = new DeviceAuthorizationFlow(QUrl(server->text()), {}, &window);
+        login->setEnabled(false);
+        QObject::connect(flow, &DeviceAuthorizationFlow::verificationRequired, &window, [status](const QUrl &url, const QString &code) {
             status->setText(QStringLiteral("Waiting for approval. Enter code %1 in the browser.").arg(code));
             QDesktopServices::openUrl(url);
-            details->setHtml(QStringLiteral("<p><a href=\"%1\">Open the verification page</a></p><p>Code: <strong>%2</strong></p>")
-              .arg(url.toString(QUrl::FullyEncoded), code.toHtmlEscaped()));
-          });
-        QObject::connect(nextFlow, &DeviceAuthorizationFlow::authorized, status, [status, details](const QString &accountId) {
-            status->setText(QStringLiteral("Signed in as account %1. Native work awaits evaluator certification by an administrator.").arg(accountId));
-            details->clear();
-          });
-        QObject::connect(nextFlow, &DeviceAuthorizationFlow::failed, status, [status](const QString &message) { status->setText(message); });
-        QObject::connect(nextFlow, &DeviceAuthorizationFlow::finished, button, [button] { button->setEnabled(true); });
-        nextFlow->begin(QStringLiteral("4917 desktop client"));
-      });
+            QMessageBox::information(nullptr, QStringLiteral("Approve this device"),
+                QStringLiteral("Open %1 and enter:\n\n%2").arg(url.toString(), code));
+        });
+        QObject::connect(flow, &DeviceAuthorizationFlow::authorized, &window, [&, status](const QString &accountId) {
+            status->setText(QStringLiteral("Signed in as %1. Starting the per-user coordinator.").arg(accountId));
+            ensureCoordinator(QUrl(server->text()), status);
+            QTimer::singleShot(350, &window, refresh);
+        });
+        QObject::connect(flow, &DeviceAuthorizationFlow::failed, status, &QLabel::setText);
+        QObject::connect(flow, &DeviceAuthorizationFlow::finished, login, [login, flow] { login->setEnabled(true); flow->deleteLater(); });
+        flow->begin(QStringLiteral("4917 desktop client"));
+    });
+    QObject::connect(run, &QPushButton::clicked, &window, [status] {
+        QJsonObject response;
+        if (!sendAgentCommand(QStringLiteral("run"), &response)) status->setText(QStringLiteral("Sign in first. The coordinator is not running."));
+    });
+    QObject::connect(pause, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("pause"), &response); });
+    QObject::connect(resume, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("resume"), &response); });
+    QObject::connect(stop, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("stop"), &response); });
+
+    StoredCredential credential;
+    QString credentialError;
+    if (CredentialStore().load(&credential, &credentialError)) {
+        status->setText(QStringLiteral("Signed in as account %1.").arg(credential.accountId));
+        ensureCoordinator(QUrl(server->text()), status);
+    } else if (!credentialError.isEmpty()) status->setText(credentialError);
+    refresh();
     window.show();
     return app.exec();
 }

@@ -1,4 +1,7 @@
 #include "4917-client/credential-store.hpp"
+#include "4917-client/campaign-api.hpp"
+#include "4917-client/agent-ipc.hpp"
+#include "runs.pb.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -33,5 +36,33 @@ int main(int argc, char **argv) {
     assert(restored.deviceId == original.deviceId);
     assert(store.remove(&error));
     assert(!QFileInfo::exists(store.path()));
+
+    using namespace longest_string::v1;
+    AssignedCandidateRange assignment;
+    assignment.set_campaign_id("longest-program-search-v1");
+    assignment.set_job_id("job-fixture");
+    assignment.set_prefix("0000000");
+    assignment.mutable_lease()->set_generation(3);
+    EvaluatorIdentity *evaluator = assignment.mutable_evaluator();
+    evaluator->set_semantics_revision("machine-1");
+    evaluator->set_build_id("fixture-build");
+    i4917::RangeProgress progress;
+    progress.range = {0, 0, i4917::kCandidateSuffixSize};
+    progress.completedCandidates = 4;
+    progress.outcomes.halted = 2;
+    progress.outcomes.cycled = 1;
+    progress.outcomes.pruned = 1;
+    progress.winnersByLength[8].bestScore = 19;
+    progress.winnersByLength[8].candidateIds = {0x100000000ULL, 0x200000000ULL};
+    const CandidateRangeResult canonical = i4917::client::canonicalRangeResult(assignment, progress);
+    assert(canonical.job_id() == "job-fixture");
+    assert(canonical.campaign_id() == "longest-program-search-v1");
+    assert(canonical.lease_generation() == 3);
+    assert(canonical.outcomes().halted() == 2 && canonical.outcomes().cycled() == 1 && canonical.outcomes().pruned() == 1);
+    assert(canonical.winners_by_length_size() == 1);
+    assert(canonical.winners_by_length(0).effective_program_length() == 8);
+    assert(canonical.winners_by_length(0).best_score() == 19);
+    assert(canonical.winners_by_length(0).winners_size() == 2);
+    assert(!i4917::client::agentSocketName().isEmpty());
     return 0;
 }

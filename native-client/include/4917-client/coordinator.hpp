@@ -1,0 +1,72 @@
+#pragma once
+
+#include "4917-client/campaign-api.hpp"
+#include "4917-client/native-auth-session.hpp"
+
+#include <QJsonObject>
+#include <QDateTime>
+#include <QObject>
+#include <QTimer>
+
+#include <memory>
+
+namespace i4917::client {
+
+class CampaignCoordinator : public QObject {
+    Q_OBJECT
+public:
+    explicit CampaignCoordinator(QUrl serverBaseUrl, QObject *parent = nullptr);
+    ~CampaignCoordinator() override;
+
+    bool start(QString *error = nullptr);
+    void pause();
+    void resume();
+    void stop();
+    QJsonObject status() const;
+
+signals:
+    void statusChanged(const QJsonObject &status);
+
+private:
+    struct Store;
+    void requestAccessToken();
+    void leaseOrResume();
+    void onAssignment(const QByteArray &serializedAssignment);
+    void solveChunk();
+    void prepareSubmission();
+    void submitOutbox();
+    void updateStatus(QString state, QString detail = {});
+    bool persistCheckpoint();
+    bool restoreCheckpoint(QString *error);
+    void clearAssignment(bool removeStoredWork = true);
+
+    QUrl serverBaseUrl_;
+    NativeAuthSession auth_;
+    CampaignApiClient api_;
+    QTimer solverTimer_;
+    QTimer retryTimer_;
+    QTimer refreshTimer_;
+    Store *store_ = nullptr;
+    QString campaignId_ = QStringLiteral("longest-program-search-v1");
+    QString accountId_;
+    QString accessToken_;
+    QString state_ = QStringLiteral("stopped");
+    QString detail_;
+    QString currentPrefix_;
+    QString requestId_;
+    QString activeJobId_;
+    QString submissionId_;
+    QString evaluatorBuildId_;
+    QString lastReceipt_;
+    QByteArray assignmentBytes_;
+    QByteArray resultBytes_;
+    QDateTime leaseExpiresAt_;
+    QDateTime startedAt_;
+    std::unique_ptr<i4917::RangeSearch> solver_;
+    qint64 lastProgressMs_ = 0;
+    uint64_t lastProgressCandidates_ = 0;
+    double candidatesPerSecond_ = 0.0;
+    bool running_ = false;
+};
+
+} // namespace i4917::client

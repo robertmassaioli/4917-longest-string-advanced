@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Accepted for implementation; not yet implemented.** All seven design decisions are accepted and recorded above. The implementation plan below remains incomplete.
+**Implementation in progress.** Native range evaluation, device authorization, evaluator certification, a Qt client, CLI, and local coordinator groundwork are in place. Several release criteria remain open; the implementation plan below records the current state.
 
 **Created:** 2026-12-17
 
@@ -241,29 +241,29 @@ Stages should leave a usable, testable result at each boundary.
 ### Stage 2 — Shared client coordinator and CLI
 
 - [ ] Add the portable coordinator, protobuf API client, typed campaign models, and injectable HTTP/clock/storage dependencies.
-- [ ] Implement the command interface and headless CLI mode, including status JSON and clean signal handling.
-- [ ] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
-- [ ] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.
+- [x] Implement the command interface and headless CLI mode, including status JSON and clean signal handling.
+- [x] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
+- [x] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.
 - [ ] Implement leasing, compatibility checks, progress events, retries, receipt recording, and restart recovery against fake API services.
-- [ ] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
+- [x] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
 
 **Exit criteria:** A test account and fake coordinator can run the complete lease → solve → submit lifecycle from a terminal, including interruption and retry tests.
 
 ### Stage 3 — Website device authorization
 
-- [ ] Design and implement native device-code issuance, user approval, token exchange/rotation, and revocation.
-- [ ] Add account settings to list and revoke native devices.
-- [ ] Apply account blocked-state, campaign scope, and ownership authorization to native requests.
-- [ ] Preserve browser session/origin protections while adding the native-token path, and implement Q3's certified-build selection before native work is leased.
-- [ ] Document token scopes, expiration, rotation, rate limits, and failure responses.
+- [x] Design and implement native device-code issuance, user approval, token exchange/rotation, and revocation.
+- [x] Add account settings to list and revoke native devices.
+- [x] Apply account blocked-state, campaign scope, and ownership authorization to native requests.
+- [x] Preserve browser session/origin protections while adding the native-token path, and implement Q3's certified-build selection before native work is leased.
+- [x] Document token scopes, expiration, rotation, rate limits, and failure responses.
 - [ ] Add API security tests for expired, revoked, wrong-account, wrong-campaign, and unauthorized submissions.
 
 **Exit criteria:** CLI authorization works without browser-cookie access, and revoked/expired credentials cannot lease or submit.
 
 ### Stage 4 — macOS desktop shell
 
-- [ ] Build the Qt 6 desktop UI over the same coordinator and command/status interface as the CLI.
-- [ ] Add sign-in, campaign selection, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
+- [x] Build the Qt 6 desktop UI over the same coordinator and command/status interface as the CLI.
+- [x] Add sign-in, the initial campaign adapter, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
 - [ ] Add Q6-compliant per-user credential-file handling and macOS application packaging/signing instructions.
 - [ ] Add reduced-resource and battery-aware run controls.
 - [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.

@@ -8,20 +8,54 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <string>
+#include <vector>
+
 #ifdef Q_OS_WIN
-#include <QOperatingSystemVersion>
+#define NOMINMAX
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #endif
 
 namespace i4917::client {
 namespace {
 void setError(QString *target, const QString &message) { if (target) *target = message; }
 
+#ifdef Q_OS_WIN
+bool verifyOwnerOnlyAcl(const std::wstring &path);
+
+bool applyOwnerOnlyAcl(const std::wstring &path, bool inherit) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    DWORD required = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &required);
+    std::vector<BYTE> tokenBytes(required);
+    const bool readUser = required > 0 && GetTokenInformation(token, TokenUser, tokenBytes.data(), required, &required);
+    CloseHandle(token);
+    if (!readUser) return false;
+    auto *user = reinterpret_cast<TOKEN_USER *>(tokenBytes.data());
+    EXPLICIT_ACCESSW access{};
+    access.grfAccessPermissions = FILE_ALL_ACCESS;
+    access.grfAccessMode = SET_ACCESS;
+    access.grfInheritance = inherit ? SUB_CONTAINERS_AND_OBJECTS_INHERIT : NO_INHERITANCE;
+    access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    access.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    access.Trustee.ptstrName = static_cast<LPWSTR>(user->User.Sid);
+    PACL acl = nullptr;
+    if (SetEntriesInAclW(1, &access, nullptr, &acl) != ERROR_SUCCESS) return false;
+    const DWORD result = SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr);
+    LocalFree(acl);
+    return result == ERROR_SUCCESS && verifyOwnerOnlyAcl(path);
+}
+#endif
+
 bool restrictDirectory(const QString &path) {
     if (!QDir().mkpath(path)) return false;
 #ifdef Q_OS_WIN
-    // Qt's portable permission flags do not prove that a Windows ACL excludes
-    // other users. Refuse persistence until an owner-only ACL adapter is added.
-    return false;
+    const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+    return applyOwnerOnlyAcl(nativePath, true);
 #else
     return QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner) &&
         (QFileInfo(path).permissions() & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
@@ -31,14 +65,45 @@ bool restrictDirectory(const QString &path) {
 
 bool privateFile(const QString &path) {
 #ifdef Q_OS_WIN
-    Q_UNUSED(path);
-    return false;
+    const std::wstring nativePath = QDir::toNativeSeparators(path).toStdWString();
+    return applyOwnerOnlyAcl(nativePath, false);
 #else
     return QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
         (QFileInfo(path).permissions() & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
                                           QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0;
 #endif
 }
+
+#ifdef Q_OS_WIN
+bool verifyOwnerOnlyAcl(const std::wstring &path) {
+    PACL acl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD read = GetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+        DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl, nullptr, &descriptor);
+    if (read != ERROR_SUCCESS || !acl || !descriptor) { if (descriptor) LocalFree(descriptor); return false; }
+    HANDLE token = nullptr;
+    bool okay = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != 0;
+    DWORD required = 0;
+    if (okay) GetTokenInformation(token, TokenUser, nullptr, 0, &required);
+    std::vector<BYTE> tokenBytes(required);
+    if (okay) okay = required > 0 && GetTokenInformation(token, TokenUser, tokenBytes.data(), required, &required) != 0;
+    if (token) CloseHandle(token);
+    if (okay) {
+        auto *user = reinterpret_cast<TOKEN_USER *>(tokenBytes.data());
+        okay = acl->AceCount == 1;
+        void *rawAce = nullptr;
+        if (okay) okay = GetAce(acl, 0, &rawAce) != 0;
+        if (okay) {
+            auto *ace = static_cast<ACCESS_ALLOWED_ACE *>(rawAce);
+            okay = ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE &&
+                (ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS &&
+                EqualSid(&ace->SidStart, user->User.Sid) != 0;
+        }
+    }
+    LocalFree(descriptor);
+    return okay;
+}
+#endif
 } // namespace
 
 QString CredentialStore::path() const {

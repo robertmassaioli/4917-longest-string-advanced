@@ -5,26 +5,51 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 option(I4917_BUILD_GUI "Build the Qt desktop interface" ON)
+set(I4917_SEMANTICS_REVISION "machine-1" CACHE STRING "Evaluator semantics revision embedded in this client build")
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network)
 if(I4917_BUILD_GUI)
   find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Widgets)
 endif()
 find_package(Protobuf REQUIRED)
+find_package(absl CONFIG QUIET)
+find_package(SQLite3 REQUIRED)
 
-set(RUNS_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/../shared/proto/longest_string/v1/runs.proto")
-protobuf_generate_cpp(RUNS_PROTO_SOURCES RUNS_PROTO_HEADERS "${RUNS_PROTO}")
+set(PROTO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../shared/proto/longest_string/v1")
+set(RUNS_PROTO "${PROTO_ROOT}/runs.proto")
+set(TRANSPORT_PROTO "${PROTO_ROOT}/transport.proto")
+protobuf_generate_cpp(NATIVE_PROTO_SOURCES NATIVE_PROTO_HEADERS "${TRANSPORT_PROTO}" "${RUNS_PROTO}")
+
+set(I4917_BUILD_TESTS OFF CACHE BOOL "Disable nested C core tests" FORCE)
+set(I4917_BUILD_CLI OFF CACHE BOOL "Disable nested C core CLI" FORCE)
+set(I4917_BUILD_BENCHMARKS OFF CACHE BOOL "Disable nested C core benchmarks" FORCE)
+set(I4917_BUILD_GOOGLE_BENCHMARKS OFF CACHE BOOL "Disable nested Google Benchmark" FORCE)
+set(I4917_FETCH_CLI11 OFF CACHE BOOL "Disable nested CLI11 dependency" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../c-impl" "${CMAKE_CURRENT_BINARY_DIR}/c-impl" EXCLUDE_FROM_ALL)
 
 add_library(4917-native-core
   include/4917-client/device-authorization.hpp
   include/4917-client/native-auth-session.hpp
+  include/4917-client/campaign-api.hpp
+  include/4917-client/coordinator.hpp
+  include/4917-client/agent-ipc.hpp
   src/credential-store.cpp
   src/device-authorization.cpp
   src/native-auth-session.cpp
-  ${RUNS_PROTO_SOURCES}
-  ${RUNS_PROTO_HEADERS})
-target_include_directories(4917-native-core PUBLIC include "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(4917-native-core PUBLIC Qt6::Core Qt6::Network protobuf::libprotobuf)
+  src/campaign-api.cpp
+  src/coordinator.cpp
+  src/agent-ipc.cpp
+  ${NATIVE_PROTO_SOURCES}
+  ${NATIVE_PROTO_HEADERS})
+target_include_directories(4917-native-core PUBLIC include "${CMAKE_CURRENT_BINARY_DIR}" "${PROTO_ROOT}/../..")
+target_link_libraries(4917-native-core PUBLIC 4917_core Qt6::Core Qt6::Network protobuf::libprotobuf SQLite3::SQLite3)
+if(TARGET absl::absl_log)
+  target_link_libraries(4917-native-core PUBLIC absl::absl_log absl::log_internal_check_op)
+endif()
+target_compile_definitions(4917-native-core PUBLIC I4917_SEMANTICS_REVISION="${I4917_SEMANTICS_REVISION}")
 target_compile_definitions(4917-native-core PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
+if(WIN32)
+  target_link_libraries(4917-native-core PRIVATE Advapi32)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|AppleClang")
   target_compile_options(4917-native-core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
