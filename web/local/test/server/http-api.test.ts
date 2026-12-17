@@ -10,6 +10,7 @@ import { AccountLoginService, accountSessionTokenHash } from "../../../../shared
 import type { ContributionSnapshot } from "../../../../shared/contribution.ts";
 import { LocalDomainService } from "../../src/server/local-service.ts";
 import { SqliteAccountStore } from "../../src/auth/account-store.ts";
+import { SqliteNativeDeviceAuth } from "../../src/auth/native-device-auth.ts";
 import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.ts";
 import Protobuf from "../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
 import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
@@ -25,7 +26,7 @@ interface Harness {
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
     winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[];
       readCurrentWinners?(campaigns:Array<{campaignId:string;evaluator:{semanticsRevision:string}}>):Array<{programLength:number;winners:any[]}> };
-    accountAuth?: any }): Promise<{ baseUrl: string; close(): Promise<void> }>;
+    accountAuth?: any; nativeDeviceAuth?: SqliteNativeDeviceAuth }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
 async function harness(context: TestContext): Promise<Harness> {
@@ -47,7 +48,7 @@ async function harness(context: TestContext): Promise<Harness> {
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
     winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
-    accountAuth?: any } = {}) => {
+    accountAuth?: any; nativeDeviceAuth?: SqliteNativeDeviceAuth } = {}) => {
     const server = createLocalApiServer(service, {
       ...options,
       idFactory: () => `api-id-${++id}`,
@@ -101,6 +102,49 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   assert.equal(workerPool.status, 200);
   assert.match(await workerPool.text(), /pool = true/);
   assert.equal((await fetch(`${api.baseUrl}/not-a-client-route`)).status, 404);
+});
+
+test("native device authorization approves a worker and bearer credentials are restricted to campaign APIs", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service);
+  const nativeAuth = new SqliteNativeDeviceAuth(":memory:");
+  context.after(() => nativeAuth.close());
+  const api = await h.makeApi(service, { nativeDeviceAuth: nativeAuth });
+  const create = await fetch(`${api.baseUrl}/api/native/device-authorization`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ deviceName: "Test desktop" }),
+  });
+  assert.equal(create.status, 200);
+  const authorization = await create.json() as { deviceCode: string; userCode: string };
+  assert.equal((await fetch(`${api.baseUrl}/api/native/device/verify?user_code=${authorization.userCode}`)).status, 200);
+  const approve = await fetch(`${api.baseUrl}/api/native/device/approve`, {
+    method: "POST", headers: { Origin: api.baseUrl, Cookie: "p18_account=test-account",
+      "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ user_code: authorization.userCode, approved: "yes" }),
+  });
+  assert.equal(approve.status, 200);
+  const tokenResponse = await fetch(`${api.baseUrl}/api/native/device-token`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ grantType: "urn:ietf:params:oauth:grant-type:device_code", deviceCode: authorization.deviceCode }),
+  });
+  assert.equal(tokenResponse.status, 200);
+  const token = await tokenResponse.json() as { accessToken: string; accountId: string; scope: string };
+  assert.equal(token.accountId, "test-account");
+  assert.match(token.scope, /campaign:lease/);
+
+  const leaseRequest = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("native-request").setRequestedRanges(1);
+  const leased = await fetch(`${api.baseUrl}/api/v1/campaigns/campaign-1/leases`, {
+    method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
+      Authorization: `Bearer ${token.accessToken}` }, body: leaseRequest.serializeBinary(),
+  });
+  assert.equal(leased.status, 403, "native clients must not lease until evaluator certification and build selection exist");
+  const leaseError = Protobuf.ApiError.deserializeBinary(new Uint8Array(await leased.arrayBuffer())).toObject();
+  assert.match(leaseError.message, /certification and build selection/);
+
+  const accountSession = await fetch(`${api.baseUrl}/api/v1/account/session`, {
+    headers: { Accept: "application/protobuf", Authorization: `Bearer ${token.accessToken}` },
+  });
+  assert.equal(accountSession.status, 401, "native campaign credentials must not authenticate unrelated account routes");
 });
 
 test("versioned campaign listing uses the generated Protobuf contract", async context => {

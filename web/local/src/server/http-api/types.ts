@@ -6,6 +6,7 @@ import type { AccountService } from "../../../../../shared/account.ts";
 import type { AccountLoginService } from "../../../../../shared/account-login.ts";
 import type { ContributionService } from "../../../../../shared/contribution.ts";
 import type { SqliteWinnerReadStore } from "../../stores/winner-read-store.ts";
+import type { SqliteNativeDeviceAuth } from "../../auth/native-device-auth.ts";
 
 export interface LocalApiOptions {
   maxRequestBytes?: number;
@@ -17,6 +18,7 @@ export interface LocalApiOptions {
   publicOrigin?: string;
   campaigns?: Campaign[];
   accountAuth?: { accounts: AccountService; loginForOrigin(origin: string): AccountLoginService };
+  nativeDeviceAuth?: SqliteNativeDeviceAuth;
   emailAuth?: {
     handler(request: Request): Promise<Response>;
     accountForRequest(headers: Headers): Promise<string | undefined>;
@@ -91,6 +93,7 @@ export interface AccountCampaignRouteOptions {
   campaigns?: Campaign[];
   accountAuth?: LocalApiOptions["accountAuth"];
   emailAuth?: LocalApiOptions["emailAuth"];
+  nativeDeviceAuth?: LocalApiOptions["nativeDeviceAuth"];
 }
 
 export type AccountCampaignRouteService = LocalApiService & {

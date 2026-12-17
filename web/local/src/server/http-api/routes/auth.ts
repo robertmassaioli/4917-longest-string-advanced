@@ -1,10 +1,72 @@
 import type { LocalApiApp, LocalApiOptions } from "../types.ts";
-import { HttpError, cookieToken, publicRequestOrigin, requireEmptyForm } from "../http.ts";
+import { HttpError, cookieToken, parseObject, publicRequestOrigin, readJson, requireEmptyForm } from "../http.ts";
 import { accountSessionTokenHash } from "../../../../../../shared/account-login.ts";
 import Protobuf from "../../../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
 import { protobufResponse, decodeProtobufRequest } from "../../../../../../shared/protobuf.ts";
 
 export function registerAuthRoutes(app: LocalApiApp, options: LocalApiOptions, maxRequestBytes: number): void {
+  app.post("/api/native/device-authorization", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device authorization is unavailable");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["deviceName"]);
+    if (typeof body.deviceName !== "string") throw new HttpError(400, "deviceName must be a string");
+    return context.json(options.nativeDeviceAuth.createAuthorization(body.deviceName));
+  });
+
+  app.post("/api/native/device-token", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device authorization is unavailable");
+    const body = parseObject(await readJson(context.req.raw, maxRequestBytes), ["grantType"], ["deviceCode", "refreshToken"]);
+    let result;
+    if (body.grantType === "urn:ietf:params:oauth:grant-type:device_code" && typeof body.deviceCode === "string")
+      result = options.nativeDeviceAuth.poll(body.deviceCode);
+    else if (body.grantType === "refresh_token" && typeof body.refreshToken === "string")
+      result = options.nativeDeviceAuth.refresh(body.refreshToken);
+    else throw new HttpError(400, "unsupported grant type or missing token");
+    if (result.status !== "authorized") {
+      const status = result.status === "authorization_pending" || result.status === "slow_down" ? 400 : 400;
+      return context.json({ error: result.status }, status);
+    }
+    return context.json({ accessToken: result.accessToken, refreshToken: result.refreshToken,
+      tokenType: "Bearer", expiresIn: result.expiresIn, accountId: result.accountId, deviceId: result.deviceId, scope: result.scopes.join(" ") });
+  });
+
+  app.get("/api/native/device/verify", async context => {
+    const code = context.req.query("user_code") ?? "";
+    const escapedCode = escapeHtml(code);
+    const accountId = await authenticatedAccount(context.req.raw, options);
+    const content = accountId
+      ? `<p>Authorize this desktop or CLI client for campaign work?</p><form method="post" action="/api/native/device/approve"><input type="hidden" name="user_code" value="${escapedCode}"><button name="approved" value="yes">Authorize device</button> <button name="approved" value="no">Deny</button></form>`
+      : `<p>Sign in to your 4917 account, then return here and reload this page.</p><p><a href="/login">Sign in</a></p>`;
+    context.header("Cache-Control", "no-store");
+    return context.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Authorize native device</title><main style="font:16px system-ui;max-width:38rem;margin:4rem auto;padding:1rem"><h1>Authorize native device</h1><p>Device code: <strong>${escapedCode}</strong></p>${content}</main>`);
+  });
+
+  app.post("/api/native/device/approve", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device authorization is unavailable");
+    const accountId = await authenticatedAccount(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "sign in before authorizing a device");
+    const form = await context.req.formData();
+    const code = String(form.get("user_code") ?? ""), approved = form.get("approved") === "yes";
+    if (!options.nativeDeviceAuth.approveUserCode(accountId, code, approved)) throw new HttpError(410, "device code is invalid, expired, or already used");
+    context.header("Cache-Control", "no-store");
+    return context.html(`<!doctype html><meta charset="utf-8"><title>Device authorization</title><main style="font:16px system-ui;max-width:38rem;margin:4rem auto;padding:1rem"><h1>${approved ? "Device authorized" : "Authorization denied"}</h1><p>You can return to the native client.</p></main>`);
+  });
+
+  app.get("/api/account/native-devices", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device management is unavailable");
+    const accountId = await authenticatedAccount(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "account sign-in required");
+    return context.json({ devices: options.nativeDeviceAuth.listDevices(accountId) });
+  });
+
+  app.post("/api/account/native-devices/:deviceId/revoke", async context => {
+    if (!options.nativeDeviceAuth) throw new HttpError(503, "native device management is unavailable");
+    const accountId = await authenticatedAccount(context.req.raw, options);
+    if (!accountId) throw new HttpError(401, "account sign-in required");
+    const revoked = options.nativeDeviceAuth.revokeDevice(accountId, context.req.param("deviceId"));
+    if (!revoked) throw new HttpError(404, "active device not found");
+    return context.body(null, 204);
+  });
+
   app.post("/api/v1/dev/magic-link", async context => {
     if (!options.emailAuth?.devMagicLinksEnabled || !options.emailAuth.requestDevelopmentMagicLink)
       throw new HttpError(404, "development sign-in links are not available");

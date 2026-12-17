@@ -182,9 +182,15 @@ export async function serveStatic(directory: string, pathname: string): Promise<
 export async function accountForRequest(request: Request, options: {
   accountAuth?: { accounts: { accountForSession(tokenHash: string): Promise<string | undefined> } };
   emailAuth?: { accountForRequest(headers: Headers): Promise<string | undefined> };
+  nativeDeviceAuth?: { accountForAccessToken(token: string): { accountId: string; deviceId: string } | undefined };
 }): Promise<string | undefined> {
   const accountToken = cookieToken(request, "p18_account");
-  return (accountToken && options.accountAuth
+  const cookieAccount = (accountToken && options.accountAuth
     ? await options.accountAuth.accounts.accountForSession(accountSessionTokenHash(accountToken))
     : undefined) ?? (options.emailAuth ? await options.emailAuth.accountForRequest(request.headers) : undefined);
+  if (cookieAccount) return cookieAccount;
+  const pathname = new URL(request.url).pathname;
+  const workerCampaignRoute = /^\/api\/v1\/campaigns\/[^/]+(?:\/|$)/.test(pathname);
+  const bearer = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{32,})$/)?.[1];
+  return workerCampaignRoute && bearer ? options.nativeDeviceAuth?.accountForAccessToken(bearer)?.accountId : undefined;
 }

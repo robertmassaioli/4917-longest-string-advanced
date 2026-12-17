@@ -33,6 +33,8 @@ export function registerAccountCampaignRoutes(app: LocalApiApp, service: Account
 
   app.post("/api/v1/campaigns/:campaignId/leases", async context => {
     const accountId = context.get("accountId"), campaignId = context.req.param("campaignId");
+    if (context.req.header("authorization")?.startsWith("Bearer "))
+      throw new HttpError(403, "native evaluator certification and build selection are not configured; native clients cannot lease campaign work yet");
     assertCampaignAvailable(options.campaigns, campaignId);
     const body = (await decodeProtobufRequest(context.req.raw, options.maxRequestBytes, LeaseCandidateRangesRequest)).toObject();
     if (!body.requestId) throw new HttpError(400, "requestId is required");

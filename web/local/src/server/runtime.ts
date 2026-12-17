@@ -18,6 +18,7 @@ import { SqliteWinnerReadStore } from "../stores/winner-read-store.ts";
 import { ContributionService } from "../../../../shared/contribution.ts";
 import { createLocalEmailAuth } from "../auth/email-auth.ts";
 import { CandidateScreeningSupervisor } from "./candidate-screening-supervisor.ts";
+import { SqliteNativeDeviceAuth } from "../auth/native-device-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
@@ -235,6 +236,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const accountStore = new SqliteAccountStore(paths.databasePath);
   const contributionStore = new SqliteContributionStore(paths.databasePath);
   const winnerReadStore = new SqliteWinnerReadStore(paths.databasePath);
+  const nativeDeviceAuth = new SqliteNativeDeviceAuth(paths.databasePath);
   const contributions = new ContributionService(contributionStore);
   const accounts = new AccountService(accountStore);
   const accountLogins = new Map<string, AccountLoginService>();
@@ -273,7 +275,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, nativeDeviceAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
       staticDirectory: paths.staticDirectory,
       maxOutstandingUnitsPerAccount: 10,
@@ -339,6 +341,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
         try { accountStore.close(); } catch { failed = true; }
         try { contributionStore.close(); } catch { failed = true; }
         try { winnerReadStore.close(); } catch { failed = true; }
+        try { nativeDeviceAuth.close(); } catch { failed = true; }
         try { emailAuth?.close(); } catch { failed = true; }
         shutdownExitCode = failed ? 1 : 0;
         for (const [signal, handler] of signalHandlers) process.off(signal, handler);
@@ -373,6 +376,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     try { accountStore.close(); } catch { /* preserve startup error */ }
     try { contributionStore.close(); } catch { /* preserve startup error */ }
     try { winnerReadStore.close(); } catch { /* preserve startup error */ }
+    try { nativeDeviceAuth.close(); } catch { /* preserve startup error */ }
     try { emailAuth?.close(); } catch { /* preserve startup error */ }
     throw error;
   }

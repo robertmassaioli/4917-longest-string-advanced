@@ -33,7 +33,11 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
       const listeningPort = (address as AddressInfo).port;
       const origin = requestHostUrl(context.req.raw, listeningPort, options.publicOrigin);
       context.set("requestOrigin", origin);
-      if (context.req.method === "POST" && !context.req.path.startsWith("/api/auth/"))
+      const nativePublicPost = context.req.method === "POST" &&
+        ["/api/native/device-authorization", "/api/native/device-token"].includes(context.req.path);
+      const nativeWorkerPost = context.req.method === "POST" && /^\/api\/v1\/campaigns\/[^/]+(?:\/leases|\/results:batch)$/.test(context.req.path) &&
+        /^Bearer [A-Za-z0-9_-]{32,}$/.test(context.req.header("authorization") ?? "");
+      if (context.req.method === "POST" && !context.req.path.startsWith("/api/auth/") && !nativePublicPost && !nativeWorkerPost)
         enforceSameOrigin(context.req.raw, listeningPort, options.publicOrigin);
       await next();
     } finally {
@@ -69,7 +73,7 @@ export function createLocalApiServer(service: LocalApiService, options: LocalApi
   registerAccountCampaignRoutes(app, service, {
     maxRequestBytes, maxOutstandingUnits, maxOutstandingCandidates,
     idFactory, campaigns: options.campaigns,
-    accountAuth: options.accountAuth, emailAuth: options.emailAuth,
+    accountAuth: options.accountAuth, emailAuth: options.emailAuth, nativeDeviceAuth: options.nativeDeviceAuth,
   });
 
   app.notFound(async context => {
