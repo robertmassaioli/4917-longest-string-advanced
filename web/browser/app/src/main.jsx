@@ -39,7 +39,8 @@ function RoutedApp() {
       runController.dispose();
     };
   }, [controller, runController]);
-  useEffect(() => { runController.setAccountState(state.account.state); }, [runController, state.account.state]);
+  useEffect(() => { runController.setAccountState(state.account.state, state.account.robohashId); },
+    [runController, state.account.state, state.account.robohashId]);
   useEffect(() => {
     if (runPreflight.state === "testing") {
       const saved = state.speedTest.result;

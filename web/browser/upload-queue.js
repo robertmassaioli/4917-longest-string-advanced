@@ -1,6 +1,7 @@
 const DATABASE_NAME = "proposal18-browser-uploads-v1";
 const STORE_NAME = "complete-units";
 const QUEUE_KEY = "pending";
+const scopedQueueKey = accountIdentity => accountIdentity ? `${QUEUE_KEY}:${accountIdentity}` : QUEUE_KEY;
 export const MAX_PENDING_UPLOADS = 5;
 export const MAX_UPLOAD_RECORD_BYTES = 1_048_576;
 
@@ -111,7 +112,7 @@ function validatePayload(payload) {
 }
 
 /** Persist immutable complete results before any network request. */
-export async function putPendingUploads(payloads) {
+export async function putPendingUploads(payloads, accountIdentity) {
   if (!Array.isArray(payloads) || payloads.length < 1 || payloads.length > MAX_PENDING_UPLOADS)
     throw new RangeError(`Upload batch must contain between 1 and ${MAX_PENDING_UPLOADS} results`);
   const newItems = payloads.map(payload => {
@@ -129,7 +130,8 @@ export async function putPendingUploads(payloads) {
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
-  const existing = await requestResult(store.get(QUEUE_KEY));
+  const key = scopedQueueKey(accountIdentity);
+  const existing = await requestResult(store.get(key));
   const items = Array.isArray(existing?.items) ? existing.items : [];
   for (const item of newItems) {
     const sameId = items.find(saved => saved.submissionId === item.submissionId);
@@ -147,19 +149,19 @@ export async function putPendingUploads(payloads) {
     await transactionResult(transaction);
     throw new RangeError("Saved upload batch belongs to another campaign");
   }
-  if (additions.length) store.put({ key: QUEUE_KEY, items: [...items, ...additions] });
+  if (additions.length) store.put({ key, items: [...items, ...additions] });
   await transactionResult(transaction);
   return newItems.map(({ submissionId, byteLength }) => ({ submissionId, byteLength }));
 }
 
-export async function putPendingUpload(payload) {
-  return (await putPendingUploads([payload]))[0];
+export async function putPendingUpload(payload, accountIdentity) {
+  return (await putPendingUploads([payload], accountIdentity))[0];
 }
 
-export async function getPendingUploads() {
+export async function getPendingUploads(accountIdentity) {
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readonly");
-  const record = await requestResult(transaction.objectStore(STORE_NAME).get(QUEUE_KEY));
+  const record = await requestResult(transaction.objectStore(STORE_NAME).get(scopedQueueKey(accountIdentity)));
   await transactionResult(transaction);
   if (!record) return null;
   const items = Array.isArray(record.items) ? record.items : (record.payloadText ? [record] : []);
@@ -174,25 +176,26 @@ export async function getPendingUploads() {
   });
 }
 
-export async function getPendingUpload() {
-  return (await getPendingUploads())?.[0] ?? null;
+export async function getPendingUpload(accountIdentity) {
+  return (await getPendingUploads(accountIdentity))?.[0] ?? null;
 }
 
-export async function deletePendingUploads(submissionIds) {
+export async function deletePendingUploads(submissionIds, accountIdentity) {
   const remove = new Set(submissionIds);
   const db = await openDatabase();
   const transaction = db.transaction(STORE_NAME, "readwrite");
   const store = transaction.objectStore(STORE_NAME);
-  const record = await requestResult(store.get(QUEUE_KEY));
+  const key = scopedQueueKey(accountIdentity);
+  const record = await requestResult(store.get(key));
   if (record) {
     const items = Array.isArray(record.items) ? record.items : (record.payloadText ? [record] : []);
     const remaining = items.filter(item => !remove.has(item.submissionId));
-    if (remaining.length === 0) store.delete(QUEUE_KEY);
-    else if (remaining.length !== items.length || !Array.isArray(record.items)) store.put({ key: QUEUE_KEY, items: remaining });
+    if (remaining.length === 0) store.delete(key);
+    else if (remaining.length !== items.length || !Array.isArray(record.items)) store.put({ key, items: remaining });
   }
   await transactionResult(transaction);
 }
 
-export async function deletePendingUpload(submissionId) {
-  return deletePendingUploads([submissionId]);
+export async function deletePendingUpload(submissionId, accountIdentity) {
+  return deletePendingUploads([submissionId], accountIdentity);
 }
