@@ -23,7 +23,8 @@ interface Harness {
     staticDirectory?: string;
     contributions?: { readSnapshot(limit?: number): Promise<ContributionSnapshot | undefined> | ContributionSnapshot | undefined;
       readSnapshotMembership?(limit?: number): Array<{accountId:string;rank:number}> | undefined };
-    winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[] };
+    winnerReads?: { readPublic(memberships:Array<{accountId:string;rank:number}>,limit?:number):unknown[]; readAccount(accountId:string,limit?:number):unknown[];
+      readCurrentWinners?(campaigns:Array<{campaignId:string;evaluator:{semanticsRevision:string}}>):Array<{programLength:number;winners:any[]}> };
     accountAuth?: any }): Promise<{ baseUrl: string; close(): Promise<void> }>;
 }
 
@@ -131,6 +132,23 @@ test("public contribution route returns a cookie-free not-ready snapshot and bou
   assert.equal((await fetch(`${api.baseUrl}/api/v1/leaderboard/contributions?limit=0`, { headers: { Accept: "application/protobuf" } })).status, 400);
   const failingApi = await h.makeApi(service, { contributions: { readSnapshot: () => { throw new Error("storage unavailable"); } } });
   assert.equal((await fetch(`${failingApi.baseUrl}/api/v1/leaderboard/contributions`, { headers: { Accept: "application/protobuf" } })).status, 503);
+});
+
+test("current winners route encodes the grouped winner response", async context => {
+  const h = await harness(context), service = h.makeService();
+  installCampaign(service, 16);
+  const api = await h.makeApi(service, { winnerReads: {
+    readPublic: () => [], readAccount: () => [],
+    readCurrentWinners: () => [{ programLength: 4, winners: [{ program: "8888", candidateId: "34952", outputLength: "19",
+      semanticsRevision: "machine-1", candidateRange: { startId: "0", endId: CANDIDATE_RANGE_SIZE.toString() }, contributors: [] }] }],
+  } });
+  const response = await fetch(`${api.baseUrl}/api/v1/leaderboard/current-winners`, { headers: { Accept: "application/protobuf" } });
+  assert.equal(response.status, 200, await response.clone().text());
+  const body = await protobufObject(response, Protobuf.CurrentWinnerLeaderboardResponse);
+  assert.equal(body.lengthsList.length, 1);
+  assert.equal(body.lengthsList[0]?.programLength, 4);
+  assert.deepEqual(body.lengthsList[0]?.winnersList.map(winner => [winner.program, winner.candidateId, winner.outputLength]),
+    [["8888", "34952", "19"]]);
 });
 
 test("winner routes bound responses, keep identities private and require account authentication", async context => {

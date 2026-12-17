@@ -27,154 +27,72 @@ function GeneralizationInfo({ title, children }) {
   </details>;
 }
 
-function KeepScreenOnControl() {
-  const [status, setStatus] = React.useState({ active: false, message: "" });
-  const sentinel = React.useRef(null);
-  const requested = React.useRef(false);
-  const wasHidden = React.useRef(false);
-  const secureContext = typeof window !== "undefined" && window.isSecureContext;
-  const supported = typeof navigator !== "undefined" && typeof navigator.wakeLock?.request === "function";
-  const canRequest = secureContext && supported;
-
-  React.useEffect(() => {
-    if (!canRequest) return undefined;
-    let mounted = true;
-    const acquire = async () => {
-      if (!requested.current || document.visibilityState !== "visible" || sentinel.current) return;
-      try {
-        const lock = await navigator.wakeLock.request("screen");
-        if (!requested.current || !mounted) {
-          await lock.release();
-          return;
-        }
-        sentinel.current = lock;
-        setStatus({ active: true, message: "The screen will stay on while this page is visible." });
-        lock.addEventListener("release", () => {
-          if (sentinel.current === lock) sentinel.current = null;
-          if (mounted) setStatus({ active: false, message: requested.current
-            ? "The browser released the screen lock. It will be requested again if you return to this page."
-            : "The screen lock is off." });
-        }, { once: true });
-      } catch {
-        if (mounted) setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
-      }
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        wasHidden.current = true;
-        return;
-      }
-      if (requested.current && wasHidden.current) {
-        wasHidden.current = false;
-        void acquire();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      mounted = false;
-      requested.current = false;
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      const lock = sentinel.current;
-      sentinel.current = null;
-      if (lock) void lock.release();
-    };
-  }, [canRequest]);
-
-  const toggle = async () => {
-    if (!canRequest) return;
-    if (requested.current) {
-      requested.current = false;
-      const lock = sentinel.current;
-      sentinel.current = null;
-      if (lock) await lock.release();
-      setStatus({ active: false, message: "The screen lock is off." });
-    } else {
-      requested.current = true;
-      wasHidden.current = false;
-      if (document.visibilityState !== "visible") {
-        setStatus({ active: false, message: "Return to this page to keep the screen on." });
-      } else {
-        try {
-          const lock = await navigator.wakeLock.request("screen");
-          if (!requested.current) { await lock.release(); return; }
-          sentinel.current = lock;
-          setStatus({ active: true, message: "The screen will stay on while this page is visible." });
-          lock.addEventListener("release", () => {
-            if (sentinel.current === lock) sentinel.current = null;
-            setStatus({ active: false, message: requested.current
-              ? "The browser released the screen lock. It will be requested again if you return to this page."
-              : "The screen lock is off." });
-          }, { once: true });
-        } catch {
-          requested.current = false;
-          setStatus({ active: false, message: "This browser could not keep the screen on. The run can continue while the page is open." });
-        }
-      }
-    }
-  };
-
-  const unavailableMessage = !secureContext
-    ? "Open this site over HTTPS to request screen wake lock."
-    : "This browser does not support screen wake lock. The run can continue while the page is open.";
-  return <div className="keep-screen-on-control">
-    <button className="button button-light" type="button" onClick={toggle} disabled={!canRequest} aria-pressed={requested.current}>
-      {status.active ? "Screen on · Turn off" : requested.current ? "Screen lock paused · Turn off" : "Keep screen on"}
-    </button>
-    <small role="status" aria-live="polite">{status.message || (canRequest ? "Prevents the screen from dimming during a run." : unavailableMessage)} This may use more battery.</small>
-  </div>;
-}
-
 function useWakeLockWhile(active) {
   const activeRef = React.useRef(active);
   const lockRef = React.useRef(null);
   const pendingRef = React.useRef(false);
-  const release = React.useCallback(() => {
+  const mountedRef = React.useRef(false);
+  const [status, setStatus] = React.useState(active ? "requesting" : "inactive");
+  const updateStatus = React.useCallback(next => { if (mountedRef.current) setStatus(next); }, []);
+  const supported = typeof navigator !== "undefined" && typeof navigator.wakeLock?.request === "function";
+  const release = React.useCallback((nextStatus = "inactive") => {
     activeRef.current = false;
     const lock = lockRef.current;
     lockRef.current = null;
     if (lock) void lock.release().catch(() => {});
-  }, []);
+    updateStatus(nextStatus);
+  }, [updateStatus]);
   const acquire = React.useCallback(async () => {
-    if (!activeRef.current || pendingRef.current || lockRef.current ||
-        document.visibilityState !== "visible" || typeof navigator.wakeLock?.request !== "function") return;
+    if (!activeRef.current) return;
+    if (!supported) { updateStatus("unsupported"); return; }
+    if (document.visibilityState !== "visible") { updateStatus("hidden"); return; }
+    if (pendingRef.current || lockRef.current) return;
     pendingRef.current = true;
+    updateStatus("requesting");
     try {
       const lock = await navigator.wakeLock.request("screen");
       if (!activeRef.current || document.visibilityState !== "visible") {
         await lock.release();
+        if (activeRef.current) updateStatus("hidden");
         return;
       }
       lockRef.current = lock;
+      updateStatus("active");
       lock.addEventListener("release", () => {
         if (lockRef.current === lock) lockRef.current = null;
         if (activeRef.current && document.visibilityState === "visible") void acquire();
+        else if (activeRef.current) updateStatus("hidden");
       }, { once: true });
     } catch {
-      // Wake lock is optional. The speed test continues if the browser refuses it.
+      if (activeRef.current) updateStatus("unavailable");
     } finally {
       pendingRef.current = false;
     }
-  }, []);
+  }, [supported, updateStatus]);
   const begin = React.useCallback(() => {
     activeRef.current = true;
+    updateStatus("requesting");
     void acquire();
-  }, [acquire]);
+  }, [acquire, updateStatus]);
   React.useEffect(() => {
+    mountedRef.current = true;
     activeRef.current = active;
     if (active) void acquire();
     else release();
+    return () => { mountedRef.current = false; };
   }, [active, acquire, release]);
   React.useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible" && activeRef.current) void acquire();
+      else if (activeRef.current) updateStatus("hidden");
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       release();
     };
-  }, [acquire, release]);
-  return begin;
+  }, [acquire, release, updateStatus]);
+  return { begin, status };
 }
 
 export function AppShell({ account, leaderboard = { state: "loading", rows: [] }, personalWinners = { state: "hidden", rows: [] }, onSignOut, liveRun = { available: false, state: "idle" }, adminOverview, children }) {
@@ -285,6 +203,8 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   const worker = React.useRef(null);
   const currentRef = React.useRef(null), traceRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
   const parsed = parseProgram(input);
+  const emulatorParams = new URLSearchParams(window.location.search);
+  const requestedProgram = emulatorParams.get("program");
   const snapshots = [state?.initial, ...trace.map(row => row.after)].filter(Boolean);
   const shown = snapshots[Math.min(selected, snapshots.length - 1)] || null;
   const tortoiseSnapshot = snapshots[cyclePointers.tortoiseIndex] || null;
@@ -325,6 +245,20 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
     };
     activeWorker.onerror = event => { if(worker.current!==activeWorker)return;const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(event.message||"Emulator worker failed.");runningRef.current=false;setRunning(false); };
   };
+  React.useEffect(() => {
+    if (!requestedProgram) return;
+    const program = parseProgram(requestedProgram);
+    if (program.error) { setError("The leaderboard link contains an invalid program."); return; }
+    if (loaded?.nibbles === program.nibbles) return;
+    resetRun(program, {
+      label: emulatorParams.get("label") || "Leaderboard winner",
+      ...(emulatorParams.get("outputScore") ? { outputScore: emulatorParams.get("outputScore") } : {}),
+      ...(emulatorParams.get("candidateId") ? { candidateId: emulatorParams.get("candidateId") } : {}),
+      ...(emulatorParams.get("candidateRange") ? { candidateRange: emulatorParams.get("candidateRange") } : {}),
+      ...(emulatorParams.get("semanticsRevision") ? { semanticsRevision: emulatorParams.get("semanticsRevision") } : {}),
+      ...(emulatorParams.get("contributors") ? { alias: emulatorParams.get("contributors") } : {}),
+    });
+  }, [requestedProgram, loaded?.nibbles]);
   const step = () => {
     const current = currentRef.current, rows = traceRef.current;
     if (!current || current.status !== "running" || busyRef.current) { runningRef.current=false; setRunning(false); return; }
@@ -451,7 +385,7 @@ function SpeedRateChart({ title, history = [] }) {
 export function DeviceCheckView({ state = "idle", result = null, error = "", diagnostic = "", restoredFromStorage = false, speedTest = { state: "idle" }, onCheck = () => {}, onCancel = () => {}, onSpeedTest = () => {}, onSpeedTestCancel = () => {} }) {
   const checking = state === "checking";
   const speedRunning = speedTest.state === "running";
-  const beginSpeedTestWakeLock = useWakeLockWhile(speedRunning);
+  const { begin: beginSpeedTestWakeLock } = useWakeLockWhile(speedRunning);
   const speedResult = speedTest.result;
   const recommendation = speedResult?.recommendedBackend;
   const winningResult = recommendation === "gpu" ? speedResult?.gpu
@@ -570,7 +504,7 @@ export function RunLaunchView({ campaignState = "loading", accountState = "guest
     {campaignState === "empty" && <p className="empty-state">No campaigns are open right now.</p>}
     <div className="setup-card">
       <p className="run-launch-note">Your saved run type and device settings will be applied when you start.</p>
-      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button><KeepScreenOnControl/></div></div>
+      <div className="setup-footer"><p><strong>{accountRequired ? "Sign in before starting." : "Nothing starts automatically."}</strong> {accountRequired ? "Create an account or sign in to reserve candidate ranges." : "Start runs a speed test first, shows the fastest evaluator and safe batch size, then waits for your confirmation."}</p><div className="setup-actions"><button id="solve-unit" type="button" onClick={onStartRun} className="button button-primary button-large" disabled={campaignState !== "ready" || accountRequired}>{accountRequired ? "Sign in to start" : "Start run"} <span aria-hidden="true">→</span></button></div></div>
     </div>
   </section>;
 }
@@ -721,7 +655,23 @@ function estimatedDuration(seconds) {
   return hours ? `${hours} hr${hours === 1 ? "" : "s"}${remainder ? ` ${remainder} min` : ""}` : `${minutes} min`;
 }
 
+function formatElapsedTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(total / 86_400);
+  const hours = Math.floor(total % 86_400 / 3_600);
+  const minutes = Math.floor(total % 3_600 / 60);
+  const remainder = total % 60;
+  const clock = [hours, minutes, remainder].map(value => String(value).padStart(2, "0")).join(":");
+  return days ? `${days}d ${clock}` : clock;
+}
+
 function LiveRangeProgress({ state, progress }) {
+  const [clockNow, setClockNow] = React.useState(Date.now());
+  React.useEffect(() => {
+    if (state !== "running" || !progress?.startedAt) return undefined;
+    const timer = setInterval(() => setClockNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [state, progress?.startedAt]);
   const history = progress?.history ?? [];
   const completed = BigInt(progress?.completed ?? "0");
   const total = BigInt(progress?.total ?? "0");
@@ -731,10 +681,28 @@ function LiveRangeProgress({ state, progress }) {
   const first = recent[0];
   const elapsedSeconds = first && latest ? (latest.updatedAt - first.updatedAt) / 1000 : 0;
   const delta = first && latest ? BigInt(latest.completed) - BigInt(first.completed) : 0n;
-  const candidatesPerSecond = elapsedSeconds >= 2 && delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  const recentCandidatesPerSecond = elapsedSeconds >= 2 && delta > 0n ? Number(delta) / elapsedSeconds : 0;
+  const candidatesPerSecond = recentCandidatesPerSecond > 0
+    ? recentCandidatesPerSecond
+    : progress?.elapsedSeconds >= 2 && Number.isFinite(progress?.rate) && progress.rate > 0 ? progress.rate : 0;
   const canEstimate = candidatesPerSecond > 0 && total > completed && state === "running";
   const remainingSeconds = canEstimate ? Number(total - completed) / candidatesPerSecond : 0;
-  const expectedAt = canEstimate ? new Date(Date.now() + remainingSeconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+  const expectedAt = canEstimate ? new Date((latest?.updatedAt ?? clockNow) + remainingSeconds * 1000).toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }) : "—";
+  const startedAt = Number.isFinite(progress?.startedAt) ? new Date(progress.startedAt).toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }) : "—";
+  const elapsedEndAt = ["running", "paused"].includes(state)
+    ? clockNow : latest?.updatedAt ?? progress?.updatedAt ?? progress?.startedAt ?? clockNow;
+  const elapsedTime = Number.isFinite(progress?.startedAt)
+    ? formatElapsedTime((elapsedEndAt - progress.startedAt) / 1000) : "—";
   const points = recent.length > 1 ? recent : history.slice(-2);
   const maxValue = Math.max(Number(completed), 1);
   const path = points.map((point, index) => {
@@ -771,7 +739,7 @@ function LiveRangeProgress({ state, progress }) {
     </div>
     <div className="live-range-count"><strong>{percentage.toFixed(1)}%</strong><span>{waiting ? "Waiting for range details" : `${candidateCount(completed)} of ${candidateCount(total)} candidates checked`}</span></div>
     <div className="live-range-meter" role="progressbar" aria-label="Candidate range progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percentage}><i style={{ width: `${percentage}%` }}/></div>
-    <div className="live-estimate-grid"><div className="live-estimate"><span className="eyebrow">ESTIMATED RANGE COMPLETION</span><strong>{expectedAt}</strong><small>{canEstimate ? `About ${estimatedDuration(remainingSeconds)} left · updates as new progress arrives` : state === "paused" ? "Resume to refresh the estimate" : state === "uploading" ? "Range complete · waiting for the server receipt" : "Estimate appears after enough progress reports"}</small></div><div className="live-rate"><span className="eyebrow">RECENT SEARCH SPEED</span><strong>{candidatesPerSecond > 0 ? `${Math.round(candidatesPerSecond).toLocaleString()} / sec` : "Measuring…"}</strong><small>{candidatesPerSecond > 0 ? "Calculated from recent browser updates" : "Waiting for consecutive progress updates"}</small></div></div>
+    <div className="live-estimate-grid"><div className="live-estimate"><span className="eyebrow">ESTIMATED RANGE COMPLETION</span><strong>{expectedAt}</strong><small>{canEstimate ? `Your local time · about ${estimatedDuration(remainingSeconds)} left · updates as new progress arrives` : state === "paused" ? "Resume to refresh the estimate" : state === "uploading" ? "Range complete · waiting for the server receipt" : "Estimate appears after enough progress reports"}</small><div className="live-estimate-meta"><span><small>Started at</small><strong>{startedAt}</strong></span><span><small>Elapsed</small><strong>{elapsedTime}</strong></span></div></div><div className="live-rate"><span className="eyebrow">RECENT SEARCH SPEED</span><strong>{candidatesPerSecond > 0 ? `${Math.round(candidatesPerSecond).toLocaleString()} candidates/s` : "Measuring…"}</strong><small>{candidatesPerSecond > 0 ? "Calculated from recent browser updates" : "Waiting for consecutive progress updates"}</small></div></div>
     <div className="live-graph-heading"><div><h4>Progress over time</h4><p>Candidate checks reported by your browser</p></div><span>{latest ? `Updated ${Math.max(0, Math.round((Date.now() - latest.updatedAt) / 1000))} sec ago` : "No progress update yet"}</span></div>
     <div className="live-progress-graph" role="img" aria-label="Candidate progress over time"><svg viewBox="0 0 580 145" preserveAspectRatio="none"><path className="graph-grid" d="M30 23H565M30 58H565M30 93H565M30 128H565"/><path className="graph-line" d={path || "M30 128"}/>{latest && <circle className="graph-point" cx="550" cy={lastY} r="4"/>}</svg>{history.length < 2 && <span className="graph-empty">{waiting ? "Waiting for the first progress report." : "Collecting progress updates to draw the graph…"}</span>}</div>
     <div className="live-graph-axis"><span>{history.length > 1 ? "Earlier update" : "Range start"}</span><span>Now</span></div>
@@ -794,14 +762,50 @@ export function RunDashboardView({ state = "idle", message = "Automatic tries We
   </section>;
 }
 
-export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null, onRetry = () => {} }) {
+export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null,
+  currentWinners = { state: "loading", lengths: [] }, onRetry = () => {}, onRetryCurrentWinners = () => {} }) {
   return <section id="leaderboard" className="leaderboard-section" aria-labelledby="credits-heading"><div id="credits-section">
     <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Anonymous RoboHash avatars</span></div>
+    <CurrentWinnersView {...currentWinners} onRetry={onRetryCurrentWinners} />
     <p className="section-intro">All accepted contributions and winning results are shown. When someone has not chosen a public alias, they appear as “No alias selected” and are marked uncredited.</p>
     <p id="credits-status" className="table-state" role="status" aria-live="polite">{state === "loading" ? "Loading the latest snapshot…" : state === "not-ready" ? "No public contribution snapshot is available yet." : state === "empty" ? "No public contributors are listed yet." : state === "error" ? "Leaderboard is temporarily unavailable." : "Current public contribution snapshot."}</p>
     {state === "error" && <div className="table-error"><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
     {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.robohashId}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell"><div className="leaderboard-contributor"><img className="robohash-avatar" src={robohashUrl(row.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><span>{row.alias}</span>{!row.aliasSelected && <small className="uncredited-label">uncredited</small>}</div></td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
   </div></section>;
+}
+
+export function CurrentWinnersView({ state = "loading", lengths = [], readAt = null, onRetry = () => {} }) {
+  const winnerCount = lengths.reduce((total, group) => total + group.winners.length, 0);
+  return <section className="current-winners" aria-labelledby="current-winners-heading">
+    <div className="current-winners-heading">
+      <div><p className="eyebrow">THE BEST FOUND SO FAR</p><h3 id="current-winners-heading">Current best programs</h3><p>Every tied winner, grouped by program length.</p></div>
+      {state === "ready" && <span className="current-winners-count">{lengths.length} lengths · {winnerCount} winning programs</span>}
+    </div>
+    {state === "loading" && <p className="current-winners-empty" role="status">Loading current winning programs…</p>}
+    {state === "not-ready" && <p className="current-winners-empty">Current winning programs are not available yet.</p>}
+    {state === "error" && <div className="current-winners-empty current-winners-error" role="alert"><span>Current winning programs could not be loaded.</span><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
+    {state === "empty" && <p className="current-winners-empty">No winning programs have been recorded yet.</p>}
+    {state === "ready" && <><div className="winner-length-list">
+      {lengths.map(({ programLength, winners }) => <section className="winner-length-card" key={programLength} aria-labelledby={`winner-length-${programLength}`}>
+        <div className="winner-length-heading"><h4 id={`winner-length-${programLength}`}>{programLength}<span>nibbles</span></h4><span>{winners.length === 1 ? "1 winner" : `${winners.length} tied winners`}</span></div>
+        <ul className="winner-program-list">{winners.map(winner => {
+          const contributorNames = winner.contributors.map(contributor => contributor.alias).join(", ");
+          const candidateRange = `${winner.candidateRange.startId}–${winner.candidateRange.endId}`;
+          const params = new URLSearchParams({ program: winner.program, outputScore: winner.outputLength,
+            candidateId: winner.candidateId, candidateRange, semanticsRevision: winner.semanticsRevision,
+            label: "Current leaderboard winner", ...(contributorNames ? { contributors: contributorNames } : {}) });
+          return <li className="winner-program" key={`${winner.semanticsRevision}-${winner.candidateId}`}>
+            <Link className="winner-program-link" to={`/emulator?${params}`} aria-label={`Run program ${winner.program} in the emulator`}>
+              <code>{winner.program}</code><span className="winner-run-label">Run in emulator <span aria-hidden="true">↗</span></span>
+            </Link>
+            <div className="winner-contributors">{winner.contributors.length ? winner.contributors.map(contributor => <div className="winner-contributor" key={contributor.robohashId}>
+              <img className="robohash-avatar" src={robohashUrl(contributor.robohashId)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"/><span>{contributor.alias}</span>{!contributor.aliasSelected && <small className="uncredited-label">uncredited</small>}
+            </div>) : <span className="winner-no-contributor">No public contributor recorded</span>}</div>
+          </li>;
+        })}</ul>
+      </section>)}
+    </div>{readAt && <p className="snapshot-time">Winner standings read {new Date(readAt).toLocaleString()}</p>}</>}
+  </section>;
 }
 
 export function HistoryView({ state = "unavailable", items = [] }) {
@@ -875,7 +879,15 @@ export function CampaignPageView({ account = { state: "guest" }, campaignState =
 }
 
 export function LiveRunPageView({ state = "idle", message, technicalMessage, backendMessage, uploadMessage, progress = null, canPause = false, canResume = false, canStop = false, canSwitchToCpu = false, onPause, onResume, onStop, onSwitchToCpu }) {
-  useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
+  const wakeLock = useWakeLockWhile(["starting", "waiting", "running", "active"].includes(state));
+  const wakeLockCopy = {
+    active: ["Keeping screen awake", "The browser will keep the screen awake while this page is visible and the run is active."],
+    requesting: ["Turning screen on for this run…", "Requesting the browser’s screen wake lock."],
+    hidden: ["Screen lock paused in background", "The browser releases the screen lock while this page is hidden and will request it again when you return."],
+    unsupported: ["Screen may dim", "This browser does not support screen wake lock. Your run can continue while the page is open."],
+    unavailable: ["Screen may dim", "The browser could not keep the screen awake. Your run can continue while the page is open."],
+    inactive: ["Screen lock is off", state === "paused" ? "The run is paused; resume it to request the screen lock again." : "The screen lock is only requested while work is active."],
+  }[wakeLock.status];
   const statusMessage = message ?? (state === "paused"
     ? "This run is paused. Resume it here when you want to continue."
     : state === "scheduled"
@@ -885,6 +897,7 @@ export function LiveRunPageView({ state = "idle", message, technicalMessage, bac
         : "Your search keeps running while you move between pages in this site.");
   return <div className="page-container route-page live-run-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Live run</h1><p>Your search keeps running while you move between pages in this site. Use these controls to pause, resume, or stop it.</p></header>
+    <div className={`live-run-wake-lock live-run-wake-lock-${wakeLock.status}`} role="status" aria-live="polite"><span className="live-run-wake-lock-dot" aria-hidden="true"/><strong>{wakeLockCopy[0]}</strong><span>{wakeLockCopy[1]}</span></div>
     <RunDashboardView state={state} message={message ?? statusMessage} technicalMessage={technicalMessage} backendMessage={backendMessage ?? message ?? statusMessage} uploadMessage={uploadMessage} progress={progress} canPause={canPause} canResume={canResume} canStop={canStop} canSwitchToCpu={canSwitchToCpu} onPause={onPause} onResume={onResume} onStop={onStop} onSwitchToCpu={onSwitchToCpu}/>
   </div>;
 }
@@ -949,6 +962,7 @@ function DevelopmentQuickLogin() {
     { name: "New Volunteer", email: "new-volunteer@example.test" },
     { name: "Returning Volunteer", email: "returning-volunteer@example.test" },
     { name: "Development Administrator", email: "admin@example.test" },
+    { name: "Trusted Volunteer", email: "trusted-volunteer@example.test" },
   ];
   const getDevelopmentLink = async () => {
     setBusy(true); setError(""); setDevLink(""); setCopyStatus("");
@@ -1039,10 +1053,11 @@ export function LoginPageView({ account = { state: "guest" } }) {
   </div>;
 }
 
-export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: [] }, onRetry }) {
+export function LeaderboardPageView({ leaderboard = { state: "not-ready", rows: [] },
+  currentWinners = { state: "loading", lengths: [] }, onRetry, onRetryCurrentWinners }) {
   return <div className="page-container route-page leaderboard-page">
     <h1 className="visually-hidden">Volunteer leaderboard</h1>
-    <LeaderboardView {...leaderboard} onRetry={onRetry}/>
+    <LeaderboardView {...leaderboard} currentWinners={currentWinners} onRetry={onRetry} onRetryCurrentWinners={onRetryCurrentWinners}/>
   </div>;
 }
 

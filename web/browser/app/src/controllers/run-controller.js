@@ -8,24 +8,25 @@ import { isWithinLocalSchedule } from "../../../run-schedule.js";
 import { getPendingUploads, putPendingUpload, deletePendingUploads, receiptMatchesPayload } from "../../../upload-queue.js";
 import { loadLastSpeedTest } from "../../../speed-test-storage.js";
 
-const RUN_STORAGE_KEY = "p18-browser-solve-run-v3";
-const LEGACY_RUN_KEYS = ["p18-demo-length-2-run-v2"];
+const LEGACY_RUN_KEYS = ["p18-browser-solve-run-v3", "p18-demo-length-2-run-v2"];
 const DEFAULT_MESSAGE = "Ready. Review your saved run configuration, then start.";
 
-function readRun(storage) {
+function runStorageKey(accountIdentity) {
+  return accountIdentity ? `p18-browser-solve-run-v4:${accountIdentity}` : null;
+}
+
+function readRun(storage, accountIdentity) {
+  const key = runStorageKey(accountIdentity);
+  if (!key) return null;
   try {
-    const current = JSON.parse(storage?.getItem(RUN_STORAGE_KEY) ?? "null");
-    if (current) return current;
-    for (const key of LEGACY_RUN_KEYS) {
-      const legacy = storage?.getItem(key);
-      if (legacy) {
-        const saved = JSON.parse(legacy);
-        storage?.setItem(RUN_STORAGE_KEY, JSON.stringify(saved));
-        return saved;
-      }
-    }
+    const current = JSON.parse(storage?.getItem(key) ?? "null");
+    if (current?.ownerIdentity === accountIdentity) return current;
   } catch {}
   return null;
+}
+
+function hasLegacyRun(storage) {
+  try { return LEGACY_RUN_KEYS.some(key => Boolean(storage?.getItem(key))); } catch { return false; }
 }
 
 function safeLocalStorage() {
@@ -42,6 +43,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
   let snapshot = { available: false, state: "idle", message: DEFAULT_MESSAGE, technicalMessage: DEFAULT_MESSAGE,
     uploadMessage: "No pending candidate-range upload.", backendMessage: "Automatic tries WebGPU first, then falls back to the configured WASM CPU workers.",
     progress: null, campaigns: [], campaignState: "loading", runInfo: null, accountState: "loading",
+    accountIdentity: null,
     running: false, scheduled: false, canPause: false, canResume: false, canStop: false, canSwitchToCpu: false };
   const listeners = new Set();
   const workers = new Set();
@@ -52,6 +54,8 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
   let scheduledConfig = null;
   let scheduleTimer = null;
   let uploadPromise = null;
+  let uploadPromiseIdentity = null;
+  let initialized = false;
   let deadlineMono = null;
   let completedLocal = 0n;
 
@@ -65,10 +69,16 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       canSwitchToCpu: Boolean(snapshot.state === "paused" && snapshot.runInfo?.backend === "gpu") };
     for (const listener of listeners) listener();
   };
-  const saveRun = () => { try { storage?.setItem(RUN_STORAGE_KEY, JSON.stringify(snapshot.runInfo)); } catch {} };
+  const saveRun = () => {
+    const key = runStorageKey(snapshot.runInfo?.ownerIdentity);
+    if (!key || snapshot.runInfo.ownerIdentity !== snapshot.accountIdentity) return;
+    try { storage?.setItem(key, JSON.stringify(snapshot.runInfo)); } catch {}
+  };
   const requireSignedIn = () => {
     if (snapshot.accountState !== "signed-in") throw new Error("Sign in before requesting a candidate range.");
+    if (!snapshot.accountIdentity) throw new Error("Your account is still loading. Try again shortly.");
   };
+  const ownsCurrentRun = run => Boolean(run?.ownerIdentity && run.ownerIdentity === snapshot.accountIdentity && snapshot.accountState === "signed-in");
   const getRunTimeRemaining = () => {
     const expires = snapshot.runInfo?.expiresAt ? Date.parse(snapshot.runInfo.expiresAt) : Infinity;
     if (!Number.isFinite(expires)) return Infinity;
@@ -114,6 +124,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     const run = snapshot.runInfo;
     if (!run?.campaignId) return null;
     const status = await api.request(`/api/v1/campaigns/${encodeURIComponent(run.campaignId)}`, undefined, "GET");
+    if (snapshot.runInfo !== run || !ownsCurrentRun(run)) return null;
     const completed = BigInt(run.completedLocal ?? "0");
     const received = BigInt(status.submittedCandidates ?? "0");
     const receipts = Array.isArray(status.receipts) ? status.receipts : [];
@@ -126,12 +137,14 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     return status;
   }
 
-  async function deliverUploads() {
-    if (uploadPromise) return uploadPromise;
-    uploadPromise = (async () => {
+  async function deliverUploads(accountIdentity = snapshot.accountIdentity) {
+    if (snapshot.accountState !== "signed-in" || !accountIdentity || accountIdentity !== snapshot.accountIdentity) return false;
+    if (uploadPromise && uploadPromiseIdentity === accountIdentity) return uploadPromise;
+    const currentPromise = (async () => {
       let records;
       try {
-        const pending = await uploadQueue.getPendingUploads();
+        const pending = await uploadQueue.getPendingUploads(accountIdentity);
+        if (accountIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") return false;
         records = readSavedRunConfiguration(storage)?.sendResultsImmediately ? pending?.slice(0, 1) : pending;
         if (!records?.length) { publish({ uploadMessage: "No pending candidate-range upload." }); return true; }
         if (navigatorImpl?.onLine === false) {
@@ -143,6 +156,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         const response = await api.request(`/api/v1/campaigns/${encodeURIComponent(campaignId)}/results:batch`, {
           submissions: records.map(record => ({ ...record.payload, assignment: assignmentToWire(record.payload.assignment) })),
         });
+        if (accountIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") return false;
         if (!Array.isArray(response.outcomes) || response.outcomes.length !== records.length)
           throw new Error("Server acknowledgement did not include every saved result; evidence remains queued");
         const byId = new Map(response.outcomes.map(item => [item.submissionId, item]));
@@ -156,27 +170,38 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
             accepted.push(record.submissionId);
           } else publish({ uploadMessage: `Candidate range ${record.submissionId} was rejected (${outcome.errorCode || "unknown_error"}); its evidence remains stored locally.` });
         }
-        if (accepted.length) await uploadQueue.deletePendingUploads(accepted);
+        if (accepted.length) await uploadQueue.deletePendingUploads(accepted, accountIdentity);
         if (accepted.length === records.length) publish({ uploadMessage: `Durable server receipt recorded for ${accepted.length} candidate-range result${accepted.length === 1 ? "" : "s"}; validation is pending.` });
         await refreshStatus().catch(() => null);
         return accepted.length === records.length;
       } catch (error) {
+        if (accountIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") return false;
         publish({ uploadMessage: `Upload remains queued locally${records?.length ? ` (${records.length} results)` : ""}; no new candidate range will be leased: ${error.message}` });
         return false;
       }
-    })().finally(() => { uploadPromise = null; });
-    return uploadPromise;
+    })();
+    uploadPromise = currentPromise;
+    uploadPromiseIdentity = accountIdentity;
+    try { return await currentPromise; }
+    finally {
+      if (uploadPromise === currentPromise) { uploadPromise = null; uploadPromiseIdentity = null; }
+    }
   }
 
   function updateProgress(assignment, completed, total, backend, phase = "searching", extra = {}) {
+    if (!snapshot.runInfo || assignment.runId !== snapshot.runInfo.runId || !ownsCurrentRun(snapshot.runInfo)) return;
     const pending = (snapshot.runInfo?.pendingAssignments ?? []).filter(item => Date.parse(item.lease.expiresAt) > now()).length;
     const current = Boolean(snapshot.runInfo?.activeAssignment) && phase !== "complete";
     const prefix = assignment.prefix ?? (assignment.length === 16 ? (BigInt(assignment.interval.startId) >> 36n).toString(16).padStart(7, "0") : undefined);
     const rangeKey = `${assignment.runId ?? snapshot.runInfo?.runId}:${assignment.jobId}:${assignment.lease.generation}`;
-    const previous = snapshot.progress?.rangeKey === rangeKey ? snapshot.progress.history ?? [] : [];
+    const sameRange = snapshot.progress?.rangeKey === rangeKey;
+    const previous = sameRange ? snapshot.progress.history ?? [] : [];
     const sample = { completed: String(completed), updatedAt: now() };
     const history = previous.at(-1)?.completed === sample.completed ? previous : [...previous, sample].slice(-60);
-    publish({ progress: { rangeKey, history,
+    const reportedElapsed = Number(extra.elapsedSeconds);
+    const startedAt = sameRange ? snapshot.progress.startedAt
+      : Number.isFinite(reportedElapsed) && reportedElapsed > 0 ? sample.updatedAt - reportedElapsed * 1000 : sample.updatedAt;
+    publish({ progress: { rangeKey, history, startedAt,
       prefix, allocatedRanges: Number(snapshot.runInfo?.activeBatchAllocated ?? (pending + Number(current))),
       rangesRemaining: pending + Number(current), completed: String(completed), total: String(total), backend, phase,
       updatedAt: now(), ...extra } });
@@ -196,7 +221,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       current.onmessage = ({ data }) => {
         if (data.type === "solve-progress") updateProgress(assignment, data.completed, data.total, data.backend ?? backend,
           data.phase ?? "searching", { heartbeat: data.heartbeat === true, gpuCandidates: data.gpuCandidates,
-            gpuFallbackCandidates: data.gpuFallbackCandidates });
+            gpuFallbackCandidates: data.gpuFallbackCandidates, rate: data.rate, elapsedSeconds: data.elapsedSeconds });
         else if (data.type === "solve-result") {
           const total = BigInt(assignment.interval.endId) - BigInt(assignment.interval.startId);
           updateProgress(assignment, total, total, data.backend ?? backend, "complete");
@@ -207,7 +232,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       };
       current.onerror = error => { workers.delete(current); current.terminate(); reject(new Error(error.message || "Evaluator worker failed")); };
       current.postMessage({ type: "solve-unit", assignment, remainingMs: Number.isFinite(remainingMs) ? remainingMs : null,
-        deadlineEpochMs, backend, intensity });
+        deadlineEpochMs, backend, intensity, progressIntervalMs: 5_000 });
     });
   }
 
@@ -267,6 +292,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
   async function loop(config, preflight) {
     if (running || disposed) return;
     requireSignedIn();
+    const loopIdentity = snapshot.accountIdentity;
     running = true; pauseRequested = false; stopRequested = false;
     let failed = false;
     if (snapshot.runInfo) { snapshot.runInfo.state = "active"; persistRun(); }
@@ -287,7 +313,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         if (config.backend !== "gpu") config.cpuWorkers = result.fastestCpuBackend === "cpu-multicore" ? String(result.cpuWorkers) : "1";
         config.requestedRanges = ready.plan.batchSize;
         config.batchUploadEligible = ready.plan.batchUploadEligible;
-        const run = { runId: uuid(), ...config, state: "active", completedLocal: "0",
+        const run = { runId: uuid(), ...config, ownerIdentity: loopIdentity, state: "active", completedLocal: "0",
           expiresAt: config.deadlineAt ?? config.clientDeadlineAt ?? null };
         delete run.localDeadlineMono;
         snapshot.runInfo = run; completedLocal = 0n;
@@ -295,8 +321,12 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         persistRun();
       }
       await refreshStatus().catch(() => null);
-      if (!await deliverUploads()) { pauseForRetry("The saved result is waiting for a durable server receipt. Resume after the upload succeeds."); return; }
+      if (!await deliverUploads(loopIdentity)) {
+        if (loopIdentity === snapshot.accountIdentity) pauseForRetry("The saved result is waiting for a durable server receipt. Resume after the upload succeeds.");
+        return;
+      }
       while (!pauseRequested && !stopRequested && !disposed) {
+        if (loopIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") break;
         if (isAtLimit()) { setMessage("Run limit reached. No further candidate ranges will be requested."); break; }
         let assignment = snapshot.runInfo.activeAssignment;
         if (assignment && Date.parse(assignment.lease.expiresAt) <= now()) {
@@ -304,8 +334,9 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         }
         if (!assignment) assignment = snapshot.runInfo.pendingAssignments?.shift();
         if (!assignment) {
-          const pending = await uploadQueue.getPendingUploads();
-          if (pending?.length && !await deliverUploads()) break;
+          const pending = await uploadQueue.getPendingUploads(loopIdentity);
+          if (loopIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") break;
+          if (pending?.length && !await deliverUploads(loopIdentity)) break;
           const server = await api.reservationConfig();
           const plan = makePlan(snapshot.runInfo, getSpeedTest(), server);
           if (!plan.batchSize) throw new Error("No complete range fits the current run limits. Adjust your run settings or rerun the device speed check.");
@@ -316,7 +347,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
           publish({ state: "waiting", message: "Requesting the next candidate range…" });
           const lease = await api.request(`/api/v1/campaigns/${encodeURIComponent(snapshot.runInfo.campaignId)}/leases`,
             { requestedRanges: plan.batchSize, requestId });
-          if (pauseRequested || stopRequested) break;
+          if (pauseRequested || stopRequested || loopIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") break;
           if (lease.status === "waiting") {
             setMessage("Waiting for an available candidate range…");
             await new Promise(resolve => timers.setTimeout(resolve, 250));
@@ -349,6 +380,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         updateProgress(assignment, 0, expectedSize, snapshot.runInfo.backend ?? "auto", "received");
         setMessage(`Your browser received candidate range ${assignment.prefix ?? ""}.`);
         const evaluated = await evaluateAssignment(assignment);
+        if (loopIdentity !== snapshot.accountIdentity || snapshot.accountState !== "signed-in") break;
         if (evaluated?.expired) { delete snapshot.runInfo.activeAssignment; saveRun(); continue; }
         if (!evaluated) break;
         const result = evaluated.result ?? (evaluated.partialResults ? mergeUnitResults(assignment, evaluated.partialResults) : null);
@@ -358,7 +390,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
           : `Candidate range completed with ${evaluated.backendUsed === "webgpu" ? "WebGPU" : evaluated.backendUsed === "cpu-multicore" ? `multicore WASM CPU (${evaluated.cpuWorkers} workers)` : "WASM CPU"}.` });
         completedLocal += expectedSize;
         snapshot.runInfo.completedLocal = completedLocal.toString();
-        await uploadQueue.putPendingUpload({ submissionId: uuid(), assignment, result });
+        await uploadQueue.putPendingUpload({ submissionId: uuid(), assignment, result }, loopIdentity);
         delete snapshot.runInfo.activeAssignment; saveRun();
         publish({ message: "Work received. Your completed range is saved and being sent to the campaign." });
         const hasMore = snapshot.runInfo.pendingAssignments?.some(item => Date.parse(item.lease.expiresAt) > now());
@@ -366,27 +398,34 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         const canBatch = hasMore && snapshot.runInfo.activeBatchUploadEligible &&
           now() - snapshot.runInfo.activeBatchStartedAt < DEFAULT_BATCH_PROCESSING_WINDOW_MS && !savedConfig?.sendResultsImmediately && !pauseRequested && !stopRequested;
         if (canBatch) continue;
-        if (!await deliverUploads()) { pauseForRetry("The completed result remains saved on this device until the server confirms its receipt."); break; }
+        if (!await deliverUploads(loopIdentity)) {
+          if (loopIdentity === snapshot.accountIdentity) pauseForRetry("The completed result remains saved on this device until the server confirms its receipt.");
+          break;
+        }
         if (hasMore) snapshot.runInfo.activeBatchStartedAt = now();
         else { delete snapshot.runInfo.activeBatchStartedAt; delete snapshot.runInfo.activeBatchUploadEligible; }
         saveRun();
       }
     } catch (error) {
-      failed = true;
-      if (snapshot.runInfo) { snapshot.runInfo.state = "paused"; saveRun(); }
-      publish({ state: "failed", message: `Run paused: ${error.message}` });
+      if (loopIdentity === snapshot.accountIdentity) {
+        failed = true;
+        if (snapshot.runInfo) { snapshot.runInfo.state = "paused"; saveRun(); }
+        publish({ state: "failed", message: `Run paused: ${error.message}` });
+      }
     } finally {
       running = false;
-      if (snapshot.runInfo && (pauseRequested || stopRequested)) {
+      const stillOwner = loopIdentity === snapshot.accountIdentity && snapshot.accountState === "signed-in";
+      if (stillOwner && snapshot.runInfo && (pauseRequested || stopRequested)) {
         snapshot.runInfo.state = pauseRequested ? "paused" : "stopped";
         saveRun();
       }
-      await refreshStatus().catch(() => null);
-      if (snapshot.runInfo && isAtLimit() && !pauseRequested && !stopRequested) {
+      if (stillOwner) await refreshStatus().catch(() => null);
+      if (stillOwner && snapshot.runInfo && isAtLimit() && !pauseRequested && !stopRequested) {
         snapshot.runInfo.state = "completed"; saveRun();
       }
-      publish({ running: false, state: failed ? "failed" : snapshot.runInfo?.state ?? "idle",
+      if (stillOwner) publish({ running: false, state: failed ? "failed" : snapshot.runInfo?.state ?? "idle",
         ...(snapshot.scheduled ? { message: "Schedule is active. This page will start work during the selected window." } : {}) });
+      else publish({ running: false, state: snapshot.runInfo?.state ?? "idle" });
       pauseRequested = false; stopRequested = false;
     }
   }
@@ -402,27 +441,50 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
       const campaigns = value.itemsList.map(item => ({ campaignId: item.campaignId, length: item.length, evaluator: item.evaluator }));
       publish({ campaigns, campaignState: campaigns.length ? "ready" : "empty" });
     } catch (error) { publish({ campaigns: [], campaignState: "unavailable", message: `Campaign settings are unavailable: ${error.message}` }); }
-    const saved = readRun(storage);
-    if (saved?.runId) {
-      const restored = { ...saved, state: ["completed", "stopped", "expired"].includes(saved.state) ? saved.state : "paused" };
-      snapshot.runInfo = restored; completedLocal = BigInt(restored.completedLocal ?? "0");
-      if (restored.expiresAt) deadlineMono = monotonicNow() + Math.max(0, Date.parse(restored.expiresAt) - now());
-      if (restored.state !== saved.state) { saveRun(); }
-      publish({ runInfo: restored, state: restored.state, message: "Saved run restored. Choose Resume to continue; work does not restart automatically." });
-      await refreshStatus().catch(error => setMessage(`Saved run restored. Status is temporarily unavailable: ${error.message}`));
-      const current = restored.activeAssignment ?? restored.pendingAssignments?.[0];
-      if (current) updateProgress(current, "0", BigInt(current.interval.endId) - BigInt(current.interval.startId), restored.backend ?? "auto", "received", { restored: true });
-    }
-    void deliverUploads();
+    initialized = true;
+    restoreForCurrentAccount();
     documentImpl?.addEventListener("visibilitychange", onVisibilityChange);
     navigatorImpl?.serviceWorker?.addEventListener?.("message", onWakeMessage);
     globalThis.addEventListener?.("online", onOnline);
     globalThis.addEventListener?.("offline", onOffline);
     return snapshot;
   }
-  function onWakeMessage() { void deliverUploads(); }
-  function onOnline() { void deliverUploads(); }
-  function onOffline() { void uploadQueue.getPendingUploads().then(records => { if (records?.length) publish({ uploadMessage: `${records.length} complete candidate-range result${records.length === 1 ? "" : "s"} safely queued; waiting for a connection.` }); }).catch(() => {}); }
+
+  function restoreForCurrentAccount() {
+    const identity = snapshot.accountIdentity;
+    if (!initialized || snapshot.accountState !== "signed-in" || !identity) return;
+    if (snapshot.runInfo?.ownerIdentity === identity) return;
+    const saved = readRun(storage, identity);
+    if (saved?.runId) {
+      if (saved.ownerIdentity !== identity) return;
+      const restored = { ...saved, state: ["completed", "stopped", "expired"].includes(saved.state) ? saved.state : "paused" };
+      snapshot.runInfo = restored; completedLocal = BigInt(restored.completedLocal ?? "0");
+      if (restored.expiresAt) deadlineMono = monotonicNow() + Math.max(0, Date.parse(restored.expiresAt) - now());
+      if (restored.state !== saved.state) { saveRun(); }
+      publish({ runInfo: restored, state: restored.state, message: "Saved run restored. Choose Resume to continue; work does not restart automatically." });
+      void refreshStatus().catch(error => {
+        if (snapshot.accountIdentity === identity) setMessage(`Saved run restored. Status is temporarily unavailable: ${error.message}`);
+      });
+      const current = restored.activeAssignment ?? restored.pendingAssignments?.[0];
+      if (current) updateProgress(current, "0", BigInt(current.interval.endId) - BigInt(current.interval.startId), restored.backend ?? "auto", "received", { restored: true });
+    } else {
+      publish({ runInfo: null, progress: null, state: "idle",
+        message: hasLegacyRun(storage)
+          ? "A saved run from before account-specific storage was found. It was preserved and will not be resumed under this account."
+          : DEFAULT_MESSAGE });
+    }
+    void deliverUploads(identity);
+  }
+  function onWakeMessage() { void deliverUploads(snapshot.accountIdentity); }
+  function onOnline() { void deliverUploads(snapshot.accountIdentity); }
+  function onOffline() {
+    const identity = snapshot.accountIdentity;
+    if (!identity || snapshot.accountState !== "signed-in") return;
+    void uploadQueue.getPendingUploads(identity).then(records => {
+      if (identity === snapshot.accountIdentity && records?.length)
+        publish({ uploadMessage: `${records.length} complete candidate-range result${records.length === 1 ? "" : "s"} safely queued; waiting for a connection.` });
+    }).catch(() => {});
+  }
   function onVisibilityChange() {
     if (documentImpl?.visibilityState === "hidden" && running && !pauseRequested) { pauseRequested = true; cancelWorkers(); }
     else if (documentImpl?.visibilityState === "visible" && snapshot.scheduled) void scheduleTick();
@@ -442,12 +504,24 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     scheduleTimer = timers.setTimeout(() => { void scheduleTick(); }, 15_000);
   }
   let scheduledPreflight = null;
-  function setAccountState(accountState) { publish({ accountState }); }
+  function setAccountState(accountState, accountIdentity) {
+    const identity = accountState === "signed-in" && typeof accountIdentity === "string" ? accountIdentity : null;
+    const changed = identity !== snapshot.accountIdentity || accountState !== snapshot.accountState;
+    if (!changed) return;
+    if (running) { pauseRequested = true; cancelWorkers(); }
+    scheduledConfig = null; scheduledPreflight = null;
+    if (scheduleTimer !== null) { timers.clearTimeout(scheduleTimer); scheduleTimer = null; }
+    uploadPromise = null; uploadPromiseIdentity = null;
+    publish({ accountState, accountIdentity: identity, runInfo: null, progress: null,
+      running, scheduled: false, state: "idle", message: DEFAULT_MESSAGE,
+      uploadMessage: "No pending candidate-range upload." });
+    restoreForCurrentAccount();
+  }
   async function start(config, preflight) {
     requireSignedIn();
     if (running) return;
     if (snapshot.runInfo && ["completed", "stopped", "expired"].includes(snapshot.runInfo.state)) {
-      try { storage?.removeItem(RUN_STORAGE_KEY); } catch {}
+      try { storage?.removeItem(runStorageKey(snapshot.accountIdentity)); } catch {}
       snapshot.runInfo = null;
     }
     if (snapshot.runInfo && config && snapshot.runInfo.campaignId !== config.campaignId) snapshot.runInfo = null;

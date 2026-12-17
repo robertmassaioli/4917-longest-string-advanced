@@ -26,7 +26,7 @@ export interface LocalApiOptions {
   };
   contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership"> &
     Partial<Pick<ContributionService, "readAlias" | "setAlias">>;
-  winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount">;
+  winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount" | "readCurrentWinners">;
 }
 
 export type LocalApiService = ApplicationPort & {

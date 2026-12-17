@@ -39,7 +39,8 @@ function RoutedApp() {
       runController.dispose();
     };
   }, [controller, runController]);
-  useEffect(() => { runController.setAccountState(state.account.state); }, [runController, state.account.state]);
+  useEffect(() => { runController.setAccountState(state.account.state, state.account.robohashId); },
+    [runController, state.account.state, state.account.robohashId]);
   useEffect(() => {
     if (runPreflight.state === "testing") {
       const saved = state.speedTest.result;
@@ -148,7 +149,9 @@ function RoutedApp() {
       <Route path="/emulator" element={null} />
       <Route path="/account" element={<AccountPageView account={state.account} onSaveAlias={(alias, optedIn) => controller.saveAlias(alias, optedIn)} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
-      <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard} onRetry={() => void controller.refreshLeaderboard()} />} />
+      <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard}
+        currentWinners={state.currentWinners} onRetry={() => void controller.refreshLeaderboard()}
+        onRetryCurrentWinners={() => void controller.refreshCurrentWinners()} />} />
       <Route path="/admin/campaign-operations" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />

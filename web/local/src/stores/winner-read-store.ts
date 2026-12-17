@@ -10,10 +10,19 @@ export interface ValidatedWinner {
   candidateRange: { startId: string; endId: string };
 }
 export interface PublicValidatedWinner extends ValidatedWinner { alias: string; aliasSelected: boolean; robohashId: string; contributionRank: number; }
+export interface PublicWinnerContributor { alias: string; aliasSelected: boolean; robohashId: string; }
+export interface CurrentPublicWinner extends ValidatedWinner { contributors: PublicWinnerContributor[]; }
+export interface CurrentPublicWinnerLength { programLength: number; winners: CurrentPublicWinner[]; }
+export interface CurrentWinnerCampaign { campaignId: string; evaluator: { semanticsRevision: string }; }
 
 type WinnerSource = {
   account_id: string; rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
   start_id: string; end_id: string;
+};
+type CurrentWinnerSource = {
+  campaign_id: string; semantics_revision: string; program_length: number; candidate_id: string; output_length: string;
+  start_id: string; end_id: string; contributor_account_id: string | null; alias: string | null; opted_in: number | null;
+  deleted: number | null; robohash_id: string | null;
 };
 
 /** Bounded, provenance-preserving winner examples reconstructed only from successful replay evidence. */
@@ -28,6 +37,69 @@ export class SqliteWinnerReadStore {
   readPublic(memberships: Array<{accountId:string;rank:number}>, limit = 20): PublicValidatedWinner[] {
     return this.#db.transaction(() => this.#readPublic(memberships, limit)).deferred();
   }
+
+  readCurrentWinners(campaigns: CurrentWinnerCampaign[]): CurrentPublicWinnerLength[] {
+    if (campaigns.length === 0) return [];
+    const hasProductProjection = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table'
+      AND name='leaderboard_program_contributors'`).get();
+    if (!hasProductProjection) return [];
+    const activeCampaigns = [...new Map(campaigns.map(campaign =>
+      [`${campaign.campaignId}\0${campaign.evaluator.semanticsRevision}`, campaign])).values()];
+    const values = activeCampaigns.map(() => "(?, ?)").join(", ");
+    const parameters = activeCampaigns.flatMap(campaign => [campaign.campaignId, campaign.evaluator.semanticsRevision]);
+    const rows = this.#db.transaction(() => this.#db.prepare(`
+      WITH active_campaigns(campaign_id, semantics_revision) AS (VALUES ${values}),
+      current_scores AS (
+        SELECT p.program_length, p.output_length
+        FROM leaderboard_programs p
+        JOIN active_campaigns active ON active.campaign_id=p.campaign_id AND active.semantics_revision=p.semantics_revision
+        WHERE NOT EXISTS (
+          SELECT 1 FROM leaderboard_programs stronger
+          JOIN active_campaigns stronger_active ON stronger_active.campaign_id=stronger.campaign_id
+            AND stronger_active.semantics_revision=stronger.semantics_revision
+          WHERE stronger.program_length=p.program_length
+            AND (length(stronger.output_length)>length(p.output_length)
+              OR (length(stronger.output_length)=length(p.output_length) AND stronger.output_length>p.output_length))
+        )
+        GROUP BY p.program_length, p.output_length
+      )
+      SELECT p.campaign_id, p.semantics_revision, p.program_length, p.candidate_id, p.output_length,
+        p.start_id, p.end_id, c.contributor_account_id, x.alias, x.opted_in, x.deleted, a.robohash_id
+      FROM leaderboard_programs p
+      JOIN active_campaigns active ON active.campaign_id=p.campaign_id AND active.semantics_revision=p.semantics_revision
+      JOIN current_scores best ON best.program_length=p.program_length AND best.output_length=p.output_length
+      LEFT JOIN leaderboard_program_contributors c ON c.campaign_id=p.campaign_id
+        AND c.semantics_revision=p.semantics_revision AND c.program_length=p.program_length AND c.candidate_id=p.candidate_id
+      LEFT JOIN accounts a ON a.account_id=c.contributor_account_id
+        AND NOT EXISTS (SELECT 1 FROM contribution_suppressed s WHERE s.identity_key='account:'||c.contributor_account_id)
+      LEFT JOIN contribution_aliases x ON x.account_id=c.contributor_account_id AND a.account_id IS NOT NULL
+      ORDER BY p.program_length, length(p.candidate_id), p.candidate_id, p.campaign_id, c.contributor_account_id
+    `).all(...parameters) as CurrentWinnerSource[]).deferred();
+
+    const programs = new Map<string, CurrentPublicWinner>();
+    const lengths = new Map<number, CurrentPublicWinner[]>();
+    for (const row of rows) {
+      const identity = `${row.semantics_revision}\0${row.program_length}\0${row.candidate_id}`;
+      let winner = programs.get(identity);
+      if (!winner) {
+        const record = this.#winnerFromSource({ account_id: "", rank: 0, length: row.program_length,
+          candidate_id: row.candidate_id, score: row.output_length, semantics_revision: row.semantics_revision,
+          start_id: row.start_id, end_id: row.end_id });
+        if (!record) continue;
+        winner = { ...record, contributors: [] };
+        programs.set(identity, winner);
+        const group = lengths.get(row.program_length) ?? [];
+        group.push(winner);
+        lengths.set(row.program_length, group);
+      }
+      if (!row.contributor_account_id || !row.robohash_id || winner.contributors.some(contributor => contributor.robohashId === row.robohash_id)) continue;
+      const aliasSelected = row.alias !== null && row.opted_in === 1 && row.deleted === 0;
+      winner.contributors.push({ alias: aliasSelected ? row.alias! : NO_ALIAS_SELECTED, aliasSelected, robohashId: row.robohash_id });
+    }
+    return [...lengths.entries()].sort(([left], [right]) => left - right)
+      .map(([programLength, winners]) => ({ programLength, winners }));
+  }
+
   #readPublic(memberships: Array<{accountId:string;rank:number}>, limit: number): PublicValidatedWinner[] {
     const cap = Math.min(20, Math.max(0, Math.floor(limit)));
     const rows: PublicValidatedWinner[] = [];

@@ -89,7 +89,7 @@ export async function createLocalEmailAuth(options: LocalEmailAuthOptions) {
     requestDevelopmentMagicLink: async (email: string, callbackURL: string, headers: Headers) => {
       if (!options.devMagicLinksEnabled) throw new Error("development sign-in links are disabled");
       const normalizedEmail = email.trim().toLowerCase();
-      if (!["new-volunteer@example.test", "returning-volunteer@example.test"].includes(normalizedEmail)
+      if (!["new-volunteer@example.test", "returning-volunteer@example.test", "trusted-volunteer@example.test"].includes(normalizedEmail)
         && normalizedEmail !== "admin@example.test"
         && !/^new-volunteer-[0-9]+-[0-9]+@example\.test$/.test(normalizedEmail))
         throw new TypeError("Choose one of the seeded development accounts.");

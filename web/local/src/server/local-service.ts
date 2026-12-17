@@ -662,6 +662,24 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   rawPresent(jobId: string) { return this.#candidateValidation.rawPresent(jobId); }
   cycleHistory(rangeId: string) { return this.#candidateValidation.cycleHistory(rangeId); }
 
+  /** Refresh the validation trust mirror from the authoritative account table before leasing. */
+  #syncCandidateValidationTrust(accountId: string): void {
+    const authTable = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_authorization'`).get();
+    if (!authTable) {
+      // Isolated application-service use (for example, tests without account auth)
+      // keeps its explicitly configured validation-account state.
+      this.#candidateValidation.ensureAccountIfMissing(accountId);
+      return;
+    }
+    const authorization = this.#db.prepare(`SELECT trust_status FROM account_authorization WHERE account_id=?`).get(accountId) as
+      { trust_status: string } | undefined;
+    if (!authorization) {
+      this.#candidateValidation.ensureAccountIfMissing(accountId);
+      return;
+    }
+    this.#candidateValidation.ensureAccount(accountId, authorization.trust_status === "trusted");
+  }
+
   createCampaign(campaign: Campaign): Campaign {
     const campaignId = requireText(campaign.campaignId, "campaignId");
     candidateSpaceSize(campaign.length);
@@ -1168,6 +1186,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       // ID returns waiting below; a new ID can lease this same range now.
       this.#returnExpiredLeases(now, 32, accountId, campaignId);
       this.#maintainLeaseRequestRecords(now, 32);
+      this.#syncCandidateValidationTrust(accountId);
       const prior = this.#db.prepare(`SELECT j.*, r.generation AS request_generation,
         r.lease_token AS request_lease_token, r.lease_expires_at_ms AS request_expires_at_ms
         FROM lease_requests r JOIN jobs j ON j.job_id = r.job_id

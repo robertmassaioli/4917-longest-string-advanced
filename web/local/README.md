@@ -78,9 +78,12 @@ npm --prefix web/local run auth:seed-dev-users
 ```
 
 The command provisions and verifies the local-only identities
-`new-volunteer@example.test` and `returning-volunteer@example.test` through
-Better Auth's magic-link flow, and creates stable application account mappings.
-It can be rerun safely. The app stores no password hashes for these users.
+`new-volunteer@example.test`, `returning-volunteer@example.test`,
+`trusted-volunteer@example.test`, and `admin@example.test` through Better Auth's
+magic-link flow, and creates stable application account mappings. The trusted
+volunteer has the regular user role and trusted contributor status; the
+development administrator is a separate account. It can be rerun safely. The
+app stores no password hashes for these users.
 
 To print a five-minute sign-in link for an existing verified fixture, run:
 
@@ -91,9 +94,9 @@ npm --prefix web/local run auth:magic-link -- --email new-volunteer@example.test
 The helper is restricted to the local profile and database. Its output is a
 bearer link; open it in the browser using the same origin configured for the
 runtime. On the login page, the **Get a development link (no email)** button
-generates and displays a link directly for either seeded fixture, without
+generates and displays a link directly for any seeded fixture, without
 Mailpit or inbox access. Open it in that browser to sign in; user-specific work requires the authenticated account. This button and endpoint are available only in the local
-profile and only for the two seeded test accounts; set
+profile and only for the seeded test accounts; set
 `P18_DEV_MAGIC_LINKS_ENABLED=false` to turn them off. Anyone with access to your
 development tunnel can sign in as these test users, so do not use real accounts
 or real data in the local database.

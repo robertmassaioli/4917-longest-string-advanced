@@ -230,6 +230,52 @@ test("blocking candidate access preserves an existing account lease but prevents
   assert.equal(status.outstandingLeasesList.length, 1, "the existing account lease remains outstanding");
 });
 
+test("candidate leases use current account trust and trusted primaries do not queue range replay", async t => {
+  const fixture = await setup();
+  t.after(fixture.close);
+  const { baseUrl, accounts, domain, cookies } = fixture;
+  const targetToken = "target-volunteer-session-token";
+  await accounts.createSession(accountSessionTokenHash(targetToken), "target", 60 * 60 * 1000);
+  const targetCookie = `p18_account=${targetToken}`;
+
+  // Reproduce the stale mirror that previously made a trusted volunteer look
+  // untrusted to candidate-range adjudication.
+  domain.ensureAccount("target", false);
+  const setTrust = async (trustStatus: "trusted" | "untrusted", expectedVersion: number) => {
+    const response = await fetch(`${baseUrl}/api/admin/accounts/target`, { method: "PATCH",
+      headers: { Cookie: cookies.admin, Origin: baseUrl, "Content-Type": "application/json" },
+      body: JSON.stringify({ trustStatus, reason: `test ${trustStatus} lease policy`, expectedVersion }) });
+    assert.equal(response.status, 200, await response.clone().text());
+  };
+  const lease = async (requestId: string) => {
+    const request = new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId(requestId).setRequestedRanges(1);
+    const response = await fetch(`${baseUrl}/api/v1/campaigns/campaign-1/leases`, { method: "POST",
+      headers: { Cookie: targetCookie, Origin: baseUrl, Accept: "application/protobuf", "Content-Type": "application/protobuf" },
+      body: request.serializeBinary() });
+    assert.equal(response.status, 200, await response.clone().text());
+    const result = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(new Uint8Array(await response.arrayBuffer())).toObject();
+    assert.equal(result.assignmentsList.length, 1);
+    return domain.job(result.assignmentsList[0]!.jobId);
+  };
+
+  await setTrust("trusted", 1);
+  const trustedPrimary = await lease("trusted-primary");
+  assert.equal(domain.account("target").trusted, true, "the validation mirror follows account authorization");
+  assert.equal(trustedPrimary.trusted, true, "the assignment freezes the authoritative trusted status");
+  assert.deepEqual(domain.jobs(trustedPrimary.rangeId).map(job => job.role), ["primary"],
+    "trusted primary receives no routine second range replay");
+  domain.submitValidation(trustedPrimary.jobId, trustedPrimary.generation, "trusted-finding", true);
+  assert.equal(domain.range(trustedPrimary.rangeId).state, "accepted");
+
+  await setTrust("untrusted", 2);
+  const untrustedPrimary = await lease("untrusted-primary");
+  assert.equal(domain.account("target").trusted, false, "a later lease also observes trust revocation");
+  assert.equal(untrustedPrimary.trusted, false);
+  assert.deepEqual(domain.jobs(untrustedPrimary.rangeId).map(job => job.role), ["primary", "replay"],
+    "untrusted primary still receives independent range verification");
+  assert.equal(domain.jobs(untrustedPrimary.rangeId).find(job => job.role === "replay")?.state, "queued");
+});
+
 async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "admin-api-"));
   const path = join(directory, "campaign.sqlite");

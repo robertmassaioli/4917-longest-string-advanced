@@ -18,11 +18,19 @@ const leaderboard = { state: "ready", refreshedAt: Date.now(), rows: [
   { rank: 1, alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001", processedRanges: 831, maxProgramLength: 15, lifetime: { search: "12000", validation: "940", total: "12940" }, last30Days: { total: "2380" } },
   { rank: 2, alias: "QuietOrbit", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000002", processedRanges: 642, maxProgramLength: 14, lifetime: { search: "10800", validation: "610", total: "11410" }, last30Days: { total: "1900" } },
 ] };
+const currentWinners = { state: "ready", readAt: Date.now(), lengths: [
+  { programLength: 8, winners: [
+    { program: "BADC0FFE", outputLength: "127", candidateId: "3134980094", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "4294967296" },
+      contributors: [{ alias: "MintFox", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000001" }] },
+    { program: "CAFEF00D", outputLength: "127", candidateId: "3405705229", semanticsRevision: "sem-v1", candidateRange: { startId: "0", endId: "4294967296" },
+      contributors: [{ alias: "QuietOrbit", aliasSelected: true, robohashId: "00000000-0000-4000-8000-000000000002" }] },
+  ] },
+] };
 
 export const AccountWithResults = { render: () => <AppShell account={signedInAccount}><AccountPageView account={signedInAccount} /></AppShell> };
 export const AccountRequiresSignIn = { render: () => <AppShell account={{ state: "guest" }}><AccountPageView account={{ state: "guest" }} /></AppShell> };
 export const Login = { render: () => <AppShell account={{ state: "guest" }}><LoginPageView account={{ state: "guest" }} /></AppShell> };
-export const Leaderboard = { render: () => <AppShell account={{ state: "guest" }}><LeaderboardPageView leaderboard={leaderboard} /></AppShell> };
+export const Leaderboard = { render: () => <AppShell account={{ state: "guest" }}><LeaderboardPageView leaderboard={leaderboard} currentWinners={currentWinners} /></AppShell> };
 export const RunConfiguration = { render: () => <AppShell account={signedInAccount}><RunConfigurationView accountState="signed-in" campaignState="ready" /></AppShell> };
 export const DeviceCheckAndSpeed = { render: () => <AppShell account={signedInAccount}><DevicePerformancePageView device={{ state: "idle" }} /></AppShell> };
 const quickSpeedResult = { cpu: { rate: 250_000 }, cpuMulticore: { rate: 1_000_000 }, cpuWorkers: 4, gpu: { rate: 1_000_000_000 }, recommendedBackend: "gpu" };
