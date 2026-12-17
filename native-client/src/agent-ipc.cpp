@@ -73,6 +73,8 @@ void AgentIpcServer::handleClient(QLocalSocket *socket) {
             else if (command == QStringLiteral("stop")) { coordinator_->stop(); response = coordinator_->status(); }
             else if (command == QStringLiteral("pause-on-battery")) { coordinator_->setPauseOnBattery(true); response = coordinator_->status(); }
             else if (command == QStringLiteral("allow-battery")) { coordinator_->setPauseOnBattery(false); response = coordinator_->status(); }
+            else if (command == QStringLiteral("reduced-resource")) { coordinator_->setReducedResourceMode(true); response = coordinator_->status(); }
+            else if (command == QStringLiteral("full-speed")) { coordinator_->setReducedResourceMode(false); response = coordinator_->status(); }
             else if (command == QStringLiteral("shutdown")) { coordinator_->pause(); response = QJsonObject{{QStringLiteral("state"), QStringLiteral("shutting-down")}}; QCoreApplication::quit(); }
             else response = QJsonObject{{QStringLiteral("error"), QStringLiteral("Unknown coordinator command.")}};
             socket->write(QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n');

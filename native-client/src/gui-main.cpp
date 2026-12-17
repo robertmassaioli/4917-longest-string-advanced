@@ -87,6 +87,8 @@ int main(int argc, char **argv) {
 
     auto *pauseOnBattery = new QCheckBox(QStringLiteral("Pause on battery power and resume when plugged in"));
     layout->addWidget(pauseOnBattery);
+    auto *reducedResource = new QCheckBox(QStringLiteral("Reduce CPU use while a range is running"));
+    layout->addWidget(reducedResource);
 
     auto *controls = new QHBoxLayout;
     auto *run = new QPushButton(QStringLiteral("Run"));
@@ -100,10 +102,12 @@ int main(int argc, char **argv) {
     layout->addWidget(detail);
     layout->addStretch(1);
 
-    const auto refresh = [status, range, identity, progress, detail, pauseOnBattery] {
+    const auto refresh = [status, range, identity, progress, detail, pauseOnBattery, reducedResource] {
         const QJsonObject current = agentStatus();
         const QSignalBlocker blocker(pauseOnBattery);
+        const QSignalBlocker resourceBlocker(reducedResource);
         pauseOnBattery->setChecked(current.value(QStringLiteral("pauseOnBattery")).toBool());
+        reducedResource->setChecked(current.value(QStringLiteral("reducedResourceMode")).toBool());
         const QString state = current.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
         status->setText(QStringLiteral("%1 — %2").arg(state, current.value(QStringLiteral("detail")).toString()));
         const QString prefix = current.value(QStringLiteral("prefix")).toString();
@@ -154,6 +158,10 @@ int main(int argc, char **argv) {
     QObject::connect(pauseOnBattery, &QCheckBox::toggled, &window, [](bool enabled) {
         QJsonObject response;
         sendAgentCommand(enabled ? QStringLiteral("pause-on-battery") : QStringLiteral("allow-battery"), &response);
+    });
+    QObject::connect(reducedResource, &QCheckBox::toggled, &window, [](bool enabled) {
+        QJsonObject response;
+        sendAgentCommand(enabled ? QStringLiteral("reduced-resource") : QStringLiteral("full-speed"), &response);
     });
 
     StoredCredential credential;

@@ -164,6 +164,9 @@ int main(int argc, char **argv) {
     assert(coordinator.status().value(QStringLiteral("state")).toString() == QStringLiteral("battery-paused"));
     assert(leaseRequests == 0);
     *battery = false;
+    coordinator.setReducedResourceMode(true);
+    assert(coordinator.status().value(QStringLiteral("reducedResourceMode")).toBool());
+    coordinator.setReducedResourceMode(false);
     timeout.start(10'000);
     loop.exec();
     assert(received);

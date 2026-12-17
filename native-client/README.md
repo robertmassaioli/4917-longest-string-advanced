@@ -90,7 +90,8 @@ asked and requires a new browser approval after revocation/expiry. Device
 credentials cannot authorize account administration or browser-session routes.
 Use `pause-on-battery` to pause work while unplugged and automatically resume
 when external power returns, or `allow-battery` to let work continue on battery.
-The desktop exposes the same preference as a saved checkbox.
+Use `reduced-resource` to add a 40 ms gap between solver chunks, or `full-speed`
+to remove that gap. The desktop exposes both preferences as saved checkboxes.
 The current local API does not configure an additional request-rate limit;
 device-code polling is bounded by the server-issued interval and its
 `slow_down` response. A deployment-facing rate limit remains a hardening item.

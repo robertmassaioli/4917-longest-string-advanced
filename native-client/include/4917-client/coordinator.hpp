@@ -33,6 +33,7 @@ public:
     void resume();
     void stop();
     void setPauseOnBattery(bool enabled);
+    void setReducedResourceMode(bool enabled);
     QJsonObject status() const;
 
 signals:
@@ -81,6 +82,7 @@ private:
     bool running_ = false;
     CoordinatorDependencies dependencies_;
     bool pauseOnBattery_ = false;
+    bool reducedResourceMode_ = false;
     bool pausedByBattery_ = false;
 };
 

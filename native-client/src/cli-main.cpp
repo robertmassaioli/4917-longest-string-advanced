@@ -113,7 +113,8 @@ int main(int argc, char **argv) {
     }
     if (args.size() > 1 && (args[1] == QStringLiteral("pause") || args[1] == QStringLiteral("resume") ||
         args[1] == QStringLiteral("stop") || args[1] == QStringLiteral("pause-on-battery") ||
-        args[1] == QStringLiteral("allow-battery"))) {
+        args[1] == QStringLiteral("allow-battery") || args[1] == QStringLiteral("reduced-resource") ||
+        args[1] == QStringLiteral("full-speed"))) {
         QJsonObject response;
         if (!sendAgentCommand(args[1], &response)) { QTextStream(stderr) << "Coordinator is not running. Start it with `4917-agent run`." << Qt::endl; return 1; }
         QTextStream(stdout) << QJsonDocument(response).toJson(QJsonDocument::Compact) << Qt::endl; return 0;
@@ -168,7 +169,7 @@ int main(int argc, char **argv) {
             app.exec();
             return result;
         }
-        QTextStream(stderr) << "Usage: 4917-agent login [--no-browser] [--server URL] | identity | run [--server URL] [--json] [--detach] | daemon [--server URL] | status [--json] | pause | resume | stop | pause-on-battery | allow-battery | logout" << Qt::endl;
+        QTextStream(stderr) << "Usage: 4917-agent login [--no-browser] [--server URL] | identity | run [--server URL] [--json] [--detach] | daemon [--server URL] | status [--json] | pause | resume | stop | pause-on-battery | allow-battery | reduced-resource | full-speed | logout" << Qt::endl;
         return 2;
     }
     const QUrl base = serverUrlFromArguments(args);

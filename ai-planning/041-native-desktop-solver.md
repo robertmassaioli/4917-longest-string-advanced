@@ -269,7 +269,7 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Add sign-in, the initial campaign adapter, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
 - [x] Add Q6-compliant per-user credential-file handling, macOS `.app` bundle/install support, and documented signing/notarization commands.
 - [x] Add a per-user “pause on battery” preference, automatic pause/resume in the coordinator, GUI checkbox, and CLI controls.
-- [ ] Add a reduced-resource mode that limits CPU duty cycle independently of pausing on battery.
+- [x] Add a persistent reduced-resource mode that inserts a 40 ms rest between solve chunks, with GUI and CLI controls.
 - [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.
 
 **Exit criteria:** A volunteer can install the macOS app, authorize it, process and submit a range, and see the server receipt without using a terminal.

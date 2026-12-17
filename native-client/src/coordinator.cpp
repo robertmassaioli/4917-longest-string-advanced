@@ -178,7 +178,8 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
     if (!dependencies_.isOnBatteryPower) dependencies_.isOnBatteryPower = [] { return isOnBatteryPower(); };
     QSettings settings;
     pauseOnBattery_ = settings.value(QStringLiteral("pauseOnBattery"), false).toBool();
-    solverTimer_.setInterval(0);
+    reducedResourceMode_ = settings.value(QStringLiteral("reducedResourceMode"), false).toBool();
+    solverTimer_.setInterval(reducedResourceMode_ ? 40 : 0);
     connect(&solverTimer_, &QTimer::timeout, this, &CampaignCoordinator::solveChunk);
     retryTimer_.setSingleShot(true);
     connect(&retryTimer_, &QTimer::timeout, this, &CampaignCoordinator::leaseOrResume);
@@ -473,6 +474,15 @@ void CampaignCoordinator::setPauseOnBattery(bool enabled) {
     }
 }
 
+void CampaignCoordinator::setReducedResourceMode(bool enabled) {
+    reducedResourceMode_ = enabled;
+    solverTimer_.setInterval(enabled ? 40 : 0);
+    QSettings settings;
+    settings.setValue(QStringLiteral("reducedResourceMode"), enabled);
+    settings.sync();
+    updateStatus(state_);
+}
+
 void CampaignCoordinator::updateStatus(QString state, QString detail) {
     state_ = std::move(state); detail_ = std::move(detail); emit statusChanged(status());
 }
@@ -485,6 +495,7 @@ QJsonObject CampaignCoordinator::status() const {
       {QStringLiteral("prefix"), currentPrefix_}, {QStringLiteral("completedCandidates"), QString::number(completed)},
       {QStringLiteral("evaluatorBuildId"), evaluatorBuildId_},
       {QStringLiteral("pauseOnBattery"), pauseOnBattery_},
+      {QStringLiteral("reducedResourceMode"), reducedResourceMode_},
       {QStringLiteral("rangeCandidates"), QString::number(i4917::kCandidateSuffixSize)},
       {QStringLiteral("candidatesPerSecond"), candidatesPerSecond_}, {QStringLiteral("leaseExpiresAt"), leaseExpiresAt_.toString(Qt::ISODate)},
       {QStringLiteral("startedAt"), startedAt_.isValid() ? startedAt_.toLocalTime().toString(Qt::ISODate) : QString()},
