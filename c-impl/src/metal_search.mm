@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 
 #include "4917/machine.h"
+#include "4917/metal_range_search.hpp"
 #include "machine_internal.hpp"
 
 #include <algorithm>
@@ -18,6 +19,8 @@
 #include <fstream>
 #include <functional>
 #include <mutex>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1212,6 +1215,123 @@ int search(uint64_t length, uint64_t step_limit, bool json,
 
 } // namespace
 
+#ifdef I4917_METAL_BACKEND_LIBRARY
+namespace i4917 {
+namespace {
+uint32_t effective_program_length(uint64_t id) {
+    uint32_t length = 16;
+    while (length > 1 && (id & 15U) == 0) { id >>= 4U; --length; }
+    return length;
+}
+}
+
+struct MetalRangeSearch::Impl {
+    RangeProgress progress;
+    uint64_t stepLimit = 256;
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLComputePipelineState> pipeline = nil;
+    ::BatchSlot slot;
+    std::string deviceName;
+
+    Impl(CandidateRange range, uint64_t steps) : stepLimit(steps) {
+        if (stepLimit == 0) throw std::range_error("Metal step limit must be positive");
+        RangeSearch validation(range);
+        progress = validation.progress();
+        device = MTLCreateSystemDefaultDevice();
+        if (device == nil) throw std::runtime_error("no Metal GPU is available");
+        const char *name = device.name.UTF8String;
+        deviceName = name == nullptr ? "Apple Metal device" : name;
+        NSError *error = nil;
+        pipeline = make_pipeline(device, &error);
+        if (pipeline == nil) {
+            const char *message = error.localizedDescription.UTF8String;
+            throw std::runtime_error(message == nullptr ? "could not compile Metal kernel" : message);
+        }
+        queue = [device newCommandQueue];
+        if (queue == nil) throw std::runtime_error("could not create Metal command queue");
+        if (!initialize_slot(device, slot, 0U)) throw std::runtime_error("could not allocate Metal range buffers");
+    }
+
+    ~Impl() {
+        if (slot.result_buffer) [slot.result_buffer release];
+        if (slot.parameter_buffer) [slot.parameter_buffer release];
+        if (pipeline) [pipeline release];
+        if (queue) [queue release];
+        if (device) [device release];
+    }
+
+    void advance(uint64_t budget) {
+        if (budget == 0 || progress.complete) return;
+        const uint64_t remaining = progress.range.suffixCount - progress.completedCandidates;
+        const uint32_t count = static_cast<uint32_t>(std::min<uint64_t>({budget, remaining, kChunkSize}));
+        const uint64_t base = (static_cast<uint64_t>(progress.range.prefix) << 36U) +
+            progress.range.suffixStart + progress.completedCandidates;
+        if (!submit_slot(queue, pipeline, slot, base, count, 16, stepLimit, 0U, false) || !wait_slot(slot))
+            throw std::runtime_error("Metal range dispatch failed");
+
+        const auto *results = static_cast<const GpuResult *>(slot.result_buffer.contents);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t candidateId = base + i;
+            uint32_t termination = results[i].status;
+            uint64_t outputCharacters = results[i].output_characters;
+            if (termination == kStaticallyPruned) {
+                ++progress.outcomes.pruned;
+                continue;
+            }
+            if (termination != kHalted && termination != kCycled) {
+                const i4917_run_result exact = i4917_detail::run_search_aggregate_candidate(candidateId, 16);
+                outputCharacters = exact.output_characters;
+                termination = exact.termination == I4917_HALTED ? kHalted
+                    : exact.termination == I4917_CYCLE ? kCycled : 0U;
+            }
+            if (termination == kHalted) {
+                ++progress.outcomes.halted;
+                const uint32_t length = effective_program_length(candidateId);
+                if (length < 7 || outputCharacters <= 15) continue;
+                WinnerBucket &bucket = progress.winnersByLength[length];
+                if (outputCharacters > bucket.bestScore) {
+                    bucket.bestScore = outputCharacters;
+                    bucket.candidateIds.clear();
+                    bucket.candidateIds.push_back(candidateId);
+                } else if (outputCharacters == bucket.bestScore) bucket.candidateIds.push_back(candidateId);
+            } else if (termination == kCycled) ++progress.outcomes.cycled;
+            else ++progress.outcomes.errors;
+        }
+        progress.completedCandidates += count;
+        progress.complete = progress.completedCandidates == progress.range.suffixCount;
+    }
+};
+
+MetalRangeSearch::MetalRangeSearch(std::unique_ptr<Impl> implementation)
+    : implementation_(std::move(implementation)) {}
+MetalRangeSearch::~MetalRangeSearch() = default;
+
+std::unique_ptr<MetalRangeSearch> MetalRangeSearch::create(CandidateRange range, uint64_t stepLimit) {
+    try { return std::unique_ptr<MetalRangeSearch>(new MetalRangeSearch(std::make_unique<Impl>(range, stepLimit))); }
+    catch (const std::exception &) { return {}; }
+}
+
+std::unique_ptr<MetalRangeSearch> MetalRangeSearch::restore(const std::vector<uint8_t> &checkpoint) {
+    try {
+        RangeSearch restored = RangeSearch::restore(checkpoint);
+        auto instance = create(restored.progress().range);
+        if (!instance) return {};
+        instance->implementation_->progress = restored.progress();
+        return instance;
+    } catch (const std::exception &) { return {}; }
+}
+
+const RangeProgress &MetalRangeSearch::progress() const noexcept { return implementation_->progress; }
+std::string MetalRangeSearch::deviceName() const { return implementation_->deviceName; }
+void MetalRangeSearch::advance(uint64_t budget) { implementation_->advance(budget); }
+std::vector<uint8_t> MetalRangeSearch::checkpoint() const {
+    return RangeSearch::fromProgress(implementation_->progress).checkpoint();
+}
+} // namespace i4917
+#endif
+
+#ifndef I4917_METAL_BACKEND_LIBRARY
 int main(int argc, char **argv) {
     uint64_t length = 0;
     uint64_t step_limit = 256;
@@ -1277,3 +1397,4 @@ int main(int argc, char **argv) {
     }
     return search(length, step_limit, json, winner_jsonl_path, generalize);
 }
+#endif

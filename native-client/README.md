@@ -52,9 +52,9 @@ The `macdeployqt` path may differ for a Qt installer installation.
 The CMake install target also stages native executables and this guide on Linux
 and Windows. Linux headless builds are supported by the portable CPU backend.
 Windows credential ACL code is present, but packaging and its ACL tests have
-not yet been verified on a Windows runner. Neither macOS nor other platforms
-currently ship a campaign-certified Metal backend; the app reports the C++ CPU
-backend accurately.
+not yet been verified on a Windows runner. On macOS, the client selects the
+incremental Metal backend when a Metal device is available and otherwise uses
+the portable C++ CPU backend.
 
 ## Sign in and run
 
@@ -96,6 +96,21 @@ The current local API does not configure an additional request-rate limit;
 device-code polling is bounded by the server-issued interval and its
 `slow_down` response. A deployment-facing rate limit remains a hardening item.
 
+`benchmark-range` measures the assigned-range solver without authentication or
+server traffic. It defaults to a 1,048,576-candidate slice, reports one JSON
+record with the selected backend, machine model/architecture, evaluator
+identity, elapsed time, throughput, and terminal counts, and can run the same
+slice on the CPU reference backend:
+
+```sh
+./build/native-client/4917-agent benchmark-range --prefix 8888888 --suffix-start 0 --count 1048576
+./build/native-client/4917-agent benchmark-range --prefix 8888888 --suffix-start 0 --count 1048576 --backend cpu
+```
+
+Use the same prefix and interval for comparisons. A complete assigned suffix
+can be requested with `--count 68719476736`; full-range CPU runs may take a long
+time.
+
 The Qt window is `./build/native-client/4917-desktop`. It supports device-code
 sign-in and shows the same coordinator's range, rate, ETA, lease expiry, and
 receipt state. It does not start compute merely because sign-in completed. Its
@@ -111,13 +126,12 @@ the current user and refuses persistence if it cannot. Work checkpoints and
 receipts live in a private per-user SQLite file with the account ID in every
 work key. Switching accounts cannot resume another account's assignment.
 
-The current backend is the portable C++ CPU range evaluator. It evaluates the
-full assigned nine-nibble suffix exactly and checkpoints complete canonical
-winner/outcome data. It does not yet use the existing Metal executable; a
-Metal backend must first expose the same assignment contract and pass the same
-conformance suite. The fixed server lease is 24 hours; local checkpoints do
-not renew it. The coordinator leaves expired work and rejected receipts for
-inspection rather than claiming that they were accepted.
+The solver uses the incremental Metal range backend on macOS when available,
+with the portable C++ CPU range evaluator as fallback. Both produce versioned
+checkpoints and canonical winner buckets for the full assigned nine-nibble
+suffix. The fixed server lease is 24 hours; local checkpoints do not renew it.
+The coordinator leaves expired work and rejected receipts for inspection
+rather than claiming that they were accepted.
 
 The first release supports one campaign adapter: `longest-program-search-v1`.
 Browser cookies are never read or reused. Diagnostic/status output contains no

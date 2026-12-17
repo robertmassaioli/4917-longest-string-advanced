@@ -13,6 +13,8 @@ class SolverBackend {
 public:
     virtual ~SolverBackend() = default;
     virtual QString name() const = 0;
+    virtual QString hardwareDescription() const { return {}; }
+    virtual uint64_t preferredBatchSize() const { return 2'000; }
     virtual const i4917::RangeProgress &progress() const = 0;
     virtual void advance(uint64_t candidateBudget) = 0;
     virtual std::vector<uint8_t> checkpoint() const = 0;
@@ -34,5 +36,6 @@ private:
 };
 
 std::unique_ptr<SolverBackend> createNativeSolver(i4917::CandidateRange range);
+std::unique_ptr<SolverBackend> restoreNativeSolver(const std::vector<uint8_t> &checkpoint);
 
 } // namespace i4917::client

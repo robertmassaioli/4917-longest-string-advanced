@@ -123,7 +123,9 @@ int main(int argc, char **argv) {
               .arg(prefix).arg(percent, 0, 'f', 2).arg(current.value(QStringLiteral("completedCandidates")).toString())
               .arg(speedText, started, QString::number(elapsed), eta.isEmpty() ? QStringLiteral("estimating") : eta,
                    current.value(QStringLiteral("leaseExpiresAt")).toString()));
-        identity->setText(QStringLiteral("Evaluator: C++ CPU · build %1").arg(current.value(QStringLiteral("evaluatorBuildId")).toString(QStringLiteral("not assigned"))));
+        const QString backend = current.value(QStringLiteral("solverBackend")).toString(QStringLiteral("not active"));
+        identity->setText(QStringLiteral("Solver: %1 · evaluator build %2")
+            .arg(backend, current.value(QStringLiteral("evaluatorBuildId")).toString(QStringLiteral("not assigned"))));
         const QString receipt = current.value(QStringLiteral("lastReceipt")).toString();
         detail->setText(receipt.isEmpty() ? QStringLiteral("No server receipt recorded yet.") : QStringLiteral("Latest server receipt: %1").arg(receipt));
     };

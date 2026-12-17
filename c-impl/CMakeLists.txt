@@ -3,6 +3,7 @@ project(4917_cpp VERSION 1.0.0 LANGUAGES CXX)
 
 option(I4917_BUILD_TESTS "Build CTest unit/property tests" ON)
 option(I4917_BUILD_CLI "Build the native command-line executable" ON)
+option(I4917_BUILD_NATIVE_METAL_BACKEND "Build the incremental Metal assigned-range library" OFF)
 option(I4917_BUILD_BENCHMARKS "Build standalone C benchmark suite" OFF)
 option(I4917_BUILD_GOOGLE_BENCHMARKS "Build optional Google Benchmark comparison suite" OFF)
 option(I4917_FETCH_CLI11 "Fetch CLI11 when no installed package is found" ON)
@@ -87,16 +88,31 @@ endif()
 
 # Apple GPU search backend. It runs bounded batches on Metal and sends every
 # candidate that did not halt within the batch budget to the exact CPU runner.
-if(APPLE)
+if(APPLE AND (I4917_BUILD_CLI OR I4917_BUILD_NATIVE_METAL_BACKEND))
   enable_language(OBJCXX)
-  add_executable(4917-metal-search src/metal_search.mm)
-  target_link_libraries(4917-metal-search PRIVATE 4917_core
-    "-framework Foundation" "-framework Metal")
-  target_compile_features(4917-metal-search PRIVATE cxx_std_17)
-  set_target_properties(4917-metal-search PROPERTIES
-    OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
-  if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(4917-metal-search PRIVATE -Wall -Wextra -Wpedantic)
+  if(I4917_BUILD_CLI)
+    add_executable(4917-metal-search src/metal_search.mm)
+    target_link_libraries(4917-metal-search PRIVATE 4917_core
+      "-framework Foundation" "-framework Metal")
+    target_compile_features(4917-metal-search PRIVATE cxx_std_17)
+    set_target_properties(4917-metal-search PROPERTIES
+      OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+    if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(4917-metal-search PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+  endif()
+  if(I4917_BUILD_NATIVE_METAL_BACKEND)
+    add_library(4917-metal-backend STATIC src/metal_search.mm)
+    target_include_directories(4917-metal-backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(4917-metal-backend PUBLIC 4917_core
+      "-framework Foundation" "-framework Metal")
+    target_compile_definitions(4917-metal-backend PRIVATE I4917_METAL_BACKEND_LIBRARY)
+    target_compile_features(4917-metal-backend PRIVATE cxx_std_17)
+    set_target_properties(4917-metal-backend PROPERTIES
+      OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+    if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(4917-metal-backend PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
   endif()
 endif()
 

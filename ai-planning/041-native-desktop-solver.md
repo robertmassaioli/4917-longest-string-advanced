@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The implementation plan below tracks the remaining correctness, acceleration, resource-control, and release work.
+**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. A Metal/CPU conformance test and range-slice benchmark are included. Full-range performance validation, broader lifecycle tests, platform verification, and release hardening remain.
 
 **Created:** 2026-12-17
 
@@ -71,7 +71,7 @@ The C++ project already provides a portable machine implementation, a command-li
 ## Existing interfaces and constraints
 
 - The native implementation lives under `c-impl/`. It includes a portable C++17 core, a `4917-cpp` CLI, resumable evaluator interfaces, and an Apple-only `4917-metal-search` target.
-- The current C ABI's aggregate search functions support lengths 1–6 (`i4917_search_range`) and 1–8 (`i4917_search_ids`). They return aggregate winner count/first ID, not the complete per-effective-length tie sets required by the website. The resumable C ABI checkpoints one program evaluation; it is not a complete assigned-range checkpoint API. The existing Metal CLI accepts a full declared length or one program, but does not expose a server-prefix/range option and its JSON summary is not a canonical campaign submission. A new range adapter and result collector are required; wrapping the current CLI output is insufficient.
+- The current C ABI's aggregate search functions support lengths 1–6 (`i4917_search_range`) and 1–8 (`i4917_search_ids`). They return aggregate winner count/first ID, not the complete per-effective-length tie sets required by the website. The resumable C ABI checkpoints one program evaluation; it is not a complete assigned-range checkpoint API. The Metal CLI still provides whole-space searches, while the incremental `MetalRangeSearch` library now handles assigned prefix/suffix intervals, canonical winner buckets, and portable versioned checkpoints. The adapter must continue to be validated against shared server/browser contract fixtures before certification for production use.
 - The website allocates work at `POST /api/v1/campaigns/:campaignId/leases` and accepts batches at `POST /api/v1/campaigns/:campaignId/results:batch`. These requests use Protocol Buffers with `application/protobuf`.
 - A lease contains the job and campaign IDs, seven-nibble prefix, lease generation/token/expiry, and evaluator identity. A result includes outcome counts and all winner ties by effective program length. The request is not valid merely because a local solver completed: the server checks assignment ownership, lease generation, canonical range semantics, and submission validation.
 - Browser account routes still resolve browser sessions and campaign writes still require the matching browser `Origin`. Native device credentials are handled explicitly by the `/api/native/*` routes and the campaign middleware maps their scoped bearer token to the same account authorization checks without treating it as a browser session.
@@ -232,11 +232,12 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Specify the exact mapping from the server's seven-nibble prefix and lease interval to native candidate IDs.
 - [x] Cover zero/leading-zero prefixes and the final prefix whose exclusive endpoint is `2^64`; do not inherit the standalone CLI's nonzero-leading search-domain shortcut.
 - [x] Add a native range API with deterministic output, winner ties, cancellation/progress boundaries, and versioned checkpoints.
-- [ ] Connect the existing C++/Metal implementations through a `SolverBackend` adapter without duplicating machine semantics.
-- [ ] Add conformance tests against shared canonical fixtures and the existing server/browser result validator.
-- [ ] Benchmark equivalent assigned ranges on macOS and record backend, hardware, evaluator identity, throughput, and completion time.
+- [x] Connect the existing C++/Metal implementations through a `SolverBackend` adapter without duplicating machine semantics.
+- [x] Add Metal-versus-portable-CPU conformance coverage for winner ties, outcome accounting, incremental progress, and checkpoint restoration.
+- [ ] Add a shared fixture that is consumed by native tests and the server/browser result validator, including zero-prefix/final-prefix and retained-winner cases.
+- [ ] Run a full `2^36` assigned-range benchmark on macOS and record backend, hardware, evaluator identity, throughput, and completion time. Short equivalent slices are recorded in `native-client/benchmarks/assigned-range-macos-2026-12-18.md` but do not satisfy the full-range measure.
 
-**Exit criteria:** A native executable can process a server-shaped assignment locally and produce a canonical result accepted by the existing validation contract, with no website credentials involved.
+**Exit criteria:** A native executable can process a server-shaped assignment locally and produce a canonical result accepted by the existing validation contract, with no website credentials involved. Backend parity now has local tests; the cross-language fixture and full-range benchmark remain.
 
 ### Stage 2 — Shared client coordinator and CLI
 

@@ -204,4 +204,9 @@ RangeSearch RangeSearch::restore(const std::vector<uint8_t> &checkpointBytes) {
     return RangeSearch(std::move(progress), 0);
 }
 
+RangeSearch RangeSearch::fromProgress(RangeProgress progress) {
+    validate_progress(progress);
+    return RangeSearch(std::move(progress), 0);
+}
+
 } // namespace i4917

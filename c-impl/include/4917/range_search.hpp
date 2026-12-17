@@ -48,6 +48,7 @@ public:
     explicit RangeSearch(CandidateRange range);
 
     static RangeSearch restore(const std::vector<uint8_t> &checkpoint);
+    static RangeSearch fromProgress(RangeProgress progress);
 
     const RangeProgress &progress() const noexcept { return progress_; }
     void advance(uint64_t candidateBudget);

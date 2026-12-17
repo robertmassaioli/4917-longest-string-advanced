@@ -172,7 +172,7 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
     }
     if (!dependencies_.restoreSolver) {
         dependencies_.restoreSolver = [](const std::vector<uint8_t> &checkpoint) -> std::unique_ptr<SolverBackend> {
-            return CppCpuBackend::restore(checkpoint);
+            return restoreNativeSolver(checkpoint);
         };
     }
     if (!dependencies_.isOnBatteryPower) dependencies_.isOnBatteryPower = [] { return isOnBatteryPower(); };
@@ -328,7 +328,7 @@ void CampaignCoordinator::solveChunk() {
     if (QDateTime::currentDateTimeUtc() >= leaseExpiresAt_) {
         solverTimer_.stop(); running_ = false; updateStatus(QStringLiteral("lease-expired"), QStringLiteral("This assignment expired before the range completed. It will not be submitted.")); return;
     }
-    solver_->advance(2'000);
+    solver_->advance(solver_->preferredBatchSize());
     const auto &progress = solver_->progress();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const qint64 elapsed = now - lastProgressMs_;
@@ -493,6 +493,7 @@ QJsonObject CampaignCoordinator::status() const {
       {QStringLiteral("campaignId"), campaignId_}, {QStringLiteral("jobId"), activeJobId_},
       {QStringLiteral("accountId"), accountId_},
       {QStringLiteral("prefix"), currentPrefix_}, {QStringLiteral("completedCandidates"), QString::number(completed)},
+      {QStringLiteral("solverBackend"), solver_ ? solver_->name() : QString()},
       {QStringLiteral("evaluatorBuildId"), evaluatorBuildId_},
       {QStringLiteral("pauseOnBattery"), pauseOnBattery_},
       {QStringLiteral("reducedResourceMode"), reducedResourceMode_},
