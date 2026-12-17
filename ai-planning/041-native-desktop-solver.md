@@ -2,106 +2,45 @@
 
 ## Open questions
 
-### Q1. Which UI framework should the first desktop application use?
+None currently identified. All recommendations in the previous review have been accepted and are recorded below.
 
-**Why it matters:** The first release targets macOS, but the application should be extendable to Windows and Linux without rewriting authentication, job orchestration, or the solver integration.
+## Accepted decisions
 
-**Worked example:** A macOS volunteer installs the app, signs into the website, and starts a native Metal search. If the app is built only around macOS UI APIs, a later Windows client must either recreate the workflow or share less code than planned.
+**Accepted:** The user accepted the remaining recommendations on 2026-12-17. These decisions approve the proposal's direction for implementation; the implementation plan below remains incomplete.
 
-**Options:**
+### Q1. Qt 6 desktop UI with shared C++ application core
 
-- **A — Qt 6 UI with a shared C++ application core:** one desktop UI codebase can target macOS, Windows, and Linux and call the solver directly; it adds framework and packaging work to the macOS app.
-- **B — SwiftUI first, then separate platform UIs:** strongest macOS conventions initially, but multiplies UI and integration work as other operating systems are added.
-- **C — Tauri UI with a native C++ sidecar:** shares a web UI, but introduces a process boundary and sidecar packaging and lifecycle concerns.
+Use Qt 6 for the desktop UI and share the C++ application core across macOS, Windows, and Linux. Keep the solver, coordinator, protocol library, and CLI buildable without the Qt UI dependency.
 
-**Recommendation: A — Qt 6 UI with a shared C++ application core.** It best fits the explicit cross-platform goal and existing C++ solver. Keep the coordinator and CLI buildable without Qt; the tradeoff is adopting a larger UI framework for the macOS-first release.
+### Q2. Website device authorization for desktop and CLI
 
-### Q2. How should desktop and headless CLI users authorize the client?
+Add a website device authorization flow that works from both the GUI and a headless CLI. Native clients use scoped, revocable device credentials; they do not copy or reuse browser session cookies.
 
-**Why it matters:** The current website uses account sessions designed for browser requests. A native client must authenticate without asking users to copy browser cookies or save passwords in plain text.
+### Q3. Server-managed allowlist of certified evaluator builds
 
-**Worked example:** A user runs `4917-agent login` on a remote machine without a desktop browser. If authorization requires a local callback or browser cookie, the user cannot safely complete sign-in there.
+Allow multiple certified native builds under a campaign semantics revision. The server selects an eligible build during leasing and binds each assignment to that exact evaluator identity. Until capability selection and certification are implemented, native clients must not lease campaign work. Clients must report their actual build identity and must never copy an unrelated build ID.
 
-**Options:**
+### Q4. One per-user coordinator with local IPC
 
-- **A — Website device authorization flow:** the client displays a short code and verification URL; the server issues a scoped, revocable device credential after approval. It works for GUI and headless CLI but requires new website/API support.
-- **B — Loopback OAuth authorization with PKCE:** the system browser returns to a local callback. It is a standard native-app flow, but awkward on headless machines and requires callback handling and website provider configuration.
-- **C — Manually copied API token:** simple to automate, but a durable secret can leak through terminals, shell history, or configuration files.
+Use a per-user background coordinator as the single owner of leases, solver execution, checkpoints, and the submission outbox. The GUI and CLI communicate with it through authenticated local IPC, so status and control operations address the same run and concurrent clients cannot duplicate work.
 
-**Recommendation: A — Website device authorization flow.** It supports both app and headless CLI sign-in without borrowing browser cookies. It requires server work, and its token persistence policy is a separate decision in Q6.
+### Q5. Keep the fixed 24-hour lease for the first release
 
-### Q3. How should the server authorize different native evaluator builds for one campaign?
+Do not add lease renewal to the initial native client. Checkpoint locally and resume only while the original assignment and lease remain valid. Stop stale work clearly; do not treat checkpoints as extending a lease or promise credit for a first submission after expiry.
 
-**Why it matters:** The current validator requires an exact `semanticsRevision` and `buildId` match with the assignment. A native build cannot safely process work assigned for a different build unless the server explicitly defines which evaluator identities are accepted.
+### Q6. Persist the refresh token in a permission-restricted per-user file
 
-**Worked example:** A campaign assignment names the browser evaluator build, but a Mac volunteer has a separately compiled Metal binary. If the client changes or copies the build ID, the server loses the ability to distinguish what actually ran; if it reports its real build ID, the current validator rejects the result.
+**Accepted option:** C. The user accepted this option on 2026-12-17. Store the long-lived refresh credential in a dedicated per-user file with owner-only access controls (for example, mode `0600` on Unix-like systems and a user-only ACL on Windows). Keep short-lived access tokens in memory. Do not store credentials in the SQLite work database, application logs, command output, or repository files. Rotate refresh credentials when the server supports rotation and revoke them on logout.
 
-**Options:**
+**Tradeoff:** This supports unattended and headless CLI use without requiring an OS credential service, but filesystem permissions and backups become part of the credential security boundary. The application should warn when it cannot establish restrictive file permissions and refuse to persist the credential in that case.
 
-- **A — One campaign per exact evaluator build:** keep the current exact-match rule and provision separate work pools/build identities; this is easiest to validate but fragments campaign capacity and reporting.
-- **B — Server-managed allowlist of certified builds per semantics revision:** lease work only to a client build on the allowlist and bind each assignment to that exact build; this adds capability negotiation and certification policy.
-- **C — One shared build ID across distinct native binaries:** simplify assignment selection, but the identifier would no longer accurately identify the evaluator artifact unless the build system can genuinely guarantee one reproducible evaluator identity.
+### Q7. General client framework with one campaign adapter initially
 
-**Recommendation: B — Server-managed allowlist of certified builds per semantics revision.** It allows one campaign to serve multiple platforms while preserving exact build reporting. The cost is server-side negotiation and a conformance/release process; until that exists, native workers must not lease campaign work.
-
-### Q4. Should GUI and CLI controls manage a shared background coordinator or only their own foreground run?
-
-**Why it matters:** Commands such as `status`, `pause`, `resume`, and `stop` imply control of work that may be running in another process. Without one ownership model, the GUI and CLI could race on checkpoints, uploads, or GPU use.
-
-**Worked example:** A user starts `4917-agent run` in a terminal, then opens the desktop app and clicks Pause. Under a foreground-only design, it is unclear whether the button can control the CLI process.
-
-**Options:**
-
-- **A — Foreground-only execution:** each `run` command or GUI session owns its worker; other processes can read saved status but cannot control the active run. This is simpler and avoids a local service, but limits cross-process control.
-- **B — Per-user background coordinator with local IPC:** one coordinator owns leases, solver, checkpoint, and outbox; GUI and CLI send status/control commands to it. This gives consistent controls but adds service lifecycle, IPC authentication, and installation work.
-
-**Recommendation: B — Per-user background coordinator with local IPC.** It makes the same status and control commands work from the GUI and CLI and prevents duplicate workers from consuming one local checkpoint. The additional service/IPC complexity must be isolated behind a small, authenticated local interface.
-
-### Q5. How should interrupted work behave when the current 24-hour lease expires?
-
-**Why it matters:** The server currently issues fixed 24-hour leases, has no renewal route, and rejects a first submission after expiry. A checkpoint alone cannot extend ownership of an assignment.
-
-**Worked example:** A laptop is paused or offline overnight with a partially processed range. On restart, the checkpoint still exists but the lease may have expired, and completing/uploading that old range may not earn credit.
-
-**Options:**
-
-- **A — Keep the fixed lease for the first release:** checkpoint locally, resume only while the original lease is valid, and stop stale work with a clear status. This avoids a server lease-policy change but can waste progress after long interruptions.
-- **B — Add explicit lease renewal before native launch:** define renewal authorization, cadence, limits, and expiry behavior server-side. This supports longer work but expands the server protocol and abuse/availability surface.
-- **C — Do not checkpoint ranges:** stop the worker on exit and request fresh work next time. This keeps recovery simple but wastes all progress on restart.
-
-**Recommendation: A — Keep the fixed lease for the first release.** The 24-hour contract is concrete and avoids coupling app launch to a new renewal service. If measured native completion or expected user pauses make 24 hours insufficient, choose B before enabling that backend; never treat local checkpoints as a lease extension.
-
-### Q6. What credential persistence should be supported when the OS secret store is unavailable?
-
-**Why it matters:** Native device credentials should survive normal restarts, but a headless machine or stripped-down Linux install may not have an unlocked credential store. Silently writing tokens into the job database would weaken the security model.
-
-**Worked example:** A user authorizes a worker on a headless Linux host with no Secret Service. If the client silently stores its refresh token beside checkpoints, anyone who can read the SQLite file can reuse the account credential.
-
-**Options:**
-
-- **A — Require an OS credential store for persistent login:** fail clearly if unavailable; allow a one-process ephemeral credential only when explicitly requested. This is safest by default but requires users to configure a vault or reauthorize.
-- **B — Allow an encrypted credential file protected by a user passphrase:** supports headless persistence but adds key derivation, recovery, and unattended-start complexity.
-- **C — Store a refresh token in a permission-restricted local file:** easiest for automation, but a file permission error or backup can expose a durable credential.
-
-**Recommendation: A — Require an OS credential store for persistent login.** It keeps the security rule simple across platforms; explicit ephemeral mode still supports one-shot headless use without persisting a secret.
-
-### Q7. How broad should the first campaign adapter be?
-
-**Why it matters:** The coordinator and protocol can be reusable, while solver result rules remain campaign-specific. Supporting several campaigns initially increases the number of result contracts to certify.
-
-**Worked example:** The first release either proves one end-to-end native worker for the existing longest-program search, or ships generic abstractions and multiple solver adapters before any one assignment path is validated.
-
-**Options:**
-
-- **A — General client framework, one campaign adapter initially:** keeps the first solver and validation surface testable while preserving extension points.
-- **B — General framework and several campaign adapters at launch:** demonstrates reuse early but expands initial integration and certification work.
-- **C — One-campaign app with campaign-specific transport and UI:** minimizes abstraction initially but makes later campaigns require structural changes.
-
-**Recommendation: A — General client framework, one campaign adapter initially.** It validates the shared architecture against the user's concrete need while keeping campaign metadata and solver execution behind explicit interfaces.
+Build reusable client, transport, and orchestration interfaces, but deliver only the longest-program search adapter in the first release. Add another campaign only after its evaluator and result contract are separately defined and tested.
 
 ## Status
 
-**Proposed.** This document describes a design for review; none of the recommendations above are accepted implementation decisions yet.
+**Accepted for implementation; not yet implemented.** All seven design decisions are accepted and recorded above. The implementation plan below remains incomplete.
 
 **Created:** 2026-12-17
 
@@ -139,7 +78,7 @@ The C++ project already provides a portable machine implementation, a command-li
 - A complete assigned range contains `2^36 = 68,719,476,736` candidates and currently receives a fixed 24-hour lease. Its interval is `[prefix << 36, (prefix + 1) << 36)`. The final prefix ends at `2^64`, so the native range API needs an explicit domain-end representation or wider endpoint type rather than a wrapped `uint64_t` exclusive endpoint.
 - Browser progress/heartbeat messages currently travel from a solver worker to its UI. The inspected campaign HTTP routes and `runs.proto` do not expose client progress upload or lease renewal. Local desktop progress can use the same model without requiring a new server heartbeat endpoint.
 
-These statements are grounded in [`machine.h`](../c-impl/include/4917/machine.h), [`metal_search.mm`](../c-impl/src/metal_search.mm), [`runs.proto`](../shared/proto/longest_string/v1/runs.proto), [`shared/domain.ts`](../shared/domain.ts), and the [campaign routes](../web/local/src/server/http-api/routes/runs.ts), [HTTP middleware](../web/local/src/server/http-api.ts), and [submission implementation](../web/local/src/server/local-service.ts). The native client, device credentials, range checkpoints, and platform packages described below are proposed additions.
+These statements are grounded in [`machine.h`](../c-impl/include/4917/machine.h), [`metal_search.mm`](../c-impl/src/metal_search.mm), [`runs.proto`](../shared/proto/longest_string/v1/runs.proto), [`shared/domain.ts`](../shared/domain.ts), and the [campaign routes](../web/local/src/server/http-api/routes/runs.ts), [HTTP middleware](../web/local/src/server/http-api.ts), and [submission implementation](../web/local/src/server/local-service.ts). The native client, device credentials, range checkpoints, certified-build selection, and platform packages described below are accepted additions that remain to be implemented.
 
 ## User experience
 
@@ -181,7 +120,7 @@ The existing offline `4917-cpp` commands remain available for local searches and
 flowchart LR
   UI[Desktop UI] --> App[Shared client coordinator]
   CLI[CLI commands] --> App
-  App --> Auth[Device authorization and credential store]
+  App --> Auth[Device authorization and credential file]
   App --> API[Protobuf campaign API client]
   API --> Web[4917 website and coordinator]
   App --> Store[Local account-scoped job store and outbox]
@@ -191,9 +130,9 @@ flowchart LR
   Solver --> Other[Future platform backends]
 ```
 
-The shared coordinator owns authentication state, leasing, job lifecycle, progress events, retries, and submission. It is independent of the desktop UI and can run in a headless CLI process. The UI and CLI are two clients of the same command/status interface; they must not implement separate lease or upload logic.
+The shared per-user coordinator owns authentication state, leasing, job lifecycle, progress events, retries, and submission. It is independent of the Qt desktop UI and runs as a per-user background process. The GUI and CLI are two clients of the same authenticated local IPC command/status interface; they must not implement separate lease or upload logic.
 
-Whether the coordinator is a foreground process or a per-user service is unresolved (see Q4). Whichever option is selected, concurrent GUI/CLI processes must not consume the same checkpoint/outbox or compete for the same GPU silently.
+The coordinator is the single owner of the local checkpoint, outbox, and active solver. It must hold an exclusive per-user data-store lock and authorize local IPC clients before accepting control commands.
 
 ### Solver interface
 
@@ -212,14 +151,14 @@ The concrete interface should be idiomatic for the selected implementation langu
 Initial backend policy:
 
 1. Read the campaign's required evaluator identity and assignment metadata.
-2. Select a backend only if its actual evaluator identity is approved for this campaign. The current result validator requires an exact `semanticsRevision` and `buildId` match with the assignment; there is no native capability negotiation or compatible-build allowlist yet. The server's identity policy is unresolved (see Q3). A client must not copy an unrelated build ID merely to pass this check.
+2. Select a backend only if its actual evaluator identity is approved for this campaign. The current result validator requires an exact `semanticsRevision` and `buildId` match with the assignment; native capability selection and the certified-build allowlist accepted in Q3 do not exist yet. A client must not copy an unrelated build ID merely to pass this check.
 3. Prefer the configured accelerated backend where compatible (Metal on supported macOS devices).
 4. Use the portable exact CPU implementation only when it is also compatible.
 5. If no backend qualifies, leave the assignment unprocessed and show a clear error; never submit an approximate or incompatible result.
 
 The first engineering milestone is to expose and benchmark a direct assigned-range native entry point. It must handle the full server-assigned interval, cancellation/progress boundaries, winner ties, canonical counts, and generalization rules required by the campaign. The benchmark must compare it with the existing browser path on equivalent assignments, not with an unrelated search workload.
 
-The proposed initial policy is to select an approved accelerated backend and visibly fall back only to another backend the server recognizes. The exact build identity policy must be settled under Q3 before the client can request native assignments.
+The accepted initial policy is to select an approved accelerated backend and visibly fall back only to another backend the server recognizes. Implement Q3's server-side certification and capability selection before the client can request native assignments.
 
 Canonical completion requires zero errors and outcome counts whose sum equals the entire assigned interval. Winner collection must apply the campaign's effective-length and retention rules, including the current rule that programs of effective length at least seven with output of 15 characters or fewer are not retained. Native static pruning/generalization accounting must be checked against the campaign's canonical policy; raw standalone search counters and one overall maximum are not a substitute for per-effective-length complete tie sets.
 
@@ -233,13 +172,11 @@ Add a website device authorization flow for native clients:
 4. The client exchanges or presents that credential only to the documented campaign API.
 5. The user can inspect and revoke authorized devices from account settings.
 
-The token must be account-bound, scoped to campaign worker actions, revocable, and short-lived or refreshable under a documented rotation policy. Store it using the operating system credential store. Store only non-secret device metadata in the local job database. Never scrape, copy, or persist the browser's session cookie, and never put tokens in logs, command output, crash reports, URLs, or shell history.
-
-Persistent credential storage and behavior when a secret store is unavailable are open choices (see Q6). The recommendation is to fail closed for persistence while allowing an explicit process-only credential mode.
+The token must be account-bound, scoped to campaign worker actions, revocable, and short-lived or refreshable under a documented rotation policy. Follow accepted decision Q6: store the refresh credential in a dedicated per-user file with restrictive permissions, and keep short-lived access tokens in memory. Store only non-secret device metadata in the local job database. Never scrape, copy, or persist the browser's session cookie, and never put tokens in logs, command output, crash reports, URLs, or shell history. If the client cannot enforce owner-only access to the credential file, it must refuse to persist the token.
 
 The server must authenticate the native credential into the same account identity used by lease and submission ownership checks. It must apply the same blocked-account and campaign-availability policy as browser requests. The native-token path should be recognized explicitly before browser-only origin enforcement is applied; simply deleting the `Origin` check or asking native clients to impersonate a browser origin does not establish native authorization. Device credentials must not grant account administration capabilities.
 
-Credential-store availability must be tested in headless mode. On machines without an available OS secret store, the client needs an explicit supported login policy (for example, an ephemeral credential for that process); it must not silently save the token to the SQLite job database. The token lifetime/refresh policy and this headless behavior remain decisions for the authentication design.
+The Q6 file-permission policy must be tested in headless mode on every supported operating system. The client must not fall back to storing credentials in the SQLite job database if file permissions or ACLs cannot be enforced.
 
 ## Work lifecycle and persistence
 
@@ -256,11 +193,11 @@ For each assignment, the coordinator should:
 
 If the process restarts, resume only when account identity, assignment, lease generation, expiry, evaluator identity, and checkpoint version still match. Otherwise stop the stale execution and ask the server for valid work. Never change the account association of active assignments or queued submissions. Do not claim that heartbeats renew a lease: the current range contract provides no renewal route. A paused assignment still consumes its original lease time.
 
-The recommended first-release recovery policy is to retain checkpoints but resume only while the original lease is valid (see Q5). Adding lease renewal remains a separate server-side decision.
+The accepted first-release recovery policy is to retain checkpoints but resume only while the original lease is valid (see Q5). Lease renewal is out of scope for the initial native client.
 
 The current server rejects a first submission after lease expiry, even if it completed locally before expiry. A queued result therefore cannot be guaranteed credit after a long offline period. Retain the result and rejection reason for inspection instead of retrying a permanent rejection indefinitely or attaching it to a new lease. An identical retry of an already received submission is a different case: the server checks existing receipts/tombstones before expiry and can return the prior outcome after a response was lost. Keep the original assignment, canonical payload, and submission ID stable for that retry. If offline submission beyond expiry or lease renewal becomes a product requirement, add and test a server contract change rather than assuming it exists.
 
-A small local SQLite database is recommended for assignments, checkpoints, and the submission outbox. Use transactions to prevent a crash from marking work complete without preserving its result. Protect secrets separately in the OS credential store. Provide a user-visible way to inspect and clear local data after ensuring there are no unsent results, with clear confirmation before deleting pending submissions.
+A small local SQLite database is recommended for assignments, checkpoints, and the submission outbox. Use transactions to prevent a crash from marking work complete without preserving its result. Store the refresh credential separately in the restricted per-user credential file specified by Q6. Provide a user-visible way to inspect and clear local data after ensuring there are no unsent results, with clear confirmation before deleting pending submissions.
 
 ## API and server changes
 
@@ -280,9 +217,9 @@ No direct database access should be added. Queue policy, lease generation, owner
 
 Keep platform-specific code behind small adapters:
 
-- **macOS first:** Metal backend where compatible, Keychain storage, signed/notarized app packaging, and system-browser login.
-- **Windows:** portable C++ CPU solver first, Windows Credential Manager, and signed installer; add a GPU backend only after an equivalent evaluator implementation and benchmark exist.
-- **Linux:** portable C++ CPU solver first, Secret Service/libsecret credential storage where available, and documented headless installation. GPU support can be added through a separately validated backend.
+- **macOS first:** Metal backend where compatible, a permission-restricted per-user credential file as specified by Q6, signed/notarized app packaging, and system-browser login.
+- **Windows:** portable C++ CPU solver first, a user-only credential-file ACL as specified by Q6, and a signed installer; add a GPU backend only after an equivalent evaluator implementation and benchmark exist.
+- **Linux:** portable C++ CPU solver first, owner-only credential-file permissions as specified by Q6, and documented headless installation. GPU support can be added through a separately validated backend.
 
 The application coordinator and protocol library should build without the desktop UI framework. Package the GUI and CLI from the same application codebase, but allow the CLI-only build to omit GUI dependencies. A platform/backend is advertised to the server only when it has a registered evaluator identity and passes the same conformance suite.
 
@@ -305,7 +242,7 @@ Stages should leave a usable, testable result at each boundary.
 
 - [ ] Add the portable coordinator, protobuf API client, typed campaign models, and injectable HTTP/clock/storage dependencies.
 - [ ] Implement the command interface and headless CLI mode, including status JSON and clean signal handling.
-- [ ] Select and implement the coordinator ownership/control model from Q4, with local account/data-store locking.
+- [ ] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
 - [ ] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.
 - [ ] Implement leasing, compatibility checks, progress events, retries, receipt recording, and restart recovery against fake API services.
 - [ ] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
@@ -317,7 +254,7 @@ Stages should leave a usable, testable result at each boundary.
 - [ ] Design and implement native device-code issuance, user approval, token exchange/rotation, and revocation.
 - [ ] Add account settings to list and revoke native devices.
 - [ ] Apply account blocked-state, campaign scope, and ownership authorization to native requests.
-- [ ] Preserve browser session/origin protections while adding the native-token path, and implement the evaluator identity policy selected in Q3 before native work is leased.
+- [ ] Preserve browser session/origin protections while adding the native-token path, and implement Q3's certified-build selection before native work is leased.
 - [ ] Document token scopes, expiration, rotation, rate limits, and failure responses.
 - [ ] Add API security tests for expired, revoked, wrong-account, wrong-campaign, and unauthorized submissions.
 
@@ -325,9 +262,9 @@ Stages should leave a usable, testable result at each boundary.
 
 ### Stage 4 — macOS desktop shell
 
-- [ ] Build the desktop UI over the same coordinator and command/status interface as the CLI.
+- [ ] Build the Qt 6 desktop UI over the same coordinator and command/status interface as the CLI.
 - [ ] Add sign-in, campaign selection, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
-- [ ] Add Keychain credential storage and macOS application packaging/signing instructions.
+- [ ] Add Q6-compliant per-user credential-file handling and macOS application packaging/signing instructions.
 - [ ] Add reduced-resource and battery-aware run controls.
 - [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.
 
@@ -335,7 +272,7 @@ Stages should leave a usable, testable result at each boundary.
 
 ### Stage 5 — Release hardening and additional platforms
 
-- [ ] Add Windows and Linux credential-store adapters and package CLI-only builds first, following the credential policy selected in Q6.
+- [ ] Add per-user credential-file handling for Windows and Linux, enforce owner-only permissions/ACLs, and package CLI-only builds first, following accepted decision Q6.
 - [ ] Add a platform solver backend only after semantic conformance and representative-range benchmarks pass.
 - [ ] Publish install/update/uninstall instructions, privacy behavior, log collection, and supported platform matrix.
 - [ ] Add automated release artifacts, signatures/checksums, and update verification.
@@ -365,7 +302,7 @@ Stages should leave a usable, testable result at each boundary.
 ### CLI and desktop
 
 - Test human and JSON status output, graceful SIGINT/SIGTERM, exit codes, pause/resume/stop, and headless authorization.
-- Test concurrent GUI/CLI startup, coordinator/data-store locking, authorized local control, and credential-store-unavailable behavior.
+- Test concurrent GUI/CLI startup, coordinator/data-store locking, authorized local control, and credential-file permission failures.
 - Test desktop account switching, system-browser return, sleep/wake, app restart, and pending receipt display.
 - Keep GUI tests focused on critical user flows; keep lease, solver, and retry logic in deterministic coordinator tests.
 
