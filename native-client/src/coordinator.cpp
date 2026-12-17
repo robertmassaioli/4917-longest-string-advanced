@@ -1,11 +1,13 @@
 #include "4917-client/coordinator.hpp"
 
 #include "runs.pb.h"
+#include "4917-client/system-power.hpp"
 
 #include <QDir>
 #include <QFile>
 #include <QFileDevice>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QTimeZone>
 #include <QUuid>
 
@@ -173,10 +175,32 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
             return CppCpuBackend::restore(checkpoint);
         };
     }
+    if (!dependencies_.isOnBatteryPower) dependencies_.isOnBatteryPower = [] { return isOnBatteryPower(); };
+    QSettings settings;
+    pauseOnBattery_ = settings.value(QStringLiteral("pauseOnBattery"), false).toBool();
     solverTimer_.setInterval(0);
     connect(&solverTimer_, &QTimer::timeout, this, &CampaignCoordinator::solveChunk);
     retryTimer_.setSingleShot(true);
     connect(&retryTimer_, &QTimer::timeout, this, &CampaignCoordinator::leaseOrResume);
+    batteryTimer_.setInterval(2'000);
+    connect(&batteryTimer_, &QTimer::timeout, this, [this] {
+        if (!pauseOnBattery_) {
+            if (pausedByBattery_ && !dependencies_.isOnBatteryPower()) {
+                pausedByBattery_ = false;
+                resume();
+            }
+            return;
+        }
+        if (dependencies_.isOnBatteryPower() && running_) {
+            running_ = false;
+            solverTimer_.stop(); retryTimer_.stop();
+            pausedByBattery_ = true;
+            updateStatus(QStringLiteral("battery-paused"), QStringLiteral("Paused because this device is on battery power."));
+        } else if (!dependencies_.isOnBatteryPower() && pausedByBattery_) {
+            pausedByBattery_ = false;
+            resume();
+        }
+    });
     connect(&auth_, &NativeAuthSession::accessTokenReady, this, [this](const QString &token, int expiresIn) {
         accessToken_ = token;
         refreshTimer_.start(qMax(30, expiresIn - 60) * 1000);
@@ -226,6 +250,7 @@ bool CampaignCoordinator::start(QString *error) {
     auth_.setExpectedAccountId(accountId_);
     running_ = false;
     if (!restoreCheckpoint(error)) return false;
+    batteryTimer_.start();
     return true;
 }
 
@@ -419,9 +444,34 @@ void CampaignCoordinator::clearAssignment(bool removeStoredWork) {
     if (removeStoredWork) store_->clear(accountId_, campaignId_);
 }
 
-void CampaignCoordinator::pause() { running_ = false; solverTimer_.stop(); retryTimer_.stop(); updateStatus(QStringLiteral("paused")); }
-void CampaignCoordinator::resume() { if (running_) return; running_ = true; if (accessToken_.isEmpty()) requestAccessToken(); else leaseOrResume(); }
+void CampaignCoordinator::pause() { pausedByBattery_ = false; running_ = false; solverTimer_.stop(); retryTimer_.stop(); updateStatus(QStringLiteral("paused")); }
+void CampaignCoordinator::resume() {
+    if (running_) return;
+    if (pauseOnBattery_ && dependencies_.isOnBatteryPower()) {
+        pausedByBattery_ = true;
+        updateStatus(QStringLiteral("battery-paused"), QStringLiteral("Waiting for external power before resuming the search."));
+        return;
+    }
+    pausedByBattery_ = false;
+    running_ = true;
+    if (accessToken_.isEmpty()) requestAccessToken(); else leaseOrResume();
+}
 void CampaignCoordinator::stop() { pause(); updateStatus(QStringLiteral("stopped")); }
+
+void CampaignCoordinator::setPauseOnBattery(bool enabled) {
+    pauseOnBattery_ = enabled;
+    QSettings settings;
+    settings.setValue(QStringLiteral("pauseOnBattery"), enabled);
+    settings.sync();
+    if (enabled && running_ && dependencies_.isOnBatteryPower()) {
+        running_ = false;
+        solverTimer_.stop(); retryTimer_.stop();
+        pausedByBattery_ = true;
+        updateStatus(QStringLiteral("battery-paused"), QStringLiteral("Paused because this device is on battery power."));
+    } else {
+        updateStatus(state_);
+    }
+}
 
 void CampaignCoordinator::updateStatus(QString state, QString detail) {
     state_ = std::move(state); detail_ = std::move(detail); emit statusChanged(status());
@@ -434,6 +484,7 @@ QJsonObject CampaignCoordinator::status() const {
       {QStringLiteral("accountId"), accountId_},
       {QStringLiteral("prefix"), currentPrefix_}, {QStringLiteral("completedCandidates"), QString::number(completed)},
       {QStringLiteral("evaluatorBuildId"), evaluatorBuildId_},
+      {QStringLiteral("pauseOnBattery"), pauseOnBattery_},
       {QStringLiteral("rangeCandidates"), QString::number(i4917::kCandidateSuffixSize)},
       {QStringLiteral("candidatesPerSecond"), candidatesPerSecond_}, {QStringLiteral("leaseExpiresAt"), leaseExpiresAt_.toString(Qt::ISODate)},
       {QStringLiteral("startedAt"), startedAt_.isValid() ? startedAt_.toLocalTime().toString(Qt::ISODate) : QString()},

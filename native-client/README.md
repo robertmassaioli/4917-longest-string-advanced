@@ -88,13 +88,18 @@ codes are single use. The server returns explicit pending, slow-down, denied,
 expired, and revoked responses; the client increases its polling delay when
 asked and requires a new browser approval after revocation/expiry. Device
 credentials cannot authorize account administration or browser-session routes.
+Use `pause-on-battery` to pause work while unplugged and automatically resume
+when external power returns, or `allow-battery` to let work continue on battery.
+The desktop exposes the same preference as a saved checkbox.
 The current local API does not configure an additional request-rate limit;
 device-code polling is bounded by the server-issued interval and its
 `slow_down` response. A deployment-facing rate limit remains a hardening item.
 
 The Qt window is `./build/native-client/4917-desktop`. It supports device-code
 sign-in and shows the same coordinator's range, rate, ETA, lease expiry, and
-receipt state. It does not start compute merely because sign-in completed.
+receipt state. It does not start compute merely because sign-in completed. Its
+optional battery policy pauses at a solver chunk boundary and resumes when the
+platform reports external power.
 
 ## Data and evaluator limits
 

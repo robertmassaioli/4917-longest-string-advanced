@@ -33,12 +33,14 @@ add_library(4917-native-core
   include/4917-client/coordinator.hpp
   include/4917-client/agent-ipc.hpp
   include/4917-client/solver-backend.hpp
+  include/4917-client/system-power.hpp
   src/credential-store.cpp
   src/device-authorization.cpp
   src/native-auth-session.cpp
   src/campaign-api.cpp
   src/coordinator.cpp
   src/solver-backend.cpp
+  src/system-power.cpp
   src/agent-ipc.cpp
   ${NATIVE_PROTO_SOURCES}
   ${NATIVE_PROTO_HEADERS})
@@ -51,6 +53,8 @@ target_compile_definitions(4917-native-core PUBLIC I4917_SEMANTICS_REVISION="${I
 target_compile_definitions(4917-native-core PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
 if(WIN32)
   target_link_libraries(4917-native-core PRIVATE Advapi32)
+elseif(APPLE)
+  target_link_libraries(4917-native-core PRIVATE "-framework IOKit" "-framework CoreFoundation")
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|AppleClang")
   target_compile_options(4917-native-core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)

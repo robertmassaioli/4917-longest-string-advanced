@@ -18,6 +18,7 @@ namespace i4917::client {
 struct CoordinatorDependencies {
     std::function<std::unique_ptr<SolverBackend>(i4917::CandidateRange)> createSolver;
     std::function<std::unique_ptr<SolverBackend>(const std::vector<uint8_t> &)> restoreSolver;
+    std::function<bool()> isOnBatteryPower;
 };
 
 class CampaignCoordinator : public QObject {
@@ -31,6 +32,7 @@ public:
     void pause();
     void resume();
     void stop();
+    void setPauseOnBattery(bool enabled);
     QJsonObject status() const;
 
 signals:
@@ -55,6 +57,7 @@ private:
     QTimer solverTimer_;
     QTimer retryTimer_;
     QTimer refreshTimer_;
+    QTimer batteryTimer_;
     Store *store_ = nullptr;
     QString campaignId_ = QStringLiteral("longest-program-search-v1");
     QString accountId_;
@@ -77,6 +80,8 @@ private:
     double candidatesPerSecond_ = 0.0;
     bool running_ = false;
     CoordinatorDependencies dependencies_;
+    bool pauseOnBattery_ = false;
+    bool pausedByBattery_ = false;
 };
 
 } // namespace i4917::client

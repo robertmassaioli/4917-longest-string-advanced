@@ -131,7 +131,7 @@ if(I4917_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_generalized_search.py
         --binary $<TARGET_FILE:4917-cpp>)
     endif()
-    if(APPLE)
+    if(APPLE AND I4917_BUILD_CLI)
       add_test(NAME metal-search-differential COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_metal_search.py
         --metal $<TARGET_FILE:4917-metal-search> --cpu $<TARGET_FILE:4917-cpp>)

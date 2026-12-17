@@ -3,6 +3,7 @@
 #include "4917-client/device-authorization.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDesktopServices>
 #include <QFont>
 #include <QHBoxLayout>
@@ -15,6 +16,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QThread>
 #include <QVBoxLayout>
@@ -83,6 +85,9 @@ int main(int argc, char **argv) {
     range->setWordWrap(true);
     layout->addWidget(range);
 
+    auto *pauseOnBattery = new QCheckBox(QStringLiteral("Pause on battery power and resume when plugged in"));
+    layout->addWidget(pauseOnBattery);
+
     auto *controls = new QHBoxLayout;
     auto *run = new QPushButton(QStringLiteral("Run"));
     auto *pause = new QPushButton(QStringLiteral("Pause"));
@@ -95,8 +100,10 @@ int main(int argc, char **argv) {
     layout->addWidget(detail);
     layout->addStretch(1);
 
-    const auto refresh = [status, range, identity, progress, detail] {
+    const auto refresh = [status, range, identity, progress, detail, pauseOnBattery] {
         const QJsonObject current = agentStatus();
+        const QSignalBlocker blocker(pauseOnBattery);
+        pauseOnBattery->setChecked(current.value(QStringLiteral("pauseOnBattery")).toBool());
         const QString state = current.value(QStringLiteral("state")).toString(QStringLiteral("offline"));
         status->setText(QStringLiteral("%1 — %2").arg(state, current.value(QStringLiteral("detail")).toString()));
         const QString prefix = current.value(QStringLiteral("prefix")).toString();
@@ -144,6 +151,10 @@ int main(int argc, char **argv) {
     QObject::connect(pause, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("pause"), &response); });
     QObject::connect(resume, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("resume"), &response); });
     QObject::connect(stop, &QPushButton::clicked, &window, [] { QJsonObject response; sendAgentCommand(QStringLiteral("stop"), &response); });
+    QObject::connect(pauseOnBattery, &QCheckBox::toggled, &window, [](bool enabled) {
+        QJsonObject response;
+        sendAgentCommand(enabled ? QStringLiteral("pause-on-battery") : QStringLiteral("allow-battery"), &response);
+    });
 
     StoredCredential credential;
     QString credentialError;

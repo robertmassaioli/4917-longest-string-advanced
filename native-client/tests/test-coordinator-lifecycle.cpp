@@ -3,16 +3,20 @@
 #include "runs.pb.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QUuid>
 
 #include <cassert>
+#include <memory>
 #include <cstring>
 
 using namespace i4917::client;
@@ -50,9 +54,13 @@ private:
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("4917-tests"));
+    QCoreApplication::setOrganizationName(QStringLiteral("4917-lifecycle-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     QCoreApplication::setApplicationName(QStringLiteral("native-lifecycle"));
     QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir temporary;
+    assert(temporary.isValid());
+    qputenv("XDG_CONFIG_HOME", temporary.path().toUtf8());
+    qputenv("XDG_DATA_HOME", temporary.path().toUtf8());
 
     QString error;
     CredentialStore credentials;
@@ -132,9 +140,11 @@ int main(int argc, char **argv) {
         QObject::connect(socket, &QTcpSocket::disconnected, socket, [socket, buffer] { delete buffer; socket->deleteLater(); });
     });
 
+    auto battery = std::make_shared<bool>(true);
     CoordinatorDependencies dependencies;
     dependencies.createSolver = [](i4917::CandidateRange range) { return std::make_unique<InstantBackend>(range); };
     dependencies.restoreSolver = [](const std::vector<uint8_t> &) -> std::unique_ptr<SolverBackend> { return {}; };
+    dependencies.isOnBatteryPower = [battery] { return *battery; };
     CampaignCoordinator coordinator(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())), nullptr,
                                     std::move(dependencies));
     bool received = false;
@@ -149,12 +159,18 @@ int main(int argc, char **argv) {
         }
     });
     assert(coordinator.start(&error));
+    coordinator.setPauseOnBattery(true);
     coordinator.resume();
+    assert(coordinator.status().value(QStringLiteral("state")).toString() == QStringLiteral("battery-paused"));
+    assert(leaseRequests == 0);
+    *battery = false;
     timeout.start(10'000);
     loop.exec();
     assert(received);
     assert(leaseRequests == 1);
     assert(resultRequests == 2);
     credentials.remove();
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();
     return 0;
 }

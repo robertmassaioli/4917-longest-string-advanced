@@ -3,14 +3,17 @@
 #include "runs.pb.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QUuid>
 
 #include <cassert>
 #include <algorithm>
@@ -70,9 +73,13 @@ CoordinatorDependencies dependencies() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    QCoreApplication::setOrganizationName(QStringLiteral("4917-tests"));
+    QCoreApplication::setOrganizationName(QStringLiteral("4917-recovery-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     QCoreApplication::setApplicationName(QStringLiteral("native-recovery"));
     QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir temporary;
+    assert(temporary.isValid());
+    qputenv("XDG_CONFIG_HOME", temporary.path().toUtf8());
+    qputenv("XDG_DATA_HOME", temporary.path().toUtf8());
     CredentialStore credentials;
     QString error;
     assert(credentials.save({QStringLiteral("refresh"), QStringLiteral("recovery-account"),
@@ -154,5 +161,7 @@ int main(int argc, char **argv) {
     }
     assert(leaseRequests == 1);
     credentials.remove();
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();
     return 0;
 }

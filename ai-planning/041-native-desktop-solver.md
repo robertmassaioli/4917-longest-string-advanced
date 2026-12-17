@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Implementation in progress.** Native range evaluation, device authorization, evaluator certification, a Qt client, CLI, and local coordinator groundwork are in place. Several release criteria remain open; the implementation plan below records the current state.
+**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The implementation plan below tracks the remaining correctness, acceleration, resource-control, and release work.
 
 **Created:** 2026-12-17
 
@@ -74,11 +74,11 @@ The C++ project already provides a portable machine implementation, a command-li
 - The current C ABI's aggregate search functions support lengths 1–6 (`i4917_search_range`) and 1–8 (`i4917_search_ids`). They return aggregate winner count/first ID, not the complete per-effective-length tie sets required by the website. The resumable C ABI checkpoints one program evaluation; it is not a complete assigned-range checkpoint API. The existing Metal CLI accepts a full declared length or one program, but does not expose a server-prefix/range option and its JSON summary is not a canonical campaign submission. A new range adapter and result collector are required; wrapping the current CLI output is insufficient.
 - The website allocates work at `POST /api/v1/campaigns/:campaignId/leases` and accepts batches at `POST /api/v1/campaigns/:campaignId/results:batch`. These requests use Protocol Buffers with `application/protobuf`.
 - A lease contains the job and campaign IDs, seven-nibble prefix, lease generation/token/expiry, and evaluator identity. A result includes outcome counts and all winner ties by effective program length. The request is not valid merely because a local solver completed: the server checks assignment ownership, lease generation, canonical range semantics, and submission validation.
-- The current account routes resolve browser account sessions, and the local HTTP API requires a matching `Origin` for campaign writes. There is no native bearer-token path in this middleware. Native authentication must be added explicitly while preserving the browser's session and same-origin protections.
+- Browser account routes still resolve browser sessions and campaign writes still require the matching browser `Origin`. Native device credentials are handled explicitly by the `/api/native/*` routes and the campaign middleware maps their scoped bearer token to the same account authorization checks without treating it as a browser session.
 - A complete assigned range contains `2^36 = 68,719,476,736` candidates and currently receives a fixed 24-hour lease. Its interval is `[prefix << 36, (prefix + 1) << 36)`. The final prefix ends at `2^64`, so the native range API needs an explicit domain-end representation or wider endpoint type rather than a wrapped `uint64_t` exclusive endpoint.
 - Browser progress/heartbeat messages currently travel from a solver worker to its UI. The inspected campaign HTTP routes and `runs.proto` do not expose client progress upload or lease renewal. Local desktop progress can use the same model without requiring a new server heartbeat endpoint.
 
-These statements are grounded in [`machine.h`](../c-impl/include/4917/machine.h), [`metal_search.mm`](../c-impl/src/metal_search.mm), [`runs.proto`](../shared/proto/longest_string/v1/runs.proto), [`shared/domain.ts`](../shared/domain.ts), and the [campaign routes](../web/local/src/server/http-api/routes/runs.ts), [HTTP middleware](../web/local/src/server/http-api.ts), and [submission implementation](../web/local/src/server/local-service.ts). The native client, device credentials, range checkpoints, certified-build selection, and platform packages described below are accepted additions that remain to be implemented.
+These statements are grounded in [`machine.h`](../c-impl/include/4917/machine.h), [`metal_search.mm`](../c-impl/src/metal_search.mm), [`runs.proto`](../shared/proto/longest_string/v1/runs.proto), [`shared/domain.ts`](../shared/domain.ts), and the [campaign routes](../web/local/src/server/http-api/routes/runs.ts), [HTTP middleware](../web/local/src/server/http-api.ts), and [submission implementation](../web/local/src/server/local-service.ts). The implementation status below distinguishes delivered CPU client functionality from the still-missing assigned-range Metal adapter and release hardening.
 
 ## User experience
 
@@ -151,7 +151,7 @@ The concrete interface should be idiomatic for the selected implementation langu
 Initial backend policy:
 
 1. Read the campaign's required evaluator identity and assignment metadata.
-2. Select a backend only if its actual evaluator identity is approved for this campaign. The current result validator requires an exact `semanticsRevision` and `buildId` match with the assignment; native capability selection and the certified-build allowlist accepted in Q3 do not exist yet. A client must not copy an unrelated build ID merely to pass this check.
+2. Select a backend only if its actual evaluator identity is approved for this campaign. The server's evaluator allowlist selects an approved exact `semanticsRevision` and `buildId` during leasing; a client must never copy an unrelated build ID to pass this check.
 3. Prefer the configured accelerated backend where compatible (Metal on supported macOS devices).
 4. Use the portable exact CPU implementation only when it is also compatible.
 5. If no backend qualifies, leave the assignment unprocessed and show a clear error; never submit an approximate or incompatible result.
@@ -268,7 +268,8 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Build the Qt 6 desktop UI over the same coordinator and command/status interface as the CLI.
 - [x] Add sign-in, the initial campaign adapter, active range, solver backend, progress estimate, pause/resume/stop, and receipt states.
 - [x] Add Q6-compliant per-user credential-file handling, macOS `.app` bundle/install support, and documented signing/notarization commands.
-- [ ] Add reduced-resource and battery-aware run controls.
+- [x] Add a per-user “pause on battery” preference, automatic pause/resume in the coordinator, GUI checkbox, and CLI controls.
+- [ ] Add a reduced-resource mode that limits CPU duty cycle independently of pausing on battery.
 - [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.
 
 **Exit criteria:** A volunteer can install the macOS app, authorize it, process and submit a range, and see the server receipt without using a terminal.
