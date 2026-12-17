@@ -1,6 +1,7 @@
 #include "4917-client/credential-store.hpp"
 #include "4917-client/campaign-api.hpp"
 #include "4917-client/agent-ipc.hpp"
+#include "4917-client/solver-backend.hpp"
 #include "runs.pb.h"
 
 #include <QCoreApplication>
@@ -64,5 +65,16 @@ int main(int argc, char **argv) {
     assert(canonical.winners_by_length(0).best_score() == 19);
     assert(canonical.winners_by_length(0).winners_size() == 2);
     assert(!i4917::client::agentSocketName().isEmpty());
+
+    i4917::client::CppCpuBackend backend({0x07654321U, 0, 128});
+    assert(backend.name() == QStringLiteral("C++ CPU"));
+    backend.advance(23);
+    const auto checkpoint = backend.checkpoint();
+    auto resumed = i4917::client::CppCpuBackend::restore(checkpoint);
+    assert(resumed->progress().completedCandidates == 23);
+    assert(resumed->checkpoint() == checkpoint);
+    resumed->advance(105);
+    assert(resumed->progress().complete);
+    assert(resumed->progress().completedCandidates == 128);
     return 0;
 }

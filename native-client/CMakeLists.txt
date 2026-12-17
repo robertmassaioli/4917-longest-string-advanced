@@ -32,11 +32,13 @@ add_library(4917-native-core
   include/4917-client/campaign-api.hpp
   include/4917-client/coordinator.hpp
   include/4917-client/agent-ipc.hpp
+  include/4917-client/solver-backend.hpp
   src/credential-store.cpp
   src/device-authorization.cpp
   src/native-auth-session.cpp
   src/campaign-api.cpp
   src/coordinator.cpp
+  src/solver-backend.cpp
   src/agent-ipc.cpp
   ${NATIVE_PROTO_SOURCES}
   ${NATIVE_PROTO_HEADERS})
@@ -69,4 +71,10 @@ if(BUILD_TESTING)
     target_compile_options(4917-native-client-tests PRIVATE -UNDEBUG)
   endif()
   add_test(NAME native-credential-store COMMAND 4917-native-client-tests)
+  add_executable(4917-native-api-tests tests/test-campaign-api.cpp)
+  target_link_libraries(4917-native-api-tests PRIVATE 4917-native-core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|AppleClang")
+    target_compile_options(4917-native-api-tests PRIVATE -UNDEBUG)
+  endif()
+  add_test(NAME native-campaign-api COMMAND 4917-native-api-tests)
 endif()

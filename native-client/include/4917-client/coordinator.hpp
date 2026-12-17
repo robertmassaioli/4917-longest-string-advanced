@@ -2,6 +2,7 @@
 
 #include "4917-client/campaign-api.hpp"
 #include "4917-client/native-auth-session.hpp"
+#include "4917-client/solver-backend.hpp"
 
 #include <QJsonObject>
 #include <QDateTime>
@@ -62,7 +63,7 @@ private:
     QByteArray resultBytes_;
     QDateTime leaseExpiresAt_;
     QDateTime startedAt_;
-    std::unique_ptr<i4917::RangeSearch> solver_;
+    std::unique_ptr<SolverBackend> solver_;
     qint64 lastProgressMs_ = 0;
     uint64_t lastProgressCandidates_ = 0;
     double candidatesPerSecond_ = 0.0;

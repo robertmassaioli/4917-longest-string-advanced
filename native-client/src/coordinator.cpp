@@ -278,7 +278,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
     currentPrefix_ = QString::fromStdString(assignment.prefix());
     leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), Qt::UTC);
     startedAt_ = QDateTime::currentDateTimeUtc();
-    solver_ = std::make_unique<i4917::RangeSearch>(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
+    solver_ = createNativeSolver(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
     requestId_.clear();
     if (!persistCheckpoint()) { updateStatus(QStringLiteral("error"), QStringLiteral("Could not persist the assignment checkpoint.")); running_ = false; return; }
     lastProgressMs_ = QDateTime::currentMSecsSinceEpoch(); lastProgressCandidates_ = 0; candidatesPerSecond_ = 0;
@@ -368,7 +368,7 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         if (work.checkpoint.isEmpty()) { if (error) *error = QStringLiteral("Saved assignment has no checkpoint."); return false; }
         std::vector<uint8_t> bytes(static_cast<size_t>(work.checkpoint.size()));
         std::memcpy(bytes.data(), work.checkpoint.constData(), bytes.size());
-        try { solver_ = std::make_unique<i4917::RangeSearch>(i4917::RangeSearch::restore(bytes)); }
+        try { solver_ = CppCpuBackend::restore(bytes); }
         catch (const std::exception &) { if (error) *error = QStringLiteral("Saved search checkpoint is invalid; the assignment was not resumed."); return false; }
         AssignedCandidateRange assignment;
         if (!assignment.ParseFromArray(work.assignment.constData(), static_cast<int>(work.assignment.size()))) {
