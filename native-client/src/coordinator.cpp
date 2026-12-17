@@ -32,14 +32,16 @@ void bindBlob(sqlite3_stmt *statement, int index, const QByteArray &value) {
 }
 }
 
-struct CampaignCoordinator::Store {
+namespace {
+class SqliteCoordinatorStore final : public CoordinatorStore {
+public:
     sqlite3 *db = nullptr;
     QString path;
     std::function<qint64()> nowMs;
-    explicit Store(std::function<qint64()> clock) : nowMs(std::move(clock)) {}
-    ~Store() { if (db) sqlite3_close(db); }
+    explicit SqliteCoordinatorStore(std::function<qint64()> clock) : nowMs(std::move(clock)) {}
+    ~SqliteCoordinatorStore() override { if (db) sqlite3_close(db); }
 
-    bool open(QString *error) {
+    bool open(QString *error) override {
         const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         if (!QDir().mkpath(directory) || !QFile::setPermissions(directory,
           QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner)) {
@@ -70,7 +72,7 @@ struct CampaignCoordinator::Store {
     bool save(const QString &accountId, const QString &campaignId, const QString &requestId,
               const QString &jobId, qint64 expiresAt, const QByteArray &assignment,
               const QByteArray &checkpoint, const QByteArray &result,
-              const QString &submissionId, const QString &phase, qint64 startedAt) {
+              const QString &submissionId, const QString &phase, qint64 startedAt) override {
         static constexpr const char *sql = "INSERT INTO campaign_work(account_id,campaign_id,request_id,job_id,lease_expires_at_ms,assignment,checkpoint,result,submission_id,phase,started_at_ms,updated_at_ms)"
           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,campaign_id) DO UPDATE SET request_id=excluded.request_id,job_id=excluded.job_id,"
           "lease_expires_at_ms=excluded.lease_expires_at_ms,assignment=excluded.assignment,checkpoint=excluded.checkpoint,result=excluded.result,"
@@ -85,12 +87,7 @@ struct CampaignCoordinator::Store {
         return okay;
     }
 
-    struct Work {
-        QString requestId, jobId, submissionId, phase;
-        qint64 expiresAt = 0, startedAt = 0;
-        QByteArray assignment, checkpoint, result;
-    };
-    bool load(const QString &accountId, const QString &campaignId, Work *work, bool *found, QString *error = nullptr) {
+    bool load(const QString &accountId, const QString &campaignId, CoordinatorWork *work, bool *found, QString *error = nullptr) override {
         sqlite3_stmt *statement = nullptr;
         if (sqlite3_prepare_v2(db, "SELECT request_id,job_id,submission_id,phase,lease_expires_at_ms,assignment,checkpoint,result,started_at_ms FROM campaign_work WHERE account_id=? AND campaign_id=?", -1, &statement, nullptr) != SQLITE_OK) {
             if (error) *error = QString::fromUtf8(sqlite3_errmsg(db));
@@ -115,7 +112,7 @@ struct CampaignCoordinator::Store {
     }
 
     bool recordReceipt(const QString &accountId, const QString &campaignId, const QString &jobId,
-                       const QString &submissionId, const QByteArray &receipt) {
+                       const QString &submissionId, const QByteArray &receipt) override {
         if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
         sqlite3_stmt *insert = nullptr;
         bool okay = sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO campaign_receipts(account_id,campaign_id,job_id,submission_id,receipt,received_at_ms) VALUES(?,?,?,?,?,?)", -1, &insert, nullptr) == SQLITE_OK;
@@ -142,7 +139,7 @@ struct CampaignCoordinator::Store {
         return okay;
     }
 
-    bool latestReceipt(const QString &accountId, const QString &campaignId, QString *jobId, QByteArray *receipt) {
+    bool latestReceipt(const QString &accountId, const QString &campaignId, QString *jobId, QByteArray *receipt) override {
         sqlite3_stmt *statement = nullptr;
         if (sqlite3_prepare_v2(db, "SELECT job_id,receipt FROM campaign_receipts WHERE account_id=? AND campaign_id=? ORDER BY received_at_ms DESC LIMIT 1", -1, &statement, nullptr) != SQLITE_OK) return false;
         const QByteArray a = accountId.toUtf8(), c = campaignId.toUtf8();
@@ -156,7 +153,7 @@ struct CampaignCoordinator::Store {
         return true;
     }
 
-    bool clear(const QString &accountId, const QString &campaignId) {
+    bool clear(const QString &accountId, const QString &campaignId) override {
         sqlite3_stmt *statement = nullptr;
         if (sqlite3_prepare_v2(db, "DELETE FROM campaign_work WHERE account_id=? AND campaign_id=?", -1, &statement, nullptr) != SQLITE_OK) return false;
         const QByteArray a = accountId.toUtf8(), c = campaignId.toUtf8();
@@ -164,18 +161,25 @@ struct CampaignCoordinator::Store {
         const bool okay = sqlite3_step(statement) == SQLITE_DONE; sqlite3_finalize(statement); return okay;
     }
 };
+} // namespace
 
 CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
                                          CoordinatorDependencies dependencies)
     : QObject(parent), serverBaseUrl_(std::move(serverBaseUrl)), auth_(serverBaseUrl_),
       dependencies_(std::move(dependencies)) {
     if (!dependencies_.nowMs) dependencies_.nowMs = [] { return QDateTime::currentMSecsSinceEpoch(); };
-    store_ = new Store(dependencies_.nowMs);
     if (!dependencies_.createApiClient) {
         dependencies_.createApiClient = [](QUrl url, QObject *owner) { return new CampaignApiClient(std::move(url), owner); };
     }
     api_ = dependencies_.createApiClient(serverBaseUrl_, this);
     if (!api_) api_ = new CampaignApiClient(serverBaseUrl_, this);
+    if (!dependencies_.createStore) {
+        dependencies_.createStore = [](std::function<qint64()> clock) {
+            return std::make_unique<SqliteCoordinatorStore>(std::move(clock));
+        };
+    }
+    store_ = dependencies_.createStore(dependencies_.nowMs);
+    if (!store_) store_ = std::make_unique<SqliteCoordinatorStore>(dependencies_.nowMs);
     if (!dependencies_.createSolver) {
         dependencies_.createSolver = [](i4917::CandidateRange range) { return createNativeSolver(range); };
     }
@@ -246,7 +250,7 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
     });
 }
 
-CampaignCoordinator::~CampaignCoordinator() { delete store_; }
+CampaignCoordinator::~CampaignCoordinator() = default;
 
 bool CampaignCoordinator::start(QString *error) {
     if (!store_->open(error)) return false;
@@ -268,7 +272,7 @@ void CampaignCoordinator::requestAccessToken() { auth_.refreshAccessToken(); }
 
 void CampaignCoordinator::leaseOrResume() {
     if (!running_ || accessToken_.isEmpty()) return;
-    Store::Work work;
+    CoordinatorWork work;
     bool hasSavedWork = false;
     QString storageError;
     if (!store_->load(accountId_, campaignId_, &work, &hasSavedWork, &storageError)) {
@@ -388,7 +392,7 @@ bool CampaignCoordinator::persistCheckpoint() {
 }
 
 bool CampaignCoordinator::restoreCheckpoint(QString *error) {
-    Store::Work work;
+    CoordinatorWork work;
     bool hasSavedWork = false;
     QString receiptJob;
     QByteArray receiptBytes;

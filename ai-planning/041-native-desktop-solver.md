@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. API client creation and the wall clock are injectable; SQLite storage remains a concrete coordinator dependency. Metal/CPU conformance tests and a range-slice benchmark are included. Full-range performance validation, storage abstraction, broader platform verification, and release hardening remain.
+**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, injectable solver/API/clock/storage dependencies, SQLite checkpoints/outbox, lifecycle retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. Metal/CPU conformance tests and both slice and full 9-nibble benchmarks are recorded. A shared cross-language conformance fixture, end-to-end desktop lifecycle verification, and release/platform hardening remain before this proposal is fully implemented.
 
 **Created:** 2026-12-17
 
@@ -235,13 +235,13 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Connect the existing C++/Metal implementations through a `SolverBackend` adapter without duplicating machine semantics.
 - [x] Add Metal-versus-portable-CPU conformance coverage for winner ties, outcome accounting, incremental progress, and checkpoint restoration.
 - [ ] Add a shared fixture that is consumed by native tests and the server/browser result validator, including zero-prefix/final-prefix and retained-winner cases.
-- [ ] Run a full `2^36` assigned-range benchmark on macOS and record backend, hardware, evaluator identity, throughput, and completion time. Short equivalent slices are recorded in `native-client/benchmarks/assigned-range-macos-2026-12-18.md` but do not satisfy the full-range measure.
+- [x] Run a full `2^36` assigned-range benchmark on macOS and record backend, hardware, evaluator identity, throughput, and completion time in `native-client/benchmarks/assigned-range-macos-2026-12-18.md`.
 
-**Exit criteria:** A native executable can process a server-shaped assignment locally and produce a canonical result accepted by the existing validation contract, with no website credentials involved. Backend parity now has local tests; the cross-language fixture and full-range benchmark remain.
+**Exit criteria:** A native executable can process a server-shaped assignment locally and produce a canonical result accepted by the existing validation contract, with no website credentials involved. The backend parity test and full-range benchmark are complete; a shared cross-language fixture remains.
 
 ### Stage 2 — Shared client coordinator and CLI
 
-- [ ] Add the portable coordinator, protobuf API client, typed campaign models, and injectable HTTP/clock/storage dependencies. Solver, API client, and wall-clock factories are injectable; SQLite storage is still concrete.
+- [x] Add the portable coordinator, protobuf API client, typed campaign models, and injectable solver/API/clock/storage dependencies.
 - [x] Implement the command interface and headless CLI mode, including status JSON and clean signal handling.
 - [x] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
 - [x] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.

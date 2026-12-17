@@ -50,6 +50,43 @@ public:
 private:
     i4917::RangeProgress progress_;
 };
+
+class MemoryCoordinatorStore final : public CoordinatorStore {
+public:
+    explicit MemoryCoordinatorStore(std::function<qint64()> clock) : clock_(std::move(clock)) {}
+    bool open(QString *) override { return true; }
+    bool save(const QString &accountId, const QString &campaignId, const QString &requestId,
+              const QString &jobId, qint64 expiresAt, const QByteArray &assignment,
+              const QByteArray &checkpoint, const QByteArray &result,
+              const QString &submissionId, const QString &phase, qint64 startedAt) override {
+        Q_UNUSED(accountId); Q_UNUSED(campaignId);
+        work_ = {requestId, jobId, submissionId, phase, expiresAt, startedAt ? startedAt : work_.startedAt,
+                 assignment, checkpoint, result};
+        assert(clock_() > 0);
+        found_ = true;
+        return true;
+    }
+    bool load(const QString &, const QString &, CoordinatorWork *work, bool *found, QString *) override {
+        *found = found_;
+        if (found_) *work = work_;
+        return true;
+    }
+    bool recordReceipt(const QString &, const QString &, const QString &jobId,
+                       const QString &, const QByteArray &receipt) override {
+        receiptJob_ = jobId; receipt_ = receipt; found_ = false; return true;
+    }
+    bool latestReceipt(const QString &, const QString &, QString *jobId, QByteArray *receipt) override {
+        if (receipt_.isEmpty()) return false;
+        *jobId = receiptJob_; *receipt = receipt_; return true;
+    }
+    bool clear(const QString &, const QString &) override { found_ = false; return true; }
+private:
+    std::function<qint64()> clock_;
+    CoordinatorWork work_;
+    QString receiptJob_;
+    QByteArray receipt_;
+    bool found_ = false;
+};
 }
 
 int main(int argc, char **argv) {
@@ -154,6 +191,9 @@ int main(int argc, char **argv) {
     dependencies.createSolver = [](i4917::CandidateRange range) { return std::make_unique<InstantBackend>(range); };
     dependencies.restoreSolver = [](const std::vector<uint8_t> &) -> std::unique_ptr<SolverBackend> { return {}; };
     dependencies.nowMs = [fixedNow] { return fixedNow; };
+    dependencies.createStore = [](std::function<qint64()> clock) {
+        return std::make_unique<MemoryCoordinatorStore>(std::move(clock));
+    };
     dependencies.isOnBatteryPower = [battery] { return *battery; };
     CampaignCoordinator coordinator(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())), nullptr,
                                     std::move(dependencies));

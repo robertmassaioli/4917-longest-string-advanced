@@ -3,7 +3,23 @@
 **Date:** 2026-12-18  
 **Hardware:** Mac16,7, Apple M4 Pro, 20-core GPU  
 **OS:** macOS 27.2.1  
-**Evaluator:** `machine-1`, build `b9d06afb09dae2bee8caf1ef0f81e2283b68f47bf08eec13826f8218be5e05d0`  
+
+## Full assigned-range run
+
+**Evaluator:** `machine-1`, build `0353bd05510aeb7bcdebc598496dfc2a80518982a710a0e04423af6fc7a83f53`
+**Workload:** full nine-nibble suffix (`2^36` candidates) for prefix `deadbee`; elapsed time excludes process startup and backend/device/shader initialization.
+
+| Backend | Candidates | Elapsed | Candidates/s | Halted | Cycled | Pruned | Errors |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Metal GPU | 68,719,476,736 | 1,698.28 s (28m 18s) | 40,464,155 | 14,484,670,665 | 54,234,806,071 | 0 | 0 |
+
+Outcome totals exactly cover the assigned range. The complete run rate is lower
+than the initial one-million-candidate slices and is the representative
+throughput to use for this assignment on this machine.
+
+## One-million-candidate slice comparisons
+
+**Evaluator:** `machine-1`, build `b9d06afb09dae2bee8caf1ef0f81e2283b68f47bf08eec13826f8218be5e05d0`
 **Workload:** same one-million-candidate slice starting at suffix zero for each seven-nibble prefix. The reported elapsed time covers solver work but excludes process startup and backend/device/shader initialization.
 
 | Prefix | Backend | Candidates/s | Elapsed | Halted | Cycled | Pruned | Errors |
