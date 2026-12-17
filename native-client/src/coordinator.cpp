@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QStandardPaths>
+#include <QTimeZone>
 #include <QUuid>
 
 #include <sqlite3.h>
@@ -160,8 +161,18 @@ struct CampaignCoordinator::Store {
     }
 };
 
-CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent)
-    : QObject(parent), serverBaseUrl_(std::move(serverBaseUrl)), auth_(serverBaseUrl_), api_(serverBaseUrl_), store_(new Store) {
+CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
+                                         CoordinatorDependencies dependencies)
+    : QObject(parent), serverBaseUrl_(std::move(serverBaseUrl)), auth_(serverBaseUrl_), api_(serverBaseUrl_),
+      store_(new Store), dependencies_(std::move(dependencies)) {
+    if (!dependencies_.createSolver) {
+        dependencies_.createSolver = [](i4917::CandidateRange range) { return createNativeSolver(range); };
+    }
+    if (!dependencies_.restoreSolver) {
+        dependencies_.restoreSolver = [](const std::vector<uint8_t> &checkpoint) -> std::unique_ptr<SolverBackend> {
+            return CppCpuBackend::restore(checkpoint);
+        };
+    }
     solverTimer_.setInterval(0);
     connect(&solverTimer_, &QTimer::timeout, this, &CampaignCoordinator::solveChunk);
     retryTimer_.setSingleShot(true);
@@ -187,7 +198,7 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent)
         SubmissionReceipt receiptMessage;
         lastReceipt_ = receiptMessage.ParseFromArray(receipt.constData(), static_cast<int>(receipt.size()))
             ? QStringLiteral("Received %1 · submission %2 · job %3")
-                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), Qt::UTC).toLocalTime().toString(Qt::ISODate),
+                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::UTC).toLocalTime().toString(Qt::ISODate),
                      QString::fromStdString(receiptMessage.submission_id()), QString::fromStdString(receiptMessage.job_id()))
             : QStringLiteral("Server receipt saved.");
         clearAssignment(false);
@@ -215,7 +226,6 @@ bool CampaignCoordinator::start(QString *error) {
     auth_.setExpectedAccountId(accountId_);
     running_ = false;
     if (!restoreCheckpoint(error)) return false;
-    requestAccessToken();
     return true;
 }
 
@@ -276,9 +286,10 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
     activeJobId_ = QString::fromStdString(assignment.job_id());
     evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
     currentPrefix_ = QString::fromStdString(assignment.prefix());
-    leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), Qt::UTC);
+    leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), QTimeZone::UTC);
     startedAt_ = QDateTime::currentDateTimeUtc();
-    solver_ = createNativeSolver(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
+    solver_ = dependencies_.createSolver(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
+    if (!solver_) { updateStatus(QStringLiteral("error"), QStringLiteral("No compatible native solver backend is available.")); running_ = false; return; }
     requestId_.clear();
     if (!persistCheckpoint()) { updateStatus(QStringLiteral("error"), QStringLiteral("Could not persist the assignment checkpoint.")); running_ = false; return; }
     lastProgressMs_ = QDateTime::currentMSecsSinceEpoch(); lastProgressCandidates_ = 0; candidatesPerSecond_ = 0;
@@ -351,7 +362,7 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         SubmissionReceipt receiptMessage;
         lastReceipt_ = receiptMessage.ParseFromArray(receiptBytes.constData(), static_cast<int>(receiptBytes.size()))
             ? QStringLiteral("Received %1 · submission %2 · job %3")
-                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), Qt::UTC).toLocalTime().toString(Qt::ISODate),
+                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::UTC).toLocalTime().toString(Qt::ISODate),
                      QString::fromStdString(receiptMessage.submission_id()), QString::fromStdString(receiptMessage.job_id()))
             : QStringLiteral("Server receipt saved.");
     }
@@ -368,8 +379,9 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         if (work.checkpoint.isEmpty()) { if (error) *error = QStringLiteral("Saved assignment has no checkpoint."); return false; }
         std::vector<uint8_t> bytes(static_cast<size_t>(work.checkpoint.size()));
         std::memcpy(bytes.data(), work.checkpoint.constData(), bytes.size());
-        try { solver_ = CppCpuBackend::restore(bytes); }
+        try { solver_ = dependencies_.restoreSolver(bytes); }
         catch (const std::exception &) { if (error) *error = QStringLiteral("Saved search checkpoint is invalid; the assignment was not resumed."); return false; }
+        if (!solver_) { if (error) *error = QStringLiteral("No compatible backend can restore the saved assignment checkpoint."); return false; }
         AssignedCandidateRange assignment;
         if (!assignment.ParseFromArray(work.assignment.constData(), static_cast<int>(work.assignment.size()))) {
             if (error) *error = QStringLiteral("Saved assignment is invalid."); return false;
@@ -381,8 +393,8 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         }
         currentPrefix_ = QString::fromStdString(assignment.prefix());
         evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
-        startedAt_ = work.startedAt > 0 ? QDateTime::fromMSecsSinceEpoch(work.startedAt, Qt::UTC) : QDateTime{};
-        leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(work.expiresAt, Qt::UTC);
+        startedAt_ = work.startedAt > 0 ? QDateTime::fromMSecsSinceEpoch(work.startedAt, QTimeZone::UTC) : QDateTime{};
+        leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(work.expiresAt, QTimeZone::UTC);
         const auto identity = currentEvaluatorIdentity();
         if (assignment.evaluator().build_id() != identity.buildId.toStdString() ||
             assignment.evaluator().semantics_revision() != identity.semanticsRevision.toStdString()) {

@@ -10,13 +10,21 @@
 #include <QTimer>
 
 #include <memory>
+#include <functional>
+#include <vector>
 
 namespace i4917::client {
+
+struct CoordinatorDependencies {
+    std::function<std::unique_ptr<SolverBackend>(i4917::CandidateRange)> createSolver;
+    std::function<std::unique_ptr<SolverBackend>(const std::vector<uint8_t> &)> restoreSolver;
+};
 
 class CampaignCoordinator : public QObject {
     Q_OBJECT
 public:
-    explicit CampaignCoordinator(QUrl serverBaseUrl, QObject *parent = nullptr);
+    explicit CampaignCoordinator(QUrl serverBaseUrl, QObject *parent = nullptr,
+                                 CoordinatorDependencies dependencies = {});
     ~CampaignCoordinator() override;
 
     bool start(QString *error = nullptr);
@@ -68,6 +76,7 @@ private:
     uint64_t lastProgressCandidates_ = 0;
     double candidatesPerSecond_ = 0.0;
     bool running_ = false;
+    CoordinatorDependencies dependencies_;
 };
 
 } // namespace i4917::client
