@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
-import { CANDIDATE_RANGE_SIZE, assignedPrefixWire, canonicalRangeFindingBytes, type AssignedInterval } from "../../../../shared/domain.ts";
+import { CANDIDATE_RANGE_SIZE, assignedPrefixWire, canonicalRangeFindingBytes, parseAssignedInterval, parseCanonicalUnitResult, type AssignedInterval } from "../../../../shared/domain.ts";
 import { LocalDomainService } from "../../src/server/local-service.ts";
 
 async function fixture(t: TestContext) {
@@ -45,6 +45,26 @@ function rangeResult(assignment:AssignedInterval, options:{winnerIds?:string[];b
 function findingKey(assignment:AssignedInterval, options:Parameters<typeof rangeResult>[1]={}):string {
   return canonicalRangeFindingBytes(rangeResult(assignment,options),assignedPrefixWire(assignment));
 }
+
+test("shared native assigned-range canonical fixtures pass the server result validator",async()=>{
+  const fixtures=JSON.parse(await readFile(new URL("../../../../shared/fixtures/assigned-range-canonical-v3.json",import.meta.url),"utf8")) as Array<any>;
+  assert.equal(fixtures.length,3);
+  for(const fixture of fixtures){
+    const expected=fixture.result;
+    const assignment=parseAssignedInterval({
+      protocolVersion:3,kind:"assigned-interval",jobId:expected.jobId,campaignId:expected.campaignId,
+      prefix:fixture.prefix,
+      lease:{generation:expected.leaseGeneration,token:"token-"+fixture.name,expiresAt:"2030-01-01T00:00:00.000Z"},
+      evaluator:expected.evaluator,
+    });
+    const result=parseCanonicalUnitResult(expected,assignment);
+    assert.equal(result.jobId,expected.jobId);
+    assert.equal(BigInt(assignment.interval.startId),BigInt("0x"+fixture.prefix)<<36n);
+    assert.equal(BigInt(assignment.interval.endId)-BigInt(assignment.interval.startId),CANDIDATE_RANGE_SIZE);
+    assert.deepEqual(result.winnersByLength,expected.winnersByLength);
+    if(fixture.prefix==="fffffff")assert.equal(assignment.interval.endId,"18446744073709551616");
+  }
+});
 
 test("trusted primary freezes its trust snapshot and makes a two-trusted replay pair unreachable",async t=>{const {app}=await fixture(t);const p=assigned(app,"primary","trusted");assert.equal(app.jobs("range").length,1);assert.equal(p.trusted,true);assert.throws(()=>assigned(app,"replay","worker-a"),/no queued job/);await send(app,p,"answer");assert.equal(app.range("range").state,"accepted");});
 test("untrusted primary immediately queues one distinct-account replay; reliability waits for pair acceptance",async t=>{const {app}=await fixture(t);const p=assigned(app,"primary","worker-a");assert.equal(by(app,"replay").state,"queued");await rejects(()=>assigned(app,"replay","worker-a"),/distinct/);const r=assigned(app,"replay","worker-b");await send(app,r,"same");assert.equal(app.account("worker-b").reliability,5);assert.equal(app.account("worker-b").credit,0);await send(app,p,"same");assert.equal(app.range("range").state,"accepted");assert.equal(app.account("worker-a").credit,1);assert.equal(app.account("worker-b").credit,1);assert.equal(app.account("worker-a").reliability,6);assert.equal(app.account("worker-b").reliability,6);});

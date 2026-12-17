@@ -1,0 +1,46 @@
+[
+  {
+    "name": "zero-prefix-halted",
+    "prefix": "0000000",
+    "result": {
+      "protocolVersion": 3,
+      "kind": "unit-result",
+      "jobId": "fixture-zero-prefix",
+      "campaignId": "longest-program-search-v1",
+      "leaseGeneration": "1",
+      "evaluator": { "semanticsRevision": "machine-1", "buildId": "fixture-build" },
+      "outcomes": { "halted": "68719476736", "cycled": "0", "pruned": "0", "errors": "0" },
+      "winnersByLength": {}
+    }
+  },
+  {
+    "name": "final-prefix-cycled",
+    "prefix": "fffffff",
+    "result": {
+      "protocolVersion": 3,
+      "kind": "unit-result",
+      "jobId": "fixture-final-prefix",
+      "campaignId": "longest-program-search-v1",
+      "leaseGeneration": "2",
+      "evaluator": { "semanticsRevision": "machine-1", "buildId": "fixture-build" },
+      "outcomes": { "halted": "0", "cycled": "68719476736", "pruned": "0", "errors": "0" },
+      "winnersByLength": {}
+    }
+  },
+  {
+    "name": "retained-length-eleven-winner",
+    "prefix": "1111114",
+    "result": {
+      "protocolVersion": 3,
+      "kind": "unit-result",
+      "jobId": "fixture-retained-winner",
+      "campaignId": "longest-program-search-v1",
+      "leaseGeneration": "3",
+      "evaluator": { "semanticsRevision": "machine-1", "buildId": "fixture-build" },
+      "outcomes": { "halted": "1", "cycled": "68719476735", "pruned": "0", "errors": "0" },
+      "winnersByLength": {
+        "11": { "bestScore": "54", "winners": [{ "id": "1229783150745354240" }] }
+      }
+    }
+  }
+]
