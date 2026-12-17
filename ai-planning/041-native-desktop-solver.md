@@ -257,7 +257,7 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Apply account blocked-state, campaign scope, and ownership authorization to native requests.
 - [x] Preserve browser session/origin protections while adding the native-token path, and implement Q3's certified-build selection before native work is leased.
 - [x] Document token scopes, expiration, rotation, rate limits, and failure responses.
-- [ ] Add API security tests for expired, revoked, wrong-account, wrong-campaign, and unauthorized submissions.
+- [x] Add API security tests for expired, revoked, wrong-account, wrong-campaign, and unauthorized submissions.
 
 **Exit criteria:** CLI authorization works without browser-cookie access, and revoked/expired credentials cannot lease or submit.
 

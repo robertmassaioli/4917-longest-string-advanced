@@ -48,3 +48,20 @@ test("native device approvals are one-use and expire", () => {
     assert.equal(auth.poll(denied.deviceCode, 1_006_000).status, "access_denied");
   } finally { auth.close(); }
 });
+
+test("native access and refresh credentials expire at their exact deadlines", () => {
+  const auth = new SqliteNativeDeviceAuth(":memory:");
+  try {
+    const createdAt = 2_000_000;
+    const request = auth.createAuthorization("Expiring test device", createdAt);
+    assert.equal(auth.approveUserCode("account-expiry", request.userCode, true, createdAt + 1), true);
+    const grant = auth.poll(request.deviceCode, createdAt + 5_000);
+    assert.equal(grant.status, "authorized");
+    if (grant.status !== "authorized") return;
+
+    const accessExpiresAt = createdAt + 5_000 + 15 * 60_000;
+    assert.equal(auth.accountForAccessToken(grant.accessToken, accessExpiresAt - 1)?.accountId, "account-expiry");
+    assert.equal(auth.accountForAccessToken(grant.accessToken, accessExpiresAt), undefined);
+    assert.equal(auth.refresh(grant.refreshToken, createdAt + 5_000 + 90 * 24 * 60 * 60_000).status, "expired_token");
+  } finally { auth.close(); }
+});

@@ -152,8 +152,40 @@ test("native device authorization approves a worker and bearer credentials are r
       .setSupportedEvaluatorsList([identity]).serializeBinary(),
   });
   assert.equal(approvedLease.status, 200);
-  const approvedBody = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(new Uint8Array(await approvedLease.arrayBuffer())).toObject();
+  const approvedLeaseBytes = new Uint8Array(await approvedLease.arrayBuffer());
+  const approvedBody = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(approvedLeaseBytes).toObject();
   assert.equal(approvedBody.assignmentsList[0]?.evaluator?.buildId, "native-build-1");
+  const wrongCampaignLease = await fetch(`${api.baseUrl}/api/v1/campaigns/other-campaign/leases`, {
+    method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
+      Authorization: `Bearer ${token.accessToken}` },
+    body: new RunsProtobuf.LeaseCandidateRangesRequest().setRequestId("wrong-campaign-request").setRequestedRanges(1)
+      .setSupportedEvaluatorsList([identity]).serializeBinary(),
+  });
+  assert.notEqual(wrongCampaignLease.status, 200, "native credentials cannot lease for an unavailable campaign");
+
+  const otherDevice = nativeAuth.createAuthorization("Other account device");
+  assert.equal(nativeAuth.approveUserCode("different-account", otherDevice.userCode, true), true);
+  const otherGrant = nativeAuth.poll(otherDevice.deviceCode);
+  assert.equal(otherGrant.status, "authorized");
+  if (otherGrant.status !== "authorized") throw new Error("test fixture device was not authorized");
+  const assignmentMessage = RunsProtobuf.LeaseCandidateRangesResponse.deserializeBinary(
+    approvedLeaseBytes).getAssignmentsList()[0]!;
+  const impossibleResult = new RunsProtobuf.CandidateRangeResult().setJobId(assignmentMessage.getJobId())
+    .setCampaignId(assignmentMessage.getCampaignId()).setLeaseGeneration(assignmentMessage.getLease()!.getGeneration())
+    .setEvaluator(assignmentMessage.getEvaluator()!).setOutcomes(new RunsProtobuf.OutcomeCounts()
+      .setHalted("0").setCycled("0").setPruned(CANDIDATE_RANGE_SIZE.toString()).setErrors("0"));
+  const foreignSubmission = new RunsProtobuf.SubmitCandidateRangeBatchRequest();
+  foreignSubmission.addSubmissions(new RunsProtobuf.SubmitCandidateRangeRequest().setSubmissionId("foreign-account-submission")
+    .setAssignment(assignmentMessage).setResult(impossibleResult));
+  const foreignResponse = await fetch(`${api.baseUrl}/api/v1/campaigns/campaign-1/results:batch`, {
+    method: "POST", headers: { Accept: "application/protobuf", "Content-Type": "application/protobuf",
+      Authorization: `Bearer ${otherGrant.accessToken}` }, body: foreignSubmission.serializeBinary(),
+  });
+  assert.equal(foreignResponse.status, 200, await foreignResponse.clone().text());
+  const foreignOutcomes = RunsProtobuf.SubmitCandidateRangeBatchResponse.deserializeBinary(
+    new Uint8Array(await foreignResponse.arrayBuffer())).getOutcomesList();
+  assert.equal(foreignOutcomes[0]?.getStatus(), RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED,
+    "a different account cannot submit another account's assignment");
   assert.deepEqual(service.listCertifiedEvaluators("campaign-1").map(item => item.backend), ["C++ CPU"]);
   assert.equal(service.revokeEvaluator({ campaignId: "campaign-1", semanticsRevision: "machine-1", buildId: "native-build-1",
     reason: "Revoked by test", actorAccountId: "admin-account" }), true);
