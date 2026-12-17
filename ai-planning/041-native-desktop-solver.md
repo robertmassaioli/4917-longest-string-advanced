@@ -245,7 +245,8 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
 - [x] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.
 - [x] Exercise the successful lease → solve → submit → receipt lifecycle against a local mock HTTP server and injected deterministic solver.
-- [ ] Exercise retry, interruption, expiry, rejection, and restart-recovery lifecycle paths against fake API services.
+- [x] Exercise transient upload retry and verify the submission ID stays stable until a server receipt arrives.
+- [ ] Exercise interruption, expiry, permanent rejection, and restart-recovery lifecycle paths against fake API services.
 - [x] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
 
 **Exit criteria:** A test account and fake coordinator can run the complete lease → solve → submit lifecycle from a terminal, including interruption and retry tests.

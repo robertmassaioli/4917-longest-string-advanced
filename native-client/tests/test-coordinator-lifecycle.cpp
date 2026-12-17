@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
     assert(!identity.buildId.isEmpty());
     int leaseRequests = 0;
     int resultRequests = 0;
+    QString firstSubmissionId;
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         QTcpSocket *socket = server.nextPendingConnection();
         auto *buffer = new QByteArray;
@@ -112,6 +113,12 @@ int main(int argc, char **argv) {
                 assert(entry.assignment().job_id() == "fixture-job");
                 assert(entry.result().outcomes().halted() == i4917::kCandidateSuffixSize);
                 assert(entry.result().outcomes().errors() == 0);
+                if (resultRequests == 1) {
+                    firstSubmissionId = QString::fromStdString(entry.submission_id());
+                    respond(socket, 503, "text/plain", "temporary fixture outage");
+                    return;
+                }
+                assert(QString::fromStdString(entry.submission_id()) == firstSubmissionId);
                 SubmissionReceipt receipt;
                 receipt.set_submission_id(entry.submission_id()); receipt.set_job_id("fixture-job");
                 receipt.set_state(SUBMISSION_STATE_RECEIVED); receipt.set_validation(SUBMISSION_VALIDATION_PENDING);
@@ -147,7 +154,7 @@ int main(int argc, char **argv) {
     loop.exec();
     assert(received);
     assert(leaseRequests == 1);
-    assert(resultRequests == 1);
+    assert(resultRequests == 2);
     credentials.remove();
     return 0;
 }
