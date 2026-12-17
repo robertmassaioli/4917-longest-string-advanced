@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. A Metal/CPU conformance test and range-slice benchmark are included. Full-range performance validation, broader lifecycle tests, platform verification, and release hardening remain.
+**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, SQLite checkpoints/outbox, retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. API client creation and the wall clock are injectable; SQLite storage remains a concrete coordinator dependency. Metal/CPU conformance tests and a range-slice benchmark are included. Full-range performance validation, storage abstraction, broader platform verification, and release hardening remain.
 
 **Created:** 2026-12-17
 
@@ -241,7 +241,7 @@ Stages should leave a usable, testable result at each boundary.
 
 ### Stage 2 — Shared client coordinator and CLI
 
-- [ ] Add the portable coordinator, protobuf API client, typed campaign models, and injectable HTTP/clock/storage dependencies. The solver factory is injectable; the remaining API, clock, and store seams are still coupled to production implementations.
+- [ ] Add the portable coordinator, protobuf API client, typed campaign models, and injectable HTTP/clock/storage dependencies. Solver, API client, and wall-clock factories are injectable; SQLite storage is still concrete.
 - [x] Implement the command interface and headless CLI mode, including status JSON and clean signal handling.
 - [x] Implement the accepted Q4 per-user coordinator and authenticated local IPC model, with local account/data-store locking.
 - [x] Add local SQLite schema for account-scoped assignments, checkpoints, and durable submission outbox.

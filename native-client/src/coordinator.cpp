@@ -35,6 +35,8 @@ void bindBlob(sqlite3_stmt *statement, int index, const QByteArray &value) {
 struct CampaignCoordinator::Store {
     sqlite3 *db = nullptr;
     QString path;
+    std::function<qint64()> nowMs;
+    explicit Store(std::function<qint64()> clock) : nowMs(std::move(clock)) {}
     ~Store() { if (db) sqlite3_close(db); }
 
     bool open(QString *error) {
@@ -77,7 +79,7 @@ struct CampaignCoordinator::Store {
         if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) != SQLITE_OK) return false;
         i4917::client::bindText(statement, 1, accountId); i4917::client::bindText(statement, 2, campaignId); i4917::client::bindText(statement, 3, requestId); i4917::client::bindText(statement, 4, jobId);
         sqlite3_bind_int64(statement, 5, expiresAt); i4917::client::bindBlob(statement, 6, assignment); i4917::client::bindBlob(statement, 7, checkpoint); i4917::client::bindBlob(statement, 8, result);
-        i4917::client::bindText(statement, 9, submissionId); i4917::client::bindText(statement, 10, phase); sqlite3_bind_int64(statement, 11, startedAt); sqlite3_bind_int64(statement, 12, QDateTime::currentMSecsSinceEpoch());
+        i4917::client::bindText(statement, 9, submissionId); i4917::client::bindText(statement, 10, phase); sqlite3_bind_int64(statement, 11, startedAt); sqlite3_bind_int64(statement, 12, nowMs());
         const bool okay = sqlite3_step(statement) == SQLITE_DONE;
         sqlite3_finalize(statement);
         return okay;
@@ -120,7 +122,7 @@ struct CampaignCoordinator::Store {
         if (okay) {
             i4917::client::bindText(insert, 1, accountId); i4917::client::bindText(insert, 2, campaignId); i4917::client::bindText(insert, 3, jobId); i4917::client::bindText(insert, 4, submissionId);
             sqlite3_bind_blob(insert, 5, receipt.constData(), static_cast<int>(receipt.size()), SQLITE_TRANSIENT);
-            sqlite3_bind_int64(insert, 6, QDateTime::currentMSecsSinceEpoch());
+            sqlite3_bind_int64(insert, 6, nowMs());
             okay = sqlite3_step(insert) == SQLITE_DONE;
         }
         if (insert) sqlite3_finalize(insert);
@@ -165,8 +167,15 @@ struct CampaignCoordinator::Store {
 
 CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
                                          CoordinatorDependencies dependencies)
-    : QObject(parent), serverBaseUrl_(std::move(serverBaseUrl)), auth_(serverBaseUrl_), api_(serverBaseUrl_),
-      store_(new Store), dependencies_(std::move(dependencies)) {
+    : QObject(parent), serverBaseUrl_(std::move(serverBaseUrl)), auth_(serverBaseUrl_),
+      dependencies_(std::move(dependencies)) {
+    if (!dependencies_.nowMs) dependencies_.nowMs = [] { return QDateTime::currentMSecsSinceEpoch(); };
+    store_ = new Store(dependencies_.nowMs);
+    if (!dependencies_.createApiClient) {
+        dependencies_.createApiClient = [](QUrl url, QObject *owner) { return new CampaignApiClient(std::move(url), owner); };
+    }
+    api_ = dependencies_.createApiClient(serverBaseUrl_, this);
+    if (!api_) api_ = new CampaignApiClient(serverBaseUrl_, this);
     if (!dependencies_.createSolver) {
         dependencies_.createSolver = [](i4917::CandidateRange range) { return createNativeSolver(range); };
     }
@@ -209,13 +218,13 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
     });
     connect(&auth_, &NativeAuthSession::failed, this, [this](const QString &message) { updateStatus(QStringLiteral("authentication-error"), message); });
     connect(&refreshTimer_, &QTimer::timeout, &auth_, &NativeAuthSession::refreshAccessToken);
-    connect(&api_, &CampaignApiClient::assignmentReceived, this, &CampaignCoordinator::onAssignment);
-    connect(&api_, &CampaignApiClient::waitingForWork, this, [this] {
+    connect(api_, &CampaignApiClient::assignmentReceived, this, &CampaignCoordinator::onAssignment);
+    connect(api_, &CampaignApiClient::waitingForWork, this, [this] {
         updateStatus(QStringLiteral("waiting"), QStringLiteral("No candidate range is ready yet."));
         if (running_) retryTimer_.start(3'000);
     });
-    connect(&api_, &CampaignApiClient::campaignExhausted, this, [this] { updateStatus(QStringLiteral("exhausted"), QStringLiteral("The campaign has no more ranges.")); });
-    connect(&api_, &CampaignApiClient::resultReceived, this, [this](const QByteArray &receipt) {
+    connect(api_, &CampaignApiClient::campaignExhausted, this, [this] { updateStatus(QStringLiteral("exhausted"), QStringLiteral("The campaign has no more ranges.")); });
+    connect(api_, &CampaignApiClient::resultReceived, this, [this](const QByteArray &receipt) {
         if (!store_->recordReceipt(accountId_, campaignId_, activeJobId_, submissionId_, receipt)) {
             updateStatus(QStringLiteral("storage-error"), QStringLiteral("The server receipt arrived, but could not be saved locally; the original submission remains available to retry."));
             return;
@@ -230,7 +239,7 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
         updateStatus(QStringLiteral("received"), QStringLiteral("The server returned a receipt for this range."));
         if (running_) retryTimer_.start(200);
     });
-    connect(&api_, &CampaignApiClient::requestFailed, this, [this](const QString &message, int code) {
+    connect(api_, &CampaignApiClient::requestFailed, this, [this](const QString &message, int code) {
         updateStatus(code >= 400 && code < 500 ? QStringLiteral("error") : QStringLiteral("retrying"), message);
         if (code >= 400 && code < 500) { running_ = false; solverTimer_.stop(); retryTimer_.stop(); }
         else if (running_) retryTimer_.start(3'000);
@@ -282,7 +291,7 @@ void CampaignCoordinator::leaseOrResume() {
     }
     const auto identity = currentEvaluatorIdentity();
     if (identity.buildId.isEmpty()) { updateStatus(QStringLiteral("error"), QStringLiteral("Could not identify this client executable.")); running_ = false; return; }
-    api_.requestLease(accessToken_, campaignId_, requestId_, identity);
+    api_->requestLease(accessToken_, campaignId_, requestId_, identity);
     updateStatus(QStringLiteral("requesting"), QStringLiteral("Requesting one certified candidate range."));
 }
 
@@ -304,7 +313,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
         return (c >= QLatin1Char('0') && c <= QLatin1Char('9')) || (c >= QLatin1Char('a') && c <= QLatin1Char('f'));
     });
     if (!prefixOk || !canonicalPrefix || assignment.job_id().empty() || assignment.lease().generation() == 0 ||
-        assignment.lease().token().empty() || assignment.lease().expires_at_ms() <= static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) ||
+        assignment.lease().token().empty() || assignment.lease().expires_at_ms() <= static_cast<uint64_t>(nowMs()) ||
         assignment.lease().expires_at_ms() > static_cast<uint64_t>(std::numeric_limits<qint64>::max())) {
         updateStatus(QStringLiteral("error"), QStringLiteral("The server returned an invalid or expired candidate range lease.")); running_ = false; return;
     }
@@ -313,7 +322,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
     evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
     currentPrefix_ = QString::fromStdString(assignment.prefix());
     leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), QTimeZone::UTC);
-    startedAt_ = QDateTime::currentDateTimeUtc();
+    startedAt_ = QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC);
     solver_ = dependencies_.createSolver(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
     if (!solver_) { updateStatus(QStringLiteral("error"), QStringLiteral("No compatible native solver backend is available.")); running_ = false; return; }
     requestId_.clear();
@@ -325,7 +334,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
 
 void CampaignCoordinator::solveChunk() {
     if (!running_ || !solver_) { solverTimer_.stop(); return; }
-    if (QDateTime::currentDateTimeUtc() >= leaseExpiresAt_) {
+    if (QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC) >= leaseExpiresAt_) {
         solverTimer_.stop(); running_ = false; updateStatus(QStringLiteral("lease-expired"), QStringLiteral("This assignment expired before the range completed. It will not be submitted.")); return;
     }
     solver_->advance(solver_->preferredBatchSize());
@@ -364,7 +373,7 @@ void CampaignCoordinator::prepareSubmission() {
 
 void CampaignCoordinator::submitOutbox() {
     if (!running_ || accessToken_.isEmpty() || assignmentBytes_.isEmpty() || resultBytes_.isEmpty()) return;
-    api_.submitResult(accessToken_, assignmentBytes_, resultBytes_, submissionId_);
+    api_->submitResult(accessToken_, assignmentBytes_, resultBytes_, submissionId_);
     updateStatus(QStringLiteral("uploading"));
 }
 
@@ -397,7 +406,7 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
     requestId_ = work.requestId; assignmentBytes_ = work.assignment; resultBytes_ = work.result;
     submissionId_ = work.submissionId; activeJobId_ = work.jobId;
     if (!work.assignment.isEmpty()) {
-        if (work.expiresAt <= QDateTime::currentMSecsSinceEpoch()) {
+        if (work.expiresAt <= nowMs()) {
             if (error) *error = QStringLiteral("Saved candidate range lease expired; this result cannot be submitted as new work.");
             return false;
         }
@@ -508,10 +517,12 @@ QJsonObject CampaignCoordinator::status() const {
     if (solver_ && candidatesPerSecond_ > 0.0) {
         const double seconds = static_cast<double>(i4917::kCandidateSuffixSize - completed) / candidatesPerSecond_;
         object.insert(QStringLiteral("estimatedSecondsRemaining"), seconds);
-        object.insert(QStringLiteral("estimatedCompletion"), QDateTime::currentDateTime().addMSecs(static_cast<qint64>(seconds * 1000.0)).toLocalTime().toString(Qt::ISODate));
+        object.insert(QStringLiteral("estimatedCompletion"), QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC).addMSecs(static_cast<qint64>(seconds * 1000.0)).toLocalTime().toString(Qt::ISODate));
     }
-    if (startedAt_.isValid()) object.insert(QStringLiteral("elapsedSeconds"), startedAt_.secsTo(QDateTime::currentDateTimeUtc()));
+    if (startedAt_.isValid()) object.insert(QStringLiteral("elapsedSeconds"), startedAt_.secsTo(QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC)));
     return object;
 }
+
+qint64 CampaignCoordinator::nowMs() const { return dependencies_.nowMs(); }
 
 } // namespace i4917::client

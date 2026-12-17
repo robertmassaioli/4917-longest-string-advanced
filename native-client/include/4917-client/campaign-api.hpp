@@ -21,10 +21,10 @@ class CampaignApiClient : public QObject {
     Q_OBJECT
 public:
     explicit CampaignApiClient(QUrl serverBaseUrl, QObject *parent = nullptr);
-    void requestLease(const QString &accessToken, const QString &campaignId,
-                      const QString &requestId, const EvaluatorIdentity &identity);
-    void submitResult(const QString &accessToken, const QByteArray &assignment,
-                      const QByteArray &result, const QString &submissionId);
+    virtual void requestLease(const QString &accessToken, const QString &campaignId,
+                              const QString &requestId, const EvaluatorIdentity &identity);
+    virtual void submitResult(const QString &accessToken, const QByteArray &assignment,
+                              const QByteArray &result, const QString &submissionId);
 
 signals:
     void assignmentReceived(const QByteArray &serializedAssignment);

@@ -19,6 +19,8 @@ namespace i4917::client {
 struct CoordinatorDependencies {
     std::function<std::unique_ptr<SolverBackend>(i4917::CandidateRange)> createSolver;
     std::function<std::unique_ptr<SolverBackend>(const std::vector<uint8_t> &)> restoreSolver;
+    std::function<CampaignApiClient *(QUrl, QObject *)> createApiClient;
+    std::function<qint64()> nowMs;
     std::function<bool()> isOnBatteryPower;
 };
 
@@ -43,6 +45,7 @@ signals:
 private:
     struct Store;
     void requestAccessToken();
+    qint64 nowMs() const;
     void leaseOrResume();
     void onAssignment(const QByteArray &serializedAssignment);
     void solveChunk();
@@ -55,7 +58,7 @@ private:
 
     QUrl serverBaseUrl_;
     NativeAuthSession auth_;
-    CampaignApiClient api_;
+    CampaignApiClient *api_ = nullptr;
     QTimer solverTimer_;
     QTimer retryTimer_;
     QTimer refreshTimer_;

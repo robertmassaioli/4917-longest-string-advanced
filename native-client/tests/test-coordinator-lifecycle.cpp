@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
     const QString scenario = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("retry");
     const bool expiredLease = scenario == QStringLiteral("expired-lease");
     const bool rejectResult = scenario == QStringLiteral("reject-result");
+    const qint64 fixedNow = QDateTime::currentMSecsSinceEpoch();
     QCoreApplication::setOrganizationName(QStringLiteral("4917-lifecycle-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
     QCoreApplication::setApplicationName(QStringLiteral("native-lifecycle"));
     QStandardPaths::setTestModeEnabled(true);
@@ -107,7 +108,7 @@ int main(int argc, char **argv) {
                 assignment.set_campaign_id("longest-program-search-v1"); assignment.set_job_id("fixture-job");
                 assignment.set_prefix("0123456"); assignment.mutable_lease()->set_generation(8);
                 assignment.mutable_lease()->set_token("fixture-lease");
-                assignment.mutable_lease()->set_expires_at_ms(static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch() + (expiredLease ? -1 : 60 * 60 * 1000)));
+                assignment.mutable_lease()->set_expires_at_ms(static_cast<uint64_t>(fixedNow + (expiredLease ? -1 : 60 * 60 * 1000)));
                 assignment.mutable_evaluator()->set_semantics_revision(identity.semanticsRevision.toStdString());
                 assignment.mutable_evaluator()->set_build_id(identity.buildId.toStdString());
                 LeaseCandidateRangesResponse response;
@@ -152,6 +153,7 @@ int main(int argc, char **argv) {
     CoordinatorDependencies dependencies;
     dependencies.createSolver = [](i4917::CandidateRange range) { return std::make_unique<InstantBackend>(range); };
     dependencies.restoreSolver = [](const std::vector<uint8_t> &) -> std::unique_ptr<SolverBackend> { return {}; };
+    dependencies.nowMs = [fixedNow] { return fixedNow; };
     dependencies.isOnBatteryPower = [battery] { return *battery; };
     CampaignCoordinator coordinator(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())), nullptr,
                                     std::move(dependencies));
