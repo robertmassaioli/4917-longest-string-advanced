@@ -51,10 +51,30 @@ The `macdeployqt` path may differ for a Qt installer installation.
 
 The CMake install target also stages native executables and this guide on Linux
 and Windows. Linux headless builds are supported by the portable CPU backend.
-Windows credential ACL code is present, but packaging and its ACL tests have
-not yet been verified on a Windows runner. On macOS, the client selects the
-incremental Metal backend when a Metal device is available and otherwise uses
-the portable C++ CPU backend.
+The native-client workflow builds and runs the shared client test suite on
+Linux, macOS, and Windows, and separately compiles a CLI-only build on each
+platform. Windows credential storage uses a protected, verified user-only ACL;
+Unix-like systems use owner-only directory and file permissions. macOS selects
+the incremental Metal backend when a Metal device is available and otherwise
+uses the portable C++ CPU backend. Linux and Windows currently use the
+portable C++ CPU backend.
+
+### Data, privacy, and removal
+
+The client stores a rotating refresh token in a dedicated per-user credentials
+file and stores account-keyed assignments, checkpoints, and pending receipts in
+a separate private SQLite database. It does not read browser cookies. Status
+and diagnostic output omit credentials. Use the logout command to revoke the
+device credential and remove the local credentials file. To remove all local
+work data after confirming there is no result awaiting upload, stop the
+coordinator and delete the application's per-user data directory shown by
+QStandardPaths::AppLocalDataLocation; this also removes saved checkpoints and
+locally recorded receipts. Reinstalling replaces the app binaries but does not
+remove that per-user data.
+
+macOS app signing/notarization requires the maintainer's Apple Developer ID
+credentials and is not performed by the build workflow. The repository does
+not yet publish signed installers or perform automated update verification.
 
 ## Sign in and run
 

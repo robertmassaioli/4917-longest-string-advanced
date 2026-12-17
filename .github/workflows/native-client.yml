@@ -1,0 +1,72 @@
+name: Native client
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native-client:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: macos-14
+            platform: macOS
+          - os: windows-2022
+            platform: Windows
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.platform }} native client
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qt6-base-dev libprotobuf-dev protobuf-compiler libsqlite3-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install qt protobuf sqlite3
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install protobuf sqlite3 --triplet x64-windows
+          "CMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
+          "VCPKG_TARGET_TRIPLET=x64-windows" >> $env:GITHUB_ENV
+
+      - name: Install Qt on Windows
+        if: runner.os == 'Windows'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Add Qt to CMake search path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: "CMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" >> $env:GITHUB_ENV
+
+      - name: Configure full desktop and CLI build
+        run: cmake -S native-client -B build/native-client -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build/native-client --config Release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build/native-client -C Release --output-on-failure
+
+      - name: Configure headless CLI-only build
+        run: cmake -S native-client -B build/native-cli-only -DCMAKE_BUILD_TYPE=Release -DI4917_BUILD_GUI=OFF -DBUILD_TESTING=OFF
+
+      - name: Build headless CLI-only target
+        run: cmake --build build/native-cli-only --config Release --target 4917-agent --parallel 4

@@ -89,6 +89,8 @@ int main(int argc, char **argv) {
     assert(server.listen(QHostAddress::LocalHost, 0));
     const auto identity = currentEvaluatorIdentity();
     int leaseRequests = 0;
+    QString activeAccount = QStringLiteral("recovery-account");
+    QString activeDevice = QStringLiteral("recovery-device");
     QObject::connect(&server, &QTcpServer::newConnection, &app, [&] {
         QTcpSocket *socket = server.nextPendingConnection();
         auto *buffer = new QByteArray;
@@ -108,14 +110,16 @@ int main(int argc, char **argv) {
             if (requestLine.startsWith("POST /api/native/device-token ")) {
                 const QJsonObject token{{QStringLiteral("accessToken"), QStringLiteral("recovery-access")},
                     {QStringLiteral("refreshToken"), QStringLiteral("recovery-refresh-rotated")},
-                    {QStringLiteral("expiresIn"), 3600}, {QStringLiteral("accountId"), QStringLiteral("recovery-account")},
-                    {QStringLiteral("deviceId"), QStringLiteral("recovery-device")}};
+                    {QStringLiteral("expiresIn"), 3600}, {QStringLiteral("accountId"), activeAccount},
+                    {QStringLiteral("deviceId"), activeDevice}};
                 respond(socket, "application/json", QJsonDocument(token).toJson(QJsonDocument::Compact));
             } else if (requestLine.startsWith("POST /api/v1/campaigns/longest-program-search-v1/leases ")) {
                 ++leaseRequests;
                 AssignedCandidateRange assignment;
-                assignment.set_campaign_id("longest-program-search-v1"); assignment.set_job_id("recovery-job");
-                assignment.set_prefix("0123456"); assignment.mutable_lease()->set_generation(4);
+                assignment.set_campaign_id("longest-program-search-v1");
+                assignment.set_job_id(leaseRequests == 1 ? "recovery-job" : "second-account-job");
+                assignment.set_prefix(leaseRequests == 1 ? "0123456" : "7654321");
+                assignment.mutable_lease()->set_generation(4);
                 assignment.mutable_lease()->set_token("recovery-lease");
                 assignment.mutable_lease()->set_expires_at_ms(static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch() + 60 * 60 * 1000));
                 assignment.mutable_evaluator()->set_semantics_revision(identity.semanticsRevision.toStdString());
@@ -160,6 +164,51 @@ int main(int argc, char **argv) {
         assert(restarted.status().value(QStringLiteral("completedCandidates")).toString().toULongLong() == firstProgress);
     }
     assert(leaseRequests == 1);
+
+    // Switching accounts must not restore the previous account's checkpoint.
+    // Then switching back proves the original account's saved progress survived.
+    const StoredCredential firstAccount{QStringLiteral("account-one-refresh"), QStringLiteral("recovery-account"),
+                                        QStringLiteral("recovery-device")};
+    const StoredCredential secondAccount{QStringLiteral("account-two-refresh"), QStringLiteral("second-account"),
+                                         QStringLiteral("second-device")};
+    assert(credentials.save(secondAccount, &error));
+    activeAccount = secondAccount.accountId;
+    activeDevice = secondAccount.deviceId;
+    uint64_t secondAccountProgress = 0;
+    {
+        CampaignCoordinator otherAccount(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())),
+                                         nullptr, dependencies());
+        assert(otherAccount.start(&error));
+        assert(otherAccount.status().value(QStringLiteral("completedCandidates")).toString().toULongLong() == 0);
+        QEventLoop loop;
+        QTimer timeout; timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&otherAccount, &CampaignCoordinator::statusChanged, &app, [&](const QJsonObject &status) {
+            if (status.value(QStringLiteral("state")).toString() != QStringLiteral("searching")) return;
+            secondAccountProgress = status.value(QStringLiteral("completedCandidates")).toString().toULongLong();
+            if (status.value(QStringLiteral("prefix")).toString() == QStringLiteral("7654321") && secondAccountProgress > 0) {
+                otherAccount.pause();
+                loop.quit();
+            }
+        });
+        otherAccount.resume();
+        timeout.start(5000);
+        loop.exec();
+        assert(otherAccount.status().value(QStringLiteral("prefix")).toString() == QStringLiteral("7654321"));
+        assert(secondAccountProgress > 0);
+    }
+    assert(leaseRequests == 2);
+
+    assert(credentials.save(firstAccount, &error));
+    activeAccount = firstAccount.accountId;
+    activeDevice = firstAccount.deviceId;
+    {
+        CampaignCoordinator originalAccount(QUrl(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort())),
+                                            nullptr, dependencies());
+        assert(originalAccount.start(&error));
+        assert(originalAccount.status().value(QStringLiteral("completedCandidates")).toString().toULongLong() == firstProgress);
+        assert(originalAccount.status().value(QStringLiteral("prefix")).toString() == QStringLiteral("0123456"));
+    }
     credentials.remove();
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).removeRecursively();
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)).removeRecursively();

@@ -40,7 +40,7 @@ Build reusable client, transport, and orchestration interfaces, but deliver only
 
 ## Status
 
-**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, injectable solver/API/clock/storage dependencies, SQLite checkpoints/outbox, lifecycle retry/recovery tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. Metal/CPU conformance tests, a shared canonical-result fixture consumed by native and server tests, and both slice and full 9-nibble benchmarks are recorded. End-to-end desktop lifecycle verification and release/platform hardening remain before this proposal is fully implemented.
+**Implementation in progress.** The native Qt app and CLI, website device authorization, evaluator certification and lease selection, portable CPU range solver, account-scoped local coordinator, injectable solver/API/clock/storage dependencies, SQLite checkpoints/outbox, retry/recovery/account-isolation tests, and macOS bundle staging are implemented. The macOS client now has an incremental Metal assigned-range adapter, selects it when available, reports the selected solver, and falls back to the portable CPU backend. Metal/CPU conformance tests, a shared canonical-result fixture consumed by native and server tests, and both slice and full 9-nibble benchmarks are recorded. A Linux/macOS/Windows build-and-test workflow is configured. GUI lifecycle verification, successful cross-platform CI runs, signed release artifacts, and update verification remain before this proposal is fully implemented.
 
 **Created:** 2026-12-17
 
@@ -249,6 +249,7 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Exercise transient upload retry and verify the submission ID stays stable until a server receipt arrives.
 - [x] Pause between solver chunks, restart the coordinator, and verify it resumes the persisted progress without taking a second lease.
 - [x] Exercise lease expiry and permanent result rejection lifecycle paths against the local mock HTTP API.
+- [x] Switch accounts and verify work remains isolated and the original account can still restore its checkpoint.
 - [x] Keep offline solver commands in `4917-cpp` independent from authenticated worker mode.
 
 **Exit criteria:** A test account and fake coordinator can run the complete lease → solve → submit lifecycle from a terminal, including interruption and retry tests.
@@ -271,15 +272,17 @@ Stages should leave a usable, testable result at each boundary.
 - [x] Add Q6-compliant per-user credential-file handling, macOS `.app` bundle/install support, and documented signing/notarization commands.
 - [x] Add a per-user “pause on battery” preference, automatic pause/resume in the coordinator, GUI checkbox, and CLI controls.
 - [x] Add a persistent reduced-resource mode that inserts a 40 ms rest between solve chunks, with GUI and CLI controls.
-- [ ] Verify navigation, sleep/wake, network loss, restart, logout, and account switching.
+- [ ] Verify desktop navigation, sleep/wake, and logout in the running GUI; coordinator tests cover restart, retry after upload outage, and account switching.
 
 **Exit criteria:** A volunteer can install the macOS app, authorize it, process and submit a range, and see the server receipt without using a terminal.
 
 ### Stage 5 — Release hardening and additional platforms
 
-- [ ] Add per-user credential-file handling for Windows and Linux, enforce owner-only permissions/ACLs, and package CLI-only builds first, following accepted decision Q6.
+- [x] Implement Unix owner-only permissions and Windows user-only ACL enforcement for credential files; configure the cross-platform CI matrix to exercise these paths.
+- [x] Build the headless CLI-only target separately from the GUI in the Linux/macOS/Windows CI matrix.
+- [ ] Verify the Windows/Linux CI runs and publish installable CLI-only packages for those platforms.
 - [ ] Add a platform solver backend only after semantic conformance and representative-range benchmarks pass.
-- [ ] Publish install/update/uninstall instructions, privacy behavior, log collection, and supported platform matrix.
+- [x] Document installation/build, local data and privacy behavior, logout, removal, and current backend/platform support.
 - [ ] Add automated release artifacts, signatures/checksums, and update verification.
 
 **Exit criteria:** A second operating system can run the same authenticated lifecycle through the shared coordinator and a registered compatible backend.
