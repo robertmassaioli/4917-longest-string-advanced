@@ -1454,9 +1454,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
 
       this.#returnExpiredLeases(now, 32, accountId, assignment.campaignId);
 
-      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
-        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
-        WHERE j.job_id = ?`).get(assignment.jobId) as JobRow | undefined;
+      const job = this.#db.prepare("SELECT * FROM jobs WHERE job_id = ?")
+        .get(assignment.jobId) as JobRow | undefined;
       if (!job || job.campaign_id !== assignment.campaignId || (accountId && job.account_id !== accountId) ||
           job.length !== assignment.length || job.start_id !== assignment.interval.startId || job.end_id !== assignment.interval.endId ||
           job.generation !== assignment.lease.generation || job.lease_token !== assignment.lease.token ||

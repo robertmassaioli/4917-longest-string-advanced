@@ -235,6 +235,22 @@ test("submission attribution and campaign progress are directly account-owned", 
   assert.throws(() => service.submit({ ...payload, accountId: "account-b" }), /another account/);
 });
 
+test("native evaluator submissions are checked against the leased build, not the campaign default build", async context => {
+  const h = await harness(context), service = h.makeService(); setup(service);
+  const evaluator = { semanticsRevision: "machine-1", buildId: "native-metal-build" };
+  service.certifyEvaluator({ campaignId: "campaign-1", ...evaluator, backend: "Metal GPU", platform: "macos-arm64",
+    reason: "Native result submission regression coverage", actorAccountId: "administrator" });
+  const leased = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1",
+    requestId: "native-submit", requestedRanges: 1, evaluator });
+  assert.equal(leased.status, "leased");
+  if (leased.status !== "leased") return;
+
+  const receipt = service.submit({ accountId: "account-a", submissionId: "native-submit-result",
+    assignment: leased.assignment, result: reportFor(leased.assignment) });
+  assert.equal(receipt.state, "received");
+  assert.equal(receipt.jobId, leased.assignment.jobId);
+});
+
 test("accepted product commit deletes terminal operational rows and preserves campaign progress", async context => {
   const h = await harness(context), service = h.makeService(); setup(service);
   const leased = service.requestCandidateRanges({ accountId: "account-a", campaignId: "campaign-1", requestId: "accepted",
