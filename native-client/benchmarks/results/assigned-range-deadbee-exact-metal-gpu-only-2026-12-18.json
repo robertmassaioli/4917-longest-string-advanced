@@ -1,0 +1,20 @@
+{
+  "accelerator": "Apple M4 Pro",
+  "backend": "Metal GPU",
+  "benchmark": "assigned-range-v1",
+  "buildId": "ce4b2cb3bed371e9f389308cf37c4f1883b093bb22e45903b6498552f9510b1d",
+  "candidateCount": "68719476736",
+  "candidatesPerSecond": 201320668.62100124,
+  "cycled": "54234806071",
+  "elapsedSeconds": 341.34337625,
+  "errors": "0",
+  "halted": "14484670665",
+  "hardware": "Mac16,7",
+  "platform": "macOS Golden Gate (27.2.1)",
+  "prefix": "deadbee",
+  "pruned": "0",
+  "semanticsRevision": "machine-1",
+  "suffixStart": "0",
+  "evaluationMode": "exact-floyd-gpu-only",
+  "cpuCandidateFallback": false
+}
