@@ -7,6 +7,7 @@
 #include <QDesktopServices>
 #include <QFont>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -55,13 +56,24 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("4917"));
     QCoreApplication::setApplicationName(QStringLiteral("4917-agent"));
+    const QIcon appIcon(QStringLiteral(":/brand/brand-mark.svg"));
+    app.setWindowIcon(appIcon);
     QWidget window;
     window.setWindowTitle(QStringLiteral("4917 volunteer solver"));
+    window.setWindowIcon(appIcon);
     window.resize(720, 620);
     auto *layout = new QVBoxLayout(&window);
     auto *heading = new QLabel(QStringLiteral("4917 native volunteer"));
     QFont headingFont = heading->font(); headingFont.setPointSize(22); headingFont.setBold(true); heading->setFont(headingFont);
-    layout->addWidget(heading);
+    auto *brandRow = new QHBoxLayout;
+    auto *brandMark = new QLabel;
+    brandMark->setObjectName(QStringLiteral("brandMark"));
+    brandMark->setAccessibleName(QStringLiteral("Program 4917 logo"));
+    brandMark->setPixmap(appIcon.pixmap(48, 48));
+    brandRow->addWidget(brandMark, 0, Qt::AlignVCenter);
+    brandRow->addWidget(heading, 1, Qt::AlignVCenter);
+    brandRow->addStretch(1);
+    layout->addLayout(brandRow);
     layout->addWidget(new QLabel(QStringLiteral("The coordinator manages candidate ranges and submissions for this user account.")));
 
     auto *server = new QLineEdit(qEnvironmentVariable("P18_SERVER_URL"));
