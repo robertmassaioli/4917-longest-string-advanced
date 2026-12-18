@@ -47,6 +47,7 @@ struct GpuParameters {
     uint32_t compact_results;
     uint32_t prune_single_output_cap;
     uint32_t lane_schedule;
+    uint32_t exact_floyd;
 };
 
 static_assert(sizeof(GpuResult) == 24, "MSL result layout must match host layout");
@@ -58,7 +59,7 @@ NSString *shader_source() {
 using namespace metal;
 
 struct Result { ulong steps; ulong output_characters; uint status; uint reserved; };
-struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; uint lane_schedule; };
+struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; uint lane_schedule; uint exact_floyd; };
 struct MachineState { ulong memory; uchar r0; uchar r1; uchar pc; };
 
 inline uchar read_cell(thread const MachineState &s, uchar address) {
@@ -124,8 +125,9 @@ inline bool execute(thread MachineState &s, thread ulong &output,
     case 7: s.pc = next; break;
     case 8: {
         ulong amount = operand < 10 ? 1ul : 2ul;
-        if (output > (~0ul) - amount) overflow = true;
-        else { output += amount; s.pc = after_operand; }
+        if (output > (~0ul) - amount) { overflow = true; output = ~0ul; }
+        else output += amount;
+        s.pc = after_operand;
         break;
     }
     case 9: s.r0 = read_cell(s, operand); s.pc = after_operand; break;
@@ -137,6 +139,17 @@ inline bool execute(thread MachineState &s, thread ulong &output,
     case 15: s.pc = s.r0 != 0 ? operand : after_operand; break;
     }
     return false;
+}
+
+// Exact range mode has no step budget and never sends unfinished candidates
+// back to the host. Return 1 for halt, 2 for output overflow, 0 otherwise.
+inline uint advance_exact(thread MachineState &state, thread ulong &output,
+                          thread bool &overflow_seen) {
+    bool overflow = false;
+    const bool halted = execute(state, output, overflow);
+    overflow_seen = overflow_seen || overflow;
+    if (halted) return overflow_seen ? 2u : 1u;
+    return 0u;
 }
 
 // Compact mode is used only below 2^29 steps. Even if each instruction emits
@@ -214,6 +227,49 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
         return;
     }
     MachineState state = {memory, 0, 0, 0};
+
+    if (params.exact_floyd != 0u) {
+        MachineState tortoise = state;
+        MachineState hare = state;
+        ulong tortoise_output = 0ul;
+        ulong hare_output = 0ul;
+        bool tortoise_overflow = false;
+        bool hare_overflow = false;
+        ulong rounds = 0ul;
+        uint status = 0u;
+        ulong output = 0ul;
+        while (true) {
+            ++rounds;
+            uint terminal = advance_exact(tortoise, tortoise_output, tortoise_overflow);
+            if (terminal != 0u) {
+                status = terminal == 1u ? 1u : 4u;
+                output = tortoise_output;
+                break;
+            }
+            terminal = advance_exact(hare, hare_output, hare_overflow);
+            if (terminal != 0u) {
+                status = terminal == 1u ? 1u : 4u;
+                output = hare_output;
+                break;
+            }
+            terminal = advance_exact(hare, hare_output, hare_overflow);
+            if (terminal != 0u) {
+                status = terminal == 1u ? 1u : 4u;
+                output = hare_output;
+                break;
+            }
+            if (same_state(tortoise, hare)) {
+                status = 2u;
+                break;
+            }
+        }
+        device Result *results = reinterpret_cast<device Result *>(result_bytes);
+        results[slot].steps = rounds;
+        results[slot].output_characters = output;
+        results[slot].status = status;
+        results[slot].reserved = 0u;
+        return;
+    }
 
     if (params.compact_results != 0) {
         // Compact-result mode is selected only for budgets < 2^29, so these
@@ -572,7 +628,7 @@ bool run_batch(id<MTLDevice> device, id<MTLCommandQueue> queue,
         options:MTLResourceStorageModeShared];
     if (result_buffer == nil) { std::fputs("Metal buffer allocation failed\n", stderr); return false; }
     GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
-                         compact_results ? 1U : 0U, 0U, 0U};
+                         compact_results ? 1U : 0U, 0U, 0U, 0U};
     id<MTLBuffer> parameter_buffer = [device newBufferWithBytes:&params length:sizeof(params)
         options:MTLResourceStorageModeShared];
     if (parameter_buffer == nil) {
@@ -631,12 +687,13 @@ bool initialize_slot(id<MTLDevice> device, BatchSlot &slot,
 bool submit_slot(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline,
                  BatchSlot &slot,
                  uint64_t base, uint32_t count, uint64_t length,
-                 uint64_t step_limit, uint32_t result_mode, bool prune_single_output_cap) {
+                 uint64_t step_limit, uint32_t result_mode, bool prune_single_output_cap,
+                 bool exact_floyd = false) {
     @autoreleasepool {
         const bool lane_schedule = count >= 256U && count % 256U == 0U;
         GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
                              result_mode, prune_single_output_cap ? 1U : 0U,
-                             lane_schedule ? 1U : 0U};
+                             lane_schedule ? 1U : 0U, exact_floyd ? 1U : 0U};
         std::memcpy(slot.parameter_buffer.contents, &params, sizeof(params));
         id<MTLCommandBuffer> command = [[queue commandBuffer] retain];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -1227,15 +1284,13 @@ uint32_t effective_program_length(uint64_t id) {
 
 struct MetalRangeSearch::Impl {
     RangeProgress progress;
-    uint64_t stepLimit = 256;
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     id<MTLComputePipelineState> pipeline = nil;
     ::BatchSlot slot;
     std::string deviceName;
 
-    Impl(CandidateRange range, uint64_t steps) : stepLimit(steps) {
-        if (stepLimit == 0) throw std::range_error("Metal step limit must be positive");
+    explicit Impl(CandidateRange range) {
         RangeSearch validation(range);
         progress = validation.progress();
         device = MTLCreateSystemDefaultDevice();
@@ -1267,7 +1322,7 @@ struct MetalRangeSearch::Impl {
         const uint32_t count = static_cast<uint32_t>(std::min<uint64_t>({budget, remaining, kChunkSize}));
         const uint64_t base = (static_cast<uint64_t>(progress.range.prefix) << 36U) +
             progress.range.suffixStart + progress.completedCandidates;
-        if (!submit_slot(queue, pipeline, slot, base, count, 16, stepLimit, 0U, false) || !wait_slot(slot))
+        if (!submit_slot(queue, pipeline, slot, base, count, 16, 0U, 0U, false, true) || !wait_slot(slot))
             throw std::runtime_error("Metal range dispatch failed");
 
         const auto *results = static_cast<const GpuResult *>(slot.result_buffer.contents);
@@ -1278,12 +1333,6 @@ struct MetalRangeSearch::Impl {
             if (termination == kStaticallyPruned) {
                 ++progress.outcomes.pruned;
                 continue;
-            }
-            if (termination != kHalted && termination != kCycled) {
-                const i4917_run_result exact = i4917_detail::run_search_aggregate_candidate(candidateId, 16);
-                outputCharacters = exact.output_characters;
-                termination = exact.termination == I4917_HALTED ? kHalted
-                    : exact.termination == I4917_CYCLE ? kCycled : 0U;
             }
             if (termination == kHalted) {
                 ++progress.outcomes.halted;
@@ -1307,8 +1356,8 @@ MetalRangeSearch::MetalRangeSearch(std::unique_ptr<Impl> implementation)
     : implementation_(std::move(implementation)) {}
 MetalRangeSearch::~MetalRangeSearch() = default;
 
-std::unique_ptr<MetalRangeSearch> MetalRangeSearch::create(CandidateRange range, uint64_t stepLimit) {
-    try { return std::unique_ptr<MetalRangeSearch>(new MetalRangeSearch(std::make_unique<Impl>(range, stepLimit))); }
+std::unique_ptr<MetalRangeSearch> MetalRangeSearch::create(CandidateRange range) {
+    try { return std::unique_ptr<MetalRangeSearch>(new MetalRangeSearch(std::make_unique<Impl>(range))); }
     catch (const std::exception &) { return {}; }
 }
 

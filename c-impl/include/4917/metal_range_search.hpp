@@ -12,7 +12,7 @@ namespace i4917 {
 /** Incremental Apple Metal evaluator for one server-shaped candidate range. */
 class MetalRangeSearch {
 public:
-    static std::unique_ptr<MetalRangeSearch> create(CandidateRange range, uint64_t stepLimit = 256);
+    static std::unique_ptr<MetalRangeSearch> create(CandidateRange range);
     static std::unique_ptr<MetalRangeSearch> restore(const std::vector<uint8_t> &checkpoint);
     ~MetalRangeSearch();
 

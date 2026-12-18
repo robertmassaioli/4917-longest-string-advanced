@@ -52,6 +52,20 @@ int main() {
     auto nativeRestored = i4917::client::restoreNativeSolver(metal->checkpoint());
     assert(nativeRestored && nativeRestored->name() == QStringLiteral("Metal GPU"));
 
+    // This candidate jumps from cell 0 back to itself. A reachable output
+    // opcode elsewhere prevents static pruning, so the GPU must classify the
+    // actual cycle without returning to the host for exact completion.
+    const i4917::CandidateRange cycleRange{0x0D080000U, 0, 1};
+    auto cycleMetal = i4917::MetalRangeSearch::create(cycleRange);
+    assert(cycleMetal);
+    cycleMetal->advance(1);
+    i4917::RangeSearch cycleReference(cycleRange);
+    cycleReference.advance(1);
+    assert(cycleMetal->progress().complete);
+    assert(cycleMetal->progress().outcomes.cycled == 1);
+    assert(cycleMetal->progress().outcomes.errors == 0);
+    assertSameWinners(cycleMetal->progress(), cycleReference.progress());
+
     // These known length-11 winners share a score and sit in this slice. It
     // ensures that backend parity covers a non-empty tied winner bucket.
     constexpr uint64_t tiedStart = 0x28af00000ULL;
