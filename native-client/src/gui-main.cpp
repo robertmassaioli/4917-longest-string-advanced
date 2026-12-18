@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -27,6 +29,20 @@
 using namespace i4917::client;
 
 namespace {
+QString agentExecutablePath() {
+    const QString applicationDirectory = QCoreApplication::applicationDirPath();
+    const QStringList candidates{
+        QDir(applicationDirectory).filePath(QStringLiteral("4917-agent")),
+        QDir(applicationDirectory).filePath(QStringLiteral("../../../4917-agent")),
+        QDir(applicationDirectory).filePath(QStringLiteral("../../../bin/4917-agent")),
+    };
+    for (const QString &candidate : candidates) {
+        const QFileInfo executable(candidate);
+        if (executable.isFile() && executable.isExecutable()) return executable.canonicalFilePath();
+    }
+    return QStandardPaths::findExecutable(QStringLiteral("4917-agent"));
+}
+
 QJsonObject agentStatus() {
     QJsonObject status;
     if (!sendAgentCommand(QStringLiteral("status"), &status, 700))
@@ -45,7 +61,12 @@ void ensureCoordinator(const QUrl &serverUrl, QLabel *status) {
         sendAgentCommand(QStringLiteral("shutdown"), &ignored, 300);
         QThread::msleep(400);
     }
-    if (!QProcess::startDetached(QCoreApplication::applicationDirPath() + QStringLiteral("/4917-agent"),
+    const QString executable = agentExecutablePath();
+    if (executable.isEmpty()) {
+        status->setText(QStringLiteral("Signed in, but the 4917-agent coordinator executable could not be found."));
+        return;
+    }
+    if (!QProcess::startDetached(executable,
                                  {QStringLiteral("daemon"), QStringLiteral("--server"), serverUrl.toString()})) {
         status->setText(QStringLiteral("Signed in, but could not start the background coordinator."));
     }
