@@ -8,7 +8,7 @@ option(I4917_BUILD_GUI "Build the Qt desktop interface" ON)
 set(I4917_SEMANTICS_REVISION "machine-1" CACHE STRING "Evaluator semantics revision embedded in this client build")
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network)
 if(I4917_BUILD_GUI)
-  find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Widgets)
+  find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Widgets Svg)
 endif()
 find_package(Protobuf REQUIRED)
 find_package(absl CONFIG QUIET)
@@ -71,10 +71,18 @@ add_executable(4917-agent src/cli-main.cpp)
 target_link_libraries(4917-agent PRIVATE 4917-native-core)
 if(I4917_BUILD_GUI)
   add_executable(4917-desktop src/gui-main.cpp)
-  target_link_libraries(4917-desktop PRIVATE 4917-native-core Qt6::Gui Qt6::Widgets)
+  target_link_libraries(4917-desktop PRIVATE 4917-native-core Qt6::Gui Qt6::Widgets Qt6::Svg)
+  qt_add_resources(4917-desktop native_app_brand
+    PREFIX "/brand"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/app/public"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/app/public/brand-mark.svg")
   if(APPLE)
+    set(native_app_icon "${CMAKE_CURRENT_SOURCE_DIR}/resources/brand-mark.icns")
+    set_source_files_properties("${native_app_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(4917-desktop PRIVATE "${native_app_icon}")
     set_target_properties(4917-desktop PROPERTIES
       MACOSX_BUNDLE TRUE
+      MACOSX_BUNDLE_ICON_FILE "brand-mark.icns"
       MACOSX_BUNDLE_GUI_IDENTIFIER "uk.rmdev.4917.desktop"
       MACOSX_BUNDLE_BUNDLE_NAME "4917 Volunteer Search"
       MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
