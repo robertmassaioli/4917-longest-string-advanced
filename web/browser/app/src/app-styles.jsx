@@ -393,6 +393,10 @@ export const AppStyles = createGlobalStyle`
 .robohash-avatar{width:38px;height:38px;flex:none;border:1px solid rgba(184,219,210,.2);border-radius:9px;background:#102f35;object-fit:cover}
 .uncredited-label{padding:3px 6px;border:1px solid rgba(255,209,102,.25);border-radius:5px;color:#ffd166;font:9px var(--mono);white-space:nowrap}
 .public-winner-row{display:flex;align-items:center;gap:8px;margin:8px 0}
+.meshvatar-avatar{display:block;aspect-ratio:1/1;object-fit:cover;border-radius:25%;}
+.account-avatar.meshvatar-avatar,.contributor-menu-avatar.meshvatar-avatar{border-radius:25%;}
+.admin-account-avatar.meshvatar-avatar,.admin-audit-avatar.meshvatar-avatar{border-radius:25%;}
+.winner-contributor .meshvatar-avatar{border-radius:25%;}
 .public-winner-row .text-link{text-align:left}
 .topbar.account-menu-open{position:relative;z-index:60;backdrop-filter:none;-webkit-backdrop-filter:none}
 .account-nav{position:relative}

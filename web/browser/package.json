@@ -51,9 +51,11 @@
   },
   "dependencies": {
     "google-protobuf": "^4.0.3",
+    "meshvatar": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
-    "styled-components": "^6.7.0"
+    "styled-components": "^6.7.0",
+    "three": "^0.187.0"
   }
 }
