@@ -5,6 +5,7 @@ import React from "react";
 const CACHE_LIMIT = 96;
 const imageCache = new Map();
 let renderQueue = Promise.resolve();
+let sharedRenderer = null;
 
 function stableFallback(seed = "") {
   let hash = 2166136261;
@@ -29,8 +30,36 @@ async function digestSeed(seed) {
 function cached(key, value) {
   imageCache.delete(key);
   imageCache.set(key, value);
-  if (imageCache.size > CACHE_LIMIT) imageCache.delete(imageCache.keys().next().value);
+  if (imageCache.size > CACHE_LIMIT) {
+    const oldestKey = imageCache.keys().next().value;
+    const oldestUrl = imageCache.get(oldestKey);
+    imageCache.delete(oldestKey);
+    if (oldestUrl?.startsWith("blob:")) URL.revokeObjectURL(oldestUrl);
+  }
 }
+
+function getSharedRenderer(THREE) {
+  if (sharedRenderer) return sharedRenderer;
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+  renderer.setSize(96, 96, false);
+  renderer.setPixelRatio(1);
+  const canvas = renderer.domElement;
+  canvas.addEventListener("webglcontextlost", event => {
+    event.preventDefault();
+    if (sharedRenderer?.renderer === renderer) sharedRenderer = null;
+    renderer.dispose();
+  });
+  sharedRenderer = { renderer, canvas };
+  return sharedRenderer;
+}
+
+function disposeSharedRenderer() {
+  const current = sharedRenderer;
+  sharedRenderer = null;
+  current?.renderer.dispose();
+}
+
+if (typeof window !== "undefined") window.addEventListener("pagehide", disposeSharedRenderer);
 
 async function renderAvatar(seed) {
   const digest = await digestSeed(seed);
@@ -39,35 +68,42 @@ async function renderAvatar(seed) {
   renderQueue = renderQueue.then(async () => {
     if (imageCache.has(key)) return imageCache.get(key);
     try {
-      const [{ selectMeshvatar }, catalog, models, THREE] = await Promise.all([
-        import("meshvatar"), import("meshvatar/models"), import("meshvatar/models"), import("three"),
+      const [{ selectMeshvatar }, models, THREE] = await Promise.all([
+        import("meshvatar"), import("meshvatar/models"), import("three"),
       ]);
+      const catalog = models;
       const selection = selectMeshvatar(digest, {
         slots: Object.fromEntries(Object.entries(catalog.MESHVATAR_MODEL_CATALOG).map(([slot, ids]) => [slot, [...ids]])),
         palettes: [...catalog.MESHVATAR_PALETTE_IDS],
       });
       const avatar = await models.createMeshvatarAvatar(selection);
-      const scene = new THREE.Scene();
-      scene.background = new THREE.Color("#102f35");
-      scene.add(avatar.group, new THREE.HemisphereLight(0xd9fff2, 0x153238, 2.2));
-      const light = new THREE.DirectionalLight(0xffffff, 2.5);
-      light.position.set(3, 5, 7); scene.add(light);
-      const bounds = new THREE.Box3().setFromObject(avatar.group);
-      const center = bounds.getCenter(new THREE.Vector3());
-      const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-      avatar.group.position.sub(center);
-      const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
-      camera.position.set(0, sphere.radius * 0.15, Math.max(sphere.radius * 3.4, 1));
-      camera.lookAt(0, 0, 0);
-      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
-      renderer.setSize(96, 96, false);
-      renderer.setPixelRatio(1);
-      renderer.render(scene, camera);
-      const blob = await new Promise(resolve => renderer.domElement.toBlob(resolve, "image/png"));
-      const url = blob ? URL.createObjectURL(blob) : stableFallback(seed);
-      avatar.dispose(); renderer.dispose();
-      if (blob) cached(key, url);
-      return url;
+      let scene;
+      try {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color("#102f35");
+        scene.add(avatar.group, new THREE.HemisphereLight(0xd9fff2, 0x153238, 2.2));
+        const light = new THREE.DirectionalLight(0xffffff, 2.5);
+        light.position.set(3, 5, 7); scene.add(light);
+        const bounds = new THREE.Box3().setFromObject(avatar.group);
+        const center = bounds.getCenter(new THREE.Vector3());
+        const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+        avatar.group.position.sub(center);
+        const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 100);
+        camera.position.set(0, sphere.radius * 0.15, Math.max(sphere.radius * 3.4, 1));
+        camera.lookAt(0, 0, 0);
+        const { renderer } = getSharedRenderer(THREE);
+        renderer.render(scene, camera);
+        const blob = await new Promise((resolve, reject) => {
+          try { renderer.domElement.toBlob(result => result ? resolve(result) : reject(new Error("Avatar thumbnail capture failed")), "image/png"); }
+          catch (error) { reject(error); }
+        });
+        const url = URL.createObjectURL(blob);
+        cached(key, url);
+        return url;
+      } finally {
+        scene?.remove(avatar.group);
+        avatar.dispose();
+      }
     } catch { return stableFallback(seed); }
   });
   return renderQueue;
