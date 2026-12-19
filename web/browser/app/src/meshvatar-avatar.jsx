@@ -73,7 +73,18 @@ async function renderAvatar(seed) {
       ]);
       const catalog = models;
       const selection = selectMeshvatar(digest, {
-        slots: Object.fromEntries(Object.entries(catalog.MESHVATAR_MODEL_CATALOG).map(([slot, ids]) => [slot, [...ids]])),
+        slots: {
+          legs: [...catalog.MESHVATAR_MODEL_CATALOG.legs],
+          torso: [...catalog.MESHVATAR_MODEL_CATALOG.torso],
+          arms: [...catalog.MESHVATAR_MODEL_CATALOG.arms],
+          headShell: [...catalog.MESHVATAR_MODEL_CATALOG["head-shell"]],
+          antennae: [...catalog.MESHVATAR_MODEL_CATALOG.antennae],
+          hairstyle: [...catalog.MESHVATAR_MODEL_CATALOG.hairstyle],
+          robotEyes: [...catalog.MESHVATAR_MODEL_CATALOG["robot-eyes"]],
+          nose: [...catalog.MESHVATAR_MODEL_CATALOG.nose],
+          mouth: [...catalog.MESHVATAR_MODEL_CATALOG.mouth],
+          ears: [...catalog.MESHVATAR_MODEL_CATALOG.ears],
+        },
         palettes: [...catalog.MESHVATAR_PALETTE_IDS],
       });
       const avatar = await models.createMeshvatarAvatar(selection);
@@ -104,7 +115,10 @@ async function renderAvatar(seed) {
         scene?.remove(avatar.group);
         avatar.dispose();
       }
-    } catch { return stableFallback(seed); }
+    } catch (error) {
+      console.error("Meshvatar avatar render failed; using the local fallback.", error);
+      return stableFallback(seed);
+    }
   });
   return renderQueue;
 }
