@@ -1,4 +1,5 @@
 import React from "react";
+import { MeshvatarAvatar } from "./meshvatar-avatar.jsx";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 
@@ -55,9 +56,6 @@ function useAdminRequest() {
   return { pending, error, status, run, setError, setStatus };
 }
 
-function adminRobohashUrl(robohashId) {
-  return `https://robohash.org/${encodeURIComponent(robohashId)}.png?size=80x80`;
-}
 
 function auditActionLabel(event) {
   const value = event.newValue;
@@ -345,7 +343,7 @@ function TrustReview({ overview }) {
     <section className="admin-review-summary"><div><p className="eyebrow">REVIEW QUEUE</p><h2>Contributor evidence and account controls</h2><p>Use evidence and discrepancy history to inform trust decisions. Volume alone is not enough to designate a contributor as trusted.</p></div><div className="review-stat"><strong>{overview?.review?.pending ?? "—"}</strong><span>pending reviews</span></div></section>
       <div className="admin-review-layout"><section className="admin-card admin-account-list"><label className="field">Find an account<input value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter") void search(query); }} placeholder="Search by email or account ID"/><small>Search results are returned by the administrator API.</small></label><button className="button button-quiet" disabled={loading} onClick={() => void search(query)}>{loading ? "Searching…" : "Search accounts"}</button>{loadError && <p role="alert" className="inline-error">{loadError}</p>}
       {accounts.length ? <div className="admin-account-rows" aria-label="Accounts">{accounts.map(account => <button type="button" className={`admin-account-row${selected?.accountId === account.accountId ? " selected" : ""}`} key={account.accountId} onClick={() => { setSelected(account); setReason(""); }}>
-        {account.robohashId ? <img className="admin-account-avatar" src={adminRobohashUrl(account.robohashId)} alt="" aria-hidden="true" loading="lazy" decoding="async" referrerPolicy="no-referrer"/> : <span className="admin-account-avatar admin-account-avatar-fallback" aria-hidden="true">49</span>}
+        <MeshvatarAvatar seed={account.robohashId || account.id} className="admin-account-avatar"/>
         <span className="admin-account-row-copy"><strong>{account.email || account.accountId}</strong><span>{account.role || "user"} · {account.trustStatus || "untrusted"}</span><code>{account.accountId}</code></span>
       </button>)}</div> : !loading && !loadError && <p className="admin-muted">No matching accounts.</p>}{nextCursor && <button className="button button-quiet" disabled={loading} onClick={() => void search(query, nextCursor, true)}>{loading ? "Loading…" : "Load more accounts"}</button>}</section>
       <section className="admin-card admin-account-detail">{selected ? <><p className="eyebrow">ACCOUNT DETAILS</p><h2>{selected.email || selected.accountId}</h2>{selected.email && <p className="admin-account-email">Verified email: <strong>{selected.email}</strong></p>}<p className="admin-account-id">Account ID: <code>{selected.accountId}</code></p><label className="field">Reason for this account change<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} placeholder="Required before changing trust status, role, or access"/></label><div className="admin-detail-sections">
@@ -359,7 +357,7 @@ function TrustReview({ overview }) {
           const actorLabel = actor.email || shortAccountId(event.actorAccountId);
           const detail = auditChangeDetail(event);
           return <li className="admin-audit-entry" key={event.eventId}>
-            <img className="admin-audit-avatar" src={adminRobohashUrl(actor.robohashId || event.actorAccountId)} alt="" aria-hidden="true" loading="lazy" decoding="async" referrerPolicy="no-referrer"/>
+            <MeshvatarAvatar seed={actor.robohashId || event.actorAccountId} className="admin-audit-avatar"/>
             <div className="admin-audit-copy"><div className="admin-audit-topline"><strong>{auditActionLabel(event)}</strong><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time></div><p className="admin-audit-actor">by <span>{actorLabel}</span>{actor.role ? ` · ${actor.role}` : ""}</p>{detail && <p className="admin-audit-change">{detail}</p>}<p className="admin-audit-reason">{event.reason || "No reason recorded."}</p><details className="admin-audit-technical"><summary>Technical details</summary><code>Actor {event.actorAccountId} · Request {event.requestId}</code></details></div>
           </li>;
         })}</ol> : <p className="admin-muted">No recorded administrator changes for this account.</p> : <p className="admin-muted">Your account does not have admin.audit.read.</p>}</section>
