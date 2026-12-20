@@ -18,7 +18,11 @@ function useSiteController(controller) {
 
 function ContributorProfileRoute({ controller, state }) {
   const { robohashId } = useParams();
-  useEffect(() => { void controller.loadContributorProfile(robohashId); }, [controller, robohashId]);
+  useEffect(() => {
+    // Profiles are usually opened from far down the leaderboard; start at the top.
+    window.scrollTo(0, 0);
+    void controller.loadContributorProfile(robohashId);
+  }, [controller, robohashId]);
   const current = state.contributorProfile.robohashId === robohashId ? state.contributorProfile : { state: "loading", robohashId };
   return <ContributorProfilePageView contributorProfile={current} account={state.account}
     onRetry={() => void controller.loadContributorProfile(robohashId)}/>;

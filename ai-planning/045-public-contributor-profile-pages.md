@@ -583,8 +583,9 @@ Implemented in `codex/continue-webgpu-next`:
   contributors and the account menu link to profiles.
 
 Not done, compared with the plan below: the golden Protobuf fixtures shared
-with the web tests, the two-account browser smoke test (checked by hand with
-seeded accounts instead), and the production server option in Rollout step 2.
+with the web tests, the two-account browser smoke test (instead, seeded profiles
+were viewed as a guest, and one signed-in account turned the privacy toggle on
+and viewed its own private profile), and the production server option in Rollout step 2.
 The service is not live, so profiles are enabled wherever the API runs.
 
 ## Rollout
