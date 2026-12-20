@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -91,6 +91,8 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   context.after(() => rm(staticDirectory, { recursive: true, force: true }));
   await writeFile(join(staticDirectory, "index.html"), "<main>4917 app shell</main>");
   await writeFile(join(staticDirectory, "cpu-worker-pool.js"), "export const pool = true;");
+  await mkdir(join(staticDirectory, "chunks"));
+  await writeFile(join(staticDirectory, "chunks", "models-DIBbus4s.js"), "export const models = true;");
   const api = await h.makeApi(service, { staticDirectory });
 
   for (const route of ["/account", "/account/", "/login", "/leaderboard", "/run-configuration"]) {
@@ -102,6 +104,12 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   assert.equal(workerPool.status, 200);
   assert.match(await workerPool.text(), /pool = true/);
   assert.equal((await fetch(`${api.baseUrl}/not-a-client-route`)).status, 404);
+  const chunk = await fetch(`${api.baseUrl}/chunks/models-DIBbus4s.js`);
+  assert.equal(chunk.status, 200, "lazily loaded Vite chunks are served");
+  assert.match(await chunk.text(), /models = true/);
+  assert.equal((await fetch(`${api.baseUrl}/chunks/../index.html`)).status, 200, "the URL is normalized before the allowlist");
+  assert.equal((await fetch(`${api.baseUrl}/chunks/nested/models-abc.js`)).status, 404);
+  assert.equal((await fetch(`${api.baseUrl}/chunks/models-abc.map`)).status, 404);
 });
 
 test("native device authorization approves a worker and bearer credentials are restricted to campaign APIs", async context => {
