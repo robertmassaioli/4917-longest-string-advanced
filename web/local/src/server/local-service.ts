@@ -1514,9 +1514,12 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       const receipt = this.#db.prepare("SELECT * FROM submission_receipts WHERE submission_id = ?")
         .get(submissionId) as ReceiptRow | undefined;
       if (!receipt) throw new RangeError("submission receipt does not exist");
-      const job = this.#db.prepare(`SELECT j.*, c.semantics_revision AS semantics_revision,
-        c.build_id AS build_id FROM jobs j JOIN campaigns c ON c.campaign_id = j.campaign_id
-        WHERE j.job_id = ?`).get(receipt.job_id) as JobRow | undefined;
+      // A campaign can move to a newer evaluator while already leased work is
+      // still being reported. The job row captures the evaluator assigned to
+      // this immutable lease; using the campaign's current evaluator here
+      // would reject valid receipts from the earlier assignment.
+      const job = this.#db.prepare("SELECT * FROM jobs WHERE job_id = ?")
+        .get(receipt.job_id) as JobRow | undefined;
       if (!job || receipt.generation !== job.generation || job.state !== "submitted") {
         throw new RangeError("receipt no longer matches its immutable submitted assignment");
       }

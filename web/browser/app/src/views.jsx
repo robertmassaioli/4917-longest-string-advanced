@@ -788,7 +788,7 @@ export function CurrentWinnersView({ state = "loading", lengths = [], readAt = n
     {state === "empty" && <p className="current-winners-empty">No winning programs have been recorded yet.</p>}
     {state === "ready" && <><div className="winner-length-list">
       {lengths.map(({ programLength, winners }) => <section className="winner-length-card" key={programLength} aria-labelledby={`winner-length-${programLength}`}>
-        <div className="winner-length-heading"><h4 id={`winner-length-${programLength}`}>{programLength}<span>nibbles</span></h4><span>{winners.length === 1 ? "1 winner" : `${winners.length} tied winners`}</span></div>
+        <div className="winner-length-heading"><div className="winner-length-summary"><h4 id={`winner-length-${programLength}`}>{programLength}<span>nibbles</span></h4><span className="winner-output-score">Maximum output <strong>{Number(winners[0]?.outputLength ?? 0).toLocaleString()}</strong> characters</span></div><span>{winners.length === 1 ? "1 winner" : `${winners.length} tied winners`}</span></div>
         <ul className="winner-program-list">{winners.map(winner => {
           const contributorNames = winner.contributors.map(contributor => contributor.alias).join(", ");
           const candidateRange = `${winner.candidateRange.startId}–${winner.candidateRange.endId}`;
@@ -797,7 +797,8 @@ export function CurrentWinnersView({ state = "loading", lengths = [], readAt = n
             label: "Current leaderboard winner", ...(contributorNames ? { contributors: contributorNames } : {}) });
           return <li className="winner-program" key={`${winner.semanticsRevision}-${winner.candidateId}`}>
             <Link className="winner-program-link" to={`/emulator?${params}`} aria-label={`Run program ${winner.program} in the emulator`}>
-              <code>{winner.program}</code><span className="winner-run-label">Run in emulator <span aria-hidden="true">↗</span></span>
+              <span className="winner-program-details"><code aria-label={`Full ${programLength}-nibble program`}>{winner.program}</code></span>
+              <span className="winner-run-label">Run in emulator <span aria-hidden="true">↗</span></span>
             </Link>
             <div className="winner-contributors">{winner.contributors.length ? winner.contributors.map(contributor => <div className="winner-contributor" key={contributor.robohashId}>
               <MeshvatarAvatar seed={contributor.robohashId} className="robohash-avatar"/><span>{contributor.alias}</span>{!contributor.aliasSelected && <small className="uncredited-label">uncredited</small>}

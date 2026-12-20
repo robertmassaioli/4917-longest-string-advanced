@@ -200,7 +200,10 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
               BigInt(record.candidateId) < BigInt(record.candidateRange.startId) || BigInt(record.candidateId) >= BigInt(record.candidateRange.endId))
             throw new Error("Invalid current winner provenance");
           const program = parseProgram(record.program);
-          const candidateProgram = BigInt(record.candidateId).toString(16).toUpperCase().padStart(group.programLength, "0");
+          // candidateId is the original 16-nibble ID, kept intact so its
+          // assigned-range provenance can be checked. Shorter effective
+          // programs are represented by trimming its trailing zero nibbles.
+          const candidateProgram = BigInt(record.candidateId).toString(16).toUpperCase().padStart(16, "0").replace(/0+$/, "");
           if (program.error || program.length !== group.programLength || program.nibbles !== candidateProgram || seenPrograms.has(record.candidateId))
             throw new Error("Invalid current winner program");
           seenPrograms.add(record.candidateId);

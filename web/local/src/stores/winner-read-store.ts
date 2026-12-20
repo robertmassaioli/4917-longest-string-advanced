@@ -160,8 +160,10 @@ export class SqliteWinnerReadStore {
 
   #winnerFromSource(row: WinnerSource): ValidatedWinner | undefined {
     const id = BigInt(row.candidate_id), start = BigInt(row.start_id), end = BigInt(row.end_id);
-    if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << BigInt(4 * row.length))) return undefined;
-    const program = id.toString(16).toUpperCase().padStart(row.length, "0");
+    if (!Number.isInteger(row.length) || row.length < 1 || row.length > 16 || id < start || id >= end || id >= (1n << 64n)) return undefined;
+    // The candidate ID remains in its assigned 16-nibble space for provenance.
+    // Its effective program is the same ID with its zero suffix removed.
+    const program = id.toString(16).toUpperCase().padStart(16, "0").replace(/0+$/, "");
     if (program.length !== row.length) return undefined;
     return { programLength: row.length, program, candidateId: row.candidate_id, outputLength: row.score,
       semanticsRevision: row.semantics_revision, candidateRange: { startId: row.start_id, endId: row.end_id } };
