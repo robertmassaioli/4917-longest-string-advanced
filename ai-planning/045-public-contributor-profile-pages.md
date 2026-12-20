@@ -1,5 +1,43 @@
 # 045: Public contributor profile pages
 
+## Open questions
+
+None currently identified. All questions from the 2026-12-20 review have been
+resolved and are recorded below. The Q numbers are kept because the rest of
+the document refers to them.
+
+## Accepted decisions
+
+- **Q1. Introducing existing accounts: no notice period.** The service is
+  not live yet, so there are no existing contributors to protect. Every
+  account is public from the start unless its owner chooses private.
+- **Q2. Accounts without a public alias get a full profile,** headed
+  "Unnamed contributor". The pseudonymous avatar is the only identifier
+  shown, matching how the leaderboard already lists these accounts.
+- **Q3. The private page shows only the avatar and the message** "This
+  contributor has asked to keep their profile private." The alias is not
+  shown, even when it is public on the leaderboard.
+- **Q4. Public activity is shown weekly, for the last 26 weeks.** The service
+  not being live changes nothing here: profiles are public by default, so
+  most people who view a profile were not invited by its owner. A daily
+  chart would reveal routine and approximate time zone. Daily detail can be
+  added later as an owner-only view.
+- **Q5. "Last active" is a coarse bucket:** today, this week, this month, or
+  earlier. It is never a date.
+- **Q6. "Ranges" counts every range the contributor has submitted, and the
+  profile breaks that total out by status:** validated, being checked,
+  under review, and not accepted. These are the four statuses `/account`
+  already uses. Only validated ranges earn credit, so the page says so next
+  to the breakdown. `/account` and the profile use the same names and the
+  same counting.
+- **Q7. No sign-in is needed to view a profile,** matching the leaderboard.
+- **Q8. "Compare with me" is not in the first release.** It follows using
+  the same endpoint.
+- **Q9. Add a simple per-client rate limiter to the public routes.** Edge
+  limits can be added on top.
+- **Q10. When accounts merge, the more restrictive privacy setting wins.** If
+  either account was private, the merged profile is private.
+
 **Status:** Proposed
 **Created:** 2026-12-20
 
@@ -7,25 +45,28 @@ No implementation changes are included in this document.
 
 ## Summary
 
-Add an opt-in **public profile page** for each contributor so that one
+Add a **profile page** for each contributor so that one
 volunteer (user A) can see how another (user B) is going: where B ranks, how
 much B has contributed, how active B has been recently, and which programs B
 has helped to find. Today the only public view of a contributor is a single
 row on the leaderboard, and the only detailed view is the private `/account`
 page that shows a volunteer their own numbers.
 
+Profiles are **public by default**. A contributor can make theirs private.
+A private profile still has a page, showing only the avatar and the message
+"This contributor has asked to keep their profile private." It gives no
+other details.
+
 A profile is a read-only, privacy-preserving projection of data the server
 already holds. It reuses the existing public identity (alias plus Meshvatar
 avatar), the existing contribution ledger and leaderboard snapshot, and the
-existing winner projection. It adds one consent switch, one small daily
+existing winner projection. It adds one privacy setting, one small daily
 rollup table, one new snapshot phase, one public read endpoint, and one web
 route.
 
-The central design rule is that **consent to be named on the leaderboard is
-not consent to be profiled.** A profile exposes history over time and a
-personal-best table, which a single leaderboard row does not. It is therefore
-a second, explicit opt-in, off by default, and it cannot outlive the alias
-opt-in it depends on.
+Profile visibility is a separate setting from the leaderboard alias. Choosing
+a name, or no name, does not change whether the profile is public, and making
+the profile private does not remove the contributor from the leaderboard.
 
 ## Current behavior
 
@@ -64,12 +105,15 @@ Verified against the `continue-webgpu-next` worktree:
 
 ## Goals
 
-- Let anyone see how a consenting contributor is progressing: standing,
-  totals, recent activity and best finds.
+- Let anyone see how a contributor is progressing, unless that contributor
+  has chosen to keep the profile private: standing, totals, recent activity
+  and best finds.
+- Give every contributor a page, so a link from the leaderboard never
+  dead-ends. A private page reveals nothing except the avatar.
 - Make the profile feel consistent with the leaderboard. The same snapshot
   revision produces the same rank and totals on both pages.
-- Make consent explicit, granular, revocable, and effective immediately on
-  revocation.
+- Make the private setting easy to find, explained in plain words, and
+  effective immediately.
 - Disclose nothing that is operational, punitive, or personally identifying.
 - Let a signed-in volunteer preview their own profile before sharing it.
 - Reuse existing stores, the Protobuf transport (Proposal 031), Meshvatar
@@ -87,22 +131,26 @@ Verified against the `continue-webgpu-next` worktree:
 - Making profiles discoverable by search engines.
 - Changing credit, reliability, trust, or validation rules.
 - A native Qt profile screen. The native app can later link to the web page.
-- Letting an account have a profile without a public alias.
 
 ## What a profile shows
 
 | Section | Content | Source |
 | --- | --- | --- |
-| Identity | Alias, Meshvatar avatar, contributing since (month and year), recent activity bucket | Alias store; first daily row; last daily row |
+| Identity | Alias (or "Unnamed contributor", see Q2), Meshvatar avatar, contributing since (month and year), recent activity bucket | Alias store; first daily row; last daily row |
 | Standing | Lifetime rank out of N contributors; lifetime total credit split into Search and Validation; last-30-day totals | Profile snapshot rows, same revision as the leaderboard |
-| Volume | Candidate ranges credited (lifetime and last 30 days) | Daily rollup |
-| Activity | Credit per UTC day for the last 30 days; credit per UTC week for the last 26 weeks | Daily rollup |
+| Ranges | Every range submitted, with a breakdown by status: validated, being checked, under review, not accepted (Q6). A note says that only validated ranges earn credit | Profile snapshot rows, using the same counting as `/account` |
+| Activity | Credit and ranges submitted per UTC week for the last 26 weeks (Q4) | Daily rollup |
 | Finds | Best program per length held by this contributor, flagged when it is a current winner, with "Run in emulator" links and a "shared with N others" count | `readAccount` projection |
 | Footer | "As of" snapshot time, and a one-line explanation of how credit is earned | Snapshot |
 
 Recent activity is a coarse bucket (today, this week, this month, earlier),
-not a timestamp. Times of day are never shown. Day boundaries are UTC and are
+not a timestamp (see Q5). Times of day are never shown. Day boundaries are UTC and are
 labelled as such, so the page does not reveal a contributor's time zone.
+
+A private profile shows the avatar and one line, "This contributor has
+asked to keep their profile private." No alias (see Q3), rank, totals,
+activity, finds, dates or snapshot time appear, and the API response for it
+carries no such fields.
 
 ### Never public
 
@@ -115,58 +163,61 @@ for them:
   (Proposal 034). These are operational and assurance signals. Publishing
   them would invite gaming and could shame people whose device or network
   merely failed.
-- Receipt state for ranges that are being checked, under review, or not
-  accepted, and credit adjustments or reversals as individual events. Only
-  net totals appear.
+- Individual ranges and their prefixes, and credit adjustments or
+  reversals as individual events. Only counts per status (Q6) and net credit
+  totals appear. Nothing says why a range is under review or was not
+  accepted.
 - Device check results, speed tests, run configuration, schedules, wake-lock
   or battery behavior, and any exact timestamp.
 - The aliases of co-credited contributors on a shared find. A count is shown
   instead, so one person's profile never becomes a roster of others.
 
-## Consent and visibility model
+## Visibility model
 
-Add a persisted per-account flag, `profile_public`, default `0`. A profile is
-**effectively public** only when all of these hold at request time:
+Add a per-account setting, `profile_private`. An account with no setting
+row is public, so the default needs no backfill. The service is not live, so
+no notice period or staged introduction is needed (Q1). A profile is **fully visible** to others only
+when both of these hold at request time:
 
-1. `profile_public = 1`.
-2. The alias is non-null, `opted_in = 1`, and `deleted = 0`.
-3. The account is not in `contribution_suppressed`.
+1. `profile_private = 0`, or no setting row exists.
+2. The account is not in `contribution_suppressed`.
+
+The alias plays no part in this. An account without a public alias shows
+as "Unnamed contributor" (see Q2).
 
 States:
 
 | State | Who sees what |
 | --- | --- |
-| Private (default) | Anyone else gets the same 404 as for an unknown ID. The owner can open a preview of their own profile, marked "Only you can see this". |
-| Public | Any visitor, signed in or not, can see the profile. |
-| Withdrawn | Any of the three conditions failing returns 404 immediately. |
+| Public (default) | Any visitor, signed in or not, sees the full profile. |
+| Private | Everyone else sees the private page: avatar and "This contributor has asked to keep their profile private." The owner sees their full profile with the banner "Your profile is private. Others see only your avatar." |
+| Suppressed | Everyone, including the owner, sees the same private page as a private profile, so it does not reveal moderation. |
+| Unknown or deleted | 404 "profile not found". |
 
 Invariants, enforced in the store inside one transaction:
 
-- **Dependent consent.** `setAlias` with a null alias or `optedIn = false`
-  sets `profile_public = 0`. Turning the alias off therefore turns the
-  profile off, and turning the alias back on does not silently republish it;
-  the owner must opt in to the profile again.
-- **Suppression wins.** `suppressContributor` clears `profile_public` as well
-  as the alias fields.
-- **No retroactive exposure.** The migration adds the column as `0` for every
-  existing account. Existing alias opt-ins do not publish profiles.
-- **Revocation is live.** The read path checks the three conditions against
-  current rows on every request. It does not rely on the snapshot's copy of
-  the alias or flag, so withdrawing consent does not wait for the next
-  refresh. The existing leaderboard lag for aliases is unchanged and out of
-  scope here.
-- **Uniform not-found.** Unknown, private, withdrawn, suppressed and deleted
-  profiles all return the same status and body, so the endpoint cannot be
-  used to learn whether a given `robohash_id` belongs to a contributor, or
-  which anonymous leaderboard avatar is which account.
+- **Independent of the alias.** `setAlias` never changes `profile_private`.
+  Clearing or withdrawing an alias turns a named profile into an unnamed
+  one (subject to Q2). It does not make it private.
+- **Private is sticky.** A private choice persists across alias changes,
+  sign-ins on new devices, and account merges (see Q10).
+- **Suppression wins.** `suppressContributor` makes the profile show the
+  private page, whatever the owner's setting.
+- **Changes are live.** The read path checks visibility against current
+  rows on every request. It does not rely on the snapshot's copy, so
+  switching to private takes effect on the next request rather than at the
+  next refresh. The existing leaderboard lag for aliases is unchanged and
+  out of scope here.
+- **Uniform private page.** Private and suppressed profiles return the same
+  status (200), body shape, and headers. The response carries only the
+  `robohash_id` and an `is_private` marker.
 
-Anonymous leaderboard rows ("No alias selected") are never linked and can
-never have a profile. The leaderboard row only links when the server marks it
-profile-public, and a stale link degrades to the not-found page.
+Every leaderboard row, named or not, links to its profile page. A private
+profile's link leads to the private page, so no link dead-ends.
 
 Profile pages are noindex (`X-Robots-Tag: noindex, nofollow` on the API and a
-robots meta tag on the route). The aliases are pseudonyms, but nothing in the
-consent copy promises indexing.
+robots meta tag on the route). The aliases are pseudonyms, and nothing in the
+settings copy promises indexing.
 
 ## URLs and identity
 
@@ -188,10 +239,13 @@ All changes are additive and follow the existing in-constructor migration
 pattern in `SqliteContributionStore`.
 
 ```sql
--- 1. Consent flag.
-ALTER TABLE contribution_aliases
-  ADD COLUMN profile_public INTEGER NOT NULL DEFAULT 0
-  CHECK (profile_public IN (0, 1));
+-- 1. Privacy setting. A missing row means public. The alias table is not
+--    used because accounts without an alias have no row there.
+CREATE TABLE IF NOT EXISTS contribution_profile_settings (
+  account_id      TEXT PRIMARY KEY,
+  profile_private INTEGER NOT NULL DEFAULT 0 CHECK (profile_private IN (0, 1)),
+  updated_at_ms   INTEGER NOT NULL
+);
 
 -- 2. Daily rollup, written in the same transaction as each ledger append.
 --    Amounts are TEXT bigints, as in the ledger.
@@ -200,14 +254,14 @@ CREATE TABLE IF NOT EXISTS contribution_daily_totals (
   day         INTEGER NOT NULL,         -- whole days since the Unix epoch, UTC
   search      TEXT    NOT NULL DEFAULT '0',
   validation  TEXT    NOT NULL DEFAULT '0',
-  ranges      INTEGER NOT NULL DEFAULT 0,
+  ranges      INTEGER NOT NULL DEFAULT 0,   -- ranges submitted that day, any status
   PRIMARY KEY (account_id, day)
 ) WITHOUT ROWID;
 
 -- 3. Per-account profile rows, built with the leaderboard snapshot and
 --    published atomically with it. Every contributing account gets a row
---    so a new opt-in, and the owner preview, work without waiting for a
---    refresh. Visibility is checked at read time, never stored here.
+--    so switching back to public, and the owner's view of a private
+--    profile, work without waiting for a refresh. Visibility is checked at read time, never stored here.
 CREATE TABLE IF NOT EXISTS contribution_profile_snapshot (
   account_id        TEXT PRIMARY KEY,
   revision          INTEGER NOT NULL,
@@ -218,8 +272,10 @@ CREATE TABLE IF NOT EXISTS contribution_profile_snapshot (
   validation        TEXT NOT NULL,
   recent_search     TEXT NOT NULL,
   recent_validation TEXT NOT NULL,
-  ranges            INTEGER NOT NULL,
-  recent_ranges     INTEGER NOT NULL,
+  ranges_validated  INTEGER NOT NULL,
+  ranges_checking   INTEGER NOT NULL,
+  ranges_review     INTEGER NOT NULL,
+  ranges_rejected   INTEGER NOT NULL,
   first_day         INTEGER NOT NULL,
   last_day          INTEGER NOT NULL
 );
@@ -235,19 +291,26 @@ CREATE TABLE IF NOT EXISTS contribution_profile_build (
 
 Notes:
 
-- `ranges` counts credit units that currently stand: non-adjustment ledger
-  events minus the ones fully reversed by an adjustment. Pin this definition
-  in tests (see Testing), because adjustments are the subtle case.
+- The four `ranges_*` counts use the same query and status mapping as
+  `accountContributionSummary` in `local-service.ts` (latest primary attempt
+  per range, grouped by validation state), summed across campaigns. The
+  `profiles` phase computes them per account, so the profile and `/account`
+  always agree for the same refresh. Pin the mapping in tests (see Testing).
+- The daily `ranges` column counts ranges submitted that day, whatever their
+  later status, so the weekly chart shows effort rather than outcomes.
 - Day and week buckets are computed from `occurred_at_ms` in UTC. Weeks start
   on Monday UTC. Weekly figures are summed from daily rows at read time.
 - **Backfill.** Existing ledger history is folded into the daily table by a
   resumable, rowid-cursor job that shares the snapshot refresh's per-run event
   budget. A meta flag records completion. Until it is complete, the profile
   endpoint answers 503 "not ready" rather than showing partial history.
-- The daily table is the only new write on the hot path. It is a single upsert
-  per credited event, inside the existing ledger transaction.
+- The daily table is the only new write on the hot path. Credit columns get
+  one upsert per credited event, inside the existing ledger transaction. The
+  `ranges` column gets one upsert when a primary result is received, inside
+  the existing submission transaction, because submission is not a ledger
+  event. The backfill derives past `ranges` from `validation_jobs`.
 - Retention: daily rows are kept for the life of the ledger. The API exposes
-  only 30 days and 26 weeks, which bounds response size.
+  at most 26 weeks, which bounds response size.
 
 ## Snapshot and rank pipeline
 
@@ -270,7 +333,7 @@ Consequences:
 - A profile's rank and totals always equal the leaderboard's for the same
   `refreshed_at_ms`. The page shows that timestamp ("As of ...").
 - Accounts outside the top N now have an exact rank, shown only on their own
-  public profile.
+  profile, and only when it is visible.
 - Cost is one extra ordered scan of the per-account build table per refresh,
   plus one row write per contributor. Both are bounded by contributor count,
   which is small for the local runtime.
@@ -286,9 +349,7 @@ numbers are reused.
 
 ```proto
 // Existing messages: new optional-by-default fields.
-message ContributionRow     { /* ... */ bool profile_public = 9; }
-message WinnerContributor   { /* ... */ bool profile_public = 4; }
-message AccountSessionResponse { /* ... */ bool profile_public = 8; }
+message AccountSessionResponse { /* ... */ bool profile_private = 8; }
 
 enum ActivityRecency {
   ACTIVITY_RECENCY_UNSPECIFIED = 0;
@@ -297,10 +358,14 @@ enum ActivityRecency {
   ACTIVITY_RECENCY_THIS_MONTH = 3;
   ACTIVITY_RECENCY_EARLIER = 4;
 }
-message ProfileDay  { uint32 day = 1;        // days since epoch, UTC
-                      ContributionTotals credit = 2; uint32 ranges = 3; }
 message ProfileWeek { uint32 week_start_day = 1;  // Monday, UTC
                       ContributionTotals credit = 2; uint32 ranges = 3; }
+message ProfileRangeStatus {
+  uint64 validated = 1 [jstype = JS_STRING];
+  uint64 being_checked = 2 [jstype = JS_STRING];
+  uint64 under_review = 3 [jstype = JS_STRING];
+  uint64 not_accepted = 4 [jstype = JS_STRING];
+}
 message ProfileFind {
   uint32 program_length = 1;
   string program = 2;
@@ -311,47 +376,49 @@ message ProfileFind {
   bool current_winner = 7;
   uint32 shared_with_others = 8;
 }
+// A private or suppressed profile, as seen by anyone but its owner, sets
+// only robohash_id and is_private = true. Every other field is left unset.
 message ContributorProfileResponse {
   uint64 snapshot_refreshed_at_ms = 1 [jstype = JS_STRING];
   string robohash_id = 2;
-  string alias = 3;
-  bool owner_preview = 4;                 // true only for a private profile seen by its owner
+  string alias = 3;                       // empty for an unnamed contributor
+  bool owner_view_of_private = 4;         // owner viewing their own private profile
+  bool is_private = 17;                   // private page: avatar only
   uint32 lifetime_rank = 5;
   uint32 ranked_contributors = 6;
   ContributionTotals lifetime = 7;
   ContributionTotals last_30_days = 8;
-  uint64 ranges_credited = 9 [jstype = JS_STRING];
-  uint32 ranges_last_30_days = 10;
+  ProfileRangeStatus ranges = 9;          // Q6
+  reserved 10;
   optional uint32 first_credit_year_month = 11;   // e.g. 202611
   ActivityRecency recency = 12;
-  repeated ProfileDay daily = 13;         // at most 30
+  reserved 13;                            // was daily detail (Q4)
   repeated ProfileWeek weekly = 14;       // at most 26
   repeated ProfileFind finds = 15;        // at most 16, one per length
   uint32 current_winner_count = 16;
 }
 
-message SetProfileVisibilityRequest  { bool public = 1; }
-message SetProfileVisibilityResponse { bool profile_public = 1; }
+message SetProfileVisibilityRequest  { bool make_private = 1; }
+message SetProfileVisibilityResponse { bool profile_private = 1; }
 ```
 
 Routes, registered in `server/http-api/routes/public.ts`:
 
 | Route | Auth | Behavior |
 | --- | --- | --- |
-| `GET /api/v1/contributors/:robohashId/profile` | None. A session cookie is read only to recognize the owner. | 200 profile when effectively public, or when the caller owns it (`owner_preview = true` if private). 404 `profile not found` otherwise. 400 for a malformed ID. 503 while the snapshot or backfill is not ready. |
-| `POST /api/v1/account/profile-visibility` | Signed-in account | Sets the flag. 409 if the account has no opted-in alias. Returns the effective state. |
+| `GET /api/v1/contributors/:robohashId/profile` | None. A session cookie is read only to recognize the owner. | 200 full profile when visible, or when the caller owns it and it is not suppressed (`owner_view_of_private = true` if private). 200 private page for private and suppressed profiles. 404 `profile not found` for unknown and deleted IDs. 400 for a malformed ID. 503 while the snapshot or backfill is not ready, except that the private page never waits on either. |
+| `POST /api/v1/account/profile-visibility` | Signed-in account | Sets the privacy setting. Returns the effective state, which stays private while the account is suppressed. |
 
 HTTP details:
 
 - `Cache-Control: private, no-cache` with an `ETag` derived from the snapshot
   revision and the visibility state. Shared caches must not retain a profile
-  after its owner withdraws consent.
-- The 404 body and status are identical for every non-visible case.
+  after its owner makes it private.
+- The private-page response is identical for private and suppressed
+  profiles. The 404 response is identical for unknown and deleted IDs.
 - Treat the alias as untrusted text, as Proposal 022 already requires, and
   validate the ID with the same UUID v4 pattern the web app uses.
-- I did not find a per-client rate limiter on the existing public routes.
-  Confirm before implementation; if none exists, add a simple limiter or rely
-  on edge limits, because this is an unauthenticated, ID-keyed read.
+- Rate limiting for this unauthenticated, ID-keyed read: see Q9.
 - `finds` come from `readAccount(accountId)`, which already honors
   suppression. A new `readPublicProfileFinds` wrapper adds `current_winner`
   (matching the tied current winners) and `shared_with_others` (contributor
@@ -374,10 +441,14 @@ Layout (desktop; one column on mobile):
 |           Contributing since November 2026                    |
 +----------------+----------------+----------------+-----------+
 | Rank           | Lifetime       | Last 30 days   | Ranges    |
-| #7 of 212      | 1,482 credits  | 96 credits     | 1,310     |
-|                | S 1,100 V 382  | S 70  V 26     |           |
+| #7 of 212      | 1,482 credits  | 96 credits     | 1,420     |
+|                | S 1,100 V 382  | S 70  V 26     | submitted |
 +----------------+----------------+----------------+-----------+
-| Activity (UTC)      [ 30 days | 26 weeks ]                    |
+| Ranges by status                                              |
+|  [=========== validated 1,310 ===========][chk 92][r 12][x 6] |
+|  Only validated ranges earn credit.                           |
++--------------------------------------------------------------+
+| Activity (UTC), last 26 weeks   [ Credit | Ranges ]           |
 |  ▁▂▂▅▇▃▁▁▂▆▇▇▅▂ ...        (data table available)             |
 +--------------------------------------------------------------+
 | Finds                                                         |
@@ -385,26 +456,35 @@ Layout (desktop; one column on mobile):
 |   9     | 312     | 3A…F       | Current winner  | Run ↗      |
 |   8     | 190     | 91…0       | Shared with 2   | Run ↗      |
 +--------------------------------------------------------------+
-| As of 20 Dec 2026, 13:40. Credit is earned by validated work. |
+| As of 20 Dec 2026, 13:40 UTC. Credit is earned by validated   |
+| work.                                                         |
 +--------------------------------------------------------------+
 ```
 
-States: loading; ready; **not found** ("This profile is private or does not
-exist", with a link to the leaderboard); not ready (snapshot or backfill
-pending, with retry); error (with retry). The owner preview adds a banner,
-"Only you can see this. Turn on public profile in Account to share it."
+An HTML mock-up of the public page, the private page and the owner's view
+accompanies this proposal: `ai-planning/contributor-profile-designs.html`.
+
+States: loading; ready; **private** (avatar in the usual frame and "This
+contributor has asked to keep their profile private.", with a link back to
+the leaderboard and nothing else); **not found** ("This profile does not
+exist"); not ready (snapshot or backfill pending, with retry); error (with
+retry). When the owner views their own private profile, the page adds a
+banner: "Your profile is private. Others see only your avatar. Make it
+public in Account."
 
 Entry points:
 
-- Leaderboard rows link the alias to the profile when `profile_public` is set.
-- Current-winner and winner lists link a contributor alias the same way, when
-  `WinnerContributor.profile_public` is set.
+- Every leaderboard row links its alias (or its avatar, for an unnamed row)
+  to the profile page.
+- Current-winner and winner lists link each contributor alias to the profile
+  page the same way.
 - The account menu and `/account` page gain "View my profile".
-- The alias settings card gains a separate checkbox, "Let anyone view my
-  contribution profile". It is disabled until an alias is saved and shown on
-  the leaderboard. Beside it, the card lists exactly what is shown and what is
-  not (the two lists above, in plain words), and states that turning off the
-  alias also turns off the profile.
+- `/account` gains a profile privacy card next to the alias settings, with a
+  checkbox, "Keep my profile private", unchecked by default. The card lists
+  exactly what a public profile shows and what it never shows (the two lists
+  above, in plain words), and says what a private page shows: only the
+  avatar and a short message. It states that the alias and this setting are
+  independent.
 - A "Copy link" button on the profile page. It copies the canonical URL.
 
 Accessibility and quality:
@@ -418,35 +498,40 @@ Accessibility and quality:
 
 ## Optional follow-up: compare with me
 
-When the viewer is signed in and has their own profile available, show a
+See Q8 for whether this ships in the first release. When the viewer is
+signed in and has their own profile available, show a
 "You" column next to the contributor's standing: rank gap, lifetime and
 30-day credit gap, and a shared chart axis. This needs no new server surface.
 The browser fetches the viewer's own profile through the same endpoint (the
 owner check already allows it) and computes the differences locally. Nothing
 about the viewer is ever sent to, or visible to, the profile's owner. If the
 viewer has no profile, the comparison can still use their private `/account`
-figures, because those never leave the browser.
+figures, because those never leave the browser. Comparison is never offered
+against a private profile, because there is nothing to compare.
 
 ## Security and abuse considerations
 
 - **Impersonation.** An alias such as "Administrator" has no special
   appearance, since the profile carries no role or trust marker. Moderation
   uses the existing suppression path, which now also withdraws the profile.
-- **Enumeration.** IDs are random UUIDs and misses are uniform 404s. Signed-in
-  owner recognition happens after, and never alters, the visible-to-everyone
-  decision.
+- **Enumeration.** IDs are random UUIDs. The private page tells a visitor
+  that an ID belongs to an account, which a 404 does not. That is acceptable
+  because the leaderboard already exposes these IDs for its listed
+  contributors, and an unlisted UUID cannot practically be guessed.
+  Signed-in owner recognition happens after, and never alters, the
+  decision about what everyone else sees.
 - **Scraping and aggregation.** Everything exposed is already public or is a
   net aggregate of public totals, so a scraper learns little beyond the
-  leaderboard, except per-day and per-week activity and the finds table.
-  That is why the consent is separate, and why timestamps are coarse and UTC.
-- **Stale caches.** Revocation correctness depends on `no-cache` plus the
-  live visibility check. A CDN or proxy in front of the app must honor it.
-- **Account deletion and merge.** Deletion removes the alias row and the
-  profile snapshot row, and the daily rows must be deleted or reassigned in
+  leaderboard, except weekly activity and the finds table. Because profiles
+  are public by default, activity is kept coarse and in UTC (see Q4 and
+  Q5), and public reads are rate-limited (Q9).
+- **Stale caches.** Making a profile private takes effect only through
+  `no-cache` plus the live visibility check. A CDN or proxy in front of the app must honor it.
+- **Account deletion and merge.** Deletion removes the alias row, the
+  privacy setting row and the profile snapshot row, and the daily rows must be deleted or reassigned in
   the same step as the ledger. Account merges (see
-  `account_merge_audit`) must move or sum the daily rows with the ledger and
-  keep the surviving account's consent flag, never the more permissive of the
-  two.
+  `account_merge_audit`) must move or sum the daily rows with the ledger. For
+  which privacy setting survives, see Q10.
 - **Data minimization.** The profile snapshot holds only aggregates already
   derivable from the ledger. It adds no new category of personal data.
 
@@ -455,39 +540,44 @@ figures, because those never leave the browser.
 Follow the unified workflow in Proposals 028 and 030.
 
 - **Store unit tests.** Daily upserts for search, validation and adjustments;
-  the standing-credit `ranges` definition, including a fully reversed unit;
+  the four range-status counts match `accountContributionSummary` for the
+  same account, including a range retried after rejection;
   backfill resumes after interruption and is idempotent; rank equals the
   leaderboard row for every account in the top N, including tied totals;
   accounts outside the top N get exact ranks; a stale-revision build is
   discarded; invalidation clears the profile tables.
-- **Visibility matrix.** For private, public, alias cleared, alias opt-out,
-  alias deleted, suppressed, and unknown ID, assert the status, body and
-  headers are identical across all non-visible cases and that the owner
-  preview works only for the owner. Assert the dependent-consent invariant:
-  alias off sets the flag to 0 and re-enabling the alias does not republish.
+- **Visibility matrix.** For public, private, suppressed, unnamed, alias
+  cleared, alias withdrawn, deleted, and unknown ID, assert the status, body
+  and headers. Private and suppressed must be byte-identical private pages
+  with no fields beyond `robohash_id` and `is_private`. Unknown and deleted
+  must be identical 404s. The owner's full view of a private profile must
+  work only for the owner. Assert that alias changes never change
+  `profile_private`.
 - **API contract.** Protobuf round trips, golden fixtures shared with the web
   tests (the pattern used for assigned-range fixtures), field bounds, content
   type, `ETag` and `Cache-Control`, and `X-Robots-Tag`.
 - **Web tests.** Controller validation rejects malformed profiles (bad
   decimals, over-long lists, a bad UUID, a control character in the alias);
-  view tests for every state; leaderboard link appears only when
-  `profile_public` is set and anonymous rows never link; the settings toggle
-  disabled states.
+  view tests for every state, including the private page and the owner
+  banner; every leaderboard row links, including unnamed rows; the privacy
+  card's copy and toggle.
 - **Migration test.** Start from a database created by the current schema and
-  verify every existing account is private after upgrade.
+  verify that every existing account is public after upgrade (Q1).
 - **Browser smoke.** Using the local HTTPS dev environment, sign in as two
-  seeded accounts, publish one profile, and view it from the other.
+  seeded accounts, view one's public profile from the other, make it
+  private, and confirm that the other now sees only the avatar page.
 
 ## Rollout
 
-1. **Data and consent.** Add the flag, daily table and backfill, the dependent
-   consent rules, the profile snapshot phase, and the store tests. No visible
+1. **Data and privacy.** Add the privacy setting table, the daily table and
+   backfill, the profile snapshot phase, and the store tests. No visible
    change; the endpoint is not registered yet.
 2. **API.** Add the read endpoint, the visibility endpoint, the new Protobuf
    fields, and their contract tests, behind a server option that defaults to
    off in production and on in development.
-3. **Web.** Add the route, view, settings toggle and links, and stories. Enable
-   the option once the privacy copy has been reviewed.
+3. **Web.** Add the route, the views (including the private page), the
+   privacy card, links, and stories. Enable the option once the privacy copy
+   has been reviewed.
 4. **Follow-ups.** Compare-with-me, `/u/:alias` redirects, and a native app
    link.
 
@@ -497,9 +587,18 @@ place.
 
 ## Alternatives considered
 
-- **Treat the alias opt-in as profile consent.** Simpler, but it publishes
-  history and a finds table for everyone who merely wanted a name on the
-  leaderboard, retroactively. Rejected.
+- **Private by default, with an explicit opt-in.** This was the original
+  draft. It is the most protective option, but most contributors would never
+  find the setting, so profiles would rarely exist and a leaderboard link
+  would usually dead-end. Rejected in favor of public by default with an easy
+  private setting.
+- **Tie profile visibility to the alias opt-in.** This would mean fewer
+  settings, but it couples two different choices: a contributor may want a
+  name without a history, or a history without a name. Rejected.
+- **Return 404 for private profiles.** This hides whether an ID is an
+  account, but every leaderboard row would then need to know whether to
+  link, and a link would vanish when its owner switched to private. A
+  minimal private page is friendlier and reveals only the avatar. Rejected.
 - **Compute profiles live from the ledger.** Avoids a snapshot table, but
   needs an index on `identity_key`, makes rank expensive for accounts outside
   the top N, and lets the profile disagree with the leaderboard between
@@ -516,28 +615,6 @@ place.
   leaderboard is already public. Rejected for now.
 - **Show the private receipt breakdown publicly.** Rejected as punitive and
   operational (see "Never public").
-
-## Open questions
-
-1. **One switch or two?** Recommendation: two, as proposed, with the profile
-   off by default.
-2. **Granularity of activity.** Recommendation: UTC days for 30 days and UTC
-   weeks for 26 weeks. Weekly-only would be more private and still answers
-   "how is B going".
-3. **Recency bucket versus last-active date.** Recommendation: bucket.
-4. **Is "ranges credited" the right volume measure?** It matches what credit
-   rewards. The private `/account` page's "candidate ranges processed" counts
-   submitted units, which includes work not yet validated, and the leaderboard
-   row reserves optional `processed_ranges` and `max_program_length` fields
-   that the public route does not currently fill. Decide which definition the
-   product should call "ranges", and use one name on every page.
-5. **Sign-in to view.** Recommendation: no sign-in, matching the leaderboard.
-6. **Compare-with-me in the first release.** Recommendation: no; ship the
-   profile first.
-7. **Per-client rate limiting** for unauthenticated ID-keyed reads, if none
-   exists today.
-8. **Account merge semantics** for the consent flag: recommendation is the
-   more restrictive of the two.
 
 ## Related proposals
 

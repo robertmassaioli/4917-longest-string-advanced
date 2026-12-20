@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>4917 · Contributor profile page design (Proposal 045)</title>
+  <style>
+    :root{color-scheme:dark;--bg:#07191e;--panel:#0c242a;--panel2:#102d33;--line:#244249;--line2:#1c3940;--ink:#f2f7f5;--muted:#a5b8b5;--dim:#78928f;--lime:#c5f36c;--aqua:#7be5d5;--amber:#f2c66d;--rose:#ff9f8f;--sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+    *{box-sizing:border-box}
+    body{margin:0;background:radial-gradient(ellipse at 72% -14%,#1c4143 0,transparent 38%),var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}
+    button{font:inherit;color:inherit;cursor:pointer}
+    a{color:inherit}
+    .page{width:min(1160px,calc(100% - 36px));margin:auto;padding-bottom:60px}
+    .masthead{display:flex;align-items:center;justify-content:space-between;padding:19px 0;border-bottom:1px solid var(--line)}
+    .brand{display:flex;align-items:center;gap:10px;font-size:12px;font-weight:800;letter-spacing:.02em}
+    .brand-icon{display:grid;place-items:center;width:33px;height:33px;border-radius:9px;background:var(--lime);color:#102019;font:800 11px var(--mono)}
+    .tag{padding:5px 9px;border:1px solid #456254;border-radius:99px;color:var(--lime);font:9px var(--mono);letter-spacing:.1em;text-transform:uppercase}
+    .kicker{margin:32px 0 7px;color:var(--aqua);font:10px var(--mono);letter-spacing:.16em;text-transform:uppercase}
+    h1{margin:0;font-size:clamp(30px,5vw,46px);letter-spacing:-.05em;line-height:1.06}
+    .intro{max-width:760px;margin:12px 0 20px;color:var(--muted);font-size:13px}
+    .intro strong{color:var(--ink)}
+    .toolbar{display:flex;justify-content:space-between;align-items:end;gap:16px;margin:24px 0 12px}
+    .choices{display:flex;gap:7px;flex-wrap:wrap}
+    .choice,.viewport-btn{border:1px solid var(--line);border-radius:8px;background:#0a2025;color:var(--muted)}
+    .choice{min-width:150px;padding:9px 12px;text-align:left}
+    .choice b{display:block;color:var(--ink);font-size:11px}
+    .choice small{display:block;margin-top:3px;color:var(--dim);font-size:10px}
+    .choice[aria-pressed=true],.viewport-btn[aria-pressed=true]{border-color:#6da99a;background:#123439;color:var(--lime)}
+    .view-switch{display:flex;gap:5px;padding:4px;border:1px solid var(--line);border-radius:9px;background:#081c21;white-space:nowrap}
+    .viewport-btn{padding:6px 10px;font-size:11px}
+    .summary{margin:5px 2px 14px;color:var(--muted);font-size:12px;max-width:820px}
+    .design{display:none}.design.active{display:block}
+
+    /* Mock app frame */
+    .preview{overflow:hidden;border:1px solid var(--line);border-radius:15px;background:#091e23;box-shadow:0 22px 60px #0004;transition:max-width .2s}
+    .mobile-mode .preview{max-width:400px;margin:auto}
+    .appbar{display:flex;align-items:center;gap:22px;min-height:62px;padding:11px 17px;border-bottom:1px solid var(--line);background:#0b2329}
+    .nav{display:flex;gap:5px;flex:1}
+    .nav a{padding:8px 9px;border-radius:6px;color:var(--muted);font-size:11px;text-decoration:none}
+    .nav a.active{background:#b8ec6215;color:var(--lime)}
+    .me{width:34px;height:34px;border-radius:30%;border:1px solid #759991;overflow:hidden;flex:none}
+    .mobile-mode .nav{display:none}.mobile-mode .brand-name{display:none}.mobile-mode .appbar{gap:10px}
+    .mobile-label{display:none;flex:1;color:var(--muted);font-size:11px}.mobile-mode .mobile-label{display:block}
+    .content{padding:22px 22px 30px;background:linear-gradient(130deg,#0c252a,#091d22)}
+    .mobile-mode .content{padding:16px 13px 24px}
+    .crumb{margin:0 0 14px;color:var(--dim);font-size:11px}
+    .crumb a{color:var(--aqua);text-decoration:none}
+
+    /* Squircle avatar: stand-in for the Meshvatar render (Proposal 043). */
+    .avatar{display:block;flex:none;border-radius:30%;border:1px solid #5f857d;background:#15383c;overflow:hidden}
+    .avatar svg{display:block;width:100%;height:100%}
+    .avatar.xl{width:88px;height:88px}
+    .avatar.xxl{width:120px;height:120px}
+    .mobile-mode .avatar.xl{width:64px;height:64px}
+
+    /* Profile header */
+    .banner{display:flex;gap:10px;align-items:flex-start;margin-bottom:14px;padding:11px 13px;border:1px solid #5d6f3d;border-radius:10px;background:#1d2a16;color:#e6f5c9;font-size:12px}
+    .banner b{color:var(--lime)}
+    .banner .glyph{flex:none;display:grid;place-items:center;width:22px;height:22px;border-radius:7px;background:#33461f;color:var(--lime);font-size:12px}
+    .banner a{color:var(--lime)}
+    .identity{display:flex;align-items:center;gap:18px;margin-bottom:18px}
+    .mobile-mode .identity{gap:13px;align-items:flex-start}
+    .identity h2{margin:0;font-size:28px;letter-spacing:-.04em;line-height:1.1;word-break:break-word}
+    .mobile-mode .identity h2{font-size:22px}
+    .identity h2.unnamed{color:var(--muted);font-style:italic;font-weight:600}
+    .identity .since{margin:4px 0 0;color:var(--muted);font-size:12px}
+    .identity .tools{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+    .mobile-mode .identity .tools{display:none}
+    .recency{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid #3d6a5f;border-radius:99px;color:var(--aqua);font-size:11px;white-space:nowrap}
+    .recency i{width:7px;height:7px;border-radius:50%;background:var(--aqua);box-shadow:0 0 0 3px #7be5d522}
+    .btn{display:inline-flex;align-items:center;gap:6px;padding:7px 11px;border:1px solid var(--line);border-radius:8px;background:#0e2a30;color:var(--ink);font-size:11px;text-decoration:none}
+    .btn:hover{border-color:#52736b}
+    .mobile-tools{display:none;gap:8px;margin:-6px 0 16px}
+    .mobile-mode .mobile-tools{display:flex}
+
+    /* Stat cards */
+    .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:12px}
+    .mobile-mode .stats{grid-template-columns:1fr 1fr}
+    .card{padding:14px;border:1px solid var(--line2);border-radius:11px;background:#0c242a}
+    .card .label{margin:0 0 6px;color:var(--dim);font:10px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+    .card .big{margin:0;font:600 24px/1.1 var(--mono);color:var(--lime);letter-spacing:-.02em}
+    .mobile-mode .card .big{font-size:20px}
+    .card .big small{font:12px var(--sans);color:var(--muted);letter-spacing:0}
+    .card .split{margin:6px 0 0;color:var(--muted);font-size:11px}
+    .card .split b{color:var(--ink);font-weight:600}
+
+    /* Range status bar */
+    .section{margin-top:12px;padding:16px;border:1px solid var(--line2);border-radius:11px;background:#0c242a}
+    .section-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+    .section-head h3{margin:0;font-size:15px;letter-spacing:-.02em}
+    .section-head p{margin:0;color:var(--dim);font-size:11px}
+    .bar{display:flex;height:14px;border-radius:7px;overflow:hidden;background:#0a1d21;gap:2px}
+    .bar span{display:block;min-width:4px}
+    .s-valid{background:var(--lime)}.s-check{background:var(--aqua)}.s-review{background:var(--amber)}.s-rej{background:var(--rose)}
+    .legend{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0 0;padding:0;list-style:none}
+    .mobile-mode .legend{grid-template-columns:1fr 1fr}
+    .legend li{display:flex;gap:9px;align-items:flex-start;padding:9px;border:1px solid #1a353b;border-radius:9px;background:#0a2025}
+    .legend .sw{flex:none;width:12px;height:12px;margin-top:3px;border-radius:3px}
+    .legend .sw.s-check{background:repeating-linear-gradient(45deg,var(--aqua) 0 3px,#4fb1a3 3px 5px)}
+    .legend .sw.s-review{background:repeating-linear-gradient(-45deg,var(--amber) 0 3px,#c49a45 3px 5px)}
+    .legend .sw.s-rej{background:repeating-linear-gradient(0deg,var(--rose) 0 3px,#c9766a 3px 5px)}
+    .legend b{display:block;font:600 15px var(--mono)}
+    .legend small{color:var(--muted);font-size:11px}
+    .bar .s-check{background:repeating-linear-gradient(45deg,var(--aqua) 0 3px,#4fb1a3 3px 5px)}
+    .bar .s-review{background:repeating-linear-gradient(-45deg,var(--amber) 0 3px,#c49a45 3px 5px)}
+    .bar .s-rej{background:repeating-linear-gradient(0deg,var(--rose) 0 3px,#c9766a 3px 5px)}
+    .note{margin:10px 0 0;color:var(--dim);font-size:11px}
+    .note b{color:var(--muted)}
+
+    /* Weekly chart */
+    .seg{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:8px;background:#081c21}
+    .seg button{padding:4px 9px;border:0;border-radius:6px;background:transparent;color:var(--muted);font-size:11px}
+    .seg button[aria-pressed=true]{background:#123439;color:var(--lime)}
+    .chart{display:flex;align-items:flex-end;gap:3px;height:120px;padding:0 0 0 30px;position:relative;border-bottom:1px solid var(--line)}
+    .chart::before{content:attr(data-max);position:absolute;left:0;top:-4px;color:var(--dim);font:9px var(--mono)}
+    .chart::after{content:"0";position:absolute;left:0;bottom:-2px;color:var(--dim);font:9px var(--mono)}
+    .chart .col{flex:1;border-radius:3px 3px 0 0;background:linear-gradient(180deg,var(--lime),#8fbf43);min-height:2px;position:relative}
+    .chart.ranges .col{background:linear-gradient(180deg,var(--aqua),#45a597)}
+    .chart .col:hover{outline:1px solid var(--ink)}
+    .chart .col.zero{background:#1c3940}
+    .axis{display:flex;justify-content:space-between;padding:6px 0 0 30px;color:var(--dim);font:9px var(--mono)}
+    .chart-summary{margin:10px 0 0;color:var(--muted);font-size:11px}
+    details{margin-top:8px}
+    summary{color:var(--aqua);font-size:11px;cursor:pointer}
+    .tbl{width:100%;margin-top:8px;border-collapse:collapse;font-size:11px}
+    .tbl th,.tbl td{padding:6px 8px;border-bottom:1px solid #1a353b;text-align:left}
+    .tbl th{color:var(--dim);font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;font-weight:400}
+    .tbl td.num{font-family:var(--mono);text-align:right}
+    .tbl th.num{text-align:right}
+
+    /* Finds */
+    .finds td code{color:var(--aqua);font:11px var(--mono)}
+    .pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:10px;white-space:nowrap}
+    .pill.win{background:#c5f36c22;color:var(--lime);border:1px solid #6d8f38}
+    .pill.shared{background:#7be5d514;color:var(--aqua);border:1px solid #3d6a5f}
+    .pill.best{background:#ffffff0a;color:var(--muted);border:1px solid var(--line)}
+    .run{color:var(--aqua);text-decoration:none;white-space:nowrap}
+    .mobile-mode .finds .hide-m{display:none}
+
+    .foot{margin:16px 2px 0;color:var(--dim);font-size:11px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+
+    /* Private page */
+    .private{display:grid;place-items:center;text-align:center;min-height:430px;padding:30px 16px}
+    .private .avatar{margin:0 auto 18px}
+    .private h2{margin:0;font-size:20px;letter-spacing:-.03em}
+    .private p{margin:8px auto 0;max-width:380px;color:var(--muted);font-size:12px}
+    .private .btn{margin-top:20px}
+
+    /* Account privacy card */
+    .acct-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    .mobile-mode .acct-grid{grid-template-columns:1fr}
+    .acct-card{padding:16px;border:1px solid var(--line2);border-radius:11px;background:#0c242a}
+    .acct-card h3{margin:0 0 4px;font-size:15px}
+    .acct-card > p{margin:0 0 12px;color:var(--muted);font-size:12px}
+    .toggle{display:flex;gap:12px;align-items:flex-start;padding:12px;border:1px solid #2a4a50;border-radius:10px;background:#0a2025;cursor:pointer}
+    .toggle input{position:absolute;opacity:0;pointer-events:none}
+    .switch{flex:none;width:38px;height:22px;border-radius:99px;background:#24434a;position:relative;transition:background .15s;margin-top:1px}
+    .switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#cfe0dc;transition:left .15s}
+    .toggle input:checked + .switch{background:#6d8f38}
+    .toggle input:checked + .switch::after{left:19px;background:var(--lime)}
+    .toggle input:focus-visible + .switch{outline:2px solid var(--aqua);outline-offset:2px}
+    .toggle b{display:block;font-size:13px}
+    .toggle small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+    .lists{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+    .mobile-mode .lists{grid-template-columns:1fr}
+    .lists h4{margin:0 0 6px;color:var(--dim);font:10px var(--mono);letter-spacing:.1em;text-transform:uppercase;font-weight:400}
+    .lists ul{margin:0;padding-left:16px;color:var(--muted);font-size:11px}
+    .lists li{margin:2px 0}
+    .state-line{margin:12px 0 0;padding:9px 11px;border-radius:8px;background:#0a2025;border:1px dashed #2c4b51;color:var(--muted);font-size:11px}
+    .state-line b{color:var(--ink)}
+    .field{display:flex;gap:8px;margin-top:4px}
+    .field input{flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#081c21;color:var(--ink);font:12px var(--sans)}
+
+    .notes{margin-top:26px;padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:#0a2025}
+    .notes h2{margin:0 0 8px;font-size:15px}
+    .notes ul{margin:0;padding-left:18px;color:var(--muted);font-size:12px}
+    .notes li{margin:4px 0}
+    .notes code{color:var(--aqua);font:11px var(--mono)}
+
+    @media(max-width:700px){.page{width:calc(100% - 22px)}.toolbar{flex-direction:column;align-items:stretch}.choice{min-width:0;flex:1 1 45%}.view-switch{align-self:flex-start}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="masthead"><div class="brand"><span class="brand-icon">49</span><span>4917 · Search volunteers</span></div><span class="tag">Proposal 045 · design</span></header>
+    <p class="kicker">Contributor profiles</p>
+    <h1>See how another volunteer is going</h1>
+    <p class="intro">Every contributor gets a page at <strong>/contributors/:robohashId</strong>. Profiles are <strong>public by default</strong>. A contributor can make theirs private, and then everyone else sees only the avatar and one sentence. Use the buttons to switch between the five states, and between desktop and mobile. The avatars here are simple stand-ins for the real Meshvatar renders, in the same rounded-square frame. All figures are made up.</p>
+
+    <div class="toolbar">
+      <div class="choices" role="group" aria-label="Choose a page state">
+        <button class="choice" aria-pressed="true" data-design="d1"><b>01 · Public profile</b><small>Default, named contributor</small></button>
+        <button class="choice" aria-pressed="false" data-design="d2"><b>02 · Unnamed contributor</b><small>Public, no alias (Q2)</small></button>
+        <button class="choice" aria-pressed="false" data-design="d3"><b>03 · Private page</b><small>What visitors see (Q3)</small></button>
+        <button class="choice" aria-pressed="false" data-design="d4"><b>04 · Owner, private</b><small>Your own private profile</small></button>
+        <button class="choice" aria-pressed="false" data-design="d5"><b>05 · Account setting</b><small>Privacy card on /account</small></button>
+      </div>
+      <div class="view-switch" role="group" aria-label="Preview viewport">
+        <button class="viewport-btn" aria-pressed="true" data-view="desktop">Desktop</button>
+        <button class="viewport-btn" aria-pressed="false" data-view="mobile">Mobile</button>
+      </div>
+    </div>
+
+    <div id="stage">
+
+    <!-- 01 Public profile -->
+    <section class="design active" id="d1" aria-label="Public profile">
+      <p class="summary">The default page. The header shows identity and a rough "last active" period (Q5). The four cards match the leaderboard for the same snapshot. Ranges count every submission, broken down by status (Q6). Activity is shown by UTC week only (Q4).</p>
+      <div class="frame" data-profile="named"></div>
+    </section>
+
+    <!-- 02 Unnamed -->
+    <section class="design" id="d2" aria-label="Unnamed contributor">
+      <p class="summary">A contributor who never chose an alias still gets a full public profile (Q2). "Unnamed contributor" replaces the alias, and the avatar is the only identifier. This matches the leaderboard's "No alias selected" rows, which now link here.</p>
+      <div class="frame" data-profile="unnamed"></div>
+    </section>
+
+    <!-- 03 Private page -->
+    <section class="design" id="d3" aria-label="Private page">
+      <p class="summary">What anyone else sees when a profile is private, or when an account is suppressed. The two are identical, so moderation is not visible. The page shows no alias (Q3), rank, totals, dates, activity or finds, and the API response for it carries only the avatar seed and a private marker.</p>
+      <div class="preview">
+        <div class="appbar" data-appbar></div>
+        <div class="content">
+          <p class="crumb"><a href="#">Leaderboard</a> › Contributor</p>
+          <div class="private">
+            <div>
+              <span class="avatar xxl" data-seed="5b0e7c12-a4f9-4c3e-8d61-0f2b9e7a4c33"></span>
+              <h2>This contributor has asked to keep their profile private.</h2>
+              <a class="btn" href="#">← Back to the leaderboard</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 Owner view of private -->
+    <section class="design" id="d4" aria-label="Owner view of a private profile">
+      <p class="summary">The owner of a private profile still sees everything, with a banner explaining what others see and a link to change it. This doubles as the preview a contributor uses before switching back to public. "Copy link" is hidden while the profile is private, because the link would only show the private page.</p>
+      <div class="frame" data-profile="owner"></div>
+    </section>
+
+    <!-- 05 Account card -->
+    <section class="design" id="d5" aria-label="Account privacy setting">
+      <p class="summary">On <strong>/account</strong> the profile setting sits beside the alias settings, as a separate choice. It is off (public) by default. The card lists, in plain words, what a public profile shows, what it never shows, and what a private page shows. Try the switch.</p>
+      <div class="preview">
+        <div class="appbar" data-appbar></div>
+        <div class="content">
+          <p class="crumb"><a href="#">Account</a> › Public identity</p>
+          <div class="acct-grid">
+            <div class="acct-card">
+              <h3>Leaderboard alias</h3>
+              <p>The name shown next to your avatar on the leaderboard and your profile.</p>
+              <div class="field"><input value="nibble-wrangler" aria-label="Alias"><button class="btn">Save</button></div>
+              <p class="state-line">Changing or removing your alias does not change whether your profile is public.</p>
+            </div>
+            <div class="acct-card">
+              <h3>Contribution profile</h3>
+              <p>Anyone can see your profile unless you keep it private. <a href="#" style="color:var(--aqua)">View my profile</a></p>
+              <label class="toggle"><input type="checkbox" id="private-toggle"><span class="switch" aria-hidden="true"></span><span><b>Keep my profile private</b><small>Others will see only your avatar and a short message. You can change this at any time, and it takes effect immediately.</small></span></label>
+              <p class="state-line" id="private-state" role="status"><b>Your profile is public.</b> Anyone with the link can see it.</p>
+              <div class="lists">
+                <div><h4>A public profile shows</h4><ul><li>Your alias and avatar</li><li>Rank, and credit for all time and the last 30 days</li><li>Ranges submitted, by status</li><li>Weekly activity (UTC) for 26 weeks</li><li>Your best program per length</li><li>The month you started, and roughly when you were last active</li></ul></div>
+                <div><h4>It never shows</h4><ul><li>Email, name, or how you sign in</li><li>Reliability, trust or role</li><li>Individual ranges, or why one was not accepted</li><li>Exact times, your devices, or run settings</li><li>Who else shared a find</li></ul></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    </div>
+
+    <section class="notes" aria-label="Design notes">
+      <h2>Design notes</h2>
+      <ul>
+        <li>Range statuses use both color and pattern (solid, diagonal, reverse diagonal, horizontal), and every status has a number and a label, so nothing relies on color alone.</li>
+        <li>The weekly chart has a one-line text summary and a "Show as table" data table. Its axis is labelled UTC. Hovering a bar shows its week and value.</li>
+        <li>On mobile, the four cards become a 2 × 2 grid, the legend becomes two columns, and the Run column in Finds stays visible while the semantics column is hidden.</li>
+        <li>Co-credited finds show a count ("Shared with 2 others"), never the other contributors' aliases.</li>
+        <li>The footer gives the snapshot time in UTC, so the page matches the leaderboard row for the same refresh.</li>
+        <li>Not shown: not-found, not-ready (with retry) and error states. They reuse the private page's centered layout with different copy and no avatar.</li>
+      </ul>
+    </section>
+  </main>
+
+  <template id="appbar-tpl">
+    <div class="brand"><span class="brand-icon">49</span><span class="brand-name">Search volunteers</span></div>
+    <nav class="nav"><a href="#">Campaign</a><a href="#">Run</a><a class="active" href="#">Leaderboard</a><a href="#">Emulator</a></nav>
+    <span class="mobile-label">Contributor</span>
+    <span class="me" data-seed="0c9d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f"></span>
+  </template>
+
+  <script>
+    // Deterministic stand-in avatar (a simple geometric face) derived from a UUID seed.
+    function hash(str){let h=2166136261;for(const c of str){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return h>>>0}
+    function avatarSvg(seed){
+      let h=hash(seed);const r=()=>{h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;return h/4294967296};
+      const hues=[160,175,190,80,95,40,20,200,260,300];const hue=hues[Math.floor(r()*hues.length)];
+      const bg=`hsl(${hue} 35% 22%)`,body=`hsl(${hue} 55% ${55+r()*15}%)`,accent=`hsl(${(hue+150)%360} 70% 70%)`;
+      const eyeY=40+r()*6,eyeGap=12+r()*6,eyeR=4+r()*3,mouthW=12+r()*14,antenna=r()>.45;
+      const head=r()>.5?`<rect x="22" y="24" width="56" height="50" rx="${8+r()*14}" fill="${body}"/>`:`<path d="M50 22 L80 44 L74 76 L26 76 L20 44 Z" fill="${body}"/>`;
+      return `<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${bg}"/>
+        ${antenna?`<line x1="50" y1="24" x2="50" y2="12" stroke="${body}" stroke-width="3"/><circle cx="50" cy="11" r="4" fill="${accent}"/>`:""}
+        ${head}<rect x="30" y="76" width="40" height="24" rx="6" fill="${body}" opacity=".75"/>
+        <circle cx="${50-eyeGap}" cy="${eyeY}" r="${eyeR}" fill="#0b1d20"/><circle cx="${50+eyeGap}" cy="${eyeY}" r="${eyeR}" fill="#0b1d20"/>
+        <circle cx="${50-eyeGap+1}" cy="${eyeY-1}" r="1.4" fill="${accent}"/><circle cx="${50+eyeGap+1}" cy="${eyeY-1}" r="1.4" fill="${accent}"/>
+        <rect x="${50-mouthW/2}" y="60" width="${mouthW}" height="4" rx="2" fill="#0b1d20"/></svg>`;
+    }
+
+    const profiles={
+      named:{seed:"8a3f61d2-77c4-4b19-a0e5-3c9d2b4f1e70",alias:"nibble-wrangler",since:"November 2026",recency:"Active this week",
+        rank:7,of:212,life:[1100,382],recent:[70,26],ranges:[1310,92,12,6],weeks:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4,18,42,66,51,88,120,96],wranges:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,20,44,81,63,102,140,118],
+        finds:[[9,"312","3A07F2C914E5B6D8","win",0],[8,"190","91C4E0A3B27D50F6","shared",2],[7,"118","2E9D04B7C1F6A5E3","best",0],[6,"64","5F1A8C3E09D7B24C","shared",4]]},
+      unnamed:{seed:"e41b07c9-3d26-4f8a-9b15-62ac0d7e85f3",alias:null,since:"December 2026",recency:"Active today",
+        rank:48,of:212,life:[211,40],recent:[211,40],ranges:[198,31,0,2],weeks:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,63,188],wranges:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,58,173],
+        finds:[[7,"102","7B3E1D9A04C6F25E","best",0]]},
+    };
+    profiles.owner={...profiles.named,seed:"0c9d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f",alias:"quiet-carry-flag",recency:"Active today",rank:23,life:[512,140],recent:[96,30],ranges:[601,40,3,1],owner:true,
+      weeks:[0,0,0,0,0,0,0,0,0,0,0,0,10,22,30,28,35,40,22,18,31,44,40,52,70,62],wranges:[0,0,0,0,0,0,0,0,0,0,0,0,12,25,33,30,40,41,26,20,33,48,45,57,75,70],
+      finds:[[8,"174","4C2B9E07A1D3F658","shared",1],[7,"118","2E9D04B7C1F6A5E3","shared",3]]};
+
+    const fmt=n=>n.toLocaleString("en-AU");
+    const weekStart=i=>{const d=new Date(Date.UTC(2026,11,14));d.setUTCDate(d.getUTCDate()-7*(25-i));return d.toLocaleDateString("en-AU",{day:"numeric",month:"short",timeZone:"UTC"})};
+
+    function chartHtml(values,kind){
+      const max=Math.max(...values,1);const total=values.reduce((a,b)=>a+b,0);const active=values.filter(v=>v>0).length;
+      const peak=values.indexOf(Math.max(...values));
+      const cols=values.map((v,i)=>`<span class="col${v?"":" zero"}" style="height:${v?Math.max(4,v/max*100):2}%" title="Week of ${weekStart(i)}: ${fmt(v)} ${kind}"></span>`).join("");
+      const rows=values.map((v,i)=>v?`<tr><td>${weekStart(i)}</td><td class="num">${fmt(v)}</td></tr>`:"").filter(Boolean).reverse().join("");
+      return `<div class="chart ${kind==="ranges"?"ranges":""}" data-max="${fmt(max)}" role="img" aria-label="Weekly ${kind}, last 26 weeks">${cols}</div>
+        <div class="axis"><span>${weekStart(0)}</span><span>${weekStart(13)}</span><span>${weekStart(25)}</span></div>
+        <p class="chart-summary">${fmt(total)} ${kind} over ${active} active ${active===1?"week":"weeks"} in the last 26. Busiest: week of ${weekStart(peak)} (${fmt(values[peak])}).</p>
+        <details><summary>Show as table</summary><table class="tbl"><thead><tr><th>Week starting (Mon, UTC)</th><th class="num">${kind==="ranges"?"Ranges":"Credit"}</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    }
+
+    function profileHtml(p){
+      const total=p.ranges.reduce((a,b)=>a+b,0);const pct=v=>(v/total*100).toFixed(2);
+      const name=p.alias?`<h2>${p.alias}</h2>`:`<h2 class="unnamed">Unnamed contributor</h2>`;
+      const banner=p.owner?`<div class="banner" role="note"><span class="glyph">◐</span><div><b>Your profile is private.</b> Others see only your avatar and "This contributor has asked to keep their profile private." <a href="#">Make it public in Account</a></div></div>`:"";
+      const copy=p.owner?`<a class="btn" href="#">Profile settings</a>`:`<button class="btn" type="button">⧉ Copy link</button>`;
+      const lifeT=p.life[0]+p.life[1],recT=p.recent[0]+p.recent[1];
+      const winners=p.finds.filter(f=>f[3]==="win").length;
+      const findRows=p.finds.map(([len,out,prog,st,n])=>`<tr><td class="num">${len}</td><td class="num">${out}</td><td><code>${prog.slice(0,len)}</code></td><td class="hide-m">r2</td><td>${st==="win"?'<span class="pill win">★ Current winner</span>':st==="shared"?`<span class="pill shared">Shared with ${n} ${n===1?"other":"others"}</span>`:'<span class="pill best">Personal best</span>'}</td><td><a class="run" href="#">Run ↗</a></td></tr>`).join("");
+      return `<div class="preview"><div class="appbar" data-appbar></div><div class="content">
+        <p class="crumb"><a href="#">Leaderboard</a> › ${p.alias??"Unnamed contributor"}</p>
+        ${banner}
+        <div class="identity">
+          <span class="avatar xl" data-seed="${p.seed}"></span>
+          <div>${name}<p class="since">Contributing since ${p.since} · <span class="recency"><i></i>${p.recency}</span></p></div>
+          <div class="tools">${copy}</div>
+        </div>
+        <div class="mobile-tools">${copy}</div>
+        <div class="stats">
+          <div class="card"><p class="label">Rank</p><p class="big">#${p.rank} <small>of ${p.of}</small></p><p class="split">By lifetime credit</p></div>
+          <div class="card"><p class="label">Lifetime credit</p><p class="big">${fmt(lifeT)}</p><p class="split">Search <b>${fmt(p.life[0])}</b> · Validation <b>${fmt(p.life[1])}</b></p></div>
+          <div class="card"><p class="label">Last 30 days</p><p class="big">${fmt(recT)}</p><p class="split">Search <b>${fmt(p.recent[0])}</b> · Validation <b>${fmt(p.recent[1])}</b></p></div>
+          <div class="card"><p class="label">Ranges</p><p class="big">${fmt(total)}</p><p class="split">submitted, all statuses</p></div>
+        </div>
+        <section class="section" aria-labelledby="rs-${p.seed}">
+          <div class="section-head"><h3 id="rs-${p.seed}">Ranges by status</h3><p>${fmt(total)} submitted</p></div>
+          <div class="bar" role="img" aria-label="${fmt(p.ranges[0])} validated, ${fmt(p.ranges[1])} being checked, ${fmt(p.ranges[2])} under review, ${fmt(p.ranges[3])} not accepted">
+            ${p.ranges[0]?`<span class="s-valid" style="flex:${pct(p.ranges[0])}"></span>`:""}${p.ranges[1]?`<span class="s-check" style="flex:${pct(p.ranges[1])}"></span>`:""}${p.ranges[2]?`<span class="s-review" style="flex:${pct(p.ranges[2])}"></span>`:""}${p.ranges[3]?`<span class="s-rej" style="flex:${pct(p.ranges[3])}"></span>`:""}
+          </div>
+          <ul class="legend">
+            <li><span class="sw s-valid"></span><span><b>${fmt(p.ranges[0])}</b><small>Validated</small></span></li>
+            <li><span class="sw s-check"></span><span><b>${fmt(p.ranges[1])}</b><small>Being checked</small></span></li>
+            <li><span class="sw s-review"></span><span><b>${fmt(p.ranges[2])}</b><small>Under review</small></span></li>
+            <li><span class="sw s-rej"></span><span><b>${fmt(p.ranges[3])}</b><small>Not accepted</small></span></li>
+          </ul>
+          <p class="note"><b>Only validated ranges earn credit.</b></p>
+        </section>
+        <section class="section" aria-labelledby="act-${p.seed}">
+          <div class="section-head"><h3 id="act-${p.seed}">Weekly activity <span style="color:var(--dim);font-weight:400;font-size:12px">· UTC, last 26 weeks</span></h3>
+            <div class="seg" role="group" aria-label="Chart measure"><button aria-pressed="true" data-kind="credit">Credit</button><button aria-pressed="false" data-kind="ranges">Ranges</button></div></div>
+          <div class="chart-slot" data-credit='${JSON.stringify(p.weeks)}' data-ranges='${JSON.stringify(p.wranges)}'>${chartHtml(p.weeks,"credit")}</div>
+        </section>
+        <section class="section" aria-labelledby="finds-${p.seed}">
+          <div class="section-head"><h3 id="finds-${p.seed}">Finds</h3><p>Best program per length${winners?` · ${winners} current ${winners===1?"winner":"winners"}`:""}</p></div>
+          <table class="tbl finds"><thead><tr><th class="num">Length</th><th class="num">Output</th><th>Program</th><th class="hide-m">Semantics</th><th>Status</th><th></th></tr></thead><tbody>${findRows}</tbody></table>
+        </section>
+        <p class="foot"><span>As of 20 Dec 2026, 13:40 UTC · matches the leaderboard snapshot</span><span>Credit is earned by validated search and validation work.</span></p>
+      </div></div>`;
+    }
+
+    document.querySelectorAll(".frame").forEach(f=>f.innerHTML=profileHtml(profiles[f.dataset.profile]));
+    const tpl=document.getElementById("appbar-tpl");
+    document.querySelectorAll("[data-appbar]").forEach(a=>a.appendChild(tpl.content.cloneNode(true)));
+    document.querySelectorAll("[data-seed]").forEach(el=>el.innerHTML=avatarSvg(el.dataset.seed));
+
+    document.querySelectorAll(".seg").forEach(seg=>seg.addEventListener("click",e=>{
+      const b=e.target.closest("button");if(!b)return;
+      seg.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+      const slot=seg.closest(".section").querySelector(".chart-slot");
+      slot.innerHTML=chartHtml(JSON.parse(slot.dataset[b.dataset.kind]),b.dataset.kind);
+    }));
+
+    document.querySelectorAll(".choice").forEach(b=>b.addEventListener("click",()=>{
+      document.querySelectorAll(".choice").forEach(x=>x.setAttribute("aria-pressed",x===b));
+      document.querySelectorAll(".design").forEach(d=>d.classList.toggle("active",d.id===b.dataset.design));
+    }));
+    document.querySelectorAll(".viewport-btn").forEach(b=>b.addEventListener("click",()=>{
+      document.querySelectorAll(".viewport-btn").forEach(x=>x.setAttribute("aria-pressed",x===b));
+      document.getElementById("stage").classList.toggle("mobile-mode",b.dataset.view==="mobile");
+    }));
+
+    const t=document.getElementById("private-toggle"),s=document.getElementById("private-state");
+    t.addEventListener("change",()=>{s.innerHTML=t.checked?"<b>Your profile is private.</b> Others see only your avatar and a short message.":"<b>Your profile is public.</b> Anyone with the link can see it."});
+  </script>
+</body>
+</html>
