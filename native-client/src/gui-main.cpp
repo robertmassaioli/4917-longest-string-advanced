@@ -150,11 +150,21 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
-        const QRectF plot = QRectF(rect()).adjusted(68, 12, -12, -44);
+        const QRectF plot = QRectF(rect()).adjusted(68, 24, -12, -54);
         const qint64 now = nowMs_ > 0 ? nowMs_ : QDateTime::currentMSecsSinceEpoch();
         const qint64 start = startedAtMs_ > 0 ? startedAtMs_ : samples_.empty() ? now : samples_.front().first;
         const qint64 eta = estimatedAtMs_;
         const qint64 end = qMax(now + 300'000, eta > start ? eta + 300'000 : now + 300'000);
+        const qint64 span = qMax<qint64>(1, end - start);
+        const qint64 targetTickInterval = span / 5;
+        qint64 tickInterval = 60'000;
+        for (const qint64 candidate : {60'000LL, 120'000LL, 300'000LL, 600'000LL, 900'000LL,
+                                      1'800'000LL, 3'600'000LL, 7'200'000LL, 10'800'000LL,
+                                      21'600'000LL, 43'200'000LL, 86'400'000LL, 172'800'000LL,
+                                      432'000'000LL, 604'800'000LL, 1'209'600'000LL, 2'592'000'000LL}) {
+            tickInterval = candidate;
+            if (candidate >= targetTickInterval) break;
+        }
         const qint64 total = totalCandidates_ > 0 ? totalCandidates_ : samples_.empty() ? 1 : qMax<qint64>(1, samples_.back().second);
         const auto xFor = [&](qint64 timestamp) {
             return plot.left() + plot.width() * static_cast<qreal>(timestamp - start) / static_cast<qreal>(qMax<qint64>(1, end - start));
@@ -175,6 +185,37 @@ protected:
             p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
             p.setPen(QColor("#6f9292"));
         }
+
+        const bool spansMultipleDays = span >= 24LL * 60 * 60 * 1000;
+        const auto timeLabel = [spansMultipleDays](qint64 timestamp) {
+            return QDateTime::fromMSecsSinceEpoch(timestamp).toLocalTime().toString(
+                spansMultipleDays ? QStringLiteral("d MMM h:mm AP") : QStringLiteral("h:mm AP"));
+        };
+        p.setPen(QPen(QColor("#25444a"), 1));
+        p.drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()));
+        const qreal endX = xFor(end);
+        const QString endLabel = QStringLiteral("ETA +5m %1").arg(timeLabel(end));
+        const qreal endLabelWidth = QFontMetricsF(p.font()).horizontalAdvance(endLabel) + 12;
+        qreal previousLabelRight = plot.left() - 8;
+        for (qint64 timestamp = start, index = 0; timestamp < end; timestamp = start + ++index * tickInterval) {
+            const qreal x = xFor(timestamp);
+            p.setPen(QPen(QColor("#1b3b40"), 1, Qt::DashLine));
+            if (timestamp > start) p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+            p.setPen(QPen(QColor("#6f9292"), 1));
+            p.drawLine(QPointF(x, plot.bottom()), QPointF(x, plot.bottom() + 4));
+            const QString text = timeLabel(timestamp);
+            const qreal labelWidth = QFontMetricsF(p.font()).horizontalAdvance(text) + 10;
+            const qreal labelX = qMax(plot.left(), x - labelWidth / 2);
+            if (labelX >= previousLabelRight + 8 && labelX + labelWidth <= plot.right()) {
+                p.setPen(QColor("#8ba8a7"));
+                p.drawText(QRectF(labelX, plot.bottom() + 7, labelWidth, 18), Qt::AlignHCenter | Qt::AlignVCenter, text);
+                previousLabelRight = labelX + labelWidth;
+            }
+        }
+        p.setPen(QPen(QColor("#6f9292"), 1));
+        p.drawLine(QPointF(endX, plot.bottom()), QPointF(endX, plot.bottom() + 4));
+        p.setPen(QColor("#8ba8a7"));
+        p.drawText(QRectF(endX - endLabelWidth, plot.bottom() + 25, endLabelWidth, 18), Qt::AlignRight | Qt::AlignVCenter, endLabel);
 
         p.save(); p.setClipRect(plot);
         if (now > start) {
@@ -216,18 +257,19 @@ protected:
         p.restore();
 
         p.setPen(QColor("#6f9292"));
-        const QString startedLabel = QStringLiteral("Started %1").arg(QDateTime::fromMSecsSinceEpoch(start).toLocalTime().toString(QStringLiteral("h:mm AP")));
-        p.drawText(QRectF(plot.left(), plot.bottom() + 6, 100, 16), Qt::AlignLeft, startedLabel);
         const qreal nowX = xFor(now);
-        p.drawText(QRectF(nowX - 25, plot.bottom() + 6, 50, 16), Qt::AlignHCenter, QStringLiteral("Now"));
+        const auto drawTopLabel = [&](qreal x, const QString &text, const QColor &color) {
+            constexpr qreal labelWidth = 112;
+            const qreal left = qBound(plot.left(), x - labelWidth / 2, plot.right() - labelWidth);
+            p.setPen(color);
+            p.drawText(QRectF(left, 2, labelWidth, 18), Qt::AlignHCenter | Qt::AlignVCenter, text);
+        };
+        drawTopLabel(nowX, QStringLiteral("Now · %1").arg(timeLabel(now)), QColor(kTeal));
         if (eta > 0) {
             const qreal etaX = xFor(eta);
             p.setPen(QColor("#ffd166"));
-            p.drawText(QRectF(etaX - 28, plot.bottom() + 6, 56, 16), Qt::AlignHCenter, QStringLiteral("ETA"));
-            p.setPen(QColor("#6f9292"));
+            drawTopLabel(etaX, QStringLiteral("ETA · %1").arg(timeLabel(eta)), QColor("#ffd166"));
         }
-        p.drawText(QRectF(plot.right() - 65, plot.bottom() + 6, 65, 16), Qt::AlignRight,
-          eta > 0 ? QStringLiteral("ETA + 5m") : QStringLiteral("Future"));
         if (samples_.size() < 2) {
             p.setPen(QColor("#a0b8b7"));
             p.drawText(plot, Qt::AlignCenter, QStringLiteral("Collecting full-range progress samples…"));
