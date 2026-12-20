@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { createSiteController } from "./controllers/site-controller.js";
 import { createRunController } from "./controllers/run-controller.js";
 import { AppStyles } from "./app-styles.jsx";
 import { AccountPageView, AppShell, CampaignPageView, DevicePerformancePageView, GeneralizationPageView, LeaderboardPageView, LiveRunPageView, LoginPageView, RunConfigurationView, RunPreflightView, ProgramEmulatorPageView } from "./views.jsx";
 import { AdminPageView, loadAdminOverview } from "./admin-pages.jsx";
+import { ContributorProfilePageView } from "./contributor-profile.jsx";
 import { planCandidateBatch } from "../../candidate-batch-planner.js";
 import { buildRunConfiguration } from "../../run-configuration.js";
 import { readSavedRunConfiguration } from "../../run-configuration-storage.js";
@@ -13,6 +14,14 @@ import { isWithinLocalSchedule } from "../../run-schedule.js";
 
 function useSiteController(controller) {
   return useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+}
+
+function ContributorProfileRoute({ controller, state }) {
+  const { robohashId } = useParams();
+  useEffect(() => { void controller.loadContributorProfile(robohashId); }, [controller, robohashId]);
+  const current = state.contributorProfile.robohashId === robohashId ? state.contributorProfile : { state: "loading", robohashId };
+  return <ContributorProfilePageView contributorProfile={current} account={state.account}
+    onRetry={() => void controller.loadContributorProfile(robohashId)}/>;
 }
 
 function RoutedApp() {
@@ -147,11 +156,12 @@ function RoutedApp() {
       <Route path="/run-configuration" element={null} />
       <Route path="/generalize" element={null} />
       <Route path="/emulator" element={null} />
-      <Route path="/account" element={<AccountPageView account={state.account} onSaveAlias={(alias, optedIn) => controller.saveAlias(alias, optedIn)} />} />
+      <Route path="/account" element={<AccountPageView account={state.account} onSaveAlias={(alias, optedIn) => controller.saveAlias(alias, optedIn)} onSetProfilePrivate={makePrivate => controller.setProfilePrivate(makePrivate)} />} />
       <Route path="/login" element={<LoginPageView account={state.account} />} />
       <Route path="/leaderboard" element={<LeaderboardPageView leaderboard={state.leaderboard}
         currentWinners={state.currentWinners} onRetry={() => void controller.refreshLeaderboard()}
         onRetryCurrentWinners={() => void controller.refreshCurrentWinners()} />} />
+      <Route path="/contributors/:robohashId" element={<ContributorProfileRoute controller={controller} state={state} />} />
       <Route path="/admin/campaign-operations" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="/admin/trust-review" element={<AdminPageView overview={adminOverview} refresh={refreshAdminOverview} />} />
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -38,7 +38,7 @@ the document refers to them.
 - **Q10. When accounts merge, the more restrictive privacy setting wins.** If
   either account was private, the merged profile is private.
 
-**Status:** Proposed
+**Status:** Implemented
 **Created:** 2026-12-20
 
 No implementation changes are included in this document.
@@ -138,7 +138,7 @@ Verified against the `continue-webgpu-next` worktree:
 | --- | --- | --- |
 | Identity | Alias (or "Unnamed contributor", see Q2), Meshvatar avatar, contributing since (month and year), recent activity bucket | Alias store; first daily row; last daily row |
 | Standing | Lifetime rank out of N contributors; lifetime total credit split into Search and Validation; last-30-day totals | Profile snapshot rows, same revision as the leaderboard |
-| Ranges | Every range submitted, with a breakdown by status: validated, being checked, under review, not accepted (Q6). A note says that only validated ranges earn credit | Profile snapshot rows, using the same counting as `/account` |
+| Ranges | Every range submitted, with a breakdown by status: validated, being checked, under review, not accepted (Q6). A note says that only validated ranges earn credit | Read live, using the same counting as `/account` |
 | Activity | Credit and ranges submitted per UTC week for the last 26 weeks (Q4) | Daily rollup |
 | Finds | Best program per length held by this contributor, flagged when it is a current winner, with "Run in emulator" links and a "shared with N others" count | `readAccount` projection |
 | Footer | "As of" snapshot time, and a one-line explanation of how credit is earned | Snapshot |
@@ -247,8 +247,9 @@ CREATE TABLE IF NOT EXISTS contribution_profile_settings (
   updated_at_ms   INTEGER NOT NULL
 );
 
--- 2. Daily rollup, written in the same transaction as each ledger append.
---    Amounts are TEXT bigints, as in the ledger.
+-- 2. Daily rollup (profile-schema.ts). Credit is written in the same
+--    transaction as each ledger append; ranges when a primary result is
+--    submitted. Amounts are TEXT bigints, as in the ledger.
 CREATE TABLE IF NOT EXISTS contribution_daily_totals (
   account_id  TEXT    NOT NULL,
   day         INTEGER NOT NULL,         -- whole days since the Unix epoch, UTC
@@ -258,99 +259,93 @@ CREATE TABLE IF NOT EXISTS contribution_daily_totals (
   PRIMARY KEY (account_id, day)
 ) WITHOUT ROWID;
 
--- 3. Per-account profile rows, built with the leaderboard snapshot and
---    published atomically with it. Every contributing account gets a row
---    so switching back to public, and the owner's view of a private
---    profile, work without waiting for a refresh. Visibility is checked at read time, never stored here.
+-- 3. Rank and totals for every contributing account, published atomically
+--    with the leaderboard snapshot. Visibility is checked at read time,
+--    never stored here, so switching to public and the owner's view of a
+--    private profile need no refresh.
 CREATE TABLE IF NOT EXISTS contribution_profile_snapshot (
   account_id        TEXT PRIMARY KEY,
-  revision          INTEGER NOT NULL,
-  refreshed_at_ms   INTEGER NOT NULL,
   lifetime_rank     INTEGER NOT NULL,
-  ranked_total      INTEGER NOT NULL,
   search            TEXT NOT NULL,
   validation        TEXT NOT NULL,
   recent_search     TEXT NOT NULL,
-  recent_validation TEXT NOT NULL,
-  ranges_validated  INTEGER NOT NULL,
-  ranges_checking   INTEGER NOT NULL,
-  ranges_review     INTEGER NOT NULL,
-  ranges_rejected   INTEGER NOT NULL,
-  first_day         INTEGER NOT NULL,
-  last_day          INTEGER NOT NULL
+  recent_validation TEXT NOT NULL
 );
 
--- Staging table for the build, with the same shape plus a sortable key.
+-- Staging rows for the build, and a small key/value table for one-time
+-- migration flags.
 CREATE TABLE IF NOT EXISTS contribution_profile_build (
-  account_id TEXT PRIMARY KEY,
-  total_key  TEXT NOT NULL,   -- fixed-width decimal of search + validation
-  /* ...remaining columns as above... */
-  rank INTEGER
+  account_id TEXT PRIMARY KEY, alias TEXT NOT NULL, robohash_id TEXT NOT NULL,
+  search TEXT NOT NULL, validation TEXT NOT NULL,
+  recent_search TEXT NOT NULL, recent_validation TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS contribution_profile_meta (meta_key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ```
+
+Supporting indexes: `validation_jobs_by_account (account_id, role)` for the
+per-account range counts, and `accounts_by_robohash_id` for resolving a
+profile URL.
 
 Notes:
 
-- The four `ranges_*` counts use the same query and status mapping as
-  `accountContributionSummary` in `local-service.ts` (latest primary attempt
-  per range, grouped by validation state), summed across campaigns. The
-  `profiles` phase computes them per account, so the profile and `/account`
-  always agree for the same refresh. Pin the mapping in tests (see Testing).
+- **Only rank and totals are snapshotted.** The ranges-by-status counts and
+  weekly activity are read live on each request. The range counts use the
+  same status mapping as `accountContributionSummary` in `local-service.ts`
+  (latest primary attempt per range, grouped by validation state), summed
+  across campaigns, so the profile always agrees with `/account`. Rank and
+  totals always agree with the leaderboard for the same `refreshed_at_ms`.
 - The daily `ranges` column counts ranges submitted that day, whatever their
   later status, so the weekly chart shows effort rather than outcomes.
-- Day and week buckets are computed from `occurred_at_ms` in UTC. Weeks start
-  on Monday UTC. Weekly figures are summed from daily rows at read time.
-- **Backfill.** Existing ledger history is folded into the daily table by a
-  resumable, rowid-cursor job that shares the snapshot refresh's per-run event
-  budget. A meta flag records completion. Until it is complete, the profile
-  endpoint answers 503 "not ready" rather than showing partial history.
-- The daily table is the only new write on the hot path. Credit columns get
-  one upsert per credited event, inside the existing ledger transaction. The
-  `ranges` column gets one upsert when a primary result is received, inside
-  the existing submission transaction, because submission is not a ledger
-  event. The backfill derives past `ranges` from `validation_jobs`.
+- Day and week buckets are computed in UTC. Weeks start on Monday UTC. Weekly
+  figures are summed from daily rows at read time.
+- **Backfill.** Existing ledger history is folded into the daily credit
+  columns once, synchronously, when the store opens; the meta flag
+  `daily_credit_backfill_v1` records completion. Ledger history is small for
+  the local runtime and the service is not live, so there is no resumable job
+  and no "backfill not ready" state. `validation_jobs` records no submission
+  time, so past `ranges` cannot be backfilled; weekly ranges start from the
+  release.
+- The daily table is the only new write on the hot path: one upsert per
+  credited event (in `award` and `adjust`), and one upsert per primary
+  submission in `submitValidation`.
+- Account merges keep the more restrictive privacy setting (Q10) and sum the
+  loser's daily rows into the survivor's.
 - Retention: daily rows are kept for the life of the ledger. The API exposes
-  at most 26 weeks, which bounds response size.
+  26 weeks, which bounds response size.
 
 ## Snapshot and rank pipeline
 
 `refreshSnapshot` gains one phase after `rank`:
 
-1. **`profiles`.** Page through `contribution_snapshot_build_accounts` in
-   ascending `total_key` order, assigning ranks with the *same comparator and
-   tie-break* the leaderboard uses, and write rows into
-   `contribution_profile_build`. Work is budgeted by the existing
-   `CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS` limit, so a large refresh simply
-   takes more calls.
+1. **`profiles`.** Page through `contribution_snapshot_build_accounts`,
+   staging alias, avatar seed and totals into `contribution_profile_build`.
+   Work is budgeted by the existing `CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS`
+   limit, so a large refresh simply takes more calls.
 2. **Publish.** The existing publish step already checks that the snapshot
-   revision is unchanged before swapping. It additionally copies the staging
-   rows into `contribution_profile_snapshot` and clears the staging table in
-   the same transaction. A stale build is discarded exactly as the top-N build
-   is today.
+   revision is unchanged before swapping. It additionally sorts the staged rows
+   with the leaderboard's own comparator (`compareTotals`), writes
+   `contribution_profile_snapshot` with exact ranks, and clears the staging
+   table in the same transaction. A stale build is discarded exactly as the
+   top-N build is today.
 
 Consequences:
 
-- A profile's rank and totals always equal the leaderboard's for the same
-  `refreshed_at_ms`. The page shows that timestamp ("As of ...").
 - Accounts outside the top N now have an exact rank, shown only on their own
   profile, and only when it is visible.
-- Cost is one extra ordered scan of the per-account build table per refresh,
-  plus one row write per contributor. Both are bounded by contributor count,
-  which is small for the local runtime.
-
-Invalidating the snapshot (`#invalidateSnapshot`) also clears the profile
-tables, so the two can never disagree about a revision.
+- Cost is one extra pass over the per-account build table per refresh, plus
+  one row write per contributor.
+- Invalidating the snapshot (`#invalidateSnapshot`, which alias changes
+  trigger) also clears the profile tables, so the two can never disagree about
+  a revision. Until the next refresh (about a minute), full profiles answer
+  503 "not ready", the same as the leaderboard.
 
 ## API
 
 Protobuf, in `shared/proto/longest_string/v1/transport.proto`, regenerated with
-`shared/generate-protobuf.mjs`. Existing messages gain fields only. No field
-numbers are reused.
+`shared/generate-protobuf.mjs`. Existing messages gain fields only.
+`AccountSessionResponse` gains `bool profile_private = 8`.
 
 ```proto
-// Existing messages: new optional-by-default fields.
-message AccountSessionResponse { /* ... */ bool profile_private = 8; }
-
 enum ActivityRecency {
   ACTIVITY_RECENCY_UNSPECIFIED = 0;
   ACTIVITY_RECENCY_TODAY = 1;
@@ -358,8 +353,11 @@ enum ActivityRecency {
   ACTIVITY_RECENCY_THIS_MONTH = 3;
   ACTIVITY_RECENCY_EARLIER = 4;
 }
-message ProfileWeek { uint32 week_start_day = 1;  // Monday, UTC
-                      ContributionTotals credit = 2; uint32 ranges = 3; }
+message ProfileWeek {
+  uint32 week_start_day = 1;               // Monday, whole UTC days since the epoch
+  ContributionTotals credit = 2;
+  uint32 ranges = 3;                       // ranges submitted that week, any status
+}
 message ProfileRangeStatus {
   uint64 validated = 1 [jstype = JS_STRING];
   uint64 being_checked = 2 [jstype = JS_STRING];
@@ -376,29 +374,27 @@ message ProfileFind {
   bool current_winner = 7;
   uint32 shared_with_others = 8;
 }
-// A private or suppressed profile, as seen by anyone but its owner, sets
-// only robohash_id and is_private = true. Every other field is left unset.
+// A private or suppressed profile, as seen by anyone but its owner, sets only
+// robohash_id and is_private. Every other field is left unset.
 message ContributorProfileResponse {
   uint64 snapshot_refreshed_at_ms = 1 [jstype = JS_STRING];
   string robohash_id = 2;
-  string alias = 3;                       // empty for an unnamed contributor
-  bool owner_view_of_private = 4;         // owner viewing their own private profile
-  bool is_private = 17;                   // private page: avatar only
-  uint32 lifetime_rank = 5;
-  uint32 ranked_contributors = 6;
-  ContributionTotals lifetime = 7;
-  ContributionTotals last_30_days = 8;
-  ProfileRangeStatus ranges = 9;          // Q6
-  reserved 10;
-  optional uint32 first_credit_year_month = 11;   // e.g. 202611
-  ActivityRecency recency = 12;
-  reserved 13;                            // was daily detail (Q4)
-  repeated ProfileWeek weekly = 14;       // at most 26
-  repeated ProfileFind finds = 15;        // at most 16, one per length
+  string alias = 3;                        // empty for an unnamed contributor
+  bool owner_view_of_private = 4;          // the owner viewing their own private profile
+  bool is_private = 5;                     // the private page: avatar only
+  bool ranked = 6;                         // false until the account has credit in the snapshot
+  uint32 lifetime_rank = 7;
+  uint32 ranked_contributors = 8;
+  ContributionTotals lifetime = 9;
+  ContributionTotals last_30_days = 10;
+  ProfileRangeStatus ranges = 11;
+  optional uint32 first_active_year_month = 12;   // e.g. 202611
+  ActivityRecency recency = 13;
+  repeated ProfileWeek weekly = 14;        // exactly 26, oldest first
+  repeated ProfileFind finds = 15;         // at most 16, one per length
   uint32 current_winner_count = 16;
 }
-
-message SetProfileVisibilityRequest  { bool make_private = 1; }
+message SetProfileVisibilityRequest { bool make_private = 1; }
 message SetProfileVisibilityResponse { bool profile_private = 1; }
 ```
 
@@ -406,23 +402,25 @@ Routes, registered in `server/http-api/routes/public.ts`:
 
 | Route | Auth | Behavior |
 | --- | --- | --- |
-| `GET /api/v1/contributors/:robohashId/profile` | None. A session cookie is read only to recognize the owner. | 200 full profile when visible, or when the caller owns it and it is not suppressed (`owner_view_of_private = true` if private). 200 private page for private and suppressed profiles. 404 `profile not found` for unknown and deleted IDs. 400 for a malformed ID. 503 while the snapshot or backfill is not ready, except that the private page never waits on either. |
-| `POST /api/v1/account/profile-visibility` | Signed-in account | Sets the privacy setting. Returns the effective state, which stays private while the account is suppressed. |
+| `GET /api/v1/contributors/:robohashId/profile` | None. A session cookie is read only to recognize the owner. | 200 full profile when visible, or when the caller owns it and it is not suppressed (`owner_view_of_private = true` if private). 200 private page for private and suppressed profiles. 404 `profile not found` for unknown and deleted IDs. 400 for a malformed ID. 429 when the client is over the read limit. 503 until the first snapshot is published, except that the private page never waits on it. |
+| `POST /api/v1/account/profile-visibility` | Signed-in account, same origin | Sets the privacy setting. Returns the effective state, which stays private while the account is suppressed. |
 
 HTTP details:
 
-- `Cache-Control: private, no-cache` with an `ETag` derived from the snapshot
-  revision and the visibility state. Shared caches must not retain a profile
+- `Cache-Control: no-store, private`, as for every other API response, and
+  `X-Robots-Tag: noindex, nofollow`. Shared caches never retain a profile
   after its owner makes it private.
 - The private-page response is identical for private and suppressed
   profiles. The 404 response is identical for unknown and deleted IDs.
 - Treat the alias as untrusted text, as Proposal 022 already requires, and
   validate the ID with the same UUID v4 pattern the web app uses.
-- Rate limiting for this unauthenticated, ID-keyed read: see Q9.
-- `finds` come from `readAccount(accountId)`, which already honors
-  suppression. A new `readPublicProfileFinds` wrapper adds `current_winner`
-  (matching the tied current winners) and `shared_with_others` (contributor
-  count minus one) without returning any other account's identity.
+- Rate limiting (Q9): a fixed-window limiter per client, 120 reads a minute by
+  default (`profileReadsPerMinute`). Forwarded client addresses are trusted
+  only behind an HTTPS public origin; otherwise the socket address is used.
+- `finds` come from `readProfileFinds(accountId)` in the winner read store,
+  which wraps `readAccount` (and so honors suppression) and adds
+  `current_winner` and `shared_with_others` (other distinct contributors)
+  without returning any other account's identity.
 
 ## Web app
 
@@ -467,7 +465,7 @@ accompanies this proposal: `ai-planning/contributor-profile-designs.html`.
 States: loading; ready; **private** (avatar in the usual frame and "This
 contributor has asked to keep their profile private.", with a link back to
 the leaderboard and nothing else); **not found** ("This profile does not
-exist"); not ready (snapshot or backfill pending, with retry); error (with
+exist"); not ready (snapshot pending, with retry); error (with
 retry). When the owner views their own private profile, the page adds a
 banner: "Your profile is private. Others see only your avatar. Make it
 public in Account."
@@ -542,7 +540,7 @@ Follow the unified workflow in Proposals 028 and 030.
 - **Store unit tests.** Daily upserts for search, validation and adjustments;
   the four range-status counts match `accountContributionSummary` for the
   same account, including a range retried after rejection;
-  backfill resumes after interruption and is idempotent; rank equals the
+  the credit backfill runs once and is idempotent; rank equals the
   leaderboard row for every account in the top N, including tied totals;
   accounts outside the top N get exact ranks; a stale-revision build is
   discarded; invalidation clears the profile tables.
@@ -555,7 +553,7 @@ Follow the unified workflow in Proposals 028 and 030.
   `profile_private`.
 - **API contract.** Protobuf round trips, golden fixtures shared with the web
   tests (the pattern used for assigned-range fixtures), field bounds, content
-  type, `ETag` and `Cache-Control`, and `X-Robots-Tag`.
+  type, `Cache-Control`, and `X-Robots-Tag`.
 - **Web tests.** Controller validation rejects malformed profiles (bad
   decimals, over-long lists, a bad UUID, a control character in the alias);
   view tests for every state, including the private page and the owner
@@ -566,6 +564,28 @@ Follow the unified workflow in Proposals 028 and 030.
 - **Browser smoke.** Using the local HTTPS dev environment, sign in as two
   seeded accounts, view one's public profile from the other, make it
   private, and confirm that the other now sees only the avatar page.
+
+## Implementation status
+
+Implemented in `codex/continue-webgpu-next`:
+
+- Store: `contributor-profile.test.ts` (public default, unnamed contributor
+  and rank parity, private/owner/suppressed reads, daily credit and one-time
+  backfill, range status and weekly submitted ranges, merge behavior).
+- API: `contributor-profile-api.test.ts` (public, unnamed, private,
+  suppressed-equals-private, 404, 400, noindex and cache headers, visibility
+  endpoint with 401 and same-origin checks, session `profile_private`, rate
+  limit, SPA route).
+- Web: `contributor-profile.jsx` (page, private page, owner banner, loading,
+  not-found, not-ready and error states, privacy card),
+  `contributor-profile.stories.jsx`, and controller tests in
+  `controllers/contributor-profile.test.js`. Leaderboard rows, current-winner
+  contributors and the account menu link to profiles.
+
+Not done, compared with the plan below: the golden Protobuf fixtures shared
+with the web tests, the two-account browser smoke test (checked by hand with
+seeded accounts instead), and the production server option in Rollout step 2.
+The service is not live, so profiles are enabled wherever the API runs.
 
 ## Rollout
 

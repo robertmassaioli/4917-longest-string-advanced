@@ -14,6 +14,8 @@ export interface PublicWinnerContributor { alias: string; aliasSelected: boolean
 export interface CurrentPublicWinner extends ValidatedWinner { contributors: PublicWinnerContributor[]; }
 export interface CurrentPublicWinnerLength { programLength: number; winners: CurrentPublicWinner[]; }
 export interface CurrentWinnerCampaign { campaignId: string; evaluator: { semanticsRevision: string }; }
+/** A contributor's best program at one length, for their public profile (Proposal 045). */
+export interface ProfileFind extends ValidatedWinner { currentWinner: boolean; sharedWithOthers: number; }
 
 type WinnerSource = {
   account_id: string; rank: number; length: number; candidate_id: string; score: string; semantics_revision: string;
@@ -116,6 +118,24 @@ export class SqliteWinnerReadStore {
     }
     rows.sort(compareWinners);
     return rows.slice(0, cap);
+  }
+
+  /**
+   * Best program per length for a profile, flagged when it is a current
+   * winner. Co-contributors are counted, never identified.
+   */
+  readProfileFinds(accountId: string, campaigns: CurrentWinnerCampaign[]): ProfileFind[] {
+    const finds = this.readAccount(accountId, 16);
+    if (!finds.length) return [];
+    const current = new Set(this.readCurrentWinners(campaigns).flatMap(group =>
+      group.winners.map(winner => `${winner.semanticsRevision}\0${winner.programLength}\0${winner.candidateId}`)));
+    const hasProjection = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='leaderboard_program_contributors'`).get();
+    const contributors = hasProjection ? this.#db.prepare(`SELECT COUNT(DISTINCT contributor_account_id) AS count
+      FROM leaderboard_program_contributors WHERE semantics_revision=? AND program_length=? AND candidate_id=?
+        AND contributor_account_id IS NOT NULL AND contributor_account_id<>?`) : undefined;
+    return finds.map(find => ({ ...find,
+      currentWinner: current.has(`${find.semanticsRevision}\0${find.programLength}\0${find.candidateId}`),
+      sharedWithOthers: contributors ? (contributors.get(find.semanticsRevision, find.programLength, find.candidateId, accountId) as {count:number}).count : 0 }));
   }
 
   readAccount(accountId: string, limit = 16): ValidatedWinner[] {

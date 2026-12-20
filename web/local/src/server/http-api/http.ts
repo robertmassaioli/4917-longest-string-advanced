@@ -8,6 +8,9 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 export const CLIENT_APP_ROUTES = new Set(["account", "admin", "device", "emulator", "generalize", "leaderboard", "live-run", "login", "run-configuration"]);
 
+/** Client route for a contributor profile page, keyed by the public avatar seed (Proposal 045). */
+export const CONTRIBUTOR_PROFILE_ROUTE = /^contributors\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export class HttpError extends Error {
   readonly status: ContentfulStatusCode;
   constructor(status: ContentfulStatusCode, message: string) {
@@ -147,7 +150,7 @@ export async function serveStatic(directory: string, pathname: string): Promise<
   try { decoded = decodeURIComponent(pathname); } catch { throw new HttpError(400, "invalid path encoding"); }
   const normalized = decoded.replace(/^\/+/, "") || "index.html";
   const routePath = normalized.replace(/\/+$/, "");
-  const assetPath = CLIENT_APP_ROUTES.has(routePath) ? "index.html" : normalized;
+  const assetPath = CLIENT_APP_ROUTES.has(routePath) || CONTRIBUTOR_PROFILE_ROUTE.test(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
     "index.html", "app.js", "app.css", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
     "wasm-completion-pool.js", "wasm-completion-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js", "protobuf-api.js", "solver.wgsl", "solver-search.wgsl", "solver-search-wide.wgsl", "solver-search-wide-tiled.wgsl", "machine.wasm", "machine.js",

@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { CONTRIBUTION_DAILY_TOTALS_DDL, utcDay } from "../stores/profile-schema.ts";
 import type { CandidateRangeValidationPort, CandidateValidationJob as ValidationJob, CandidateValidationRange as ValidationRange, CandidateValidationRole as ValidationRole, CandidateValidationState as ValidationState } from "../../../../coordinator/core/candidate-range-validation-port.ts";
 
 /** SQLite-backed policy service for candidate-range assignment, validation and adjudication. */
@@ -28,6 +29,9 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
     if (!rangeColumns.some(column => column.name === "ingestion_complete")) this.#db.exec("ALTER TABLE validation_ranges ADD COLUMN ingestion_complete INTEGER NOT NULL DEFAULT 0");
     if (!rangeColumns.some(column => column.name === "cleanup_eligible_at")) this.#db.exec("ALTER TABLE validation_ranges ADD COLUMN cleanup_eligible_at INTEGER");
     this.#db.exec("CREATE INDEX IF NOT EXISTS validation_ranges_cleanup ON validation_ranges(state, ingestion_complete, cleanup_eligible_at, range_id)");
+    // Profile range-status counts read one account's primary jobs (Proposal 045).
+    this.#db.exec("CREATE INDEX IF NOT EXISTS validation_jobs_by_account ON validation_jobs(account_id, role)");
+    this.#db.exec(CONTRIBUTION_DAILY_TOTALS_DDL);
   }
   close(): void { if (this.#ownsDb) this.#db.close(); }
   ensureAccount(accountId: string, trusted = false): void {
@@ -110,6 +114,10 @@ export class CandidateRangeValidationService implements CandidateRangeValidation
       if(!Number.isSafeInteger(effectiveSubmissionTime)||effectiveSubmissionTime<0||effectiveSubmissionTime>j.expiresAt)
         throw new RangeError("expired or stale assignment");
       this.#db.prepare("UPDATE validation_jobs SET state='submitted',finding=?,valid=?,raw_present=1,expires_at=NULL WHERE job_id=?").run(finding,+valid,jobId);
+      // A received primary result is one submitted range on the contributor's
+      // public weekly activity, whatever its later validation outcome.
+      if(j.role==="primary"&&j.accountId)this.#db.prepare(`INSERT INTO contribution_daily_totals(account_id,day,search,validation,ranges) VALUES(?,?,'0','0',1)
+        ON CONFLICT(account_id,day) DO UPDATE SET ranges=ranges+1`).run(j.accountId,utcDay(effectiveSubmissionTime));
       if(valid){this.#db.prepare("UPDATE validation_jobs SET state='passed' WHERE job_id=?").run(jobId);}
       else {this.#db.prepare("UPDATE validation_jobs SET state='failed' WHERE job_id=?").run(jobId);this.#event(`invalid:${jobId}`,j.accountId,-CandidateRangeValidationService.INVALID_PENALTY,"individually_invalid");if(j.trusted)this.#db.prepare("UPDATE validation_ranges SET state='needs_review',reason='trusted_result_invalid' WHERE range_id=?").run(j.rangeId);}
       this.#adjudicate(j.rangeId); return this.job(jobId);

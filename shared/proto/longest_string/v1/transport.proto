@@ -53,6 +53,8 @@ message AccountSessionResponse {
   optional SessionUser user = 5;
   bool email_auth_enabled = 6;
   bool dev_magic_links_enabled = 7;
+  // Proposal 045: true when the owner keeps their contributor profile private.
+  bool profile_private = 8;
 }
 
 message ContributionTotals {
@@ -125,3 +127,55 @@ message SetAliasResponse {
   optional string alias = 1;
   bool alias_selected = 2;
 }
+
+// Proposal 045: contributor profile pages.
+enum ActivityRecency {
+  ACTIVITY_RECENCY_UNSPECIFIED = 0;
+  ACTIVITY_RECENCY_TODAY = 1;
+  ACTIVITY_RECENCY_THIS_WEEK = 2;
+  ACTIVITY_RECENCY_THIS_MONTH = 3;
+  ACTIVITY_RECENCY_EARLIER = 4;
+}
+message ProfileWeek {
+  uint32 week_start_day = 1;               // Monday, whole UTC days since the epoch
+  ContributionTotals credit = 2;
+  uint32 ranges = 3;                       // ranges submitted that week, any status
+}
+message ProfileRangeStatus {
+  uint64 validated = 1 [jstype = JS_STRING];
+  uint64 being_checked = 2 [jstype = JS_STRING];
+  uint64 under_review = 3 [jstype = JS_STRING];
+  uint64 not_accepted = 4 [jstype = JS_STRING];
+}
+message ProfileFind {
+  uint32 program_length = 1;
+  string program = 2;
+  uint64 candidate_id = 3 [jstype = JS_STRING];
+  uint64 output_length = 4 [jstype = JS_STRING];
+  string semantics_revision = 5;
+  CandidateRange candidate_range = 6;
+  bool current_winner = 7;
+  uint32 shared_with_others = 8;
+}
+// A private or suppressed profile, as seen by anyone but its owner, sets only
+// robohash_id and is_private. Every other field is left unset.
+message ContributorProfileResponse {
+  uint64 snapshot_refreshed_at_ms = 1 [jstype = JS_STRING];
+  string robohash_id = 2;
+  string alias = 3;                        // empty for an unnamed contributor
+  bool owner_view_of_private = 4;          // the owner viewing their own private profile
+  bool is_private = 5;                     // the private page: avatar only
+  bool ranked = 6;                         // false until the account has credit in the snapshot
+  uint32 lifetime_rank = 7;
+  uint32 ranked_contributors = 8;
+  ContributionTotals lifetime = 9;
+  ContributionTotals last_30_days = 10;
+  ProfileRangeStatus ranges = 11;
+  optional uint32 first_active_year_month = 12;   // e.g. 202611
+  ActivityRecency recency = 13;
+  repeated ProfileWeek weekly = 14;        // exactly 26, oldest first
+  repeated ProfileFind finds = 15;         // at most 16, one per length
+  uint32 current_winner_count = 16;
+}
+message SetProfileVisibilityRequest { bool make_private = 1; }
+message SetProfileVisibilityResponse { bool profile_private = 1; }

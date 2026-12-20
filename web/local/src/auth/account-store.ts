@@ -494,6 +494,32 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
       if (this.#tableExists(table)) this.#db.prepare(`UPDATE ${table} SET identity_key=?,identity_kind='account' WHERE identity_key=?`)
         .run(`account:${survivor}`, `account:${loser}`);
     }
+    if (this.#tableExists("contribution_profile_settings")) {
+      // Proposal 045, Q10: if either account was private, the merged profile is private.
+      const settings = this.#db.prepare("SELECT account_id,profile_private,updated_at_ms FROM contribution_profile_settings WHERE account_id IN (?,?)")
+        .all(survivor, loser) as Array<{account_id:string;profile_private:number;updated_at_ms:number}>;
+      if (settings.length) {
+        const profilePrivate = settings.some(row => row.profile_private === 1) ? 1 : 0;
+        const updatedAt = Math.max(...settings.map(row => row.updated_at_ms));
+        this.#db.prepare(`INSERT INTO contribution_profile_settings(account_id,profile_private,updated_at_ms) VALUES(?,?,?)
+          ON CONFLICT(account_id) DO UPDATE SET profile_private=excluded.profile_private,updated_at_ms=excluded.updated_at_ms`)
+          .run(survivor, profilePrivate, updatedAt);
+        this.#db.prepare("DELETE FROM contribution_profile_settings WHERE account_id=?").run(loser);
+      }
+    }
+    if (this.#tableExists("contribution_daily_totals")) {
+      const days = this.#db.prepare("SELECT day,search,validation,ranges FROM contribution_daily_totals WHERE account_id=?")
+        .all(loser) as Array<{day:number;search:string;validation:string;ranges:number}>;
+      const current = this.#db.prepare("SELECT search,validation,ranges FROM contribution_daily_totals WHERE account_id=? AND day=?");
+      const write = this.#db.prepare(`INSERT INTO contribution_daily_totals(account_id,day,search,validation,ranges) VALUES(?,?,?,?,?)
+        ON CONFLICT(account_id,day) DO UPDATE SET search=excluded.search,validation=excluded.validation,ranges=excluded.ranges`);
+      for (const day of days) {
+        const kept = current.get(survivor, day.day) as {search:string;validation:string;ranges:number}|undefined;
+        write.run(survivor, day.day, (BigInt(kept?.search ?? "0") + BigInt(day.search)).toString(),
+          (BigInt(kept?.validation ?? "0") + BigInt(day.validation)).toString(), (kept?.ranges ?? 0) + day.ranges);
+      }
+      this.#db.prepare("DELETE FROM contribution_daily_totals WHERE account_id=?").run(loser);
+    }
     if (this.#tableExists("contribution_suppressed")) {
       this.#db.prepare("INSERT OR IGNORE INTO contribution_suppressed(identity_key,identity_kind) SELECT ?,identity_kind FROM contribution_suppressed WHERE identity_key=?")
         .run(`account:${survivor}`, `account:${loser}`);
@@ -668,6 +694,8 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     this.#db.prepare("DELETE FROM contribution_snapshot_build WHERE build_key='public'").run();
     this.#db.prepare("DELETE FROM contribution_snapshot_build_totals").run();
     this.#db.prepare("DELETE FROM contribution_snapshot_build_accounts").run();
+    for (const table of ["contribution_profile_snapshot", "contribution_profile_build"])
+      if (this.#tableExists(table)) this.#db.prepare(`DELETE FROM ${table}`).run();
   }
 }
 

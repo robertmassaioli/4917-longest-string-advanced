@@ -6,6 +6,7 @@ import type { AccountService } from "../../../../../shared/account.ts";
 import type { AccountLoginService } from "../../../../../shared/account-login.ts";
 import type { ContributionService } from "../../../../../shared/contribution.ts";
 import type { SqliteWinnerReadStore } from "../../stores/winner-read-store.ts";
+import type { SqliteContributionStore } from "../../stores/contribution-store.ts";
 import type { SqliteNativeDeviceAuth } from "../../auth/native-device-auth.ts";
 
 export interface LocalApiOptions {
@@ -28,7 +29,12 @@ export interface LocalApiOptions {
   };
   contributions?: Pick<ContributionService, "readSnapshot" | "readSnapshotMembership" | "readSnapshotWithMembership"> &
     Partial<Pick<ContributionService, "readAlias" | "setAlias">>;
-  winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount" | "readCurrentWinners">;
+  winnerReads?: Pick<SqliteWinnerReadStore, "readPublic" | "readAccount" | "readCurrentWinners"> &
+    Partial<Pick<SqliteWinnerReadStore, "readProfileFinds">>;
+  /** Contributor profile pages (Proposal 045). */
+  profiles?: Pick<SqliteContributionStore, "readContributorProfile" | "setProfilePrivate" | "readProfilePrivate" | "readEffectiveProfilePrivate">;
+  /** Unauthenticated profile reads allowed per client per minute. Defaults to 120. */
+  profileReadsPerMinute?: number;
 }
 
 export type LocalApiService = ApplicationPort & {

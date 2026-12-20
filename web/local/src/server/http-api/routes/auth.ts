@@ -219,6 +219,7 @@ export function registerAuthRoutes(app: LocalApiApp, options: LocalApiOptions, m
       .setEmailAuthEnabled(!!options.emailAuth)
       .setDevMagicLinksEnabled(options.emailAuth?.devMagicLinksEnabled ?? false);
     if (robohashId) response.setRobohashId(robohashId);
+    if (accountId && options.profiles) response.setProfilePrivate(options.profiles.readProfilePrivate(accountId));
     if (aliasProfile?.alias !== null && aliasProfile?.alias !== undefined) response.setAlias(aliasProfile.alias);
     if (user) response.setUser(new Protobuf.SessionUser().setName(user.name).setEmail(user.email));
     return protobufResponse(response, authenticated ? 200 : 401);

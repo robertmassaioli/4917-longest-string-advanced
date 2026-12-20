@@ -2,10 +2,71 @@ import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { parseProgram } from "./program-emulator.js";
 import { loadLastDeviceCheck, loadLastSpeedTest, saveLastDeviceCheck, saveLastSpeedTest } from "../../../speed-test-storage.js";
-import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse,
-  CurrentWinnerLeaderboardResponse, PersonalWinnersResponse, SetAliasRequest, SetAliasResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
+import { AccountSessionResponse, ApiError, CampaignListResponse, ContributionLeaderboardResponse, ContributorProfileResponse,
+  CurrentWinnerLeaderboardResponse, PersonalWinnersResponse, SetAliasRequest, SetAliasResponse,
+  SetProfileVisibilityRequest, SetProfileVisibilityResponse, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
 import { readSavedRunConfiguration, saveRunConfiguration } from "../../../run-configuration-storage.js";
 import { parseJsonApiResponse } from "./api-response-log.js";
+
+const ROBOHASH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PROFILE_WEEKS = 26;
+const RECENCY = ["none", "today", "this-week", "this-month", "earlier"];
+
+/**
+ * Validate a contributor profile response (Proposal 045). Any violation is an
+ * error state rather than a partly rendered profile.
+ */
+export function validateContributorProfile(body, requestedRobohashId) {
+  const decimal = value => typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+  const signedDecimal = value => typeof value === "string" && /^(0|-?[1-9][0-9]*)$/.test(value);
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const totals = value => value && signedDecimal(value.search) && signedDecimal(value.validation) && signedDecimal(value.total);
+  if (!body || typeof body.robohashId !== "string" || !ROBOHASH_ID.test(body.robohashId) ||
+      body.robohashId.toLowerCase() !== String(requestedRobohashId).toLowerCase()) return null;
+  if (body.isPrivate === true) return { kind: "private", robohashId: body.robohashId };
+  if (typeof body.alias !== "string" || body.alias.length > 40 || /[<>\u0000-\u001f]/.test(body.alias) ||
+      !decimal(body.snapshotRefreshedAtMs) || typeof body.ranked !== "boolean" || typeof body.ownerViewOfPrivate !== "boolean" ||
+      !count(body.lifetimeRank) || !count(body.rankedContributors) || (body.ranked && (body.lifetimeRank < 1 || body.lifetimeRank > body.rankedContributors)) ||
+      !totals(body.lifetime) || !totals(body.last30Days) ||
+      !body.ranges || !["validated", "beingChecked", "underReview", "notAccepted"].every(key => decimal(body.ranges[key])) ||
+      !Number.isInteger(body.recency) || body.recency < 0 || body.recency >= RECENCY.length ||
+      (body.firstActiveYearMonth !== undefined && body.firstActiveYearMonth !== 0 &&
+        (!Number.isInteger(body.firstActiveYearMonth) || body.firstActiveYearMonth < 197001 || body.firstActiveYearMonth > 999912 ||
+          body.firstActiveYearMonth % 100 < 1 || body.firstActiveYearMonth % 100 > 12)) ||
+      !Array.isArray(body.weeklyList) || body.weeklyList.length !== PROFILE_WEEKS ||
+      !Array.isArray(body.findsList) || body.findsList.length > 16 || !count(body.currentWinnerCount)) return null;
+  let previousWeek = -Infinity;
+  for (const week of body.weeklyList) {
+    if (!count(week?.weekStartDay) || week.weekStartDay <= previousWeek || (week.weekStartDay + 3) % 7 !== 0 ||
+        !totals(week.credit) || !count(week.ranges)) return null;
+    previousWeek = week.weekStartDay;
+  }
+  const lengths = new Set();
+  const finds = [];
+  for (const find of body.findsList) {
+    if (!Number.isInteger(find?.programLength) || find.programLength < 1 || find.programLength > 16 || lengths.has(find.programLength) ||
+        typeof find.semanticsRevision !== "string" || !find.semanticsRevision || find.semanticsRevision.length > 128 ||
+        !decimal(find.candidateId) || !decimal(find.outputLength) || !decimal(find.candidateRange?.startId) || !decimal(find.candidateRange?.endId) ||
+        BigInt(find.candidateRange.startId) >= BigInt(find.candidateRange.endId) || BigInt(find.candidateId) < BigInt(find.candidateRange.startId) ||
+        BigInt(find.candidateId) >= BigInt(find.candidateRange.endId) || typeof find.currentWinner !== "boolean" || !count(find.sharedWithOthers)) return null;
+    const program = parseProgram(find.program);
+    if (program.error || program.length !== find.programLength) return null;
+    lengths.add(find.programLength);
+    finds.push({ programLength: find.programLength, program: program.nibbles, candidateId: find.candidateId, outputLength: find.outputLength,
+      semanticsRevision: find.semanticsRevision, candidateRange: { startId: find.candidateRange.startId, endId: find.candidateRange.endId },
+      currentWinner: find.currentWinner, sharedWithOthers: find.sharedWithOthers });
+  }
+  return {
+    kind: "full", robohashId: body.robohashId, alias: body.alias || null, ownerViewOfPrivate: body.ownerViewOfPrivate,
+    refreshedAt: Number(body.snapshotRefreshedAtMs), ranked: body.ranked, lifetimeRank: body.lifetimeRank, rankedContributors: body.rankedContributors,
+    lifetime: { search: body.lifetime.search, validation: body.lifetime.validation, total: body.lifetime.total },
+    last30Days: { search: body.last30Days.search, validation: body.last30Days.validation, total: body.last30Days.total },
+    ranges: { validated: body.ranges.validated, beingChecked: body.ranges.beingChecked, underReview: body.ranges.underReview, notAccepted: body.ranges.notAccepted },
+    firstActiveYearMonth: body.firstActiveYearMonth || null, recency: RECENCY[body.recency],
+    weekly: body.weeklyList.map(week => ({ weekStartDay: week.weekStartDay, credit: week.credit.total, ranges: week.ranges })),
+    finds: finds.sort((left, right) => left.programLength - right.programLength), currentWinnerCount: body.currentWinnerCount,
+  };
+}
 
 const initialState = {
   account: { state: "loading" },
@@ -14,6 +75,7 @@ const initialState = {
   currentWinners: { state: "loading", lengths: [] },
   publicWinners: { state: "loading", rows: [] },
   personalWinners: { state: "loading", rows: [] },
+  contributorProfile: { state: "idle", robohashId: null },
   device: { state: "idle", result: null, error: "" },
   speedTest: { state: "idle", result: null, error: "" },
   unsupported: false,
@@ -102,7 +164,7 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
         /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.robohashId)
         ? body.robohashId : undefined;
       const alias = typeof body?.alias === "string" ? body.alias : "";
-      return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true,
+      return { state: "signed-in", emailAuthEnabled: body?.emailAuthEnabled === true, profilePrivate: body?.profilePrivate === true,
         devMagicLinksEnabled: body?.devMagicLinksEnabled === true,
         ...(robohashId ? { robohashId } : {}),
         alias, aliasSelected: body?.aliasSelected === true,
@@ -308,6 +370,38 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
           ? "That alias is already in use. Please choose another alias."
           : error.message || "Could not save your alias. Please try again.";
         return { ok: false, error: message };
+      }
+    },
+    async loadContributorProfile(robohashId) {
+      if (typeof robohashId !== "string" || !ROBOHASH_ID.test(robohashId)) {
+        update({ contributorProfile: { state: "not-found", robohashId } });
+        return;
+      }
+      update({ contributorProfile: { state: "loading", robohashId } });
+      let next;
+      try {
+        const { body } = await requestProtobuf(`/api/v1/contributors/${encodeURIComponent(robohashId)}/profile`, ContributorProfileResponse);
+        const profile = validateContributorProfile(body, robohashId);
+        next = profile ? { state: profile.kind === "private" ? "private" : "ready", robohashId, profile }
+          : { state: "error", robohashId, error: "The server returned this profile in an unexpected format." };
+      } catch (error) {
+        next = error.status === 404 || error.status === 400 ? { state: "not-found", robohashId }
+          : error.status === 503 ? { state: "not-ready", robohashId }
+          : { state: "error", robohashId, error: error.status === 429 ? "Too many profiles were opened in a short time. Please wait a minute and try again."
+            : "This profile could not be loaded. Please try again." };
+      }
+      // Ignore a slow response for a profile the visitor has already left.
+      if (!cancelled && state.contributorProfile.robohashId === robohashId) update({ contributorProfile: next });
+    },
+    async setProfilePrivate(makePrivate) {
+      try {
+        const { body } = await requestProtobuf("/api/v1/account/profile-visibility", SetProfileVisibilityResponse, { method: "POST",
+          headers: { "Content-Type": "application/protobuf" }, body: new SetProfileVisibilityRequest().setMakePrivate(makePrivate === true).serializeBinary() });
+        if (typeof body?.profilePrivate !== "boolean") throw new Error("The server returned an unexpected response.");
+        if (!cancelled) update({ account: { ...state.account, profilePrivate: body.profilePrivate } });
+        return { ok: true, profilePrivate: body.profilePrivate };
+      } catch (error) {
+        return { ok: false, error: error.message || "Could not save your profile setting. Please try again." };
       }
     },
     async refreshPublicWinners() {

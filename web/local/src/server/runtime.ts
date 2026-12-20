@@ -275,7 +275,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     const provisionedCampaigns = (manifest.campaigns ?? [{ campaignId: manifest.campaignId, length: manifest.length }]).map(campaign =>
       service.ensureCampaign({ ...campaign,
         evaluator: { semanticsRevision: manifest.semanticsRevision, buildId: manifest.buildId } }));
-    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, nativeDeviceAuth, contributions, winnerReads: winnerReadStore, campaigns: provisionedCampaigns,
+    server = createLocalApiServer(service, { accountAuth: { accounts, loginForOrigin }, emailAuth, nativeDeviceAuth, contributions, winnerReads: winnerReadStore, profiles: contributionStore, campaigns: provisionedCampaigns,
       publicOrigin: options.publicOrigin,
       staticDirectory: paths.staticDirectory,
       maxOutstandingUnitsPerAccount: 10,

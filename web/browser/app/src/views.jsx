@@ -1,5 +1,6 @@
 import React from "react";
 import { MeshvatarAvatar } from "./meshvatar-avatar.jsx";
+import { ProfilePrivacySettingsView, contributorProfilePath } from "./contributor-profile.jsx";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
@@ -111,7 +112,7 @@ export function AppShell({ account, leaderboard = { state: "loading", rows: [] }
     return () => { window.removeEventListener("keydown", onKeyDown); document.removeEventListener("pointerdown", onPointerDown); };
   }, [accountMenuOpen]);
   const hasLiveRun = liveRun.available && liveRun.state !== "idle";
-  const moreSectionActive = ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login", "/admin/campaign-operations", "/admin/trust-review"].includes(location.pathname);
+  const moreSectionActive = location.pathname.startsWith("/contributors/") || ["/device", "/leaderboard", "/emulator", "/generalize", "/account", "/login", "/admin/campaign-operations", "/admin/trust-review"].includes(location.pathname);
   const canOpenAdmin = account?.state === "signed-in" && adminOverview?.principal?.role === "administrator";
   const ownContribution = account?.robohashId && leaderboard?.state === "ready"
     ? leaderboard.rows.find(row => row.robohashId === account.robohashId) : undefined;
@@ -154,6 +155,7 @@ export function AppShell({ account, leaderboard = { state: "loading", rows: [] }
               {!ownContribution && !longestProgramLength && <p className="contributor-menu-note">Your contribution summary will appear here when it is available.</p>}
               <div className="contributor-menu-actions">
                 <Link className="contributor-menu-link" to="/account" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">◉</span><span>Account &amp; results</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
+                {account.robohashId && <Link className="contributor-menu-link" to={contributorProfilePath(account.robohashId)} onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">☺</span><span>View my profile</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>}
                 <Link className="contributor-menu-link" to="/leaderboard" onClick={() => setAccountMenuOpen(false)}><span className="contributor-menu-glyph" aria-hidden="true">↗</span><span>Volunteer leaderboard</span><span className="contributor-menu-arrow" aria-hidden="true">›</span></Link>
                 {account.signOutError && <p className="contributor-menu-error" role="alert">{account.signOutError}</p>}
                 <button className="contributor-menu-link contributor-menu-signout" type="button" disabled={account.signingOut} onClick={() => { setAccountMenuOpen(false); onSignOut(); }}><span className="contributor-menu-glyph" aria-hidden="true">↪</span><span>{account.signingOut ? "Signing out…" : "Sign out"}</span></button>
@@ -766,12 +768,12 @@ export function RunDashboardView({ state = "idle", message = "Automatic tries We
 export function LeaderboardView({ state = "loading", rows = [], refreshedAt = null,
   currentWinners = { state: "loading", lengths: [] }, onRetry = () => {}, onRetryCurrentWinners = () => {} }) {
   return <section id="leaderboard" className="leaderboard-section" aria-labelledby="credits-heading"><div id="credits-section">
-    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Anonymous RoboHash avatars</span></div>
+    <div className="section-heading leaderboard-heading"><div><p className="eyebrow">COMMUNITY</p><h2 id="credits-heading">Volunteer leaderboard</h2></div><span className="leaderboard-note">Select a contributor to see their profile</span></div>
     <CurrentWinnersView {...currentWinners} onRetry={onRetryCurrentWinners} />
     <p className="section-intro">All accepted contributions and winning results are shown. When someone has not chosen a public alias, they appear as “No alias selected” and are marked uncredited.</p>
     <p id="credits-status" className="table-state" role="status" aria-live="polite">{state === "loading" ? "Loading the latest snapshot…" : state === "not-ready" ? "No public contribution snapshot is available yet." : state === "empty" ? "No public contributors are listed yet." : state === "error" ? "Leaderboard is temporarily unavailable." : "Current public contribution snapshot."}</p>
     {state === "error" && <div className="table-error"><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
-    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.robohashId}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell"><div className="leaderboard-contributor"><MeshvatarAvatar seed={row.robohashId} className="robohash-avatar"/><span>{row.alias}</span>{!row.aliasSelected && <small className="uncredited-label">uncredited</small>}</div></td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
+    {state === "ready" && <><div className="table-wrap"><table id="credits-table"><thead><tr><th scope="col">Rank</th><th scope="col">Contributor</th><th scope="col">Candidate ranges</th><th scope="col">Longest found</th><th scope="col">Credits</th><th scope="col">30 days</th></tr></thead><tbody id="credits-rows">{rows.map(row => <tr key={`${row.rank}-${row.robohashId}`}><td className="rank-cell">{row.rank}</td><td className="alias-cell"><Link className="leaderboard-contributor contributor-profile-link" to={contributorProfilePath(row.robohashId)} aria-label={`View profile for ${row.aliasSelected ? row.alias : "unnamed contributor"}`}><MeshvatarAvatar seed={row.robohashId} className="robohash-avatar"/><span>{row.alias}</span>{!row.aliasSelected && <small className="uncredited-label">uncredited</small>}</Link></td><td>{row.processedRanges?.toLocaleString() ?? "—"}</td><td>{row.maxProgramLength === null || row.maxProgramLength === undefined ? "—" : `${row.maxProgramLength} nibbles`}</td><td className="total-cell">{row.lifetime?.total}</td><td>{row.last30Days?.total}</td></tr>)}</tbody></table></div>{rows.some(row => row.processedRanges === undefined || row.maxProgramLength === undefined) && <p className="snapshot-time">Range totals and longest finds are not yet available for every contributor.</p>}{refreshedAt && <p className="snapshot-time">Snapshot refreshed {new Date(refreshedAt).toLocaleString()}</p>}</>}
   </div></section>;
 }
 
@@ -800,9 +802,9 @@ export function CurrentWinnersView({ state = "loading", lengths = [], readAt = n
               <span className="winner-program-details"><code aria-label={`Full ${programLength}-nibble program`}>{winner.program}</code></span>
               <span className="winner-run-label">Run in emulator <span aria-hidden="true">↗</span></span>
             </Link>
-            <div className="winner-contributors">{winner.contributors.length ? winner.contributors.map(contributor => <div className="winner-contributor" key={contributor.robohashId}>
+            <div className="winner-contributors">{winner.contributors.length ? winner.contributors.map(contributor => <Link className="winner-contributor contributor-profile-link" key={contributor.robohashId} to={contributorProfilePath(contributor.robohashId)} aria-label={`View profile for ${contributor.aliasSelected ? contributor.alias : "unnamed contributor"}`}>
               <MeshvatarAvatar seed={contributor.robohashId} className="robohash-avatar"/><span>{contributor.alias}</span>{!contributor.aliasSelected && <small className="uncredited-label">uncredited</small>}
-            </div>) : <span className="winner-no-contributor">No public contributor recorded</span>}</div>
+            </Link>) : <span className="winner-no-contributor">No public contributor recorded</span>}</div>
           </li>;
         })}</ul>
       </section>)}
@@ -932,7 +934,7 @@ function AliasSettingsView({ account, onSaveAlias = async () => ({ ok: false, er
   };
   return <section className="account-card account-alias-settings" aria-labelledby="alias-settings-heading">
     <div className="alias-settings-copy"><p className="eyebrow">LEADERBOARD IDENTITY</p><h3 id="alias-settings-heading">Choose a public alias</h3>
-      <p>Your RoboHash stays the same. Aliases are unique after trimming and case-insensitive Unicode normalization.</p></div>
+      <p>Your avatar stays the same. Aliases are unique after trimming and case-insensitive Unicode normalization. Your profile is public whether or not you choose an alias.</p></div>
     <form className="alias-settings-form" onSubmit={submit}>
       <label className="field">Alias<input name="alias" type="text" autoComplete="nickname" maxLength={40} value={draft}
         onChange={event => setDraft(event.target.value)} placeholder="Choose an alias" aria-describedby="alias-settings-help"/></label>
@@ -976,11 +978,11 @@ function NativeDeviceSettings() {
   </section>;
 }
 
-export function AccountPageView({ account = { state: "guest" }, onSaveAlias }) {
+export function AccountPageView({ account = { state: "guest" }, onSaveAlias, onSetProfilePrivate }) {
   return <div className="page-container route-page account-page">
     <header className="route-heading"><p className="eyebrow">YOUR CONTRIBUTION</p><h1>Account &amp; results</h1><p>Track processed candidate ranges and your longest-output program at each program length.</p></header>
     {account.state === "guest" ? <section className="account-card account-page-prompt"><div><p className="eyebrow">ACCOUNT REQUIRED</p><h2>Sign in to see your results</h2><p>Your processed ranges and personal bests are saved to your account.</p></div><Link className="button button-primary" to="/login">Sign in / create account</Link></section> :
-      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} contributionSummaryError={account.contributionSummaryError ?? ""} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/><NativeDeviceSettings/></div>}
+      <div className="account-history-grid"><AccountView state={account.state} error={account.error} user={account.user} processedRanges={account.processedRanges ?? null} contributionSummary={account.contributionSummary ?? null} contributionSummaryError={account.contributionSummaryError ?? ""} bestByProgramLength={account.bestByProgramLength ?? []} showSignOut={false}/><HistoryView state="unavailable"/><AliasSettingsView account={account} onSaveAlias={onSaveAlias}/><ProfilePrivacySettingsView account={account} onSetProfilePrivate={onSetProfilePrivate}/><NativeDeviceSettings/></div>}
   </div>;
 }
 
