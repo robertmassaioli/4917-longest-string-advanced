@@ -83,14 +83,15 @@ test("tasks run on their own cadence, record their runs, and one failure does no
   db.close();
 });
 
-test("the domain service checkpoints every five minutes and vacuums hourly", t => {
+test("the domain service checkpoints every five minutes, vacuums hourly and expires records every minute", t => {
   const now = { value: 1_800_000_000_000 };
   const service = new LocalDomainService(temporary(t), { clock: () => now.value });
   t.after(() => service.close());
-  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint", "incremental-vacuum"]);
+  const all = ["wal-checkpoint", "incremental-vacuum", "expired-records", "replay-checkpoint-objects"];
+  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), all);
   now.value += 5 * MINUTE_MS;
-  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint"]);
+  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint", "expired-records"]);
   now.value += HOUR_MS;
-  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint", "incremental-vacuum"]);
+  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), all);
   assert.ok(service.storageMaintenanceRuns().every(run => run.error === undefined));
 });

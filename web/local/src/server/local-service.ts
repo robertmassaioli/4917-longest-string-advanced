@@ -38,6 +38,7 @@ import type { ApplicationPort } from "../../../../coordinator/core/application-p
 import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import { readRangeStatus, readRecentRanges } from "./range-status.ts";
 import { HOUR_MS, MINUTE_MS, StorageMaintenance, checkpointWal, incrementalVacuum } from "./storage-maintenance.ts";
+import { deleteExpiredRecords } from "./expiring-records.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
 import { generalizedCandidateFamilies, pageGeneralizedCandidateFamily } from "../../../../coordinator/core/generalized-candidate-family.ts";
@@ -538,6 +539,13 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#storage = new StorageMaintenance(this.#db, { clock: this.#clock });
     this.#storage.register({ name: "wal-checkpoint", intervalMs: 5 * MINUTE_MS, run: () => checkpointWal(this.#db) });
     this.#storage.register({ name: "incremental-vacuum", intervalMs: HOUR_MS, run: () => incrementalVacuum(this.#db) });
+    this.#storage.register({ name: "expired-records", intervalMs: MINUTE_MS, run: now => deleteExpiredRecords(this.#db, now) });
+    const objectStore = this.#objectStore;
+    if (objectStore instanceof FileObjectStore) {
+      const referenced = this.#db.prepare("SELECT 1 FROM replay_jobs WHERE json_extract(checkpoint_ref_json, '$.sha256')=? LIMIT 1");
+      this.#storage.register({ name: "replay-checkpoint-objects", intervalMs: HOUR_MS,
+        run: now => objectStore.sweepUnreferenced(sha256 => !!referenced.get(sha256), HOUR_MS, 1_000, now) });
+    }
   }
 
   /** Pre-production policy: discard guest-owned work before retiring its principal. */
@@ -1558,7 +1566,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         this.#db.prepare(`INSERT OR IGNORE INTO submission_replay_claims
           (submission_id, replay_id, candidate_id, claimed_score) VALUES (?, ?, ?, ?)`)
           .run(submissionId, replay.replay_id, winner.id, winner.score);
-        this.#db.prepare(`INSERT OR IGNORE INTO outbox (outbox_id, kind, payload_json, created_at_ms)
+        // Only a queued replay needs delivery. Dispatched rows are deleted after an
+        // hour (Proposal 046), so without this a later claim on a finished replay
+        // would add a row nothing dispatches, blocking its range's cleanup.
+        if (replay.state === "queued") this.#db.prepare(`INSERT OR IGNORE INTO outbox (outbox_id, kind, payload_json, created_at_ms)
           VALUES (?, 'replay-winner', ?, ?)`)
           .run(`replay:${replay.replay_id}`, JSON.stringify({ replayId: replay.replay_id }), recordedAt);
       }

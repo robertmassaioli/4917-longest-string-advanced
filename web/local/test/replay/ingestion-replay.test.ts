@@ -183,6 +183,35 @@ test("semantic replay identity deduplicates the same claimed candidate across re
   }
 });
 
+test("a later claim on a finished replay adds no delivery row after dispatched rows are cleaned up", async context => {
+  const f = await fixture(context);
+  const service = f.service();
+  service.createCampaign({ campaignId: "campaign-2", length: 16, evaluator: { semanticsRevision: "sem-v1", buildId: "native-v1" } });
+  service.createRun({ runId: "run-2", accountId: "account-2", campaignId: "campaign-2", candidateAllowance: CANDIDATE_RANGE_SIZE.toString() });
+  const submit = (runId: string) => {
+    const assignment = service.lease({ runId, requestId: `lease-${runId}`, requestedCandidates: CANDIDATE_RANGE_SIZE.toString(), leaseDurationMs: 60_000 });
+    assert.ok(assignment);
+    const candidateId = assignment.interval.startId;
+    service.submit({ submissionId: `submission-${runId}`, assignment, result: {
+      protocolVersion: 3, kind: "unit-result", jobId: assignment.jobId, campaignId: assignment.campaignId,
+      leaseGeneration: assignment.lease.generation, evaluator: assignment.evaluator,
+      outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+      winnersByLength: { [effectiveProgramLength(BigInt(candidateId), assignment.length)]: { bestScore: "0", winners: [{ id: candidateId }] } },
+    } });
+  };
+  submit("run-1");
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.equal(await f.supervisor.runOne(), "replayed");
+  // Dispatched outbox rows are deleted an hour after dispatch (Proposal 046).
+  f.advance(2 * 60 * 60 * 1000);
+  service.runStorageMaintenance();
+  submit("run-2");
+  assert.equal(await f.supervisor.runOne(), "ingested");
+  assert.deepEqual(service.pendingOutbox(), [], "the second claim reuses the finished replay and needs no delivery");
+  const [receipt] = service.listRunReceipts("run-2").items;
+  assert.equal(service.reportEvidence(receipt!.submissionId).winners[0]?.replayState, "replayed");
+});
+
 test("an empty claimed winner set records the interval but leaves assurance unselected", async context => {
   const f = await fixture(context);
   const assignment = f.service().lease({ runId: "run-1", requestId: "empty",

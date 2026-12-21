@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, unlink } from "node:fs/promises";
+import { link, mkdir, open, unlink, utimes } from "node:fs/promises";
+import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { MAX_REPLAY_CHECKPOINT_BYTES } from "../replay/replay-limits.ts";
 import { validateObjectRef, type ObjectRef, type ObjectStore } from "../../../../coordinator/core/object-store.ts";
@@ -42,6 +43,9 @@ export class FileObjectStore implements ObjectStore {
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         await this.read(ref); // A digest path may only be reused after full integrity verification.
+        // Reusing an object renews its age, so the unreferenced-object sweep's grace covers this put too.
+        const now = new Date();
+        await utimes(target, now, now);
       }
       return ref;
     } finally {
@@ -70,6 +74,38 @@ export class FileObjectStore implements ObjectStore {
       if (sha256(bytes) !== ref.sha256) throw new Error("stored object SHA-256 does not match its reference");
       return bytes;
     } finally { await handle.close(); }
+  }
+
+  /**
+   * Delete objects, and abandoned temporary files, untouched for longer than
+   * `olderThanMs` and not referenced (Proposal 046). Synchronous and bounded:
+   * at most `limit` deletions per call.
+   */
+  sweepUnreferenced(isReferenced: (sha256: string) => boolean, olderThanMs: number, limit: number, nowMs = Date.now()):
+      { scanned: number; deleted: number; deletedBytes: number } {
+    const cutoff = nowMs - olderThanMs;
+    let scanned = 0, deleted = 0, deletedBytes = 0;
+    let shards: string[];
+    try { shards = readdirSync(this.#root); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { scanned, deleted, deletedBytes };
+      throw error;
+    }
+    for (const shard of shards) {
+      if (!/^[0-9a-f]{2}$/.test(shard)) continue;
+      for (const name of readdirSync(join(this.#root, shard))) {
+        if (deleted >= limit) return { scanned, deleted, deletedBytes };
+        const isObject = /^[0-9a-f]{64}$/.test(name) && name.startsWith(shard);
+        if (!isObject && !name.startsWith(".pending-")) continue;
+        const path = join(this.#root, shard, name);
+        scanned++;
+        let metadata;
+        try { metadata = statSync(path); } catch { continue; }
+        if (!metadata.isFile() || metadata.mtimeMs > cutoff) continue;
+        if (isObject && isReferenced(name)) continue;
+        try { unlinkSync(path); deleted++; deletedBytes += metadata.size; } catch { /* already gone */ }
+      }
+    }
+    return { scanned, deleted, deletedBytes };
   }
 
   #path(value: ObjectRef): string {
