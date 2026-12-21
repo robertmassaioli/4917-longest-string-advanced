@@ -2,156 +2,44 @@
 
 ## Open questions
 
-### Q1. How long after a range settles may its detailed records be deleted?
+None currently identified. The questions from the 2026-12-21 review are
+resolved and recorded below. The Q numbers are kept because the rest of the
+document refers to them.
 
-**Why it matters:** Compaction (see "Range compaction") deletes a range's
-jobs, history and receipts. Any process that can still reopen, dispute or
-audit the range in detail must finish first. Today an administrator can
-restart a range only while it is `needs_review`, which is never a settled
-state, but a short grace period also absorbs late retries and clock skew.
+## Accepted decisions
 
-**Worked example:** A volunteer's laptop sleeps mid-upload and retries the
-same submission two days later. If the range was compacted an hour after it
-was accepted, the retry gets "range already settled" (correct, and harmless).
-If an administrator wants to inspect which two accounts agreed on it, the
-detail is gone. With a 7-day window the inspection still works for a week.
+- **Q1. Grace period before a settled range is compacted: about one hour.**
+  The grace period only has to cover the client's upload-retry window and a
+  quick look by an administrator. Make it a configuration value
+  (`settledRangeGraceMs`, default 1 hour) that must be at least the longest
+  client retry window. At about 104 settled ranges a second (length 16 in a
+  month), every hour of grace holds about 375 MB of detail, so this window is
+  the largest single lever on database size.
+- **Q2. Credit events are rolled up when their range is compacted.** There is
+  no separate ledger retention window. The ledger only ever holds credit for
+  ranges that are not yet compacted. Corrections after compaction are written
+  as an adjustment to an account and day, with a reason.
+- **Q3. No archive.** Settled detail is deleted outright. What the project
+  needs to keep is which ranges were searched, the best programs, and how much
+  credit each person earned, and all three survive compaction. The cost is
+  that "who validated range X?" can only be answered while the range is still
+  inside its grace period.
+- **Q4. Leaderboard programs are capped.** Keep the existing top 100 scores per
+  length. For each score keep at most **10,000** tied programs plus a count of
+  the rest, and delete programs at scores that fall out of the top 100. Keep
+  each account's own best program per length separately, so profiles
+  (Proposal 045) still show it.
+- **Q5. A storage budget is the limit.** Target 1 GB for the database plus its
+  write-ahead log. Stop handing out new ranges at 2 GB, and also when free disk
+  falls below 10%. Warn at 75% of either limit. Separately, cap the number of
+  ranges in progress (default 200,000) so the in-flight detail can never
+  exceed its share of the budget, however many computers join.
+- **Q6. Measure before building compaction.** Run a seeded campaign of 10,000
+  ranges through the full flow and record database, write-ahead log and object
+  store bytes per range before and after a compaction pass, plus tie counts
+  per score. The measurement becomes a CI storage test.
 
-**Options:**
-
-- **A — 7 days after settlement:** Covers retries and routine inspection.
-  Storage carries about one week of detail, which is small.
-- **B — 30 days:** More time for manual investigation; four times the live
-  detail at steady state.
-- **C — Immediately on settlement:** Smallest database, but no window to
-  investigate a range after the fact.
-
-**Recommendation: A — 7 days.** It is long enough for every automatic retry
-and for an administrator to look at a range that surprised someone, and the
-retained detail stays a small fraction of total storage. Make it a
-configuration value so it can be raised without a release.
-
-### Q2. How long are individual credit events kept before they are rolled up?
-
-**Why it matters:** The contribution ledger records one row per credited
-event, so it grows with the number of ranges. Individual events are needed to
-correct a specific award (`adjust`), and to explain a contributor's credit.
-After rollup only per-account, per-day totals remain.
-
-**Worked example:** A replay later proves that one range was credited by
-mistake. Within the window, the operator adjusts that exact ledger event and
-the history shows why. After the window, the correction becomes an
-account-and-day adjustment with a reason, without a link to the original
-event.
-
-**Options:**
-
-- **A — 90 days:** Covers every correction path the service has today
-  (replays and reviews finish in hours or days), with a quarter of margin.
-- **B — 365 days:** A year of per-event history; roughly four times the
-  ledger size of A.
-- **C — Forever:** The ledger stays the unbounded table this proposal exists
-  to remove.
-
-**Recommendation: A — 90 days.** Corrections happen close to the work, and
-daily totals already carry everything the leaderboard, profiles and
-`/account` show. Keep a configuration value, and export rolled-up events to
-the object store first if Q3 chooses an archive.
-
-### Q3. Should deleted detail be archived outside SQLite?
-
-**Why it matters:** Deleting detail is irreversible. An archive keeps the
-ability to answer a rare question ("who validated range X in March?") without
-keeping it in the live database.
-
-**Worked example:** A researcher asks for proof that every length-12 range
-was searched twice by independent accounts. Without an archive, the answer is
-the coverage intervals and the policy that was in force. With an archive, the
-per-range agreeing accounts can be produced.
-
-**Options:**
-
-- **A — Archive range and credit detail as compressed NDJSON in the object
-  store, then delete:** Live database stays small; archive files are cheap
-  and can be expired later by their own policy.
-- **B — Delete without archiving:** Simplest; detail is gone for good.
-- **C — Move detail to a second "archive" SQLite file:** Queryable, but it is
-  the same unbounded growth in another file.
-
-**Recommendation: A — compressed NDJSON archive.** It turns the decision into
-"how long do we keep cheap files" rather than "do we lose evidence", and it
-uses the existing object store. Archive writing must finish (and be fsynced)
-before the delete transaction runs.
-
-### Q4. Which tied and lower-scoring programs does the leaderboard keep?
-
-**Why it matters:** `leaderboard_programs` and
-`leaderboard_program_contributors` gain rows for every reported program.
-`#pruneBatches` keeps only the top 100 scores per length but never deletes the
-programs at pruned scores. Profiles (Proposal 045) also show each
-contributor's own best program per length, which may be outside the top 100.
-
-**Worked example:** A newer contributor's best length-9 program scores far
-below the top 100. If pruned programs are deleted, their profile's "Finds"
-table loses it. If nothing is deleted, every reported program stays forever.
-
-**Options:**
-
-- **A — Delete programs at pruned scores, and keep a separate personal best
-  per account and length:** Leaderboard tables stay bounded by 100 scores per
-  length; personal bests are bounded by accounts × 16.
-- **B — Delete programs at pruned scores only:** Simplest; profiles of
-  low-ranked contributors lose their finds.
-- **C — Keep everything:** Unbounded.
-
-**Recommendation: A — prune, with personal bests.** It keeps both pages
-correct with storage bounded by score count and account count, not by work
-done.
-
-### Q5. What storage limits slow or stop new work?
-
-**Why it matters:** Retention bounds steady-state size, but a burst of work,
-a stuck compactor or a large WAL can still fill the disk. Running out of disk
-mid-transaction is the worst failure mode for SQLite.
-
-**Worked example:** The compactor fails silently for a month. Without a
-limit, the disk fills and every write fails, including sign-in. With a
-limit, new leasing pauses with a clear message while existing work can still
-be submitted.
-
-**Options:**
-
-- **A — Two thresholds on free disk: warn at 20%, stop leasing new ranges at
-  10%:** Simple, independent of measured bytes per range.
-- **B — A fixed database size budget (for example 20 GiB):** Predictable, but
-  needs measurement to set and ignores WAL and object store.
-- **C — No limits; rely on monitoring:** Depends on someone watching.
-
-**Recommendation: A — free-disk thresholds.** They protect against every
-cause of growth, need no measurement to start, and can be tightened once Q6's
-measurements exist.
-
-### Q6. What are the real bytes per range?
-
-**Why it matters:** Proposal 019's growth estimates are illustrative. The
-retention windows above, and whether further compaction is worth it, depend
-on measured numbers.
-
-**Worked example:** If a settled range costs 600 bytes after compaction,
-length 16 needs about 160 GB and further work is required. If it costs 0
-bytes (only merged intervals), length 16 is effectively free.
-
-**Options:**
-
-- **A — Measure before implementing compaction:** Run a seeded campaign of
-  10,000 ranges through the full flow, and record database, WAL and object
-  bytes before and after a manual compaction pass.
-- **B — Implement first, measure after:** Faster to ship, but the windows are
-  chosen blind.
-
-**Recommendation: A — measure first.** It takes a day, gives the baseline
-that Proposal 019 asked for, and becomes a regression test for storage.
-
-**Status:** Proposed
+**Status:** Accepted; not implemented
 **Created:** 2026-12-21
 **Builds on:** Proposal 019 (SQLite storage growth audit), Proposal 029
 (candidate range validation state machine), Proposal 045 (contributor
@@ -161,48 +49,61 @@ No implementation changes are included in this document.
 
 ## Summary
 
-The database must stay roughly the same size whether the campaign has
-searched a thousand ranges or a hundred million. Today it does not: several
-tables add rows for every range, every credited event, every session and
-every reported program, and keep them forever.
+The whole data store, meaning the SQLite database, its write-ahead log and the
+object store, should stay under 10 GB, and ideally under 1 GB, whether the
+campaign has searched a thousand ranges or a few hundred million, and however
+fast the work arrives. Today it does not: several tables add rows for every
+range, every credited event, every session and every reported program, and
+keep them forever. SQLite also never shrinks its file after a delete, so even
+deleted data would leave the file at its largest-ever size.
 
-This proposal sorts every table into four kinds:
+The rule this proposal applies is that **every table's size must be capped by
+something small**: the number of ranges in progress, the number of people, the
+number of lengths, or a fixed constant. Never by the total amount of work done.
 
-1. **Live work.** Kept only while the work is in progress.
-2. **Settled facts.** Compressed into summaries whose size depends on
-   accounts, lengths or campaigns, not on how much work was done.
-3. **Expiring records.** Sessions, tokens and login attempts, deleted after
-   they expire.
+Every table falls into one of four kinds:
+
+1. **Live work.** Kept only while the work is in progress, plus Q1's grace.
+2. **Settled facts.** Summaries whose size depends on people, lengths or
+   campaigns: merged searched-range intervals, credit totals, best programs.
+3. **Expiring records.** Sessions, tokens and login attempts, deleted soon
+   after they expire.
 4. **Audit records.** Low-volume administrator actions, kept.
 
-A background compactor moves data from the first kind to the second. The
-leaderboard, profiles and `/account` are changed to read from the summaries,
-so they stay correct after detail is deleted.
+A compactor moves data from the first kind to the second, a maintenance task
+deletes expired records, and a storage task returns freed space to the disk on
+a fixed cadence. The leaderboard, profiles and `/account` read only from the
+summaries, so they stay correct after detail is deleted.
 
 ## Scale of the problem
 
 A candidate range is one 7-nibble prefix covering 16⁹ (about 69 billion)
-candidates. A length *L* campaign therefore has 16^(L−9) ranges:
+candidates, so a length *L* campaign has 16^(L−9) ranges. Each range is
+searched twice (once, then again to validate). At an illustrative 188M
+candidates per second per GPU (the figure in the native app mockup, not a
+measurement), one search takes about six minutes and a settled range costs
+about 12 GPU-minutes. Finishing a length in one month then needs:
 
-| Length | Ranges |
-|---:|---:|
-| 10 | 16 |
-| 12 | 4,096 |
-| 14 | 1,048,576 |
-| 16 | 268,435,456 |
+| Length | Ranges | GPUs running all month | Ranges settled per second |
+|---:|---:|---:|---:|
+| 13 | 65,536 | ~18 | 0.03 |
+| 14 | ~1M | ~290 | 0.4 |
+| 15 | ~17M | ~4,700 | 6.5 |
+| 16 | ~268M | ~75,000 | 104 |
 
-Each settled range currently leaves at least: one `validation_ranges` row,
-two or more `validation_jobs` rows and their `validation_job_history` rows,
+Each settled range currently leaves at least one `validation_ranges` row, two
+or more `validation_jobs` rows and their `validation_job_history` rows,
 `validation_cycles` and `validation_events` rows, an
-`accepted_submission_tombstones` row, an `accepted_product_decisions` row,
-and two or more `contribution_ledger` rows, each with indexes. At an
-illustrative 1 KB per range, finishing length 16 needs about 270 GB of SQLite
-data that nobody reads once the range is settled (see Q6 for measurement).
+`accepted_submission_tombstones` row, an `accepted_product_decisions` row and
+two or more `contribution_ledger` rows, each with indexes. At an illustrative
+1 KB per range (Q6 measures the real figure), finishing length 16 needs about
+270 GB of data that nobody reads once the range is settled.
 
 Proposal 019 found that nothing bounded long-term growth. Some cleanup has
 landed since: accepted jobs, their receipts, lease requests and reported
-intervals are deleted when a range is committed (`leaderboard-product-store.ts`),
-and lease-request tombstones expire. The tables below are what remains.
+intervals are deleted when a range is committed
+(`leaderboard-product-store.ts`), and lease-request tombstones expire. The
+tables below are what remains.
 
 ## Table inventory
 
@@ -210,29 +111,33 @@ and lease-request tombstones expire. The tables below are what remains.
 
 | Table | Grows with | Change |
 |---|---|---|
-| `validation_ranges` | ranges | Delete when settled; record coverage as merged intervals |
+| `validation_ranges` | ranges | Delete when compacted; record coverage as merged intervals |
 | `validation_jobs` | ranges × attempts | Delete with the range |
 | `validation_job_history` | jobs × lease renewals | Delete with the range |
 | `validation_cycles` | ranges × cycles | Delete with the range |
 | `validation_events` | ranges × jobs | Fold into `validation_accounts` counters; delete with the range |
-| `accepted_submission_tombstones` | accepted ranges | Delete with the range; late retries get "already settled" |
-| `accepted_product_decisions` | accepted ranges | Delete with the range; the idempotency check moves to the range row |
+| `accepted_submission_tombstones` | accepted ranges | Delete with the range; late retries get "range already settled" |
+| `accepted_product_decisions` | accepted ranges | Delete with the range; the idempotency check moves to the range row and the intervals |
 | `jobs` that are never accepted (expired, returned, rejected) | failed attempts | Delete with the range |
-| `contribution_ledger` | credited events | Roll up into daily totals after Q2's window |
-| `contribution_pending` | evidence awaiting an award | Expire after 30 days with a counted reason |
-| `outbox` | ingestion and replay tasks | Delete dispatched rows after 7 days |
-| `replay_jobs`, `replay_witnesses` | winner claims | Keep witnesses for current verified bests and retained leaderboard programs; delete rejected and superseded rows after Q1's window |
-| `leaderboard_programs`, `leaderboard_program_contributors` | reported programs | Delete programs at pruned scores (Q4) |
+| `contribution_ledger` | credited events | Roll up into daily totals when the range is compacted (Q2) |
+| `contribution_pending` | evidence awaiting an award | Expire with its range; count the expiry on the account |
+| `outbox` | ingestion and replay tasks | Delete dispatched rows after one hour |
+| `replay_jobs`, `replay_witnesses` | winner claims | Keep witnesses for current verified bests and retained leaderboard programs; delete the rest with their range |
+| `leaderboard_programs`, `leaderboard_program_contributors` | reported programs | Cap ties at 10,000 per score and delete programs at pruned scores (Q4) |
+| Replay checkpoint objects (object store) | replays | Delete objects no longer referenced, after a one-hour grace (finding from Proposal 019) |
 
 ### Grows with time and is never deleted
 
 | Table | Change |
 |---|---|
-| `account_sessions` | Delete 30 days after expiry or revocation |
-| `native_access_tokens` | Delete after expiry |
-| `native_device_authorizations` | Delete 30 days after expiry or consumption |
-| `oauth_login_attempts` | Already partly cleaned; delete every attempt older than 1 day |
-| `account_merge_challenges` | Delete 30 days after expiry or completion |
+| `account_sessions` | Delete one day after expiry or revocation |
+| `native_access_tokens` | Delete one day after expiry |
+| `native_device_authorizations` | Delete one day after expiry or consumption |
+| `oauth_login_attempts` | Already partly cleaned; delete every attempt older than one day |
+| `account_merge_challenges` | Delete one day after expiry or completion |
+
+Deleting an expired session or token cannot sign anyone out early, because an
+expired one is already refused.
 
 ### Bounded already
 
@@ -240,7 +145,7 @@ and lease-request tombstones expire. The tables below are what remains.
 `account_admin_capabilities`, `contribution_aliases`,
 `contribution_suppressed`, `contribution_profile_settings`,
 `contribution_profile_snapshot`, the snapshot and build tables,
-`contribution_daily_totals` (accounts × active days), `campaigns`,
+`contribution_daily_totals` (people × active days), `campaigns`,
 `verified_bests`, `candidate_screening_metrics`, `account_campaign_progress`,
 `leaderboard_score_batches` (100 scores per length), `ready_intervals`,
 `lease_requests` and their tombstones, and `candidate_screening_claims`.
@@ -250,166 +155,249 @@ and lease-request tombstones expire. The tables below are what remains.
 `admin_audit_events`, `account_merge_audit`,
 `account_merge_validation_evidence`, `campaign_admin_events`,
 `campaign_inventory_events` and `certified_evaluator_events` record
-administrator actions. They grow with people's decisions, not with work, and
-are worth keeping.
+administrator actions. They grow with people's decisions, not with work.
 
-`generalized_candidate_coverage` is coverage evidence: it records candidates
-that were skipped because a generalization proved their result. It must be
-kept for as long as the coverage it proves. Measure it under Q6; if it is
-large, merge adjacent intervals the same way as settled ranges.
+`generalized_candidate_coverage` records candidates skipped because a
+generalization proved their result, so it must be kept for as long as the
+coverage it proves. Q6 measures it; if it is large, merge adjacent rows the
+same way as settled ranges.
 
 ## Range compaction
 
 ### When a range is settled
 
-A range is settled when all of these are true:
+A range can be compacted when all of these are true:
 
 - its state is `accepted`, the only terminal range state (a range whose
-  results disagree goes to `needs_review` and waits for an administrator,
-  who either accepts a result or restarts the range);
+  results disagree goes to `needs_review` and waits for an administrator, who
+  either accepts a result or restarts the range);
 - `ingestion_complete = 1`;
-- every credit event for its jobs is in the ledger, not pending;
 - its product decision is committed and any replay task is dispatched;
-- `cleanup_eligible_at` is older than Q1's window.
+- `cleanup_eligible_at` is older than Q1's grace period.
 
 `cleanup_eligible_at` and its index already exist; nothing reads them yet.
 
 ### What compaction does
 
-A maintenance task in the existing replay supervisor runs in small batches
-(say 500 ranges per transaction, so it never blocks writers for long):
+The compactor runs every minute in the existing replay supervisor, in batches
+of about 500 ranges per transaction so it never blocks writers for long. It
+keeps running batches until the backlog is empty. For each batch, in one
+transaction, it:
 
-1. If Q3 chooses an archive, write the batch's rows to a compressed NDJSON
-   object and fsync it.
-2. In one transaction, merge the batch into `settled_range_intervals`,
-   update the counters described below, and delete the range's rows from
-   every table in the first inventory list.
+1. moves the batch's ledger credit into the daily totals, if it is not
+   already there, and records the expiry of any still-pending evidence;
+2. updates the counters described below;
+3. merges the batch into `settled_range_intervals`;
+4. deletes the range's rows from every table in the first inventory list.
 
 ```sql
 -- Merged, contiguous settled ranges. A fully searched length has one row.
 CREATE TABLE IF NOT EXISTS settled_range_intervals (
-  campaign_id TEXT NOT NULL,
+  campaign_id  TEXT NOT NULL,
   start_prefix TEXT NOT NULL,   -- inclusive, as a fixed-width hex prefix
   end_prefix   TEXT NOT NULL,   -- exclusive
   PRIMARY KEY (campaign_id, start_prefix)
 ) WITHOUT ROWID;
 ```
 
-Ranges are issued in order from the durable campaign cursor, so settled
-ranges are mostly contiguous and the table stays tiny. A range below the
-cursor with no live row and inside an interval is settled. A submission for
-it gets a new, explicit "range already settled" result, which replaces the
-per-range tombstones. Clients treat it like a successful upload and move on.
+Ranges are issued in order from the durable campaign cursor, so settled ranges
+are mostly contiguous. The number of interval rows is at most about the number
+of ranges in progress, and drops to one per campaign when a length finishes.
+A range below the cursor with no live row and inside an interval is settled. A
+submission for it gets a new, explicit "range already settled" result, which
+replaces the per-range tombstones. Clients treat it like a successful upload.
+
+### Cap on ranges in progress
+
+The issuing code refuses to hand out a new range while the number of live
+`validation_ranges` rows (in progress, awaiting review, or settled but inside
+the grace period) is at the cap. Workers are told to wait and retry, as they
+are today when no work is available. The cap defaults to 200,000 and is a
+configuration value. Ranges awaiting an administrator count against it and
+raise an alert when they exceed 1% of the cap, so a review backlog cannot
+silently consume the budget.
 
 ### Counters that replace live counting
 
 Proposal 045's profile and the existing `/account` summary both count ranges
-by status by scanning `validation_jobs`. After compaction those rows are
-gone, so both would undercount. Replace the scan with counters kept per
-account and campaign, updated in the same transaction as each state change:
+by status by scanning `validation_jobs`. After compaction those rows are gone,
+so both would undercount. Replace the scan with counters per account and
+campaign, updated in the same transaction as each state change:
 
 ```sql
 CREATE TABLE IF NOT EXISTS account_range_status (
-  account_id   TEXT NOT NULL,
-  campaign_id  TEXT NOT NULL,
-  validated    INTEGER NOT NULL DEFAULT 0,
+  account_id    TEXT NOT NULL,
+  campaign_id   TEXT NOT NULL,
+  validated     INTEGER NOT NULL DEFAULT 0,
   being_checked INTEGER NOT NULL DEFAULT 0,
-  under_review INTEGER NOT NULL DEFAULT 0,
-  not_accepted INTEGER NOT NULL DEFAULT 0,
+  under_review  INTEGER NOT NULL DEFAULT 0,
+  not_accepted  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (account_id, campaign_id)
 ) WITHOUT ROWID;
 ```
 
-Each primary attempt moves one count from one status to another as the range
+Each primary attempt moves one count from one status to another as its range
 changes state, following the mapping `accountContributionSummary` uses today
-(latest primary attempt per range). A one-time backfill computes the
-counters from the current tables, and a test compares the counters with the
-old scan for every account before the scan is removed. This also makes a
-profile load cost the same for every contributor, instead of growing with
-how many ranges they have done.
+(latest primary attempt per range). A one-time backfill computes the counters
+from the current tables, and a test compares them with the old scan for every
+account before the scan is removed. A profile load then costs the same for
+every contributor, however many ranges they have done.
+
+### Personal bests
+
+Profiles show each contributor's best program per length. When ties are
+capped and low scores are pruned (Q4), a contributor's best may no longer be
+in the leaderboard tables. Keep it separately, bounded by people × lengths:
+
+```sql
+CREATE TABLE IF NOT EXISTS account_personal_bests (
+  account_id         TEXT NOT NULL,
+  campaign_id        TEXT NOT NULL,
+  semantics_revision TEXT NOT NULL,
+  program_length     INTEGER NOT NULL,
+  output_length      TEXT NOT NULL,
+  candidate_id       TEXT NOT NULL,
+  start_id           TEXT NOT NULL,
+  end_id             TEXT NOT NULL,
+  PRIMARY KEY (account_id, campaign_id, semantics_revision, program_length)
+) WITHOUT ROWID;
+```
+
+It is updated when a range is committed, only if the new program scores
+higher. `readProfileFinds` reads from it, and marks a find as a current winner
+or shared by matching it against the retained leaderboard programs.
 
 ## Credit ledger rollup
 
 The leaderboard refresh currently rebuilds totals by scanning
-`contribution_ledger` from the first row on every refresh, so it slows down
-as the ledger grows, as well as taking space.
+`contribution_ledger` from the first row on every refresh, so it slows down as
+the ledger grows as well as taking space.
 
 1. **Read totals from daily rows.** Change the snapshot build to read
    `contribution_daily_totals` (added by Proposal 045, and already complete
    for all history) instead of the ledger. Lifetime totals are sums of daily
    rows; last-30-day totals are sums of the last 30 days. Refresh cost then
-   depends on accounts and days, not on events.
-2. **Roll up old events.** Ledger events older than Q2's window are deleted
-   (after archiving, if Q3 chooses it). Their amounts are already in the daily
-   rows, written in the same transaction as the original award.
-3. **Corrections after the window** are written as adjustments to an account
-   and day with a reason, and still update the daily rows.
-4. **Pending evidence** that has waited more than 30 days is expired, with
-   the count recorded in `validation_accounts` for the operator.
+   depends on people and days, not on events.
+2. **Roll up at compaction (Q2).** Every award already writes its daily row in
+   the same transaction, so deleting the ledger rows with their range loses no
+   total.
+3. **Corrections after compaction** are written as an adjustment to an
+   account and day with a reason, and update the daily rows.
 
-## Expiring records
+## Returning space to the disk
 
-A daily maintenance pass deletes, in bounded batches, the session, token,
-device-authorization, login-attempt and merge-challenge rows listed above
-once they pass their windows. Deleting a session row after it expired cannot
-sign anyone out early, because an expired session is already refused.
+SQLite keeps deleted pages inside the file for reuse, so the file never shrinks
+on its own, and the write-ahead log can grow during long write bursts. A
+storage task runs on a fixed cadence:
+
+| Every | Action | Bound per run |
+|---|---|---|
+| 1 minute | Compaction and expiry batches (above) | until the backlog is empty, in short transactions |
+| 5 minutes | `PRAGMA wal_checkpoint(TRUNCATE)` | skipped if a writer holds the lock; retried next run |
+| 1 hour | `PRAGMA incremental_vacuum(N)` | at most 25% of free pages or 64 MB, whichever is smaller |
+| 1 hour | Replay checkpoint object cleanup | at most 1,000 objects |
+
+Supporting settings:
+
+- **`auto_vacuum = INCREMENTAL`.** It can only be switched on by a full
+  `VACUUM`. The service is not live, so do it once in the schema migration
+  that ships this proposal; the database is small now and the copy is quick.
+- **`journal_size_limit = 64 MB`,** so the log file is truncated after a
+  checkpoint instead of keeping its largest size.
+
+Each run records how many pages it freed and how long it took, so the cadence
+and bounds can be tuned against Q6's measurements.
+
+## Storage budget
+
+| Component | What caps it | Rough size |
+|---|---|---|
+| Detail for ranges in progress | in-progress cap (200,000) | ~200 MB |
+| Grace-period detail | one hour (Q1) | ~375 MB at length 16; tiny at length 14 |
+| Searched-range intervals | ranges in progress | < 10 MB |
+| Accounts, aliases, settings, profile snapshot | people | ~10 MB per 10,000 people |
+| Daily totals | people × active days | ~20 MB per 10,000 people per month |
+| Range-status counters, personal bests | people × lengths | a few MB |
+| Leaderboard programs and contributors | 100 scores × 16 lengths × 10,000 ties | expected < 100 MB; worst case ~4 GB |
+| Best results, replay witnesses | lengths × retained programs | < 50 MB |
+| Sessions, tokens, login attempts | active users × one day | a few MB |
+| Audit records | administrator actions | < 10 MB |
+| Write-ahead log | checkpoints and `journal_size_limit` | ≤ 64 MB at rest |
+| Replay checkpoint objects | replays in progress | measured by Q6 |
+| **Expected total** | | **~0.7–0.8 GB** |
+
+The tie cap is the only entry whose worst case breaks the budget: if all 100
+retained scores at every length reached 10,000 tied programs, the leaderboard
+tables alone would be about 4 GB. Ties are expected to concentrate at a few
+scores, and Q6 measures how many there are. If measurement shows otherwise,
+the budget's hard stop at 2 GB protects the service while the retained score
+count (100 per length) is reduced.
 
 ## Monitoring and limits
 
-- Report database, WAL and object-store bytes, free disk, rows per table,
-  the compaction backlog (settled ranges not yet compacted) and the age of
-  the oldest pending credit, on the administrator console (Proposal 029).
-- Apply Q5's thresholds before issuing new ranges.
-- Run `PRAGMA wal_checkpoint(TRUNCATE)` after large compaction batches, and
-  `PRAGMA incremental_vacuum` if the database uses incremental auto-vacuum
-  (decide after Q6 whether the one-off cost of switching is worth it).
+- Show on the administrator console (Proposal 029, administrator operations):
+  database, log and object-store bytes against the budget; free disk; rows per
+  table; ranges in progress against the cap; ranges awaiting review; the
+  compaction backlog; and the last run of each storage task.
+- Warn at 75% of the 1 GB budget or the in-progress cap. Stop handing out new
+  ranges at 2 GB, at 10% free disk, or at the in-progress cap (Q5). Submitting
+  results for ranges already handed out always continues, so a stop never
+  loses work.
 
 ## Testing
 
 - **Compaction correctness.** After compacting a seeded campaign: coverage
-  equals the intervals; late submissions and retries for settled ranges are
-  rejected exactly as before; verified bests, leaderboard rows, profiles and
+  equals the intervals; late submissions and retries for settled ranges get
+  "range already settled"; verified bests, leaderboard rows, profiles and
   `/account` are unchanged.
-- **Counter parity.** For every account, `account_range_status` equals the
-  old scan, before compaction, through every state transition, and after a
-  merge.
-- **Ledger rollup.** Leaderboard totals and ranks are unchanged by rollup;
-  adjustments inside and outside the window both reach the daily rows.
-- **Crash safety.** Kill the process between archive write and delete, and
-  mid-batch; on restart nothing is lost or double counted.
-- **Storage regression test.** The Q6 measurement campaign runs in CI at a
-  small size and fails if bytes per settled range rise above a threshold.
+- **Counter parity.** For every account, `account_range_status` equals the old
+  scan before compaction, through every state transition, and after a merge.
+- **Ledger rollup.** Leaderboard totals and ranks are unchanged by compaction;
+  corrections before and after compaction both reach the daily rows.
+- **Caps.** The in-progress cap stops issuing and resumes when ranges settle;
+  the tie cap keeps 10,000 programs and counts the rest; personal bests survive
+  pruning.
+- **Space return.** After compaction and an incremental vacuum run, the file
+  size falls; the log is at most 64 MB after a checkpoint.
+- **Crash safety.** Kill the process mid-batch and mid-vacuum; on restart
+  nothing is lost or double counted.
+- **Storage regression test.** The Q6 measurement runs in CI at a small size
+  and fails if bytes per range in progress rise above a threshold.
 
 ## Rollout
 
 1. Measure (Q6) and record the baseline in this proposal.
-2. Add `account_range_status` with backfill and parity tests; switch the
-   profile and `/account` to it.
+2. Add `account_range_status` and `account_personal_bests` with backfill and
+   parity tests; switch the profile and `/account` to them.
 3. Switch the snapshot build to daily totals.
-4. Add expiring-record cleanup (independent and low risk).
-5. Add range compaction, the archive if chosen, and the leaderboard program
-   pruning.
-6. Add ledger rollup.
-7. Add monitoring and the free-disk thresholds.
+4. Switch the database to incremental auto-vacuum and add the storage cadence.
+5. Add expiring-record and replay checkpoint cleanup.
+6. Add range compaction with ledger rollup, the in-progress cap and the
+   "range already settled" result.
+7. Add the tie cap and score pruning for leaderboard programs.
+8. Add the budget, monitoring and stop thresholds.
 
-Each step is additive and can ship alone. Steps 2 and 3 must land before
-steps 5 and 6, because they stop the pages depending on the rows that later
-steps delete.
+Each step can ship alone. Steps 2 and 3 must land before steps 6 and 7,
+because they stop the pages depending on the rows those steps delete.
 
 ## Alternatives considered
 
-- **Bigger ranges.** Fewer, larger ranges reduce rows per candidate, but they
-  make each unit of work longer and make lost work more expensive. Retention
-  is needed anyway for sessions, events and programs.
+- **Archive deleted detail.** Rejected (Q3): it moves the growth to another
+  place, and the facts that matter survive compaction.
+- **Bigger ranges.** Fewer, larger ranges reduce rows per candidate, but make
+  each unit of work longer and lost work more expensive. Retention is needed
+  anyway for sessions, events and programs.
 - **Move to a server database.** Postgres or similar would hold more, but
   unbounded growth is a design problem, not a SQLite limit, and the local
   runtime should stay a single file.
-- **Partition by campaign and drop old campaigns.** Useful later, but a
-  single length-16 campaign is itself the problem.
+- **Full `VACUUM` on a schedule.** It rewrites the whole file and needs the
+  same space again on disk while it runs; incremental vacuum frees space in
+  small steps instead.
 
 ## Related proposals
 
 - 019: SQLite storage growth audit (the findings this proposal acts on)
-- 029: Candidate range validation state machine
-- 045: Public contributor profile pages (adds daily totals, and counts
-  ranges by status)
+- 029: Candidate range validation state machine, and administrator operations
+  and trust console
+- 045: Public contributor profile pages (adds daily totals, counts ranges by
+  status, and shows each contributor's finds)
