@@ -122,6 +122,15 @@ export class SqliteContributionStore implements ContributionStore {
     this.#db.exec("CREATE UNIQUE INDEX IF NOT EXISTS contribution_ledger_credit_unit ON contribution_ledger(credit_unit_id) WHERE adjustment_of IS NULL AND credit_unit_id IS NOT NULL");
     if (this.#tableExists("accounts")) this.#db.exec("CREATE INDEX IF NOT EXISTS accounts_by_robohash_id ON accounts(robohash_id)");
     this.#backfillDailyCredit();
+    this.#restartLedgerSnapshotBuild();
+  }
+  /** A build started by the ledger-scanning refresh cannot resume from daily totals; start it again. */
+  #restartLedgerSnapshotBuild(): void {
+    this.#db.transaction(() => {
+      if (this.#db.prepare("SELECT 1 FROM contribution_profile_meta WHERE meta_key='snapshot_from_daily_totals_v1'").get()) return;
+      this.#db.exec("DELETE FROM contribution_snapshot_build; DELETE FROM contribution_snapshot_build_totals; DELETE FROM contribution_snapshot_build_accounts;");
+      this.#db.prepare("INSERT INTO contribution_profile_meta(meta_key,value) VALUES('snapshot_from_daily_totals_v1','done')").run();
+    }).immediate();
   }
   /** Fold ledger history recorded before Proposal 045 into the daily rollup, once. */
   #backfillDailyCredit(): void {
@@ -358,18 +367,31 @@ export class SqliteContributionStore implements ContributionStore {
 
   async refreshSnapshot(options: SnapshotOptions): Promise<ContributionSnapshot> {
     const begin = this.#db.prepare(`INSERT OR IGNORE INTO contribution_snapshot_build(build_key,phase,last_rowid,max_rowid,cursor,top_rows_json,now_ms,limit_rows,revision)
-      SELECT 'public','events',0,COALESCE(MAX(contribution_ledger.rowid),0),'','[]',?,?,revision FROM contribution_ledger CROSS JOIN contribution_snapshot_meta WHERE meta_key='public'`);
+      SELECT 'public','events',0,0,'','[]',?,?,revision FROM contribution_snapshot_meta WHERE meta_key='public'`);
     begin.run(options.nowMs, options.limit ?? 100);
+    // The snapshot sums contribution_daily_totals, which stays one row per
+    // account per day, instead of rescanning the whole ledger (Proposal 046).
     let build = this.#buildState(); let budget = CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS;
     while (build && budget > 0) {
       if (build.phase === "events") {
-        const rows = this.#db.prepare("SELECT rowid,identity_key,identity_kind,category,amount,occurred_at_ms FROM contribution_ledger WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?")
-          .all(build.last_rowid, build.max_rowid, Math.min(budget, 1000)) as Array<any>;
+        // The cursor is "day:account"; the day is digits, so the first colon separates them.
+        const separator = build.cursor.indexOf(":");
+        const afterDay = separator < 0 ? -1 : Number(build.cursor.slice(0, separator));
+        const afterAccount = separator < 0 ? "" : build.cursor.slice(separator + 1);
+        const rows = this.#db.prepare(`SELECT account_id, day, search, validation FROM contribution_daily_totals
+            WHERE account_id>? OR (account_id=? AND day>?) ORDER BY account_id, day LIMIT ?`)
+          .all(afterAccount, afterAccount, afterDay, Math.min(budget, 1000)) as Array<{account_id:string;day:number;search:string;validation:string}>;
         if (!rows.length) { this.#db.prepare("UPDATE contribution_snapshot_build SET phase='owners',cursor='' WHERE build_key='public'").run(); build = this.#buildState(); continue; }
-        const cutoff = build.now_ms - 30 * 86400000;
+        // "Recent" is the last 30 whole UTC days, the granularity of the daily totals.
+        const recentFromDay = utcDay(build.now_ms - 30 * 86400000);
         const save = this.#db.transaction(() => {
-          for (const event of rows) this.#addBuildTotal(event.identity_key, event.identity_kind, event.category, BigInt(event.amount), event.occurred_at_ms >= cutoff);
-          this.#db.prepare("UPDATE contribution_snapshot_build SET last_rowid=? WHERE build_key='public'").run(rows.at(-1)!.rowid);
+          for (const total of rows) {
+            const key = `account:${total.account_id}`, recent = total.day >= recentFromDay;
+            if (total.search !== "0") this.#addBuildTotal(key, "account", "search", BigInt(total.search), recent);
+            if (total.validation !== "0") this.#addBuildTotal(key, "account", "validation", BigInt(total.validation), recent);
+          }
+          const last = rows.at(-1)!;
+          this.#db.prepare("UPDATE contribution_snapshot_build SET cursor=? WHERE build_key='public'").run(`${last.day}:${last.account_id}`);
         }); save(); budget -= rows.length; build = this.#buildState(); continue;
       }
       if (build.phase === "owners") {

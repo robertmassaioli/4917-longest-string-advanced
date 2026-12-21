@@ -114,10 +114,11 @@ test("snapshot refresh resumes across bounded batches and publishes exact bigint
   seedAccount(path, "acct", "00000000-0000-4000-8000-000000000002");
   let store = new SqliteContributionStore(path); await new ContributionService(store).setAlias("acct", "Big Int", true); store.close();
   const db = new Database(path);
-  const insert = db.prepare(`INSERT INTO contribution_ledger
-    (ledger_event_id,source_event_id,identity_key,identity_kind,category,amount,occurred_at_ms,policy_version,evidence_refs_json)
-    VALUES(?,?,?,'account','search','9007199254740993',1800000000000,'assurance-v2','[]')`);
-  const add = db.transaction(() => { for (let i=0;i<10_001;i++) insert.run(`l-${i}`,`e-${i}`,"account:acct"); }); add(); db.close();
+  // The snapshot reads one row per account per day (Proposal 046), so more
+  // than one refresh budget of daily rows forces a resumed build.
+  const insert = db.prepare(`INSERT INTO contribution_daily_totals (account_id,day,search,validation,ranges)
+    VALUES('acct',?,'9007199254740993','0',0)`);
+  const add = db.transaction(() => { for (let i=0;i<10_001;i++) insert.run(10_000 + i); }); add(); db.close();
   store = new SqliteContributionStore(path); const service = new ContributionService(store);
   try {
     const first = await service.refreshSnapshot({ nowMs: 1_800_000_001_000, limit: 10 });
@@ -125,5 +126,27 @@ test("snapshot refresh resumes across bounded batches and publishes exact bigint
     const complete = await service.refreshSnapshot({ nowMs: 1_800_000_002_000, limit: 10 });
     assert.equal(complete.refreshedAtMs, 1_800_000_001_000, "the resumed generation publishes its original refresh time");
     assert.equal(complete.rows[0].lifetime.search, (BigInt("9007199254740993") * 10_001n).toString());
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the public snapshot is built from daily totals, even with an empty ledger, and recent means the last 30 UTC days", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "contribution-daily-")); const path = join(dir, "db.sqlite");
+  seedAccount(path, "acct", "00000000-0000-4000-8000-000000000003");
+  let store = new SqliteContributionStore(path); store.close();
+  const nowMs = 1_800_000_000_000, today = Math.floor(nowMs / 86_400_000);
+  const db = new Database(path);
+  db.prepare("INSERT INTO contribution_daily_totals (account_id,day,search,validation,ranges) VALUES ('acct',?,?,?,1)").run(today - 31, "100", "0");
+  db.prepare("INSERT INTO contribution_daily_totals (account_id,day,search,validation,ranges) VALUES ('acct',?,?,?,1)").run(today - 30, "20", "3");
+  db.prepare("INSERT INTO contribution_daily_totals (account_id,day,search,validation,ranges) VALUES ('acct',?,?,?,1)").run(today, "5", "0");
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM contribution_ledger").get() as { count: number }).count, 0);
+  db.close();
+  store = new SqliteContributionStore(path);
+  try {
+    const snapshot = await new ContributionService(store).refreshSnapshot({ nowMs, limit: 10 });
+    assert.equal(snapshot.refreshedAtMs, nowMs);
+    assert.equal(snapshot.rows.length, 1);
+    assert.equal(snapshot.rows[0].lifetime.search, "125");
+    assert.equal(snapshot.rows[0].lifetime.validation, "3");
+    assert.equal(snapshot.rows[0].last30Days.search, "25", "day today-31 is outside the recent window; today-30 is inside");
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
