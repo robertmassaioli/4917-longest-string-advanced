@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PERSONAL_BESTS_DDL, backfillPersonalBests, recordPersonalBest } from "./personal-bests.ts";
 import Database from "better-sqlite3";
 
 export type LeaderboardContributor = {
@@ -82,6 +83,8 @@ export class SqliteLeaderboardProductStore {
       CREATE INDEX IF NOT EXISTS leaderboard_contributors_by_account
         ON leaderboard_program_contributors(contributor_account_id, campaign_id, semantics_revision, program_length);
     `);
+    this.#db.exec(PERSONAL_BESTS_DDL);
+    backfillPersonalBests(this.#db);
   }
 
   close(): void { if (this.#ownsDatabase) this.#db.close(); }
@@ -140,6 +143,12 @@ export class SqliteLeaderboardProductStore {
         }
         for (const contributor of program.contributors) insertContributor.run(input.campaignId, input.semanticsRevision,
           program.programLength, program.candidateId, contributor.accountId, contributor.role, contributor.assuranceLabel);
+        // Profiles read bests from here, so they survive score pruning and the tie cap (Proposal 046).
+        const contributors = new Set(program.contributors.map(contributor => contributor.accountId));
+        for (const accountId of contributors) recordPersonalBest(this.#db, { accountId, campaignId: input.campaignId,
+          semanticsRevision: input.semanticsRevision, programLength: program.programLength, outputLength: program.outputLength,
+          candidateId: program.candidateId, startId: program.candidateRange.startId, endId: program.candidateRange.endId,
+          contributors: contributors.size, foundAtMs: input.committedAtMs });
       }
       this.#pruneBatches(input.campaignId, input.semanticsRevision);
       this.#db.prepare(`INSERT INTO accepted_product_decisions

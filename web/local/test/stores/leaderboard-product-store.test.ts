@@ -12,7 +12,10 @@ function setupOperationalSchema(db: Database.Database): void {
     CREATE TABLE campaigns (campaign_id TEXT PRIMARY KEY, semantics_revision TEXT NOT NULL);
     CREATE TABLE jobs (job_id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, account_id TEXT NOT NULL,
       state TEXT NOT NULL, length INTEGER NOT NULL, start_id TEXT NOT NULL, end_id TEXT NOT NULL);
-    CREATE TABLE submission_receipts (submission_id TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, result_json TEXT NOT NULL);
+    CREATE TABLE submission_receipts (submission_id TEXT PRIMARY KEY, job_id TEXT NOT NULL UNIQUE, result_json TEXT NOT NULL,
+      generation TEXT NOT NULL DEFAULT '1', content_hash TEXT NOT NULL DEFAULT 'hash', received_at_ms INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE accepted_submission_tombstones (submission_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, generation TEXT NOT NULL,
+      content_hash TEXT NOT NULL, account_id TEXT NOT NULL, campaign_id TEXT NOT NULL, received_at_ms INTEGER NOT NULL);
     CREATE TABLE reported_intervals (job_id TEXT PRIMARY KEY, submission_id TEXT NOT NULL UNIQUE);
     CREATE TABLE submission_replay_claims (submission_id TEXT NOT NULL, replay_id TEXT NOT NULL, candidate_id TEXT NOT NULL, claimed_score TEXT NOT NULL);
     CREATE TABLE replay_jobs (replay_id TEXT PRIMARY KEY, state TEXT NOT NULL);
@@ -28,7 +31,7 @@ function setupOperationalSchema(db: Database.Database): void {
 
 function addSubmittedJob(db: Database.Database, state = "replayed", pendingIngestion = false, pendingReplay = false): void {
   db.prepare("INSERT INTO jobs VALUES ('job-1','campaign-1','acct-a','submitted',2,'16','32')").run();
-  db.prepare("INSERT INTO submission_receipts VALUES ('submission-1','job-1','{}')").run();
+  db.prepare("INSERT INTO submission_receipts (submission_id, job_id, result_json) VALUES ('submission-1','job-1','{}')").run();
   db.prepare("INSERT INTO reported_intervals VALUES ('job-1','submission-1')").run();
   db.prepare("INSERT INTO submission_replay_claims VALUES ('submission-1','replay-1','16','99')").run();
   db.prepare("INSERT INTO replay_jobs VALUES ('replay-1',?)").run(state);
@@ -61,6 +64,11 @@ test("accepted projection retains the top 100 score batches, complete ties, and 
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM submission_receipts").get()?.count, 0);
     assert.equal(db.prepare("SELECT submitted_units FROM account_campaign_progress WHERE account_id='acct-a' AND campaign_id='campaign-1'").get()?.submitted_units, 1,
       "campaign progress survives operational job deletion as an aggregate");
+    assert.deepEqual(db.prepare(`SELECT account_id, output_length, candidate_id, contributors FROM account_personal_bests
+      ORDER BY account_id`).all(), [
+      { account_id: "acct-a", output_length: "100", candidate_id: "115", contributors: 1 },
+      { account_id: "acct-b", output_length: "100", candidate_id: "116", contributors: 1 },
+    ], "each contributor keeps its own best, which score pruning cannot remove");
     assert.equal(products.commitAcceptedRange({ decisionId: "decision-1", campaignId: "campaign-1", semanticsRevision: "sem-v1",
       acceptedJobIds: ["job-1"], programs, committedAtMs: 11 }), "already-committed");
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM leaderboard_programs").get()?.count, 101,

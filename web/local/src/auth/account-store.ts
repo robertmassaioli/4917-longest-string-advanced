@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { mergePersonalBests } from "../stores/personal-bests.ts";
 import { RECENT_RANGES_PER_ACCOUNT, syncRangeStatus } from "../server/range-status.ts";
 import { randomUUID } from "node:crypto";
 import type { Account, AccountAuthorization, AccountAuthorizationListItem, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AuthorizationChange, CandidateAccess, AccountSession, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
@@ -546,6 +547,7 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     }
     for (const table of ["validation_jobs", "validation_job_history", "validation_events"])
       if (this.#tableExists(table)) this.#db.prepare(`UPDATE ${table} SET account_id=? WHERE account_id=?`).run(survivor, loser);
+    if (this.#tableExists("account_personal_bests")) mergePersonalBests(this.#db, survivor, loser);
     if (this.#tableExists("account_range_status")) {
       // Live ranges re-derive their buckets from the moved jobs; compacted
       // ranges have no jobs left, so their remaining counts are added directly.

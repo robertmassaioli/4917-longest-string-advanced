@@ -125,17 +125,59 @@ export class SqliteWinnerReadStore {
    * winner. Co-contributors are counted, never identified.
    */
   readProfileFinds(accountId: string, campaigns: CurrentWinnerCampaign[]): ProfileFind[] {
+    const bests = this.#personalBests(accountId);
+    if (bests) {
+      // A find is a current winner when it matches the best score at its length
+      // among active campaigns, even if the tie cap dropped its program (Proposal 046).
+      const active = new Set(campaigns.map(campaign => `${campaign.campaignId}\0${campaign.evaluator.semanticsRevision}`));
+      const top = new Map<number, string>();
+      for (const batch of this.#tableExists("leaderboard_score_batches") ? this.#db.prepare(`SELECT campaign_id, semantics_revision,
+          program_length, output_length FROM leaderboard_score_batches`).all() as Array<{ campaign_id: string; semantics_revision: string;
+          program_length: number; output_length: string }> : []) {
+        if (!active.has(`${batch.campaign_id}\0${batch.semantics_revision}`)) continue;
+        const current = top.get(batch.program_length);
+        if (current === undefined || compareDecimalText(batch.output_length, current) > 0) top.set(batch.program_length, batch.output_length);
+      }
+      return bests.map(best => ({ ...best.winner,
+        currentWinner: active.has(`${best.campaignId}\0${best.winner.semanticsRevision}`) && top.get(best.winner.programLength) === best.winner.outputLength,
+        sharedWithOthers: Math.max(0, best.contributors - 1) }));
+    }
     const finds = this.readAccount(accountId, 16);
     if (!finds.length) return [];
     const current = new Set(this.readCurrentWinners(campaigns).flatMap(group =>
       group.winners.map(winner => `${winner.semanticsRevision}\0${winner.programLength}\0${winner.candidateId}`)));
-    const hasProjection = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='leaderboard_program_contributors'`).get();
+    const hasProjection = this.#tableExists("leaderboard_program_contributors");
     const contributors = hasProjection ? this.#db.prepare(`SELECT COUNT(DISTINCT contributor_account_id) AS count
       FROM leaderboard_program_contributors WHERE semantics_revision=? AND program_length=? AND candidate_id=?
         AND contributor_account_id IS NOT NULL AND contributor_account_id<>?`) : undefined;
     return finds.map(find => ({ ...find,
       currentWinner: current.has(`${find.semanticsRevision}\0${find.programLength}\0${find.candidateId}`),
       sharedWithOthers: contributors ? (contributors.get(find.semanticsRevision, find.programLength, find.candidateId, accountId) as {count:number}).count : 0 }));
+  }
+
+  /** One best per length from account_personal_bests, or undefined when it holds nothing for the account. */
+  #personalBests(accountId: string): Array<{ winner: ValidatedWinner; campaignId: string; contributors: number }> | undefined {
+    if (!this.#tableExists("account_personal_bests")) return undefined;
+    if (this.#db.prepare("SELECT 1 FROM contribution_suppressed WHERE identity_key=?").get(`account:${accountId}`)) return undefined;
+    const rows = this.#db.prepare(`SELECT campaign_id, semantics_revision, program_length, output_length, candidate_id, start_id, end_id,
+        contributors FROM account_personal_bests WHERE account_id=?`).all(accountId) as Array<{ campaign_id: string;
+        semantics_revision: string; program_length: number; output_length: string; candidate_id: string; start_id: string; end_id: string;
+        contributors: number }>;
+    if (!rows.length) return undefined;
+    const byLength = new Map<number, { winner: ValidatedWinner; campaignId: string; contributors: number }>();
+    for (const row of rows) {
+      const winner = this.#winnerFromSource({ account_id: accountId, rank: 0, length: row.program_length, candidate_id: row.candidate_id,
+        score: row.output_length, semantics_revision: row.semantics_revision, start_id: row.start_id, end_id: row.end_id });
+      if (!winner) continue;
+      const kept = byLength.get(winner.programLength);
+      if (!kept || compareDecimalText(winner.outputLength, kept.winner.outputLength) > 0)
+        byLength.set(winner.programLength, { winner, campaignId: row.campaign_id, contributors: row.contributors });
+    }
+    return [...byLength.values()].sort((a, b) => a.winner.programLength - b.winner.programLength);
+  }
+
+  #tableExists(name: string): boolean {
+    return !!this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
   }
 
   readAccount(accountId: string, limit = 16): ValidatedWinner[] {
@@ -148,6 +190,8 @@ export class SqliteWinnerReadStore {
   }
 
   #readAccount(accountId: string, rank: number): ValidatedWinner[] {
+    const bests = this.#personalBests(accountId);
+    if (bests) return bests.map(best => best.winner);
     const hasProductProjection = this.#db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table'
       AND name='leaderboard_program_contributors'`).get();
     if (hasProductProjection) {
@@ -207,3 +251,4 @@ function bestByLength(rows: ValidatedWinner[]): ValidatedWinner[] {
   return [...best.values()];
 }
 function compareDecimal(a:string,b:string):number { const left=BigInt(a),right=BigInt(b); return left<right?-1:left>right?1:0; }
+function compareDecimalText(a: string, b: string): number { return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0); }
