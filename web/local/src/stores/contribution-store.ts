@@ -3,6 +3,7 @@ import type { ContributionAlias, ContributionEvidence, ContributionIdentity, Con
   ContributionStore, PublicContributionRow, SnapshotOptions } from "../../../../shared/contribution.ts";
 import { CONTRIBUTION_SNAPSHOT_REFRESH_MAX_EVENTS, NO_ALIAS_SELECTED, integerAmount, validateEvidence, validateIdentity } from "../../../../shared/contribution.ts";
 import { CONTRIBUTION_DAILY_TOTALS_DDL, utcDay } from "./profile-schema.ts";
+import { readRangeStatus } from "../server/range-status.ts";
 
 /** Weeks of public activity on a contributor profile (Proposal 045, Q4). */
 export const PROFILE_ACTIVITY_WEEKS = 26;
@@ -336,25 +337,10 @@ export class SqliteContributionStore implements ContributionStore {
       };
     }).deferred();
   }
-  /** Same counting and status mapping as the account page's range summary, across all campaigns. */
+  /** The account page's range-status counters, summed across campaigns (Proposal 046). */
   #rangeStatus(accountId: string): ProfileRangeStatus {
-    const status = { validated: 0, beingChecked: 0, underReview: 0, notAccepted: 0 };
-    if (!this.#tableExists("validation_jobs") || !this.#tableExists("validation_ranges")) return status;
-    const grouped = this.#db.prepare(`WITH account_ranges AS (
-        SELECT vr.state, v.state AS primary_state,
-          ROW_NUMBER() OVER (PARTITION BY vr.range_id ORDER BY v.cycle DESC, v.rowid DESC) AS attempt_rank
-        FROM validation_ranges vr JOIN validation_jobs v ON v.range_id=vr.range_id AND v.role='primary'
-        WHERE v.account_id=?
-      ) SELECT state, primary_state, COUNT(*) AS count FROM account_ranges WHERE attempt_rank=1 GROUP BY state, primary_state`)
-      .all(accountId) as Array<{state:string;primary_state:string;count:number}>;
-    for (const row of grouped) {
-      if (row.state === "accepted") status.validated += row.count;
-      if (!["submitted", "passed", "accepted", "rejected"].includes(row.primary_state)) continue;
-      if (["primary_assigned", "awaiting_replay", "tie_break_assigned"].includes(row.state)) status.beingChecked += row.count;
-      else if (row.state === "needs_review") status.underReview += row.count;
-      else if (row.state === "rejected") status.notAccepted += row.count;
-    }
-    return status;
+    if (!this.#tableExists("account_range_status")) return { validated: 0, beingChecked: 0, underReview: 0, notAccepted: 0 };
+    return readRangeStatus(this.#db, accountId);
   }
   /** Credit and submitted ranges per UTC week (Monday start) for the last 26 weeks, oldest first. */
   #weeklyActivity(accountId: string, today: number): ProfileWeek[] {

@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { RECENT_RANGES_PER_ACCOUNT, syncRangeStatus } from "../server/range-status.ts";
 import { randomUUID } from "node:crypto";
 import type { Account, AccountAuthorization, AccountAuthorizationListItem, AccountAuthorizationStore, AccountRole, AdminAuditEvent, AdminCapability, AuthorizationChange, CandidateAccess, AccountSession, OAuthLoginAttempt, OAuthLoginAttemptBinding, ProviderIdentity, TrustStatus } from "../../../../shared/account.ts";
 import { checkedNow, validateIdentity, validateTokenHash } from "../../../../shared/account.ts";
@@ -545,6 +546,24 @@ export class SqliteAccountStore implements AccountAuthorizationStore {
     }
     for (const table of ["validation_jobs", "validation_job_history", "validation_events"])
       if (this.#tableExists(table)) this.#db.prepare(`UPDATE ${table} SET account_id=? WHERE account_id=?`).run(survivor, loser);
+    if (this.#tableExists("account_range_status")) {
+      // Live ranges re-derive their buckets from the moved jobs; compacted
+      // ranges have no jobs left, so their remaining counts are added directly.
+      for (const { range_id } of this.#db.prepare("SELECT range_id FROM range_status_marks WHERE account_id=?").all(loser) as Array<{range_id:string}>)
+        syncRangeStatus(this.#db, range_id);
+      this.#db.prepare(`INSERT INTO account_range_status (account_id,campaign_id,validated,being_checked,under_review,not_accepted)
+          SELECT ?,campaign_id,validated,being_checked,under_review,not_accepted FROM account_range_status WHERE account_id=? AND true
+        ON CONFLICT(account_id,campaign_id) DO UPDATE SET validated=validated+excluded.validated,being_checked=being_checked+excluded.being_checked,
+          under_review=under_review+excluded.under_review,not_accepted=not_accepted+excluded.not_accepted`).run(survivor, loser);
+      this.#db.prepare("DELETE FROM account_range_status WHERE account_id=?").run(loser);
+      this.#db.prepare(`INSERT INTO account_recent_ranges (account_id,campaign_id,range_id,ordinal)
+          SELECT ?,campaign_id,range_id,ordinal FROM account_recent_ranges WHERE account_id=? AND true
+        ON CONFLICT(account_id,campaign_id,range_id) DO UPDATE SET ordinal=MAX(ordinal,excluded.ordinal)`).run(survivor, loser);
+      this.#db.prepare("DELETE FROM account_recent_ranges WHERE account_id=?").run(loser);
+      this.#db.prepare(`DELETE FROM account_recent_ranges WHERE account_id=? AND (campaign_id,range_id) NOT IN (
+          SELECT campaign_id,range_id FROM (SELECT campaign_id,range_id,ROW_NUMBER() OVER (PARTITION BY campaign_id ORDER BY ordinal DESC) AS n
+            FROM account_recent_ranges WHERE account_id=?) WHERE n<=?)`).run(survivor, survivor, RECENT_RANGES_PER_ACCOUNT);
+    }
   }
 
   async createAccount(identity: ProviderIdentity, accountId: string): Promise<Account> {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { syncRangeStatus } from "../../src/server/range-status.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,6 +146,8 @@ test("range status counts match the account page mapping and submitted ranges fe
     db.prepare("UPDATE validation_ranges SET state='accepted' WHERE range_id='r1'").run();
     db.prepare("UPDATE validation_ranges SET state='needs_review' WHERE range_id='r2'").run();
     db.prepare("UPDATE validation_ranges SET state='rejected' WHERE range_id='r3'").run();
+    // States forced directly in SQL bypass the service, so re-derive the counters as the service would.
+    for (const range of ["r1", "r2", "r3"]) syncRangeStatus(db, range);
     db.close();
     validation.createRange("r4", "r4-primary");
     const pending = validation.assign("r4", "primary", "a", 60_000);
