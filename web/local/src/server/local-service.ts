@@ -37,6 +37,7 @@ import type {
 import type { ApplicationPort } from "../../../../coordinator/core/application-port.ts";
 import { CandidateRangeValidationService } from "./candidate-range-validation.ts";
 import { readRangeStatus, readRecentRanges } from "./range-status.ts";
+import { HOUR_MS, MINUTE_MS, StorageMaintenance, checkpointWal, incrementalVacuum } from "./storage-maintenance.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
 import { generalizedCandidateFamilies, pageGeneralizedCandidateFamily } from "../../../../coordinator/core/generalized-candidate-family.ts";
@@ -212,6 +213,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #candidateValidation: CandidateRangeValidationService;
   readonly #leaderboardProducts: SqliteLeaderboardProductStore;
   readonly #preparedCandidateRangesOnly: boolean;
+  readonly #storage: StorageMaintenance;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
@@ -533,6 +535,9 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
     this.#leaderboardProducts = new SqliteLeaderboardProductStore(this.#db);
+    this.#storage = new StorageMaintenance(this.#db, { clock: this.#clock });
+    this.#storage.register({ name: "wal-checkpoint", intervalMs: 5 * MINUTE_MS, run: () => checkpointWal(this.#db) });
+    this.#storage.register({ name: "incremental-vacuum", intervalMs: HOUR_MS, run: () => incrementalVacuum(this.#db) });
   }
 
   /** Pre-production policy: discard guest-owned work before retiring its principal. */
@@ -630,6 +635,10 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       }).immediate();
     } finally { this.#db.pragma("foreign_keys = ON"); }
   }
+
+  /** Run the storage tasks that are due (Proposal 046). The runtime calls this about once a minute. */
+  runStorageMaintenance() { return this.#storage.tick(); }
+  storageMaintenanceRuns() { return this.#storage.runs(); }
 
   close(): void {
     this.#candidateValidation.close();

@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./http-api.ts";
 import { FileObjectStore } from "../stores/file-object-store.ts";
+import { ensureIncrementalAutoVacuum } from "./storage-maintenance.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor, type ReplaySupervisorOptions } from "../replay/replay-supervisor.ts";
 import { WasmReplayExecutor } from "../replay/wasm-replay-executor.ts";
@@ -67,6 +68,8 @@ export interface LocalRuntimeOptions {
   port?: number;
   shutdownDeadlineMs?: number;
   contributionSnapshotRefreshIntervalMs?: number;
+  /** How often to check for due storage tasks (Proposal 046); default one minute. */
+  storageMaintenanceIntervalMs?: number;
   apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerAccount" |
     "maxOutstandingCandidatesPerAccount">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
@@ -231,6 +234,8 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new RangeError("port must be an integer from 0 through 65535");
   if (!Number.isSafeInteger(shutdownDeadlineMs) || shutdownDeadlineMs <= 0) throw new RangeError("shutdownDeadlineMs must be positive");
   const manifest = await preflight(paths);
+  // Incremental auto-vacuum can only be switched on by a full VACUUM, so do it before any store opens the file.
+  if (ensureIncrementalAutoVacuum(paths.databasePath) === "converted") console.info("Switched the database to incremental auto-vacuum");
   const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory),
     preparedCandidateRangesOnly: true });
   const accountStore = new SqliteAccountStore(paths.databasePath);
@@ -252,6 +257,7 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   let server: Server | undefined;
   let emailAuth: Awaited<ReturnType<typeof createLocalEmailAuth>> | undefined;
   let contributionRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  let storageMaintenanceTimer: ReturnType<typeof setInterval> | undefined;
   let contributionRefreshInFlight: Promise<void> | undefined;
   let replay: Pick<ReplaySupervisor, "start" | "stop"> | undefined;
   let candidateScreening: Pick<CandidateScreeningSupervisor, "start" | "stop"> | undefined;
@@ -310,12 +316,23 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
     if (!Number.isSafeInteger(refreshIntervalMs) || refreshIntervalMs <= 0) throw new RangeError("contributionSnapshotRefreshIntervalMs must be positive");
     contributionRefreshTimer = setInterval(() => { void refreshContributions(); }, refreshIntervalMs);
     contributionRefreshTimer.unref();
+    const storageIntervalMs = options.storageMaintenanceIntervalMs ?? 60_000;
+    if (!Number.isSafeInteger(storageIntervalMs) || storageIntervalMs <= 0) throw new RangeError("storageMaintenanceIntervalMs must be positive");
+    const runStorageMaintenance = () => {
+      try {
+        for (const run of service.runStorageMaintenance()) if (run.error) console.error(`Storage task ${run.task} failed: ${run.error}`);
+      } catch (error) { console.error("Storage maintenance failed", error); }
+    };
+    storageMaintenanceTimer = setInterval(runStorageMaintenance, storageIntervalMs);
+    storageMaintenanceTimer.unref();
     const close = (): Promise<number> => {
       if (shutdownPromise) return shutdownPromise;
       shutdownPromise = (async () => {
         let failed = false;
         if (contributionRefreshTimer !== undefined) clearInterval(contributionRefreshTimer);
         contributionRefreshTimer = undefined;
+        if (storageMaintenanceTimer !== undefined) clearInterval(storageMaintenanceTimer);
+        storageMaintenanceTimer = undefined;
         const serverClose = closeServer(server!);
         const replayStop = replay!.stop();
         const candidateScreeningStop = candidateScreening!.stop();
