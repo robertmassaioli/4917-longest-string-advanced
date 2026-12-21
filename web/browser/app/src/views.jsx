@@ -778,7 +778,7 @@ export function LeaderboardView({ state = "loading", rows = [], refreshedAt = nu
 }
 
 export function CurrentWinnersView({ state = "loading", lengths = [], readAt = null, onRetry = () => {} }) {
-  const winnerCount = lengths.reduce((total, group) => total + group.winners.length, 0);
+  const winnerCount = lengths.reduce((total, group) => total + Math.max(group.tiedPrograms ?? 0, group.winners.length), 0);
   return <section className="current-winners" aria-labelledby="current-winners-heading">
     <div className="current-winners-heading">
       <div><p className="eyebrow">THE BEST FOUND SO FAR</p><h3 id="current-winners-heading">Current best programs</h3><p>Every tied winner, grouped by program length.</p></div>
@@ -789,7 +789,7 @@ export function CurrentWinnersView({ state = "loading", lengths = [], readAt = n
     {state === "error" && <div className="current-winners-empty current-winners-error" role="alert"><span>Current winning programs could not be loaded.</span><button className="button button-quiet" onClick={onRetry}>Try again</button></div>}
     {state === "empty" && <p className="current-winners-empty">No winning programs have been recorded yet.</p>}
     {state === "ready" && <><div className="winner-length-list">
-      {lengths.map(({ programLength, winners }) => <section className="winner-length-card" key={programLength} aria-labelledby={`winner-length-${programLength}`}>
+      {lengths.map(({ programLength, winners, tiedPrograms = winners.length }) => <section className="winner-length-card" key={programLength} aria-labelledby={`winner-length-${programLength}`}>
         <div className="winner-length-heading"><div className="winner-length-summary"><h4 id={`winner-length-${programLength}`}>{programLength}<span>nibbles</span></h4><span className="winner-output-score">Maximum output <strong>{Number(winners[0]?.outputLength ?? 0).toLocaleString()}</strong> characters</span></div><span>{winners.length === 1 ? "1 winner" : `${winners.length} tied winners`}</span></div>
         <ul className="winner-program-list">{winners.map(winner => {
           const contributorNames = winner.contributors.map(contributor => contributor.alias).join(", ");
@@ -807,6 +807,7 @@ export function CurrentWinnersView({ state = "loading", lengths = [], readAt = n
             </Link>) : <span className="winner-no-contributor">No public contributor recorded</span>}</div>
           </li>;
         })}</ul>
+        {tiedPrograms > winners.length && <p className="winner-more-ties">and {(tiedPrograms - winners.length).toLocaleString()} more tied {tiedPrograms - winners.length === 1 ? "program" : "programs"}, counted but not listed</p>}
       </section>)}
     </div>{readAt && <p className="snapshot-time">Winner standings read {new Date(readAt).toLocaleString()}</p>}</>}
   </section>;

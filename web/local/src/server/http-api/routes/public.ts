@@ -102,7 +102,8 @@ export function registerPublicRoutes(app: LocalApiApp, service: ApplicationPort 
       const campaigns = options.campaigns ?? (service.listCampaigns ? await service.listCampaigns() : []);
       const response = new CurrentWinnerLeaderboardResponse();
       for (const lengthGroup of options.winnerReads.readCurrentWinners(campaigns)) {
-        const encodedLength = new ProgramLengthWinners().setProgramLength(lengthGroup.programLength);
+        const encodedLength = new ProgramLengthWinners().setProgramLength(lengthGroup.programLength)
+          .setTiedPrograms(String(lengthGroup.tiedPrograms ?? lengthGroup.winners.length));
         for (const winner of lengthGroup.winners) {
           const encodedWinner = new CurrentWinningProgram().setProgram(winner.program)
             .setCandidateId(winner.candidateId).setOutputLength(winner.outputLength)

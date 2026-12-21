@@ -12,7 +12,8 @@ export interface ValidatedWinner {
 export interface PublicValidatedWinner extends ValidatedWinner { alias: string; aliasSelected: boolean; robohashId: string; contributionRank: number; }
 export interface PublicWinnerContributor { alias: string; aliasSelected: boolean; robohashId: string; }
 export interface CurrentPublicWinner extends ValidatedWinner { contributors: PublicWinnerContributor[]; }
-export interface CurrentPublicWinnerLength { programLength: number; winners: CurrentPublicWinner[]; }
+/** `tiedPrograms` counts every program found at the winning score, including any beyond the tie cap (Proposal 046). */
+export interface CurrentPublicWinnerLength { programLength: number; winners: CurrentPublicWinner[]; tiedPrograms: number; }
 export interface CurrentWinnerCampaign { campaignId: string; evaluator: { semanticsRevision: string }; }
 /** A contributor's best program at one length, for their public profile (Proposal 045). */
 export interface ProfileFind extends ValidatedWinner { currentWinner: boolean; sharedWithOthers: number; }
@@ -98,8 +99,25 @@ export class SqliteWinnerReadStore {
       const aliasSelected = row.alias !== null && row.opted_in === 1 && row.deleted === 0;
       winner.contributors.push({ alias: aliasSelected ? row.alias! : NO_ALIAS_SELECTED, aliasSelected, robohashId: row.robohash_id });
     }
+    const tied = this.#tiedProgramCounts(activeCampaigns);
     return [...lengths.entries()].sort(([left], [right]) => left - right)
-      .map(([programLength, winners]) => ({ programLength, winners }));
+      .map(([programLength, winners]) => ({ programLength, winners,
+        tiedPrograms: Math.max(winners.length, tied.get(`${programLength}\0${winners[0]!.outputLength}`) ?? 0) }));
+  }
+
+  /** Tie counts per (length, score) summed over the active campaigns. */
+  #tiedProgramCounts(campaigns: CurrentWinnerCampaign[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    const columns = this.#db.prepare("PRAGMA table_info(leaderboard_score_batches)").all() as Array<{ name: string }>;
+    if (!columns.some(column => column.name === "tied_programs")) return counts;
+    const read = this.#db.prepare(`SELECT program_length, output_length, tied_programs FROM leaderboard_score_batches
+      WHERE campaign_id=? AND semantics_revision=?`);
+    for (const campaign of campaigns)
+      for (const row of read.all(campaign.campaignId, campaign.evaluator.semanticsRevision) as Array<{ program_length: number; output_length: string; tied_programs: number }>) {
+        const key = `${row.program_length}\0${row.output_length}`;
+        counts.set(key, (counts.get(key) ?? 0) + row.tied_programs);
+      }
+    return counts;
   }
 
   #readPublic(memberships: Array<{accountId:string;rank:number}>, limit: number): PublicValidatedWinner[] {

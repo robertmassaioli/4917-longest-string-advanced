@@ -32,3 +32,8 @@ export const Populated = { render: () => <LeaderboardView state="ready" refreshe
 export const Loading = { render: () => <LeaderboardView state="loading" /> };
 export const Empty = { render: () => <LeaderboardView state="empty" /> };
 export const Unavailable = { render: () => <LeaderboardView state="error" /> };
+
+// Proposal 046: past 1,000 tied programs at a score, the rest are counted but not listed.
+const cappedTies = { ...currentWinners, lengths: currentWinners.lengths.map(group =>
+  group.programLength === 8 ? { ...group, tiedPrograms: 1_482 } : group) };
+export const CappedTies = { render: () => <LeaderboardView state="ready" refreshedAt={Date.now()} currentWinners={cappedTies} rows={[]} /> };

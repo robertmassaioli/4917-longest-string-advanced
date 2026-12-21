@@ -22,6 +22,9 @@ export type AcceptedLeaderboardProgram = {
  * This store independently checks that receipts, ingestion, and winner replays
  * have all reached terminal states before it projects data and deletes jobs.
  */
+/** At most this many tied programs are kept per score; the rest are only counted (Proposal 046, Q4). */
+export const LEADERBOARD_TIE_CAP = 1_000;
+
 export class SqliteLeaderboardProductStore {
   readonly #db: Database.Database;
   readonly #ownsDatabase: boolean;
@@ -85,6 +88,14 @@ export class SqliteLeaderboardProductStore {
     `);
     this.#db.exec(PERSONAL_BESTS_DDL);
     backfillPersonalBests(this.#db);
+    // Every distinct program found at a score, including those beyond the tie cap (Proposal 046).
+    const batchColumns = this.#db.prepare("PRAGMA table_info(leaderboard_score_batches)").all() as Array<{ name: string }>;
+    if (!batchColumns.some(column => column.name === "tied_programs")) {
+      this.#db.exec(`ALTER TABLE leaderboard_score_batches ADD COLUMN tied_programs INTEGER NOT NULL DEFAULT 0;
+        UPDATE leaderboard_score_batches SET tied_programs=(SELECT COUNT(*) FROM leaderboard_programs p
+          WHERE p.campaign_id=leaderboard_score_batches.campaign_id AND p.semantics_revision=leaderboard_score_batches.semantics_revision
+            AND p.program_length=leaderboard_score_batches.program_length AND p.output_length=leaderboard_score_batches.output_length);`)
+    }
   }
 
   close(): void { if (this.#ownsDatabase) this.#db.close(); }
@@ -129,19 +140,34 @@ export class SqliteLeaderboardProductStore {
         DO UPDATE SET contribution_role=excluded.contribution_role, assurance_label=excluded.assurance_label`);
     if (input.acceptedJobIds.length === 0 && input.programs.some(program => program.contributors.length > 0))
       throw new RangeError("product data without a credited accepted job cannot attribute contributors");
+    const keptAtScore = this.#db.prepare(`SELECT COUNT(*) AS count FROM leaderboard_programs
+      WHERE campaign_id=? AND semantics_revision=? AND program_length=? AND output_length=?`);
+    const countTie = this.#db.prepare(`UPDATE leaderboard_score_batches SET tied_programs=tied_programs+1
+      WHERE campaign_id=? AND semantics_revision=? AND program_length=? AND output_length=?`);
     for (const program of input.programs) {
         insertBatch.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength);
-        insertProgram.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength,
-          program.candidateId, program.candidateRange.startId, program.candidateRange.endId);
         const existingProgram = this.#db.prepare(`SELECT output_length, start_id, end_id FROM leaderboard_programs
           WHERE campaign_id=? AND semantics_revision=? AND program_length=? AND candidate_id=?`).get(input.campaignId,
             input.semanticsRevision, program.programLength, program.candidateId) as
-            {output_length:string;start_id:string;end_id:string};
-        if (existingProgram.output_length !== program.outputLength || existingProgram.start_id !== program.candidateRange.startId ||
-            existingProgram.end_id !== program.candidateRange.endId) {
+            {output_length:string;start_id:string;end_id:string} | undefined;
+        if (existingProgram && (existingProgram.output_length !== program.outputLength || existingProgram.start_id !== program.candidateRange.startId ||
+            existingProgram.end_id !== program.candidateRange.endId)) {
           throw new RangeError("retained candidate conflicts with existing product data under the same evaluator semantics");
         }
-        for (const contributor of program.contributors) insertContributor.run(input.campaignId, input.semanticsRevision,
+        let stored = !!existingProgram;
+        if (!existingProgram) {
+          // A candidate lies in one range and a range commits once, so a program not
+          // stored yet is a new find. It is counted even when the tie cap leaves it out,
+          // and the earliest finds are the ones kept (Proposal 046).
+          countTie.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength);
+          const kept = (keptAtScore.get(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength) as { count: number }).count;
+          if (kept < LEADERBOARD_TIE_CAP) {
+            insertProgram.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength,
+              program.candidateId, program.candidateRange.startId, program.candidateRange.endId);
+            stored = true;
+          }
+        }
+        if (stored) for (const contributor of program.contributors) insertContributor.run(input.campaignId, input.semanticsRevision,
           program.programLength, program.candidateId, contributor.accountId, contributor.role, contributor.assuranceLabel);
         // Profiles read bests from here, so they survive score pruning and the tie cap (Proposal 046).
         const contributors = new Set(program.contributors.map(contributor => contributor.accountId));

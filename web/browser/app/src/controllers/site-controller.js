@@ -283,7 +283,9 @@ export function createSiteController({ fetchImpl = fetch, WorkerImpl = Worker, o
             semanticsRevision: record.semanticsRevision,
             candidateRange: { startId: record.candidateRange.startId, endId: record.candidateRange.endId }, contributors };
         });
-        return { programLength: group.programLength, winners };
+        // Ties beyond the server's cap are counted but not listed (Proposal 046).
+        const tied = typeof group.tiedPrograms === "string" && /^(0|[1-9][0-9]*)$/.test(group.tiedPrograms) ? Number(group.tiedPrograms) : 0;
+        return { programLength: group.programLength, winners, tiedPrograms: Math.max(tied, winners.length) };
       }).sort((left, right) => left.programLength - right.programLength);
       return { state: lengths.length ? "ready" : "empty", lengths, readAt: readAtMs };
     } catch { return { state: "error", lengths: [] }; }

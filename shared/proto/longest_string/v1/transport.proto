@@ -113,6 +113,9 @@ message CurrentWinningProgram {
 message ProgramLengthWinners {
   uint32 program_length = 1;
   repeated CurrentWinningProgram winners = 2;
+  // Every program found at the winning score. At most 1,000 are listed in
+  // winners; when this is larger the rest were counted but not kept.
+  uint64 tied_programs = 3 [jstype = JS_STRING];
 }
 message CurrentWinnerLeaderboardResponse {
   uint64 read_at_ms = 1 [jstype = JS_STRING];
