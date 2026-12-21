@@ -8,7 +8,7 @@ export default defineConfig({
   timeout: 20_000,
   use: { baseURL: "http://127.0.0.1:4173", browserName: "chromium", headless: true },
   webServer: {
-    command: "cd .. && npm run build:ui && npx vite preview --config vite.config.js --host 127.0.0.1 --port 4173",
+    command: "cd .. && bun run build:ui && bunx vite preview --config vite.config.js --host 127.0.0.1 --port 4173",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: false,
     timeout: 30_000,

@@ -17,7 +17,7 @@ if (process.env.P18_PROFILE !== "local" || process.env.AWS_LAMBDA_FUNCTION_NAME 
 const emailIndex = process.argv.indexOf("--email");
 const email = emailIndex >= 0 ? process.argv[emailIndex + 1]?.trim().toLowerCase() : "";
 if (!email || process.argv.length !== emailIndex + 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-  throw new Error("Usage: npm --prefix web/local run auth:magic-link -- --email verified-user@example.test");
+  throw new Error("Usage: bun run --cwd web/local auth:magic-link -- --email verified-user@example.test");
 }
 
 const db = new Database(databasePath, { readonly: true });

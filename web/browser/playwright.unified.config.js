@@ -76,7 +76,7 @@ export default defineConfig({
   projects,
   webServer: [
     {
-      command: `cd .. && npm run build:ui && npx vite preview --config vite.config.js --host 127.0.0.1 --port ${appPort} --strictPort --bypass-lock`,
+      command: `cd .. && bun run build:ui && bunx vite preview --config vite.config.js --host 127.0.0.1 --port ${appPort} --strictPort --bypass-lock`,
       cwd: appRoot,
       url: appOrigin,
       reuseExistingServer: false,

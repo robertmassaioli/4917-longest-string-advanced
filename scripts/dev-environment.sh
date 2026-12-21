@@ -329,7 +329,7 @@ wait_for_http() {
 start_environment() {
   require_command git
   require_command node
-  require_command npm
+  require_command bun
   require_command curl
   require_command cloudflared
   stop_environment
@@ -337,21 +337,21 @@ start_environment() {
 
   if ! node -e "require.resolve('better-sqlite3', { paths: ['$ROOT/web/local'] })" >/dev/null 2>&1; then
     printf 'Installing local service dependencies…\n'
-    npm --prefix "$ROOT/web/local" ci
+    bun install --cwd "$ROOT/web/local" --frozen-lockfile
   fi
   if ! node -e "require.resolve('vite', { paths: ['$ROOT/web/browser'] })" >/dev/null 2>&1; then
     printf 'Installing browser dependencies…\n'
-    npm --prefix "$ROOT/web/browser" ci
+    bun install --cwd "$ROOT/web/browser" --frozen-lockfile
   fi
   if ! node -e "require.resolve('protoc-gen-js', { paths: ['$ROOT/shared'] })" >/dev/null 2>&1; then
     printf 'Installing shared dependencies…\n'
-    npm --prefix "$ROOT/shared" ci
+    bun install --cwd "$ROOT/shared" --frozen-lockfile
   fi
   printf 'Generating shared Protobuf bindings…\n'
-  npm --prefix "$ROOT/shared" run generate
+  bun run --cwd "$ROOT/shared" generate
   if [[ ! -f "$ROOT/web/browser/dist/index.html" || ! -f "$ROOT/build/native-proposal18/evaluator-manifest.json" ]]; then
     printf 'Building local runtime artifacts…\n'
-    npm --prefix "$ROOT/web/local" run build:runtime
+    bun run --cwd "$ROOT/web/local" build:runtime
   fi
 
   API_PORT="$(find_free_port 8000 8999 127.0.0.1)"
@@ -368,7 +368,7 @@ start_environment() {
   printf 'Provisioning local development accounts…\n'
   P18_PROFILE=local P18_PORT="$API_PORT" P18_PUBLIC_ORIGIN="$origin" BETTER_AUTH_BASE_URL="$origin" \
     P18_EMAIL_AUTH_ENABLED=true P18_DEV_MAGIC_LINKS_ENABLED=true \
-    npm --prefix "$ROOT/web/local" run auth:seed-dev-users
+    bun run --cwd "$ROOT/web/local" auth:seed-dev-users
 
   start_background "api" "$STATE_DIR/api.pid" "$STATE_DIR/api.log" "$ROOT/web/local" \
     env P18_PROFILE=local P18_PORT="$API_PORT" P18_PUBLIC_ORIGIN="$origin" BETTER_AUTH_BASE_URL="$origin" \
@@ -397,7 +397,7 @@ start_environment() {
 start_storybook() {
   require_command git
   require_command node
-  require_command npm
+  require_command bun
   require_command curl
   require_command cloudflared
   mkdir -p "$STATE_DIR"
@@ -405,14 +405,14 @@ start_storybook() {
 
   if [[ ! -x "$ROOT/web/browser/node_modules/.bin/storybook" ]]; then
     printf 'Installing browser dependencies…\n'
-    npm --prefix "$ROOT/web/browser" ci
+    bun install --cwd "$ROOT/web/browser" --frozen-lockfile
   fi
   if ! node -e "require.resolve('protoc-gen-js', { paths: ['$ROOT/shared'] })" >/dev/null 2>&1; then
     printf 'Installing shared dependencies…\n'
-    npm --prefix "$ROOT/shared" ci
+    bun install --cwd "$ROOT/shared" --frozen-lockfile
   fi
 
-  npm --prefix "$ROOT/shared" run generate
+  bun run --cwd "$ROOT/shared" generate
   STORYBOOK_PORT="$(find_free_port 6006 6099 127.0.0.1)"
   export STORYBOOK_PORT
   printf 'export DEV_BRANCH=%q\nexport DEV_STORYBOOK_HOSTNAME=%q\nexport DEV_STORYBOOK_ORIGIN=%q\nexport DEV_STORYBOOK_PORT=%q\n' \
@@ -477,7 +477,7 @@ case "$command_name" in
     shift
     P18_PROFILE=local P18_PORT="$P18_PORT" P18_PUBLIC_ORIGIN="$DEV_ORIGIN" BETTER_AUTH_BASE_URL="$DEV_ORIGIN" \
       P18_EMAIL_AUTH_ENABLED=true P18_DEV_MAGIC_LINKS_ENABLED=true \
-      npm --prefix "$ROOT/web/local" run auth:magic-link -- "$@"
+      bun run --cwd "$ROOT/web/local" auth:magic-link -- "$@"
     ;;
   help|-h|--help) usage ;;
   *) usage >&2; fail "Unknown command '$command_name'." ;;

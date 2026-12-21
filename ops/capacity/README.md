@@ -6,7 +6,7 @@ There is no default target or default high-load run. `profiles/smoke.json` is a 
 
 ```sh
 cd ops/capacity
-npm test
+bun run test
 node cli.mjs --profile profiles/smoke.json --url http://127.0.0.1:8080 --output /tmp/p18-capacity.json
 ```
 

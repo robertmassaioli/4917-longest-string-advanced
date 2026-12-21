@@ -7,7 +7,7 @@
 - `src/backup/`, `src/dev/`, and `src/artifacts/` contain operator commands, development account helpers, and artifact-manifest generation.
 - `test/` groups tests by server, auth, stores, replay, and backup responsibility.
 
-Use the package scripts from the repository root; for example, `npm --prefix web/local start`.
+Use the package scripts from the repository root; for example, `bun run --cwd web/local start`.
 
 The replay supervisor uses the canonical Emscripten WASM evaluator for winner validation and SQLite execution leases with per-claim tokens and generations. It advances one bounded instruction slice per claim and stores resumable checkpoints in the immutable object store. Only expired claims are recovered, in bounded pages. Evaluator or checkpoint failures are deferred with the last trusted checkpoint intact; these conditions do not reject a claimed mathematical result.
 
@@ -19,15 +19,15 @@ Replay checkpoints are moving to immutable SHA-256 object references. The local 
 
 ## Starting the local runtime
 
-Requirements: Node.js 22 or newer, CMake, and an installed Emscripten SDK
+Requirements: Node.js 22 or newer, Bun (package manager), CMake, and an installed Emscripten SDK
 (`emcmake` must be on `PATH`). From the repository root, install local runtime
 dependencies, build the runtime artifacts, and start the server:
 
 ```sh
-npm --prefix web/local ci
-npm --prefix web/browser ci
-npm --prefix web/local run build:runtime
-npm --prefix web/local start
+bun install --cwd web/local --frozen-lockfile
+bun install --cwd web/browser --frozen-lockfile
+bun run --cwd web/local build:runtime
+bun run --cwd web/local start
 ```
 
 Open <http://127.0.0.1:8000>. The default build provisions only the
@@ -41,7 +41,7 @@ Before dispatch, the local server applies the currently checked
 entry-HALT and silent-opcode/HALT suffix rules; unsupported representatives
 are sent to clients normally.
 
-`npm start` runs only the already-built runtime. `npm run build:runtime` builds
+`bun run start` runs only the already-built runtime. `bun run build:runtime` builds
 the native compatibility worker, browser and Node-compatible WASM, and React
 client bundle, then writes the evaluator manifest. Winner replay uses the WASM
 artifact whose module and binary hashes are recorded in that manifest.
@@ -64,17 +64,17 @@ failure exits nonzero while retaining database and object data.
 The local profile stores Better Auth records in the same SQLite database as
 the runtime. Magic-link messages go to Mailpit; the
 development SMTP endpoint is `127.0.0.1:1025` and its inbox is
-<http://127.0.0.1:8025>. Start Mailpit with `npm --prefix web/local run mailpit`.
-When using Vite (`npm --prefix web/browser run dev:app`), `/api` requests proxy
+<http://127.0.0.1:8025>. Start Mailpit with `bun run --cwd web/local mailpit`.
+When using Vite (`bun run --cwd web/browser dev:app`), `/api` requests proxy
 to the local API at port 8000.
 Email magic-link routes are disabled by default. Enable them for local development
-with `P18_EMAIL_AUTH_ENABLED=true npm --prefix web/local start`. The local start
+with `P18_EMAIL_AUTH_ENABLED=true bun run --cwd web/local start`. The local start
 script selects the local profile automatically.
 
 To provision the predictable, verified fixtures, run:
 
 ```sh
-npm --prefix web/local run auth:seed-dev-users
+bun run --cwd web/local auth:seed-dev-users
 ```
 
 The command provisions and verifies the local-only identities
@@ -88,7 +88,7 @@ app stores no password hashes for these users.
 To print a five-minute sign-in link for an existing verified fixture, run:
 
 ```sh
-npm --prefix web/local run auth:magic-link -- --email new-volunteer@example.test
+bun run --cwd web/local auth:magic-link -- --email new-volunteer@example.test
 ```
 
 The helper is restricted to the local profile and database. Its output is a
@@ -107,17 +107,17 @@ worst-case replay memory fits within 512 MiB.
 
 ## Inspecting the React views
 
-Install the browser workspace dependencies with `npm --prefix web/browser ci`,
-then run `npm --prefix web/browser run storybook`. Open
+Install the browser workspace dependencies with `bun install --cwd web/browser --frozen-lockfile`,
+then run `bun run --cwd web/browser storybook`. Open
 <http://localhost:6006> to inspect the account, capability check, run,
 setup, history, and leaderboard stories. Stories use sample presentation data
 and do not start workers or contact the local service. Build the static Storybook
-with `npm --prefix web/browser run build:storybook`.
+with `bun run --cwd web/browser build:storybook`.
 
 The browser Playwright smoke tests can run without native or WASM builds:
 
 ```sh
-npm --prefix web/browser run test:app
+bun run --cwd web/browser test:app
 ```
 
 They build the React bundle, launch a static preview server, mock service
@@ -148,9 +148,9 @@ routes retain ordinary HTTP forms and redirects.
 ## Local backup and restore
 
 Back up the SQLite database and every referenced immutable replay checkpoint
-with `npm run backup -- <database.sqlite> <object-directory> <new-backup-dir>`.
-Verify it with `npm run backup:verify -- <backup-dir>`, and restore it into a
-new directory with `npm run backup:restore -- <backup-dir> <new-restore-dir>`.
+with `bun run backup -- <database.sqlite> <object-directory> <new-backup-dir>`.
+Verify it with `bun run backup:verify -- <backup-dir>`, and restore it into a
+new directory with `bun run backup:restore -- <backup-dir> <new-restore-dir>`.
 The restore result places `database.sqlite` and `objects/` in that directory.
 Both destination directories must be new. Backup publication writes and syncs
 the manifest last, then atomically publishes the completed directory. Restore
@@ -176,25 +176,25 @@ runtime state when creating a backup.
 ### Protobuf API generation
 
 The versioned application data API uses binary Protocol Buffers at `/api/v1/`.
-Install the standard Protocol Buffers compiler (`protoc` 36.2) and the npm
-dependencies used by the shared package and local/browser apps:
+Install the standard Protocol Buffers compiler (`protoc` 36.2) and the package
+dependencies (with Bun) used by the shared package and local/browser apps:
 
 ```sh
-npm --prefix shared ci
-npm --prefix web/local ci
-npm --prefix web/browser ci
+bun install --cwd shared --frozen-lockfile
+bun install --cwd web/local --frozen-lockfile
+bun install --cwd web/browser --frozen-lockfile
 ```
 
 Then generate the browser and server message classes with:
 
 ```sh
-npm --prefix shared run generate
+bun run --cwd shared generate
 ```
 
 The generator checks the `protoc` version before writing output. It writes
 ignored files under `shared/generated/proto/`; rerun it after a clean clone,
 and before running individual Node test commands that import Protobuf classes.
-The normal `shared` and `web/local` npm test commands, local service start, and
+The normal `shared` and `web/local` `bun run test` commands, local service start, and
 browser UI build generate classes automatically. The `.proto` files under
 `shared/proto/` are authoritative. Generation uses the official `protoc-gen-js`
 JavaScript plugin and the `google-protobuf` runtime; generated files are build
