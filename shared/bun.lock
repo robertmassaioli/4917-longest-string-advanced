@@ -13,6 +13,9 @@
       },
     },
   },
+  "trustedDependencies": [
+    "protoc-gen-js",
+  ],
   "packages": {
     "fflate": ["fflate@0.8.4", "", {}, "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ=="],
 
