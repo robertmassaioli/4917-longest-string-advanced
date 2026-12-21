@@ -44,13 +44,11 @@ document refers to them.
   per score and how many of those ties differ only in nibbles the program
   never reads. The measurement becomes a CI storage test.
 
-**Status:** Accepted; not implemented
+**Status:** Implemented locally (rollout steps 1–8); see "Implementation notes"
 **Created:** 2026-12-21
 **Builds on:** Proposal 019 (SQLite storage growth audit), Proposal 029
 (candidate range validation state machine), Proposal 045 (contributor
 profiles)
-
-No implementation changes are included in this document.
 
 ## Summary
 
@@ -427,6 +425,44 @@ ties at 10,000, whose worst case alone was about 4 GB.
   nothing is lost or double counted.
 - **Storage regression test.** The Q6 measurement runs in CI at a small size
   and fails if bytes per range in progress rise above a threshold.
+
+## Implementation notes
+
+All eight rollout steps are implemented in `web/local`. What differs from the
+design above, and what was learned:
+
+- **Measured after compaction (Q6).** With 10,000 settled ranges the database
+  holds about 2.6 KB per range before compaction and about 250 bytes after.
+  The 250 bytes are all lease-request tombstones, which expire on their own,
+  so the lasting cost of a settled range is close to zero.
+  `test/server/storage-budget.test.ts` compares 600 and 1,000 ranges in CI:
+  compacted ranges must cost under 80 bytes each apart from those tombstones,
+  and live ranges under 3 KB.
+- **No ledger rollup.** The live service never writes the credit ledger (see
+  "Measured baseline"), so step 6 has no ledger rows to roll up. Compaction
+  keeps every account's counts in `account_range_status`.
+- **Snapshot fix.** Moving the snapshot to daily totals exposed a bug: the
+  snapshot build started from the empty ledger and never began. It now
+  starts from its metadata row.
+- **Replay outbox fix.** A replay was queued in the outbox even when it was
+  already finished, which kept its row alive forever and blocked cleanup.
+  Only queued replays are announced now.
+- **Expiry scope.** The expiring-record task also covers the sign-in
+  library's `session` and `verification` tables. Native device
+  authorizations are deleted only when no credentials or access tokens
+  still point at them.
+- **Late retries.** A retry for a compacted range gets the
+  "already recorded" batch status that clients already treat as success.
+  `SubmissionReceipt.settled` marks this case for the server.
+- **Ties.** `leaderboard_score_batches.tied_programs` counts every distinct
+  tied program. The current-winners response carries that count as
+  `tied_programs`, and the page shows "and N more tied programs, counted but
+  not listed".
+- **Limits.** The free-disk limit uses the server's own disk probe and can
+  be changed with `P18_MIN_FREE_DISK_FRACTION`. The service rechecks limits
+  every minute and logs a warning when they change. The administrator
+  overview's storage panel shows the budget, warnings, the last run of each
+  storage task, and the largest tables from an hourly report.
 
 ## Rollout
 
