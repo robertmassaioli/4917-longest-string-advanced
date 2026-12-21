@@ -87,10 +87,10 @@ test("the domain service checkpoints every five minutes, vacuums hourly and expi
   const now = { value: 1_800_000_000_000 };
   const service = new LocalDomainService(temporary(t), { clock: () => now.value });
   t.after(() => service.close());
-  const all = ["wal-checkpoint", "incremental-vacuum", "expired-records", "replay-checkpoint-objects"];
+  const all = ["wal-checkpoint", "incremental-vacuum", "range-compaction", "expired-records", "replay-checkpoint-objects"];
   assert.deepEqual(service.runStorageMaintenance().map(run => run.task), all);
   now.value += 5 * MINUTE_MS;
-  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint", "expired-records"]);
+  assert.deepEqual(service.runStorageMaintenance().map(run => run.task), ["wal-checkpoint", "range-compaction", "expired-records"]);
   now.value += HOUR_MS;
   assert.deepEqual(service.runStorageMaintenance().map(run => run.task), all);
   assert.ok(service.storageMaintenanceRuns().every(run => run.error === undefined));

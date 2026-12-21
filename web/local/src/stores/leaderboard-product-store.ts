@@ -193,6 +193,12 @@ export class SqliteLeaderboardProductStore {
     }
   }
 
+  #tombstoneRange?: boolean;
+  #tombstonesHaveRange(): boolean {
+    return this.#tombstoneRange ??= (this.#db.prepare("PRAGMA table_info(accepted_submission_tombstones)").all() as Array<{ name: string }>)
+      .some(column => column.name === "range_id");
+  }
+
   #pruneBatches(campaignId: string, semanticsRevision: string): void {
     const stale = this.#db.prepare(`SELECT program_length, output_length FROM leaderboard_score_batches
       WHERE campaign_id=? AND semantics_revision=? AND output_length NOT IN (
@@ -225,6 +231,9 @@ export class SqliteLeaderboardProductStore {
           VALUES (?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO NOTHING`)
           .run(submission.submission_id,jobId,submission.generation,submission.content_hash,submission.account_id,
             submission.campaign_id,submission.received_at_ms);
+        // Record the range so compaction can delete the tombstone with it (Proposal 046).
+        if (this.#tombstonesHaveRange()) this.#db.prepare(`UPDATE accepted_submission_tombstones SET range_id=
+            (SELECT validation_range_id FROM jobs WHERE job_id=?) WHERE submission_id=?`).run(jobId, submission.submission_id);
         this.#db.prepare("DELETE FROM submission_replay_claims WHERE submission_id=?").run(submission.submission_id);
         this.#db.prepare("DELETE FROM submission_receipts WHERE submission_id=?").run(submission.submission_id);
       }

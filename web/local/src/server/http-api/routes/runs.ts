@@ -105,7 +105,7 @@ export function registerAccountCampaignRoutes(app: LocalApiApp, service: Account
         const existing = await service.getReceipt?.(submissionId);
         const alreadyAccepted = existing || await service.hasAcceptedSubmission?.(submissionId);
         const receipt = await service.submit({ submissionId, assignment, result: workerResult, accountId });
-        outcomes.push(batchOutcome(submissionId, alreadyAccepted ? BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED
+        outcomes.push(batchOutcome(submissionId, alreadyAccepted || receipt.settled ? BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ALREADY_RECORDED
           : BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_ACCEPTED, "", receiptMessage(receipt)));
       } catch (error) {
         if (!(error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)) throw error;

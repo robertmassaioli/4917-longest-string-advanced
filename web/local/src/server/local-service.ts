@@ -39,6 +39,7 @@ import { CandidateRangeValidationService } from "./candidate-range-validation.ts
 import { readRangeStatus, readRecentRanges } from "./range-status.ts";
 import { HOUR_MS, MINUTE_MS, StorageMaintenance, checkpointWal, incrementalVacuum } from "./storage-maintenance.ts";
 import { deleteExpiredRecords } from "./expiring-records.ts";
+import { DEFAULT_MAX_RANGES_IN_PROGRESS, SETTLED_RANGE_GRACE_MS, compactSettledRanges, installRangeCompactionSchema, isRangeSettled, liveRangeCount } from "./range-compaction.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
 import { generalizedCandidateFamilies, pageGeneralizedCandidateFamily } from "../../../../coordinator/core/generalized-candidate-family.ts";
@@ -61,6 +62,10 @@ export interface LocalServiceOptions {
   objectStore?: ObjectStore;
   /** Runtime mode: lease only ranges already screened into ready_intervals. */
   preparedCandidateRangesOnly?: boolean;
+  /** How long an accepted range keeps its detail before compaction (Proposal 046); default one hour. */
+  settledRangeGraceMs?: number;
+  /** New ranges are refused while this many validation ranges are live (Proposal 046); default 200,000. */
+  maxRangesInProgress?: number;
 }
 
 interface CampaignRow {
@@ -215,11 +220,17 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #leaderboardProducts: SqliteLeaderboardProductStore;
   readonly #preparedCandidateRangesOnly: boolean;
   readonly #storage: StorageMaintenance;
+  readonly #settledRangeGraceMs: number;
+  readonly #maxRangesInProgress: number;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
     this.#preparedCandidateRangesOnly = options.preparedCandidateRangesOnly ?? false;
     this.#idFactory = options.idFactory ?? randomUUID;
+    this.#settledRangeGraceMs = options.settledRangeGraceMs ?? SETTLED_RANGE_GRACE_MS;
+    this.#maxRangesInProgress = options.maxRangesInProgress ?? DEFAULT_MAX_RANGES_IN_PROGRESS;
+    if (!Number.isSafeInteger(this.#settledRangeGraceMs) || this.#settledRangeGraceMs < 0) throw new RangeError("settledRangeGraceMs must be a non-negative integer");
+    if (!Number.isSafeInteger(this.#maxRangesInProgress) || this.#maxRangesInProgress < 1) throw new RangeError("maxRangesInProgress must be positive");
     this.#objectStore = options.objectStore ?? new FileObjectStore(`${path}.objects`);
     this.#db = new Database(path);
     this.#db.pragma("journal_mode = WAL");
@@ -535,10 +546,13 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#db.prepare(`UPDATE replay_jobs SET execution_lease_expires_at_ms = ?
       WHERE state = 'running' AND execution_lease_expires_at_ms IS NULL`).run(startupNow);
     this.#candidateValidation = new CandidateRangeValidationService(this.#db, { clock: this.#clock, idFactory: this.#idFactory });
+    installRangeCompactionSchema(this.#db);
     this.#leaderboardProducts = new SqliteLeaderboardProductStore(this.#db);
     this.#storage = new StorageMaintenance(this.#db, { clock: this.#clock });
     this.#storage.register({ name: "wal-checkpoint", intervalMs: 5 * MINUTE_MS, run: () => checkpointWal(this.#db) });
     this.#storage.register({ name: "incremental-vacuum", intervalMs: HOUR_MS, run: () => incrementalVacuum(this.#db) });
+    this.#storage.register({ name: "range-compaction", intervalMs: MINUTE_MS,
+      run: now => compactSettledRanges(this.#db, now, { graceMs: this.#settledRangeGraceMs }) });
     this.#storage.register({ name: "expired-records", intervalMs: MINUTE_MS, run: now => deleteExpiredRecords(this.#db, now) });
     const objectStore = this.#objectStore;
     if (objectStore instanceof FileObjectStore) {
@@ -1350,6 +1364,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       if (intervalStart % fixedRangeSize !== 0n || rangeRemaining < fixedRangeSize)
         throw new Error("length-16 campaign cursor is not aligned to a complete nine-nibble candidate range");
       if (available < fixedRangeSize) return { status: "waiting", reason: "reservation-limit" };
+      // Bound the detail kept for ranges in progress (Proposal 046). Workers wait, as when no work is available.
+      if (!queuedValidation && liveRangeCount(this.#db) >= this.#maxRangesInProgress) return { status: "waiting", reason: "reservation-limit" };
       const end = intervalStart + fixedRangeSize;
       const validationRangeId = queuedValidation?.range_id ?? `${campaignId}:${intervalStart}:${end}`;
       const validationJobId = queuedValidation?.validation_job_id;
@@ -1362,7 +1378,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         semantics_revision: evaluator.semanticsRevision, build_id: evaluator.buildId,
         validation_range_id: validationRangeId, validation_job_id: validationJobId ?? undefined, validation_role: validationRole,
       };
-      if (!queuedValidation) this.#candidateValidation.createRange(validationRangeId, job.job_id);
+      if (!queuedValidation) {
+        if (isRangeSettled(this.#db, campaignId, intervalStart, end))
+          throw new Error(`candidate range ${validationRangeId} is already settled and must not be issued again`);
+        this.#candidateValidation.createRange(validationRangeId, job.job_id);
+      }
       this.#candidateValidation.ensureAccountIfMissing(accountId);
       const validationJob = this.#candidateValidation.assign(validationRangeId, validationRole, accountId,
         input.leaseDurationMs, validationJobId ?? job.job_id);
@@ -1448,6 +1468,19 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         if (accountId && accepted.account_id !== accountId) throw new RangeError("receipt belongs to another account");
         return { submissionId, jobId: accepted.job_id, state: "received", validation: "pending",
           receivedAt: isoTime(accepted.received_at_ms), result };
+      }
+
+      // A range compacted after acceptance has no job, receipt or tombstone left. A late
+      // retry for it gets the accepted-receipt shape, so clients treat it as uploaded (Proposal 046).
+      if (!this.#db.prepare("SELECT 1 FROM jobs WHERE job_id=?").get(assignment.jobId)) {
+        const settledCampaign = this.#db.prepare("SELECT semantics_revision, build_id FROM campaigns WHERE campaign_id=?").get(assignment.campaignId) as
+          { semantics_revision: string; build_id: string } | undefined;
+        const start = BigInt(assignment.interval.startId), end = BigInt(assignment.interval.endId);
+        if (settledCampaign && settledCampaign.semantics_revision === assignment.evaluator.semanticsRevision &&
+            settledCampaign.build_id === assignment.evaluator.buildId && end - start === CANDIDATE_RANGE_SIZE &&
+            !this.#db.prepare("SELECT 1 FROM validation_ranges WHERE range_id=?").get(`${assignment.campaignId}:${start}:${end}`) &&
+            isRangeSettled(this.#db, assignment.campaignId, start, end))
+          return { submissionId, jobId: assignment.jobId, state: "received", validation: "pending", receivedAt, result, settled: true };
       }
 
       this.#returnExpiredLeases(now, 32, accountId, assignment.campaignId);
@@ -1566,6 +1599,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         this.#db.prepare(`INSERT OR IGNORE INTO submission_replay_claims
           (submission_id, replay_id, candidate_id, claimed_score) VALUES (?, ?, ?, ?)`)
           .run(submissionId, replay.replay_id, winner.id, winner.score);
+        // Compaction deletes a finished replay with the range that last claimed it (Proposal 046).
+        if (job.validation_range_id) this.#db.prepare("UPDATE replay_jobs SET claim_range_id=? WHERE replay_id=?").run(job.validation_range_id, replay.replay_id);
         // Only a queued replay needs delivery. Dispatched rows are deleted after an
         // hour (Proposal 046), so without this a later claim on a finished replay
         // would add a row nothing dispatches, blocking its range's cleanup.

@@ -5,7 +5,10 @@
  * commit flow with synthetic results (two independent accounts per range),
  * then reports bytes per table from SQLite's dbstat virtual table.
  *
- *   node --experimental-strip-types src/dev/measure-storage.ts [ranges=2000] [--json]
+ *   node --experimental-strip-types src/dev/measure-storage.ts [ranges=2000] [--compact] [--json]
+ *
+ * --compact advances past the settled-range grace period and runs the storage
+ * tasks first, to measure what a settled range costs after compaction.
  */
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +32,7 @@ function resultFor(assignment: AssignedInterval) {
 }
 
 /** Settle `count` ranges in a fresh database and measure it. */
-export function measureSettledRanges(count: number, options: { maintain?: (service: LocalDomainService, path: string) => void } = {}): StorageMeasurement {
+export function measureSettledRanges(count: number, options: { compact?: boolean; maintain?: (service: LocalDomainService, path: string) => void } = {}): StorageMeasurement {
   const directory = mkdtempSync(join(tmpdir(), "p046-measure-"));
   const path = join(directory, "campaign.sqlite");
   let id = 0;
@@ -52,6 +55,11 @@ export function measureSettledRanges(count: number, options: { maintain?: (servi
       }
       now.value += 1000;
     }
+    if (options.compact) {
+      // Past the settled-range grace period, then one round of storage tasks (Proposal 046).
+      now.value += 2 * 60 * 60 * 1000;
+      service.runStorageMaintenance();
+    }
     options.maintain?.(service, path);
   } finally {
     service.close();
@@ -59,6 +67,8 @@ export function measureSettledRanges(count: number, options: { maintain?: (servi
   const db = new Database(path);
   try {
     db.exec("VACUUM");
+    // In WAL mode VACUUM writes to the log; the main file shrinks only at a checkpoint.
+    db.pragma("wal_checkpoint(TRUNCATE)");
     const tables = db.prepare(`SELECT m.name AS name, SUM(s.pgsize) AS bytes FROM dbstat s
         JOIN sqlite_master m ON m.name=s.name OR (m.type='table' AND s.name IN (SELECT name FROM sqlite_master i WHERE i.type='index' AND i.tbl_name=m.name))
       WHERE m.type='table' GROUP BY m.name`).all() as Array<{ name: string; bytes: number }>;
@@ -75,7 +85,7 @@ export function measureSettledRanges(count: number, options: { maintain?: (servi
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const count = Number(process.argv.find(argument => /^\d+$/.test(argument)) ?? 2000);
-  const result = measureSettledRanges(count);
+  const result = measureSettledRanges(count, { compact: process.argv.includes("--compact") });
   if (process.argv.includes("--json")) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   else {
     process.stdout.write(`${result.ranges} settled ranges: ${(result.totalBytes / 1024).toFixed(0)} KiB, ${result.bytesPerRange} bytes per range\n`);

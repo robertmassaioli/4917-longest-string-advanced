@@ -76,6 +76,8 @@ export interface SubmissionReceipt {
   validation: "pending";
   receivedAt: string;
   result: CanonicalUnitResult;
+  /** Set when the range was already settled and compacted; the result was not recorded again (Proposal 046). */
+  settled?: true;
 }
 
 export interface SubmitUnitResultInput {
