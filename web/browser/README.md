@@ -46,14 +46,14 @@ contact allocation and receipt endpoints. Rebuild the WASM target after
 changing the C++ evaluator or its exports.
 
 ```sh
-npm --prefix web/local run build:runtime
-npm --prefix web/local start
+bun run --cwd web/local build:runtime
+bun run --cwd web/local start
 ```
 
 In another terminal, start the React development server:
 
 ```sh
-npm --prefix web/browser run dev:app
+bun run --cwd web/browser dev:app
 ```
 
 The Vite proxy targets `127.0.0.1:8000` by default. If another local service
@@ -66,7 +66,7 @@ restarting that runtime. To inspect the component stories independently,
 start Storybook in another terminal:
 
 ```sh
-npm --prefix web/browser run storybook:lan
+bun run --cwd web/browser storybook:lan
 ```
 
 Open <http://localhost:6007>. The default Storybook command uses port 6006;
@@ -78,14 +78,14 @@ story edits update without restarting the service. The stories cover guest and s
 campaign setup, device detection states, active and paused runs, and leaderboard
 states. They use presentation fixtures; they do not start evaluator workers.
 The production bundle can also be built with
-`npm --prefix web/browser run build:ui`, and the React page is served at `/` by
+`bun run --cwd web/browser build:ui`, and the React page is served at `/` by
 the local runtime.
 
 React page browser checks (no WASM build needed) run with:
 
 ```sh
-npm --prefix web/browser run test:controllers
-npm --prefix web/browser run test:app
+bun run --cwd web/browser test:controllers
+bun run --cwd web/browser test:app
 ```
 
 ## Evaluator build and run
@@ -94,8 +94,8 @@ Install Emscripten and CMake. From the repository root, build the React app,
 local service, and evaluator assets, then start the service:
 
 ```sh
-npm --prefix web/local run build:runtime
-npm --prefix web/local start
+bun run --cwd web/local build:runtime
+bun run --cwd web/local start
 ```
 
 Open <http://localhost:8000>. `localhost` is a secure context for WebGPU. The
@@ -105,13 +105,13 @@ nor SharedArrayBuffer nor cross-origin isolation.
 
 ## Tests
 
-Install Node.js 22 or newer, install both workspace dependencies, and install
+Install Node.js 22 or newer and Bun (the package manager), install both workspace dependencies, and install
 Playwright Chromium once:
 
 ```sh
-npm --prefix web/browser ci
-npm --prefix web/local install
-npx --prefix web/browser playwright install chromium
+bun install --cwd web/browser --frozen-lockfile
+bun install --cwd web/local
+bun run --cwd web/browser playwright install chromium
 ```
 
 The canonical Playwright configuration is
@@ -131,15 +131,15 @@ its subscribed state.
 From `web/browser`, use these commands:
 
 ```sh
-npm run test:controllers       # Browser controller/helper node:test cases
-npm run test:app               # App Playwright project
-npm run test:e2e               # App and isolated local-service Playwright projects
-npm run test:gpu               # WebGPU project; needs supported GPU/browser setup
-npm run benchmark:gpu:length16 # bounded CPU/WebGPU comparison for assigned length-16 ranges
-npm run test:e2e:local         # Seeded live journey against an explicit local origin
-npm run test:all               # Controller, service, and ordinary browser checks
-npm run playwright:ui:desktop  # Unified test tree in a desktop window
-npm run playwright:ui:browser  # Same test tree in a browser at the printed URL
+bun run test:controllers       # Browser controller/helper node:test cases
+bun run test:app               # App Playwright project
+bun run test:e2e               # App and isolated local-service Playwright projects
+bun run test:gpu               # WebGPU project; needs supported GPU/browser setup
+bun run benchmark:gpu:length16 # bounded CPU/WebGPU comparison for assigned length-16 ranges
+bun run test:e2e:local         # Seeded live journey against an explicit local origin
+bun run test:all               # Controller, service, and ordinary browser checks
+bun run playwright:ui:desktop  # Unified test tree in a desktop window
+bun run playwright:ui:browser  # Same test tree in a browser at the printed URL
 ```
 
 The assigned length-16 benchmark accepts `--count=`, `--prefix=` (seven hex
@@ -149,7 +149,7 @@ used by the service: a seven-nibble prefix and an exclusive interval within its
 remaining nine nibbles (2^36 candidates). `--count` sets the measured prefix
 of that suffix interval; it defaults to 65,536 and can cover the full suffix
 range. WebGPU dispatches up to 65,536 candidates per batch by default. For example,
-`npm run benchmark:gpu:length16 -- --count=8192 --prefix=8000000` compares an
+`bun run benchmark:gpu:length16 -- --count=8192 --prefix=8000000` compares an
 8,192-candidate assigned interval. Results report repeated median search-only
 rate separately from end-to-end rate, which includes worker startup,
 initialization, and shader compilation. GPU-completed and exact-WASM fallback
@@ -168,7 +168,7 @@ To capture a Chrome Performance trace for the final repeat, pass `--trace=` with
 an output path:
 
 ```sh
-npm run benchmark:gpu:length16 -- --prefix=deadbee --count=100000000 \
+bun run benchmark:gpu:length16 -- --prefix=deadbee --count=100000000 \
   --repeats=3 --intensity=high --trace=playwright-report/gpu-trace.json
 ```
 
@@ -204,11 +204,11 @@ and `P18_TEST_PORT` (`8000`). Set either variable to request a specific free
 port.
 
 The seeded live journey is separate from `test:all`. Seed the local test users
-with `npm --prefix web/local run auth:seed-dev-users`, start the local service,
+with `bun run --cwd web/local auth:seed-dev-users`, start the local service,
 and set an explicit origin before running it:
 
 ```sh
-P18_E2E_BASE_URL=http://127.0.0.1:8000 npm run test:e2e:local
+P18_E2E_BASE_URL=http://127.0.0.1:8000 bun run test:e2e:local
 ```
 
 This journey requires the development-only seeded accounts and a local runtime;
@@ -221,9 +221,9 @@ Run the browser search benchmark (all six full spaces by default) from this
 directory after building WASM:
 
 ```sh
-npm run benchmark
-npm run benchmark -- 4 5 6
-npm run benchmark:gpu
+bun run benchmark
+bun run benchmark -- 4 5 6
+bun run benchmark:gpu
 ```
 
 Each JSON line reports elapsed time, candidate IDs per second, evaluated and

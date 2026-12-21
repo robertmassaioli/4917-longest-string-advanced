@@ -6,9 +6,9 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "test": "npm run generate && node --experimental-strip-types --test domain.test.ts protobuf.test.ts",
+    "test": "bun run generate && node --experimental-strip-types --test domain.test.ts protobuf.test.ts",
     "generate": "node generate-protobuf.mjs",
-    "generate:protobuf": "npm run generate"
+    "generate:protobuf": "bun run generate"
   },
   "dependencies": {
     "google-protobuf": "^4.0.3",
@@ -16,5 +16,9 @@
   },
   "devDependencies": {
     "protoc-gen-js": "^4.0.3"
-  }
+  },
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "protoc-gen-js"
+  ]
 }
