@@ -41,6 +41,8 @@ export type LocalApiService = ApplicationPort & {
   accountContributionSummary?: (accountId: string, campaignId: string) => AccountContributionSummary | Promise<AccountContributionSummary>;
   listCampaigns?: () => Campaign[] | Promise<Campaign[]>;
   campaignOperationalSummary?: (campaignId: string) => CampaignOperationalSummary | Promise<CampaignOperationalSummary>;
+  /** Storage budget, limits and upkeep for the administrator console (Proposal 046). */
+  storageOverview?: () => unknown;
   campaignDispatchState?: (campaignId: string) => { paused: boolean; reason: string | null; changedAt: string | null; changedBy: string | null } | undefined;
   setCampaignDispatch?: (input: { campaignId: string; paused: boolean; reason: string; actorAccountId: string }) => unknown;
   readyRangeInventory?: (campaignId: string) => ReadyRangeInventory;

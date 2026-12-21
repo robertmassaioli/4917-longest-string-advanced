@@ -39,6 +39,7 @@ import { CandidateRangeValidationService } from "./candidate-range-validation.ts
 import { readRangeStatus, readRecentRanges } from "./range-status.ts";
 import { HOUR_MS, MINUTE_MS, StorageMaintenance, checkpointWal, incrementalVacuum } from "./storage-maintenance.ts";
 import { deleteExpiredRecords } from "./expiring-records.ts";
+import { computeStorageStatus, tableReport, type StorageStatus } from "./storage-limits.ts";
 import { DEFAULT_MAX_RANGES_IN_PROGRESS, SETTLED_RANGE_GRACE_MS, compactSettledRanges, installRangeCompactionSchema, isRangeSettled, liveRangeCount } from "./range-compaction.ts";
 import type { ReceiptCommand, ReceiptStore } from "../../../../coordinator/core/receipt-store.ts";
 import { generalizeCertifiedSuffixRange } from "../../../../coordinator/core/certified-suffix-generalizer.ts";
@@ -66,6 +67,10 @@ export interface LocalServiceOptions {
   settledRangeGraceMs?: number;
   /** New ranges are refused while this many validation ranges are live (Proposal 046); default 200,000. */
   maxRangesInProgress?: number;
+  /** Disk usage for the database's volume. The runtime supplies the real one; without it free disk is not checked. */
+  diskProbe?: () => { freeBytes: number; totalBytes: number } | null;
+  /** New ranges stop below this share of free disk when a disk probe is given (Proposal 046, Q5); default 10%. */
+  minFreeDiskFraction?: number;
 }
 
 interface CampaignRow {
@@ -221,14 +226,21 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
   readonly #preparedCandidateRangesOnly: boolean;
   readonly #storage: StorageMaintenance;
   readonly #settledRangeGraceMs: number;
+  readonly #databasePath: string;
+  #storageStatus?: { status: StorageStatus; atMs: number };
   readonly #maxRangesInProgress: number;
+  readonly #diskProbe?: () => { freeBytes: number; totalBytes: number } | null;
+  readonly #minFreeDiskFraction?: number;
 
   constructor(path: string, options: LocalServiceOptions = {}) {
     this.#clock = options.clock ?? Date.now;
     this.#preparedCandidateRangesOnly = options.preparedCandidateRangesOnly ?? false;
     this.#idFactory = options.idFactory ?? randomUUID;
+    this.#databasePath = path;
     this.#settledRangeGraceMs = options.settledRangeGraceMs ?? SETTLED_RANGE_GRACE_MS;
     this.#maxRangesInProgress = options.maxRangesInProgress ?? DEFAULT_MAX_RANGES_IN_PROGRESS;
+    this.#diskProbe = options.diskProbe;
+    this.#minFreeDiskFraction = options.minFreeDiskFraction;
     if (!Number.isSafeInteger(this.#settledRangeGraceMs) || this.#settledRangeGraceMs < 0) throw new RangeError("settledRangeGraceMs must be a non-negative integer");
     if (!Number.isSafeInteger(this.#maxRangesInProgress) || this.#maxRangesInProgress < 1) throw new RangeError("maxRangesInProgress must be positive");
     this.#objectStore = options.objectStore ?? new FileObjectStore(`${path}.objects`);
@@ -554,6 +566,17 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     this.#storage.register({ name: "range-compaction", intervalMs: MINUTE_MS,
       run: now => compactSettledRanges(this.#db, now, { graceMs: this.#settledRangeGraceMs }) });
     this.#storage.register({ name: "expired-records", intervalMs: MINUTE_MS, run: now => deleteExpiredRecords(this.#db, now) });
+    this.#storage.register({ name: "storage-limits", intervalMs: MINUTE_MS, run: () => {
+      const previous = this.#storageStatus?.status;
+      const status = this.storageStatus(true);
+      if (status.leasingStoppedReason && status.leasingStoppedReason !== previous?.leasingStoppedReason)
+        console.warn(`New candidate ranges are paused: ${status.leasingStoppedReason}`);
+      if (!status.leasingStoppedReason && previous?.leasingStoppedReason) console.info("New candidate ranges are handed out again; storage is within its limits");
+      for (const warning of status.warnings) if (!previous?.warnings.includes(warning)) console.warn(`Storage warning: ${warning}`);
+      return { databaseBytes: status.databaseBytes, walBytes: status.walBytes, warnings: status.warnings.length, stopped: !!status.leasingStoppedReason };
+    } });
+    this.#storage.register({ name: "storage-report", intervalMs: HOUR_MS,
+      run: () => ({ tables: JSON.stringify(tableReport(this.#db).slice(0, 50)) }) });
     const objectStore = this.#objectStore;
     if (objectStore instanceof FileObjectStore) {
       const referenced = this.#db.prepare("SELECT 1 FROM replay_jobs WHERE json_extract(checkpoint_ref_json, '$.sha256')=? LIMIT 1");
@@ -656,6 +679,30 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
         this.#db.exec("DROP TABLE IF EXISTS run_lifecycle; DROP TABLE runs;");
       }).immediate();
     } finally { this.#db.pragma("foreign_keys = ON"); }
+  }
+
+  /** Storage use against the budget; cached for a minute so the lease path stays cheap (Proposal 046). */
+  storageStatus(refresh = false): StorageStatus {
+    const now = this.#clock();
+    if (!refresh && this.#storageStatus && now - this.#storageStatus.atMs < MINUTE_MS) return this.#storageStatus.status;
+    const objectStore = this.#objectStore;
+    const status = computeStorageStatus({ db: this.#db, databasePath: this.#databasePath, liveRanges: liveRangeCount(this.#db),
+      maxRangesInProgress: this.#maxRangesInProgress, settledRangeGraceMs: this.#settledRangeGraceMs, nowMs: now,
+      ...(objectStore instanceof FileObjectStore ? { objectStoreUsage: () => objectStore.usage() } : {}), disk: this.#diskProbe,
+      ...(this.#minFreeDiskFraction === undefined ? {} : { minFreeDiskFraction: this.#minFreeDiskFraction }) });
+    this.#storageStatus = { status, atMs: now };
+    return status;
+  }
+
+  /** The administrator console's storage panel: limits, the last run of each task and the latest table report. */
+  storageOverview() {
+    const runs = this.#storage.runs();
+    const report = runs.find(run => run.task === "storage-report");
+    let tables: Array<{ table: string; bytes: number; rows: number }> = [];
+    try { tables = typeof report?.result.tables === "string" ? JSON.parse(report.result.tables) : []; } catch { tables = []; }
+    return { status: this.storageStatus(), tasks: runs.map(run => ({ task: run.task, lastRunAt: new Date(run.lastRunMs).toISOString(),
+      durationMs: run.durationMs, error: run.error ?? null, result: run.task === "storage-report" ? {} : run.result })),
+      tables, tablesObservedAt: report ? new Date(report.lastRunMs).toISOString() : null };
   }
 
   /** Run the storage tasks that are due (Proposal 046). The runtime calls this about once a minute. */
@@ -1366,6 +1413,8 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       if (available < fixedRangeSize) return { status: "waiting", reason: "reservation-limit" };
       // Bound the detail kept for ranges in progress (Proposal 046). Workers wait, as when no work is available.
       if (!queuedValidation && liveRangeCount(this.#db) >= this.#maxRangesInProgress) return { status: "waiting", reason: "reservation-limit" };
+      // Past the storage stop limit or low on disk, only work already handed out continues (Proposal 046, Q5).
+      if (!queuedValidation && this.storageStatus().leasingStoppedReason) return { status: "waiting", reason: "reservation-limit" };
       const end = intervalStart + fixedRangeSize;
       const validationRangeId = queuedValidation?.range_id ?? `${campaignId}:${intervalStart}:${end}`;
       const validationJobId = queuedValidation?.validation_job_id;

@@ -108,6 +108,20 @@ export class FileObjectStore implements ObjectStore {
     return { scanned, deleted, deletedBytes };
   }
 
+  /** Objects and bytes held, for the storage report (Proposal 046). */
+  usage(): { objects: number; bytes: number } {
+    let objects = 0, bytes = 0;
+    let shards: string[];
+    try { shards = readdirSync(this.#root); } catch { return { objects, bytes }; }
+    for (const shard of shards) {
+      if (!/^[0-9a-f]{2}$/.test(shard)) continue;
+      for (const name of readdirSync(join(this.#root, shard))) {
+        try { const metadata = statSync(join(this.#root, shard, name)); if (metadata.isFile()) { objects++; bytes += metadata.size; } } catch { /* removed meanwhile */ }
+      }
+    }
+    return { objects, bytes };
+  }
+
   #path(value: ObjectRef): string {
     const ref = validateObjectRef(value);
     return join(this.#root, ref.sha256.slice(0, 2), ref.sha256);

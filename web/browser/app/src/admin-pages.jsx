@@ -116,6 +116,38 @@ function Metric({ label, value, hint }) {
   return <article className="admin-metric"><span>{label}</span><strong>{value ?? "—"}</strong>{hint && <small>{hint}</small>}</article>;
 }
 
+const formatBytes = bytes => bytes == null ? "—" : bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
+  : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+
+/** Storage budget, limits and upkeep (Proposal 046). Applies to the whole service, not one campaign. */
+function StoragePanel({ storage }) {
+  const status = storage.status || {};
+  const stored = (status.databaseBytes ?? 0) + (status.walBytes ?? 0);
+  const tasks = Array.isArray(storage.tasks) ? storage.tasks : [];
+  const tables = Array.isArray(storage.tables) ? storage.tables.slice(0, 12) : [];
+  return <section className="admin-card admin-storage"><p className="eyebrow">STORAGE</p><h2>Database budget and upkeep</h2>
+    <p>New candidate ranges pause at {formatBytes(status.stopBytes)}, when free disk runs low, or at the in-progress cap. Work already handed out always continues.</p>
+    {status.leasingStoppedReason && <p className="admin-feedback error" role="alert">New ranges are paused. {status.leasingStoppedReason}</p>}
+    {Array.isArray(status.warnings) && status.warnings.map(warning => <p className="admin-feedback" role="status" key={warning}>{warning}</p>)}
+    <div className="admin-metrics">
+      <Metric label="Database and log" value={formatBytes(stored)} hint={`of ${formatBytes(status.budgetBytes)} budget`}/>
+      <Metric label="Free disk" value={formatBytes(status.freeDiskBytes)} hint={status.diskBytes ? `of ${formatBytes(status.diskBytes)}` : "not checked"}/>
+      <Metric label="Ranges in progress" value={status.liveRanges?.toLocaleString()} hint={`cap ${status.maxRangesInProgress?.toLocaleString() ?? "—"}`}/>
+      <Metric label="Awaiting review" value={status.rangesAwaitingReview?.toLocaleString()}/>
+      <Metric label="Compaction backlog" value={status.compactionBacklog?.toLocaleString()}/>
+      <Metric label="Replay checkpoints" value={formatBytes(status.objectStoreBytes)} hint={status.objectCount == null ? undefined : `${status.objectCount} objects`}/>
+    </div>
+    {tasks.length > 0 && <div className="table-wrap"><table><thead><tr><th scope="col">Task</th><th scope="col">Last run</th><th scope="col">Took</th><th scope="col">Result</th></tr></thead><tbody>
+      {tasks.map(task => <tr key={task.task}><td>{task.task}</td><td>{new Date(task.lastRunAt).toLocaleString()}</td><td>{task.durationMs} ms</td>
+        <td>{task.error ? <span role="alert">Failed: {task.error}</span> : Object.entries(task.result || {}).map(([key, value]) => `${key} ${value}`).join(", ") || "—"}</td></tr>)}
+    </tbody></table></div>}
+    {tables.length > 0 && <details><summary>Largest tables{storage.tablesObservedAt ? `, measured ${new Date(storage.tablesObservedAt).toLocaleString()}` : ""}</summary>
+      <div className="table-wrap"><table><thead><tr><th scope="col">Table</th><th scope="col">Rows</th><th scope="col">Size</th></tr></thead><tbody>
+        {tables.map(table => <tr key={table.table}><td>{table.table}</td><td>{table.rows.toLocaleString()}</td><td>{formatBytes(table.bytes)}</td></tr>)}
+      </tbody></table></div></details>}
+  </section>;
+}
+
 function GeneralizedCoverage({ campaignId }) {
   const [items, setItems] = React.useState([]);
   const [cursor, setCursor] = React.useState(null);
@@ -274,6 +306,7 @@ function CampaignOperations({ overview, refresh }) {
         </section>}
         <section className="admin-card"><p className="eyebrow">SERVICE HEALTH</p><h2>Validation and workers</h2><p>Service health is informational and does not certify that campaign work is complete or independently verified.</p><div className="health-list">{Object.entries(campaign.serviceHealth || {}).map(([name, health]) => <div key={name}><span>{name}</span><strong>{typeof health === "string" ? health : health?.status || "Unknown"}</strong>{health?.checkedAt && <small>{new Date(health.checkedAt).toLocaleString()}</small>}</div>)}{!Object.keys(campaign.serviceHealth || {}).length && <p className="admin-muted">Health information is not available from this service.</p>}</div>{allowed("validation.read") && <p className="admin-muted">Pending validation: {campaign.pendingReviews ?? "not reported"}</p>}</section>
       </div>
+      {overview?.storage && <StoragePanel storage={overview.storage}/>}
       {allowed("campaign.manage") && <CertifiedEvaluators campaignId={campaignId}/>}
       {campaign.length === 16 && allowed("campaign.manage") && <GeneralizedCoverage campaignId={campaignId}/>}
       <section className="admin-card admin-danger-zone"><p className="eyebrow">DANGER ZONE</p><h2>Reset campaign results</h2><p>A reset clears campaign results and progress, then starts a new generation. Accounts, sessions, trust decisions, roles, and audit history are retained. A reset preview from the service is required before execution.</p>

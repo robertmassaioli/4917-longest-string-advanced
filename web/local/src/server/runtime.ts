@@ -8,6 +8,7 @@ import type { Server } from "node:http";
 import { createLocalApiServer, listenLocalApi, type LocalApiOptions } from "./http-api.ts";
 import { FileObjectStore } from "../stores/file-object-store.ts";
 import { ensureIncrementalAutoVacuum } from "./storage-maintenance.ts";
+import { diskUsage } from "./storage-limits.ts";
 import { LocalDomainService } from "./local-service.ts";
 import { ReplaySupervisor, type ReplaySupervisorOptions } from "../replay/replay-supervisor.ts";
 import { WasmReplayExecutor } from "../replay/wasm-replay-executor.ts";
@@ -70,6 +71,8 @@ export interface LocalRuntimeOptions {
   contributionSnapshotRefreshIntervalMs?: number;
   /** How often to check for due storage tasks (Proposal 046); default one minute. */
   storageMaintenanceIntervalMs?: number;
+  /** New ranges stop below this share of free disk (Proposal 046, Q5); default 0.1. */
+  minFreeDiskFraction?: number;
   apiOptions?: Pick<LocalApiOptions, "maxOutstandingUnitsPerAccount" |
     "maxOutstandingCandidatesPerAccount">;
   accountOAuth?: Partial<Record<AccountProvider, OAuthClientConfig>>;
@@ -236,8 +239,10 @@ export async function startLocalRuntime(options: LocalRuntimeOptions = {}): Prom
   const manifest = await preflight(paths);
   // Incremental auto-vacuum can only be switched on by a full VACUUM, so do it before any store opens the file.
   if (ensureIncrementalAutoVacuum(paths.databasePath) === "converted") console.info("Switched the database to incremental auto-vacuum");
+  const minFreeDiskFraction = options.minFreeDiskFraction ?? 0.1;
+  if (!(minFreeDiskFraction >= 0 && minFreeDiskFraction < 1)) throw new RangeError("minFreeDiskFraction must be from 0 up to 1");
   const service = new LocalDomainService(paths.databasePath, { objectStore: new FileObjectStore(paths.objectDirectory),
-    preparedCandidateRangesOnly: true });
+    preparedCandidateRangesOnly: true, diskProbe: () => diskUsage(paths.databasePath), minFreeDiskFraction });
   const accountStore = new SqliteAccountStore(paths.databasePath);
   const contributionStore = new SqliteContributionStore(paths.databasePath);
   const winnerReadStore = new SqliteWinnerReadStore(paths.databasePath);
@@ -418,6 +423,7 @@ export function localRuntimeOptionsFromEnvironment(projectRoot?: string): LocalR
     emailAuthEnabled: emailAuthEnabled === "true",
     ...(process.env.P18_PUBLIC_ORIGIN ? { publicOrigin: process.env.P18_PUBLIC_ORIGIN } : {}),
     shutdownDeadlineMs: Number(process.env.P18_SHUTDOWN_DEADLINE_MS ?? "5000"),
+    ...(process.env.P18_MIN_FREE_DISK_FRACTION ? { minFreeDiskFraction: Number(process.env.P18_MIN_FREE_DISK_FRACTION) } : {}),
     apiOptions: {
       ...(process.env.P18_MAX_OUTSTANDING_UNITS ? { maxOutstandingUnitsPerAccount: Number(process.env.P18_MAX_OUTSTANDING_UNITS) } : {}),
       ...(process.env.P18_MAX_OUTSTANDING_CANDIDATES ? { maxOutstandingCandidatesPerAccount: process.env.P18_MAX_OUTSTANDING_CANDIDATES } : {}),

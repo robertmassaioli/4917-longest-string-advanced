@@ -79,6 +79,7 @@ export function registerAdminRoutes(app: LocalApiApp, service: LocalApiService, 
       health: { api: "available", checkedAt: new Date().toISOString() },
       review: { pending: null, trustedSingleReportCoverage: null },
       campaignOperationsSupported: Boolean(service.setCampaignDispatch),
+      storage: (() => { try { return service.storageOverview?.() ?? null; } catch { return null; } })(),
     });
   });
 
