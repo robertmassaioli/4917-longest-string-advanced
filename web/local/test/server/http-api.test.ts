@@ -93,6 +93,7 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   await writeFile(join(staticDirectory, "cpu-worker-pool.js"), "export const pool = true;");
   await mkdir(join(staticDirectory, "chunks"));
   await writeFile(join(staticDirectory, "chunks", "models-DIBbus4s.js"), "export const models = true;");
+  await writeFile(join(staticDirectory, "chunks", "three.module-DBtdwdAP.js"), "export const three = true;");
   const api = await h.makeApi(service, { staticDirectory });
 
   for (const route of ["/account", "/account/", "/login", "/leaderboard", "/run-configuration"]) {
@@ -107,6 +108,8 @@ test("client-side route URLs serve the app shell while unknown paths remain unav
   const chunk = await fetch(`${api.baseUrl}/chunks/models-DIBbus4s.js`);
   assert.equal(chunk.status, 200, "lazily loaded Vite chunks are served");
   assert.match(await chunk.text(), /models = true/);
+  assert.equal((await fetch(`${api.baseUrl}/chunks/three.module-DBtdwdAP.js`)).status, 200, "chunk names may contain dots");
+  assert.equal((await fetch(`${api.baseUrl}/chunks/..models-abc.js`)).status, 404);
   assert.equal((await fetch(`${api.baseUrl}/chunks/../index.html`)).status, 200, "the URL is normalized before the allowlist");
   assert.equal((await fetch(`${api.baseUrl}/chunks/nested/models-abc.js`)).status, 404);
   assert.equal((await fetch(`${api.baseUrl}/chunks/models-abc.map`)).status, 404);

@@ -157,7 +157,7 @@ export async function serveStatic(directory: string, pathname: string): Promise<
   ]);
   const hashedBuildAsset = /^assets\/(?:program-emulator\.worker|generalization\.worker|evaluator-worker|machine)-[A-Za-z0-9_-]+\.(?:js|wasm)$/;
   // Vite's lazily loaded chunks, such as the Meshvatar models.
-  const hashedBuildChunk = /^chunks\/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.js$/;
+  const hashedBuildChunk = /^chunks\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*-[A-Za-z0-9_-]+\.js$/;
   if (assetPath.startsWith("wasm/")) {
     if (!/^wasm\/machine\.(?:js|wasm)$/.test(assetPath)) throw new HttpError(404, "file not found");
   } else if (!publicAssets.has(assetPath) && !hashedBuildAsset.test(assetPath) && !hashedBuildChunk.test(assetPath)) throw new HttpError(404, "file not found");
