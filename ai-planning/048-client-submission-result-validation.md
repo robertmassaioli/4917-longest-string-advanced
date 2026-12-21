@@ -1,4 +1,4 @@
-# Proposal 029: Efficient validation of client-submitted search results
+# 048: Efficient validation of client-submitted search results
 
 **Status:** Proposed
 **Created:** 2026-12-09

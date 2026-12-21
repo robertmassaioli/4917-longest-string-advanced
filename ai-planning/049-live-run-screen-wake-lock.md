@@ -1,4 +1,4 @@
-# 039: Keep the screen awake during live work
+# 049: Keep the screen awake during live work
 
 **Status:** Implemented  
 **Created:** 2026-12-13

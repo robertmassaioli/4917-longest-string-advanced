@@ -1,4 +1,4 @@
-# 029: Administrator operations and trust console
+# 047: Administrator operations and trust console
 
 **Status:** Local implementation in progress
 **Created:** 2026-12-09

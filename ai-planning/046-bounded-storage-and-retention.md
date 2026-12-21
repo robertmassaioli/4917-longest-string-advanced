@@ -356,7 +356,7 @@ capped ties at 10,000, whose worst case alone was about 4 GB.
 
 ## Monitoring and limits
 
-- Show on the administrator console (Proposal 029, administrator operations):
+- Show on the administrator console (Proposal 047):
   database, log and object-store bytes against the budget; free disk; rows per
   table; ranges in progress against the cap; ranges awaiting review; the
   compaction backlog; and the last run of each storage task.
@@ -437,7 +437,7 @@ follow-up is worth a proposal of its own.
 ## Related proposals
 
 - 019: SQLite storage growth audit (the findings this proposal acts on)
-- 029: Candidate range validation state machine, and administrator operations
-  and trust console
+- 029: Candidate range validation state machine
+- 047: Administrator operations and trust console
 - 045: Public contributor profile pages (adds daily totals, counts ranges by
   status, and shows each contributor's finds)
