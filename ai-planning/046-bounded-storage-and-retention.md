@@ -110,6 +110,46 @@ intervals are deleted when a range is committed
 (`leaderboard-product-store.ts`), and lease-request tombstones expire. The
 tables below are what remains.
 
+## Measured baseline (Q6)
+
+`web/local/src/dev/measure-storage.ts` drives ranges through the real lease,
+submit, ingest, validate and commit flow with synthetic results (two
+independent accounts per range, no winners) and reports bytes per table from
+SQLite's `dbstat`. Measured on 2026-12-21 with 2,000 settled ranges, after
+`VACUUM`:
+
+| Table | Rows | Bytes per settled range |
+|---|---:|---:|
+| `validation_jobs` | 4,000 | 702 |
+| `outbox` | 4,000 | 338 |
+| `accepted_submission_tombstones` | 4,000 | 270 |
+| `accepted_product_decisions` | 2,000 | 221 |
+| `validation_ranges` | 2,000 | 211 |
+| `lease_request_tombstones` | 4,000 | 205 |
+| `validation_events` | 4,000 | 203 |
+| `validation_job_history` | 4,000 | 100 |
+| Everything else | | < 20 |
+| **Whole file** | | **2,402** |
+
+So a settled range costs about **2.4 KB**, not the 1 KB assumed above, and
+finishing length 16 would need about 645 GB without compaction. Ranges with
+winners add replay rows on top. Lease-request tombstones already expire after
+their retry window; every other row in the table above is permanent today.
+
+At 2.4 KB per range, the in-progress cap of 200,000 ranges holds about 480 MB,
+and a one-hour grace at length-16 rates (about 375,000 ranges) holds about
+900 MB. The budget table below uses these measured figures.
+
+**The credit ledger is not written by the live service.** Nothing outside tests
+calls `ContributionService.award`: real credit goes only to the
+`validation_accounts` counters when a range is accepted. The
+`contribution_ledger` rows assumed in "Scale of the problem" therefore do not
+exist yet, and the leaderboard, profiles and daily totals do not move with
+real work. Connecting accepted ranges to the ledger is a separate decision.
+Until then, Q2's rollup has nothing to roll up; the snapshot still moves to
+daily totals (rollout step 3) so that it stays bounded once credit is
+connected.
+
 ## Table inventory
 
 ### Grows with work and is never deleted
@@ -335,8 +375,8 @@ and bounds can be tuned against Q6's measurements.
 
 | Component | What caps it | Rough size |
 |---|---|---|
-| Detail for ranges in progress | in-progress cap (200,000) | ~200 MB |
-| Grace-period detail | one hour (Q1) | ~375 MB at length 16; tiny at length 14 |
+| Detail for ranges in progress | in-progress cap (200,000) × 2.4 KB measured | ~480 MB |
+| Grace-period detail | one hour (Q1) × 2.4 KB measured | ~900 MB at length 16; ~3 MB at length 14 |
 | Searched-range intervals | ranges in progress | < 10 MB |
 | Accounts, aliases, settings, profile snapshot | people | ~10 MB per 10,000 people |
 | Daily totals | people × active days | ~20 MB per 10,000 people per month |
@@ -347,12 +387,14 @@ and bounds can be tuned against Q6's measurements.
 | Audit records | administrator actions | < 10 MB |
 | Write-ahead log | checkpoints and `journal_size_limit` | ≤ 64 MB at rest |
 | Replay checkpoint objects | replays in progress | measured by Q6 |
-| **Expected total** | | **~0.7–0.8 GB** |
+| **Expected total** | | **~0.6 GB at length 14–15; ~1.5 GB at length 16** |
 
-The worst case is about 1.1–1.2 GB: every one of the 100 retained scores at
-every length full at 1,000 tied programs, plus the grace period at length 16.
-That is above the 1 GB target but well below the 2 GB stop. An earlier draft
-capped ties at 10,000, whose worst case alone was about 4 GB.
+With measured bytes per range, length 16 at one-month rates is above the 1 GB
+target but below the 2 GB stop, and most of that is the one-hour grace. The
+two settings that bring it under 1 GB are a shorter grace (15 minutes holds
+about 225 MB at length 16) and a lower in-progress cap. Both are configuration
+values. The tie cap's worst case adds about 400 MB; an earlier draft capped
+ties at 10,000, whose worst case alone was about 4 GB.
 
 ## Monitoring and limits
 
