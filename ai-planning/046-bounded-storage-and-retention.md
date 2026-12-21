@@ -25,10 +25,14 @@ document refers to them.
   that "who validated range X?" can only be answered while the range is still
   inside its grace period.
 - **Q4. Leaderboard programs are capped.** Keep the existing top 100 scores per
-  length. For each score keep at most **10,000** tied programs plus a count of
-  the rest, and delete programs at scores that fall out of the top 100. Keep
-  each account's own best program per length separately, so profiles
-  (Proposal 045) still show it.
+  length. For each score keep at most **1,000** tied programs, the earliest
+  found, plus a count of all of them, and delete programs at scores that fall
+  out of the top 100. Keep each account's own best program per length
+  separately, so profiles (Proposal 045) still show it. Profiles decide
+  "current winner" and "shared with N others" from scores and counts, not from
+  which programs were kept (see "Personal bests"). Storing a tied group as a
+  pattern instead of as separate programs is a follow-up (see "Follow-up:
+  ties as patterns").
 - **Q5. A storage budget is the limit.** Target 1 GB for the database plus its
   write-ahead log. Stop handing out new ranges at 2 GB, and also when free disk
   falls below 10%. Warn at 75% of either limit. Separately, cap the number of
@@ -37,7 +41,8 @@ document refers to them.
 - **Q6. Measure before building compaction.** Run a seeded campaign of 10,000
   ranges through the full flow and record database, write-ahead log and object
   store bytes per range before and after a compaction pass, plus tie counts
-  per score. The measurement becomes a CI storage test.
+  per score and how many of those ties differ only in nibbles the program
+  never reads. The measurement becomes a CI storage test.
 
 **Status:** Accepted; not implemented
 **Created:** 2026-12-21
@@ -123,7 +128,7 @@ tables below are what remains.
 | `contribution_pending` | evidence awaiting an award | Expire with its range; count the expiry on the account |
 | `outbox` | ingestion and replay tasks | Delete dispatched rows after one hour |
 | `replay_jobs`, `replay_witnesses` | winner claims | Keep witnesses for current verified bests and retained leaderboard programs; delete the rest with their range |
-| `leaderboard_programs`, `leaderboard_program_contributors` | reported programs | Cap ties at 10,000 per score and delete programs at pruned scores (Q4) |
+| `leaderboard_programs`, `leaderboard_program_contributors` | reported programs | Cap ties at 1,000 per score, count the rest, and delete programs at pruned scores (Q4) |
 | Replay checkpoint objects (object store) | replays | Delete objects no longer referenced, after a one-hour grace (finding from Proposal 019) |
 
 ### Grows with time and is never deleted
@@ -259,13 +264,31 @@ CREATE TABLE IF NOT EXISTS account_personal_bests (
   candidate_id       TEXT NOT NULL,
   start_id           TEXT NOT NULL,
   end_id             TEXT NOT NULL,
+  contributors       INTEGER NOT NULL DEFAULT 1,  -- accounts credited with this program
+  found_at_ms        INTEGER NOT NULL,
   PRIMARY KEY (account_id, campaign_id, semantics_revision, program_length)
 ) WITHOUT ROWID;
 ```
 
-It is updated when a range is committed, only if the new program scores
-higher. `readProfileFinds` reads from it, and marks a find as a current winner
-or shared by matching it against the retained leaderboard programs.
+When a range is committed, each credited account's row is replaced only if the
+new program scores higher; when another account is credited with a program
+already stored as someone's best, that row's `contributors` count goes up.
+
+`readProfileFinds` reads only from this table, so a profile never depends on
+which tied programs the leaderboard kept:
+
+- **Current winner** is true when the stored score equals the top retained
+  score for that length and campaign. Someone whose tied winning program fell
+  outside the 1,000 kept is still shown as a current winner.
+- **Shared with N others** is `contributors − 1`.
+
+### Tie counts on the leaderboard
+
+`leaderboard_score_batches` gains `tied_programs INTEGER NOT NULL`, the number
+of distinct programs found at that score, including any beyond the cap. The
+current-winners view lists the kept programs and, when the count is larger,
+says "and N more". The kept programs are the earliest found, so the list does
+not change as new ties arrive, and the first finders are always shown.
 
 ## Credit ledger rollup
 
@@ -318,7 +341,7 @@ and bounds can be tuned against Q6's measurements.
 | Accounts, aliases, settings, profile snapshot | people | ~10 MB per 10,000 people |
 | Daily totals | people × active days | ~20 MB per 10,000 people per month |
 | Range-status counters, personal bests | people × lengths | a few MB |
-| Leaderboard programs and contributors | 100 scores × 16 lengths × 10,000 ties | expected < 100 MB; worst case ~4 GB |
+| Leaderboard programs and contributors | 100 scores × 16 lengths × 1,000 ties | expected < 100 MB; worst case ~400 MB |
 | Best results, replay witnesses | lengths × retained programs | < 50 MB |
 | Sessions, tokens, login attempts | active users × one day | a few MB |
 | Audit records | administrator actions | < 10 MB |
@@ -326,12 +349,10 @@ and bounds can be tuned against Q6's measurements.
 | Replay checkpoint objects | replays in progress | measured by Q6 |
 | **Expected total** | | **~0.7–0.8 GB** |
 
-The tie cap is the only entry whose worst case breaks the budget: if all 100
-retained scores at every length reached 10,000 tied programs, the leaderboard
-tables alone would be about 4 GB. Ties are expected to concentrate at a few
-scores, and Q6 measures how many there are. If measurement shows otherwise,
-the budget's hard stop at 2 GB protects the service while the retained score
-count (100 per length) is reduced.
+The worst case is about 1.1–1.2 GB: every one of the 100 retained scores at
+every length full at 1,000 tied programs, plus the grace period at length 16.
+That is above the 1 GB target but well below the 2 GB stop. An earlier draft
+capped ties at 10,000, whose worst case alone was about 4 GB.
 
 ## Monitoring and limits
 
@@ -355,8 +376,9 @@ count (100 per length) is reduced.
 - **Ledger rollup.** Leaderboard totals and ranks are unchanged by compaction;
   corrections before and after compaction both reach the daily rows.
 - **Caps.** The in-progress cap stops issuing and resumes when ranges settle;
-  the tie cap keeps 10,000 programs and counts the rest; personal bests survive
-  pruning.
+  the tie cap keeps the 1,000 earliest programs and counts the rest; personal
+  bests, the current-winner badge and the shared count survive pruning and the
+  cap.
 - **Space return.** After compaction and an incremental vacuum run, the file
   size falls; the log is at most 64 MB after a checkpoint.
 - **Crash safety.** Kill the process mid-batch and mid-vacuum; on restart
@@ -379,6 +401,24 @@ count (100 per length) is reduced.
 
 Each step can ship alone. Steps 2 and 3 must land before steps 6 and 7,
 because they stop the pages depending on the rows those steps delete.
+
+## Follow-up: ties as patterns
+
+Large ties are likely in this search. If the best program halts before reading
+its last few nibbles, every value of those nibbles gives the same output: one
+unread nibble makes 16 ties, two make 256, three make 4,096. So the top score at
+a length can pass 1,000 ties made only of trivial variants of one program.
+
+A better representation stores such a group once, as a pattern, for example
+"`3A07F2C9` followed by any 3 nibbles", with the number of programs it stands
+for. The generalization feature already records skipped candidates as
+patterns (`generalized_candidate_coverage`, `generalization-pattern.js`). With
+patterns the cap would rarely be reached, and the leaderboard could say
+"4,096 variants" exactly.
+
+This is not part of this proposal. Q6's measurement records how many ties at
+the top scores are unread-nibble variants, which decides whether the
+follow-up is worth a proposal of its own.
 
 ## Alternatives considered
 
