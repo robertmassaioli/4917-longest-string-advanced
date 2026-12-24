@@ -4,6 +4,7 @@ import { createRunController } from "./run-controller.js";
 import { CampaignListResponse } from "../../../protobuf-api.js";
 
 const RANGE_SIZE = 68_719_476_736n;
+const ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
 
 function fakeStorage() {
   const entries = new Map();
@@ -59,7 +60,7 @@ test("controller leases, evaluates, durably queues, and acknowledges a complete 
       receiptMatchesPayload: () => true,
     },
   });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   const config = { campaignId: "campaign-1", length: 16, mode: "count", allowance: "1",
     unitSize: RANGE_SIZE.toString(), backend: "cpu", cpuWorkers: "1", intensity: "balanced" };
   const preflight = { result: { recommendedBackend: "cpu", fastestCpuBackend: "cpu", cpuWorkers: 1 },
@@ -121,13 +122,13 @@ test("pause retains the active assignment and resume completes that same range",
     uuid: () => `pause-${workerCount}`, getSpeedTest: () => ({ cpu: { rate: 1_000_000_000 } }),
     uploadQueue: { async getPendingUploads() { return []; }, async putPendingUpload() {}, async deletePendingUploads() {}, receiptMatchesPayload: () => true } };
   const controller = createRunController(common);
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "count", allowance: "1", backend: "cpu", cpuWorkers: "1" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => workerStarted && controller.getSnapshot().progress?.phase === "received", "the assigned worker to start");
   await controller.pause();
   await waitFor(() => controller.getSnapshot().state === "paused", "pause completion");
-  const saved = JSON.parse(storage.getItem("p18-browser-solve-run-v3"));
+  const saved = JSON.parse(storage.getItem(`p18-browser-solve-run-v4:${ACCOUNT_ID}`));
   assert.equal(saved.activeAssignment.jobId, assignment.jobId);
   controller.dispose();
   const campaignBytes = new CampaignListResponse().serializeBinary();
@@ -135,7 +136,7 @@ test("pause retains the active assignment and resume completes that same range",
     headers: { get: () => "application/protobuf" },
     arrayBuffer: async () => campaignBytes.buffer.slice(campaignBytes.byteOffset, campaignBytes.byteOffset + campaignBytes.byteLength) }) });
   await restored.initialize();
-  restored.setAccountState("signed-in");
+  restored.setAccountState("signed-in", ACCOUNT_ID);
   assert.equal(restored.getSnapshot().state, "paused");
   assert.equal(restored.getSnapshot().runInfo.activeAssignment.jobId, assignment.jobId);
   await restored.resume();
@@ -174,7 +175,7 @@ test("waiting lease requests retry with the same stable request ID", async () =>
     navigatorImpl: { onLine: true }, documentImpl: { addEventListener() {}, removeEventListener() {} }, uuid: () => "stable-id",
     getSpeedTest: () => ({ cpu: { rate: 1_000_000_000 } }),
     uploadQueue: { async getPendingUploads() { return []; }, async putPendingUpload() {}, async deletePendingUploads() {}, receiptMatchesPayload: () => true } });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "count", allowance: "1", backend: "cpu", cpuWorkers: "1" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => controller.getSnapshot().state === "completed", "completion after the lease becomes available");
@@ -196,7 +197,7 @@ test("invalid server assignments fail closed before starting an evaluator", asyn
   }, navigatorImpl: { onLine: true }, documentImpl: { addEventListener() {}, removeEventListener() {} },
     getSpeedTest: () => ({ cpu: { rate: 1_000_000_000 } }),
     uploadQueue: { async getPendingUploads() { return []; }, async putPendingUpload() {}, async deletePendingUploads() {}, receiptMatchesPayload: () => true } });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "manual", allowance: "1", backend: "cpu" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => controller.getSnapshot().running === false, "the invalid assignment check");
@@ -245,7 +246,7 @@ test("failed receipt upload stays queued and pauses before requesting more work"
       async putPendingUpload(record) { queued.push({ ...record, payload: record }); },
       async deletePendingUploads(ids) { for (const id of ids) queued.splice(queued.findIndex(record => record.submissionId === id), 1); },
       receiptMatchesPayload: () => true } });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "count", allowance: "2", backend: "cpu", cpuWorkers: "1" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => controller.getSnapshot().state === "paused", "the failed upload to pause the run");
@@ -286,7 +287,7 @@ test("stop during evaluation cancels the worker without submitting partial work"
     getSpeedTest: () => ({ cpu: { rate: 1_000_000_000 } }),
     uploadQueue: { async getPendingUploads() { return []; }, async putPendingUpload() { queued++; },
       async deletePendingUploads() {}, receiptMatchesPayload: () => true } });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "manual", backend: "cpu", cpuWorkers: "1" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => started, "the evaluator to start");
@@ -318,7 +319,7 @@ test("disposing the controller cancels and terminates an in-flight worker", asyn
     navigatorImpl: { onLine: true }, documentImpl: { addEventListener() {}, removeEventListener() {} },
     getSpeedTest: () => ({ cpu: { rate: 1_000_000_000 } }),
     uploadQueue: { async getPendingUploads() { return []; }, async putPendingUpload() {}, async deletePendingUploads() {}, receiptMatchesPayload: () => true } });
-  controller.setAccountState("signed-in");
+  controller.setAccountState("signed-in", ACCOUNT_ID);
   await controller.start({ campaignId: "campaign-1", length: 16, mode: "manual", backend: "cpu", cpuWorkers: "1" },
     { result: { recommendedBackend: "cpu" }, plan: { batchSize: 1, batchUploadEligible: false } });
   await waitFor(() => started, "the evaluator to start");

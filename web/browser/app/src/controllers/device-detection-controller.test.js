@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createBenchmarkClock } from "./benchmark-clock-test-support.js";
 import { runDeviceDetection, runSpeedTest } from "./device-detection-controller.js";
 
 class ResultWorker {
@@ -77,7 +78,7 @@ test("an insecure page explains HTTPS is required for WebGPU", async () => {
   assert.match(decoded, /INSECURE_CONTEXT/);
 });
 
-test("speed test measures WebGPU before CPU separately for the requested duration", async () => {
+test("speed test measures WebGPU before CPU separately for the requested duration", async t => {
   const searches = [];
   const liveHistories = { cpu: [], webgpu: [] };
   class SpeedWorker extends ResultWorker {
@@ -95,7 +96,7 @@ test("speed test measures WebGPU before CPU separately for the requested duratio
       } } }));
     }
   }
-  const result = await runSpeedTest({ WorkerImpl: SpeedWorker, durationSeconds: 3, cpuWorkerSetting: "1",
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(SpeedWorker), durationSeconds: 3, cpuWorkerSetting: "1", hardwareConcurrency: 1,
     onProgress: progress => liveHistories[progress.backend].push(progress.history) });
   assert.deepEqual([...new Set(searches.map(search => search.backend))], ["gpu", "cpu"]);
   assert.ok(searches.filter(search => search.length === 6).length > 0);
@@ -126,7 +127,7 @@ test("speed test measures WebGPU before CPU separately for the requested duratio
   }
 });
 
-test("speed test recommends the fastest measured evaluator, including multicore CPU", async () => {
+test("speed test recommends the fastest measured evaluator, including multicore CPU", async t => {
   const requests = [];
   class MulticoreWorker {
     postMessage(message) {
@@ -145,7 +146,7 @@ test("speed test recommends the fastest measured evaluator, including multicore 
     }
     terminate() {}
   }
-  const result = await runSpeedTest({ WorkerImpl: MulticoreWorker, durationSeconds: 2,
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(MulticoreWorker), durationSeconds: 2,
     cpuWorkerSetting: "2", hardwareConcurrency: 8 });
   const multiRequests = requests.filter(request => request.backend === "cpu" && request.range && request.length >= 6);
   assert.ok(multiRequests.length >= 4, "multicore search is used for both warm-up and measured lengths");
@@ -163,7 +164,7 @@ test("speed test recommends the fastest measured evaluator, including multicore 
   assert.equal(result.fastestBackend, "cpu");
 });
 
-test("speed test escalates CPU quick ranges through length eight and measures the assigned GPU path", async () => {
+test("speed test escalates CPU quick ranges through length eight and measures the assigned GPU path", async t => {
   const searches = [];
   class FastRangeWorker {
     postMessage(message) {
@@ -180,14 +181,14 @@ test("speed test escalates CPU quick ranges through length eight and measures th
     }
     terminate() {}
   }
-  const result = await runSpeedTest({ WorkerImpl: FastRangeWorker, durationSeconds: 3, cpuWorkerSetting: "1" });
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(FastRangeWorker), durationSeconds: 3, cpuWorkerSetting: "1", hardwareConcurrency: 1 });
   assert.deepEqual(searches.filter(item => item.backend === "cpu").map(item => item.length), [1, 6, 7, 8]);
-  assert.deepEqual(searches.filter(item => item.backend === "gpu").map(item => item.assignment?.length), [16, 16, 16, 16]);
+  assert.deepEqual(searches.filter(item => item.backend === "gpu").map(item => item.assignment?.length), [16, 16, 16]);
   assert.equal(result.cpu.length, 8);
   assert.equal(result.gpu.length, 16);
 });
 
-test("speed test continues to WebGPU after CPU fails and recommends the only available evaluator", async () => {
+test("speed test continues to WebGPU after CPU fails and recommends the only available evaluator", async t => {
   const requested = [];
   class CpuUnavailableWorker extends ResultWorker {
     postMessage({ backend, ...message }) {
@@ -199,14 +200,14 @@ test("speed test continues to WebGPU after CPU fails and recommends the only ava
       super.postMessage({ backend, ...message });
     }
   }
-  const result = await runSpeedTest({ WorkerImpl: CpuUnavailableWorker, durationSeconds: 2, cpuWorkerSetting: "1" });
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(CpuUnavailableWorker), durationSeconds: 2, cpuWorkerSetting: "1", hardwareConcurrency: 1 });
   assert.deepEqual(requested.slice(0, 2), ["gpu", "cpu"]);
   assert.equal(result.cpu.rate, undefined);
   assert.equal(result.gpu.rate, 1000);
   assert.equal(result.recommendedBackend, "gpu");
 });
 
-test("speed test continues to WebGPU and recommends CPU when GPU is unavailable", async () => {
+test("speed test continues to WebGPU and recommends CPU when GPU is unavailable", async t => {
   class GpuUnavailableWorker extends ResultWorker {
     postMessage({ backend }) {
       if (backend === "gpu") {
@@ -216,14 +217,14 @@ test("speed test continues to WebGPU and recommends CPU when GPU is unavailable"
       super.postMessage({ backend });
     }
   }
-  const result = await runSpeedTest({ WorkerImpl: GpuUnavailableWorker, durationSeconds: 2, secureContext: true, cpuWorkerSetting: "1" });
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(GpuUnavailableWorker), durationSeconds: 2, secureContext: true, cpuWorkerSetting: "1", hardwareConcurrency: 1 });
   assert.equal(result.cpu.rate, 100);
   assert.equal(result.gpu.rate, undefined);
   assert.equal(result.gpu.reason, "WebGPU isn’t available in this browser’s compute worker.");
   assert.equal(result.recommendedBackend, "cpu");
 });
 
-test("speed test handles the exact 30-second production configuration", async () => {
+test("speed test handles the exact 30-second production configuration", async t => {
   const requests = [];
   class ThirtySecondWorker {
     postMessage(message) {
@@ -242,13 +243,13 @@ test("speed test handles the exact 30-second production configuration", async ()
     }
     terminate() {}
   }
-  const result = await runSpeedTest({ WorkerImpl: ThirtySecondWorker, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["gpu", "gpu", "cpu", "cpu"]);
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(ThirtySecondWorker), cpuWorkerSetting: "1", hardwareConcurrency: 1 });
+  assert.deepEqual(requests, ["gpu", "cpu", "cpu"], "only CPU has a separate warm-up");
   assert.equal(result.cpu.elapsedSeconds, 30);
   assert.equal(result.gpu.elapsedSeconds, 30);
 });
 
-test("speed test progress interrupts a long sample at the per-backend duration", async () => {
+test("speed test progress interrupts a long sample at the per-backend duration", async t => {
   const requests = [];
   class LongRunningWorker {
     postMessage(message) {
@@ -275,8 +276,8 @@ test("speed test progress interrupts a long sample at the per-backend duration",
     }
     terminate() {}
   }
-  const result = await runSpeedTest({ WorkerImpl: LongRunningWorker, durationSeconds: 3, cpuWorkerSetting: "1" });
-  assert.deepEqual(requests, ["gpu", "gpu", "cpu", "cpu"]);
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(LongRunningWorker), durationSeconds: 3, cpuWorkerSetting: "1", hardwareConcurrency: 1 });
+  assert.deepEqual(requests, ["gpu", "cpu", "cpu"], "only CPU has a separate warm-up");
   assert.equal(result.cpu.elapsedSeconds, 3);
   assert.equal(result.gpu.elapsedSeconds, 3);
   assert.equal(result.cpu.rate, 1000);
@@ -287,7 +288,7 @@ test("speed test progress interrupts a long sample at the per-backend duration",
   }
 });
 
-test("speed-test graph keeps the full timeline and smooths interval throughput", async () => {
+test("speed-test graph keeps the full timeline and smooths interval throughput", async t => {
   class NoisyLongRunWorker {
     postMessage(message) {
       const { backend, length } = message;
@@ -322,7 +323,7 @@ test("speed-test graph keeps the full timeline and smooths interval throughput",
     }
     terminate() {}
   }
-  const result = await runSpeedTest({ WorkerImpl: NoisyLongRunWorker, durationSeconds: 30, cpuWorkerSetting: "1" });
+  const result = await runSpeedTest({ WorkerImpl: createBenchmarkClock(t).wrap(NoisyLongRunWorker), durationSeconds: 30, cpuWorkerSetting: "1", hardwareConcurrency: 1 });
   for (const backendResult of [result.cpu, result.gpu]) {
     assert.equal(backendResult.history.length, 300);
     assert.equal(backendResult.history[0].elapsedSeconds, 0.1, "the graph starts at the first fixed interval");

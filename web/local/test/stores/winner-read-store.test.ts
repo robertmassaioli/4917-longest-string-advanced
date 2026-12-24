@@ -21,24 +21,28 @@ test("winner reads use direct account ownership, fresh opt-in, validated replay,
     CREATE TABLE replay_jobs (replay_id TEXT PRIMARY KEY, state TEXT NOT NULL, termination TEXT, actual_score TEXT, claimed_score TEXT NOT NULL, candidate_id TEXT NOT NULL, semantics_revision TEXT NOT NULL, length INTEGER NOT NULL);
   `);
   try {
-    const insert = (accountId: string, n: number, score: string, state = "replayed", termination: string | null = "halted", actual = score) => {
-      db.prepare("INSERT INTO jobs VALUES(?,?,?,?,?,?)").run(`job-${n}`, accountId, 2, "16", "32", "sem-v1");
+    // A candidate ID holds its program in the leading nibbles of a 16-nibble space.
+    const candidateId = (program: string) => BigInt(`0x${program.padEnd(16, "0")}`).toString();
+    const range = { startId: candidateId("1"), endId: candidateId("2") };
+    const insert = (accountId: string, program: string, score: string, state = "replayed", termination: string | null = "halted", actual = score) => {
+      const n = candidateId(program);
+      db.prepare("INSERT INTO jobs VALUES(?,?,?,?,?,?)").run(`job-${n}`, accountId, 2, range.startId, range.endId, "sem-v1");
       db.prepare("INSERT INTO submission_receipts VALUES(?,?)").run(`receipt-${n}`, `job-${n}`);
-      db.prepare("INSERT INTO submission_replay_claims VALUES(?,?,?,?)").run(`receipt-${n}`, `replay-${n}`, String(n), score);
-      db.prepare("INSERT INTO replay_jobs VALUES(?,?,?,?,?,?,?,?)").run(`replay-${n}`, state, termination, actual, score, String(n), "sem-v1", 2);
+      db.prepare("INSERT INTO submission_replay_claims VALUES(?,?,?,?)").run(`receipt-${n}`, `replay-${n}`, n, score);
+      db.prepare("INSERT INTO replay_jobs VALUES(?,?,?,?,?,?,?,?)").run(`replay-${n}`, state, termination, actual, score, n, "sem-v1", 2);
     };
     db.prepare("INSERT INTO accounts VALUES (?, ?), (?, ?)").run("acct-a", "00000000-0000-4000-8000-000000000001", "acct-b", "00000000-0000-4000-8000-000000000002");
     await contributions.setAlias("acct-a", "Same Alias", true);
     await contributions.setAlias("acct-b", "Another Alias", true);
-    insert("acct-a", 16, "90");
-    insert("acct-a", 17, "99", "queued", null, null); // unvalidated
-    insert("acct-a", 18, "100", "replayed", "halted", "101"); // score mismatch
-    insert("acct-b", 20, "80");
+    insert("acct-a", "11", "90");
+    insert("acct-a", "12", "99", "queued", null, null); // unvalidated
+    insert("acct-a", "13", "100", "replayed", "halted", "101"); // score mismatch
+    insert("acct-b", "14", "80");
 
     const rows = winners.readPublic([{accountId:"acct-a",rank:1},{accountId:"acct-b",rank:2}], 20);
     assert.equal(rows.length, 2);
-    assert.deepEqual(rows[0], { alias:"Same Alias", aliasSelected:true, robohashId:"00000000-0000-4000-8000-000000000001", contributionRank:1, programLength:2, program:"10", candidateId:"16", outputLength:"90",
-      semanticsRevision:"sem-v1", candidateRange:{startId:"16",endId:"32"} });
+    assert.deepEqual(rows[0], { alias:"Same Alias", aliasSelected:true, robohashId:"00000000-0000-4000-8000-000000000001", contributionRank:1, programLength:2, program:"11", candidateId:candidateId("11"), outputLength:"90",
+      semanticsRevision:"sem-v1", candidateRange:range });
     assert.equal(JSON.stringify(rows).includes("acct-a"), false);
 
     assert.deepEqual(winners.readAccount("acct-a"), [rows[0] && (({alias:_,aliasSelected:___,robohashId:____,contributionRank:__,...row}) => row)(rows[0])]);

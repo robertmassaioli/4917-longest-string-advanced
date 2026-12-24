@@ -11,7 +11,11 @@ const campaigns = items => {
   message.setItemsList(items.map(item => new Campaign().setCampaignId(item.campaignId).setLength(item.length)));
   return message;
 };
-const accountSession = authenticated => new AccountSessionResponse().setAuthenticated(authenticated);
+// Runs belong to the signed-in account, which the app identifies by its Robohash ID.
+const accountSession = authenticated => {
+  const session = new AccountSessionResponse().setAuthenticated(authenticated);
+  return authenticated ? session.setRobohashId("00000000-0000-4000-8000-000000000001") : session;
+};
 const config = maxLeaseDurationMs => new ConfigurationResponse().setMaxLeaseDurationMs(String(maxLeaseDurationMs))
   .setMaxOutstandingUnits(10).setMaxOutstandingCandidates("1000000");
 const contributionTotals = value => new ContributionTotals().setSearch(value.search ?? "0")
@@ -364,7 +368,9 @@ test("development magic-link login does not provision a guest session", async ({
   await expect(page.getByRole("heading", { name: "Development quick login" })).toBeVisible();
   await page.getByLabel("Test user").selectOption("returning-volunteer@example.test");
   await page.getByRole("button", { name: "Get magic link" }).click();
-  await expect(page.getByRole("link", { name: "Open magic link for Returning Volunteer" })).toBeVisible();
+  const signInLink = page.getByLabel("Development sign-in link for Returning Volunteer");
+  await expect(signInLink.getByRole("button", { name: "Open link and sign in" })).toBeVisible();
+  await expect(signInLink.getByRole("textbox", { name: "Development sign-in link" })).toHaveValue("/api/auth/magic-link/verify?token=test-token");
   expect(guestSessionRequests).toBe(0);
 });
 

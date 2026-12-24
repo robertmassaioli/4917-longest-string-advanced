@@ -54,7 +54,8 @@ jobs:
       - name: Add Qt to CMake search path
         if: runner.os == 'Windows'
         shell: pwsh
-        run: "CMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" >> $env:GITHUB_ENV
+        run: |
+          "CMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" >> $env:GITHUB_ENV
 
       - name: Configure full desktop and CLI build
         run: cmake -S native-client -B build/native-client -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON

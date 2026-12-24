@@ -30,7 +30,8 @@ test("live run keeps the screen awake and releases the lock when stopped", async
       terminate() {}
     };
   });
-  await page.route("**/api/v1/account/session", route => fulfillProto(route, new AccountSessionResponse().setAuthenticated(true)));
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, new AccountSessionResponse()
+    .setAuthenticated(true).setRobohashId("00000000-0000-4000-8000-000000000001")));
   await page.route("**/api/v1/campaigns", route => {
     const value = new CampaignListResponse().setItemsList([new Campaign().setCampaignId("longest-program-search").setLength(16)]);
     return fulfillProto(route, value);

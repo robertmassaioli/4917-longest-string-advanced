@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AccountSessionResponse, Campaign, CampaignListResponse, CandidateRange, ContributionLeaderboardResponse,
   PersonalWinnersResponse, ValidatedWinner, WinnerLeaderboardResponse } from "../../../protobuf-api.js";
+import { createBenchmarkClock } from "./benchmark-clock-test-support.js";
 import { createSiteController } from "./site-controller.js";
 
 const campaignResponse = (items = [], status = 200) => {
@@ -76,7 +77,7 @@ test("winner read rejects invalid program length and candidate provenance", asyn
   await controller.initialize(); assert.equal(controller.getSnapshot().publicWinners.state,"error"); controller.dispose();
 });
 
-test("speed test saves the fastest measured evaluator as the preferred path", async () => {
+test("speed test saves the fastest measured evaluator as the preferred path", async t => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ mode: "manual", intensity: "low", cpuWorkers: "1" })]]);
   const storage = {
     getItem: key => values.get(key) ?? null,
@@ -87,7 +88,9 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   class BenchmarkWorker {
     postMessage(message) {
       const { backend, length } = message;
-      const rate = backend === "gpu" ? 200 : 100;
+      // Multicore is always measured too, so keep its total below the GPU
+      // however many cores this machine has.
+      const rate = backend === "gpu" ? 200 : message.range ? 1 : 100;
       if (message.type === "solve-unit") {
         const elapsedSeconds = message.warmup ? 1 : 30;
         setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
@@ -104,7 +107,7 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   }
 
   try {
-    const controller = createSiteController({ WorkerImpl: BenchmarkWorker });
+    const controller = createSiteController({ WorkerImpl: createBenchmarkClock(t).wrap(BenchmarkWorker) });
     await controller.runSpeedTest();
     assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "gpu", recommendedBackend: "gpu" });
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
@@ -116,7 +119,7 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   }
 });
 
-test("speed test reads configured CPU workers and selects the fastest measured evaluator", async () => {
+test("speed test reads configured CPU workers and selects the fastest measured evaluator", async t => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ backend: "auto", cpuWorkers: "2" })]]);
   const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
@@ -143,7 +146,7 @@ test("speed test reads configured CPU workers and selects the fastest measured e
     terminate() {}
   }
   try {
-    const controller = createSiteController({ WorkerImpl: ConfiguredWorker });
+    const controller = createSiteController({ WorkerImpl: createBenchmarkClock(t).wrap(ConfiguredWorker) });
     await controller.runSpeedTest();
     const multiRanges = requests.filter(request => request.range && request.backend === "cpu");
     assert.ok(multiRanges.length >= 4);

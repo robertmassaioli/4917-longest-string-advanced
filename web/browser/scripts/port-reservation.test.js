@@ -34,13 +34,17 @@ test("concurrent runners reserve different ports atomically", async () => {
   const dir = await createLockDirectory();
   const first = await listenOnFreePort();
   await first.close();
+  // Other programs may hold the next port, so leave room to skip past them.
+  const lastPort = Math.min(first.port + 50, 65_535);
   const selected = await Promise.all([
-    reservePort("P18_TEST_PORT", first.port, { env: {}, lockDirectory: dir, lastPort: first.port + 1 }),
-    reservePort("P18_TEST_PORT", first.port, { env: {}, lockDirectory: dir, lastPort: first.port + 1 }),
+    reservePort("P18_TEST_PORT", first.port, { env: {}, lockDirectory: dir, lastPort }),
+    reservePort("P18_TEST_PORT", first.port, { env: {}, lockDirectory: dir, lastPort }),
   ]);
   reservations.push(...selected);
 
-  assert.deepEqual(selected.map(value => value.port).sort((a, b) => a - b), [first.port, first.port + 1]);
+  const ports = selected.map(value => value.port);
+  assert.notEqual(ports[0], ports[1]);
+  assert.ok(ports.every(port => port >= first.port && port <= lastPort));
 });
 
 test("externally occupied ports are skipped", async () => {
