@@ -106,6 +106,8 @@ export const AppStyles = createGlobalStyle`
 .generalization-cell.wildcard strong,.generalization-cell.wildcard>span{color:var(--mint)}
 .generalization-cell.range{border-color:rgba(255,209,102,.52);background:rgba(83,68,31,.2)}
 .generalization-cell.range strong,.generalization-cell.range>span{color:#ffd166;font-size:9px}
+.generalization-cell.operation{border-color:rgba(196,181,253,.55);background:rgba(62,50,98,.28)}
+.generalization-cell.operation strong,.generalization-cell.operation>span{color:#c4b5fd;font-size:9px}
 .generalization-cell.padding{border-color:rgba(184,219,210,.1);background:rgba(5,20,24,.58)}
 .generalization-cell.padding strong,.generalization-cell.padding>span{color:var(--dim)}
 .generalization-legend{display:grid;gap:6px;margin-top:13px;color:var(--muted);font-size:9px}
@@ -113,6 +115,7 @@ export const AppStyles = createGlobalStyle`
 .generalization-legend i{width:9px;height:9px;border-radius:3px}
 .fixed-key{border:1px solid var(--aqua);background:rgba(31,93,88,.3)}
 .wildcard-key{border:1px dashed var(--mint);background:rgba(76,103,35,.18)}
+.operation-key{border:1px solid #c4b5fd;background:rgba(62,50,98,.28)}
 .range-key{border:1px solid #ffd166;background:rgba(83,68,31,.2)}
 .padding-key{border:1px solid rgba(184,219,210,.2);background:#071e24}
 .generalization-access-summary{margin:12px 0 0;color:var(--muted);font-size:10px;line-height:1.55}
@@ -330,6 +333,9 @@ export const AppStyles = createGlobalStyle`
 .trace-table .trace-pc.advance-two{color:#8abaff;font-weight:700}
 .trace-table .trace-pc.pc-jump{color:#ffd166;font-weight:700}
 .trace-table .trace-pc.pc-jump .trace-before{color:#91aaa5;font-weight:400}
+.trace-window{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px;color:#a6b8b5;font:11px/1.5 var(--mono)}
+.trace-window form{display:flex;align-items:center;gap:8px}
+.trace-window input{width:96px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:#061a1f;color:var(--ink);font:12px var(--mono)}
 .trace-status{display:flex;justify-content:space-between;gap:16px;margin-top:12px;color:#a6b8b5;font:10px/1.5 var(--mono)}
 @media(max-width:760px){.emulator-trace .trace-table{min-width:900px}.trace-table th,.trace-table td{padding:9px 10px}.trace-status{align-items:flex-start;flex-direction:column}.cycle-states{grid-template-columns:1fr}.cycle-equals{text-align:center;line-height:1}.cycle-watch{grid-template-columns:1fr}}
 

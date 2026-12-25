@@ -43,3 +43,17 @@ test("reports a declared-length mismatch without starting the evaluator", async 
   await expect(page.getByRole("alert")).toContainText("The declared length is 16, but the program contains 2 nibbles.");
   await expect(page.locator(".generalization-results")).toHaveCount(0);
 });
+
+test("shows which operations can replace each other on an unused register", async ({ page }) => {
+  await page.goto("/generalize");
+  await page.getByLabel("Program nibbles (hexadecimal)").fill("3 8 1 0");
+  await page.locator(".generalization-length select").selectOption("4");
+  await page.getByRole("button", { name: "Run & generalize" }).click();
+
+  const results = page.locator(".generalization-results");
+  await expect(results.locator(".generalization-pattern")).toHaveText("[1–7] 8 [0–9] 0 0 0 0 0 0 0 0 0 0 0 0 0");
+  await expect(results).toContainText("70 represented candidates");
+  await expect(results.getByLabel(/^Cell 0: interchangeable operations 1–7/)).toBeVisible();
+  await expect(results.locator(".generalization-spot-checks li")).toHaveCount(3);
+  await expect(results.locator(".generalization-spot-checks")).not.toContainText("Different result");
+});

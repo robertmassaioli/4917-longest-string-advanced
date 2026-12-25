@@ -1,5 +1,4 @@
-export const EMULATOR_MAX_STEPS = 100_000;
-export const EMULATOR_TRACE_LIMIT = 10_000;
+export const EMULATOR_STEP_LIMIT = 100_000;
 export const DEBUG_HISTORY_KEY = "p18-debugged-programs-v1";
 const hex = "0123456789ABCDEF";
 
@@ -27,23 +26,48 @@ export function parseProgram(text) {
 
 export function initialSnapshot(memory) { return { pc: 0, r0: 0, r1: 0, outputCount: 0, memory: [...memory], status: "running", step: 0 }; }
 const names = ["HALT", "ADD R0, R1", "SUB R0, R1", "INC R0", "INC R1", "DEC R0", "DEC R1", "NOP", "OUTPUT", "LOAD R0, [addr]", "LOAD R1, [addr]", "STORE R0, [addr]", "STORE R1, [addr]", "JMP [addr]", "JZ [addr]", "JNZ [addr]"];
-export function executeStep(before) {
-  const mem = [...before.memory], pc = before.pc, opcode = mem[pc], operandAddress = (pc + 1) & 15, operand = opcode >= 8 ? mem[operandAddress] : null;
-  let nextPc = (pc + 1) & 15, r0 = before.r0, r1 = before.r1, outputCount = before.outputCount, emitted = null;
-  switch (opcode) {
-    case 0: break;
-    case 1: r0 = (r0 + r1) & 15; break; case 2: r0 = (r0 - r1) & 15; break;
-    case 3: r0 = (r0 + 1) & 15; break; case 4: r1 = (r1 + 1) & 15; break;
-    case 5: r0 = (r0 - 1) & 15; break; case 6: r1 = (r1 - 1) & 15; break; case 7: break;
-    case 8: emitted = operand; outputCount += operand < 10 ? 1 : 2; nextPc = (pc + 2) & 15; break;
-    case 9: r0 = mem[operand]; nextPc = (pc + 2) & 15; break; case 10: r1 = mem[operand]; nextPc = (pc + 2) & 15; break;
-    case 11: mem[operand] = r0; nextPc = (pc + 2) & 15; break; case 12: mem[operand] = r1; nextPc = (pc + 2) & 15; break;
-    case 13: nextPc = operand; break; case 14: nextPc = r0 === 0 ? operand : (pc + 2) & 15; break; case 15: nextPc = r0 !== 0 ? operand : (pc + 2) & 15; break;
-  }
-  const halted = opcode === 0;
-  const after = { pc: nextPc, r0, r1, outputCount, memory: mem, step: before.step + 1, status: halted ? "halted" : "running" };
-  const row = { before, after, address: pc, opcode, operand, emitted, mnemonic: names[opcode], changedMemory: mem.some((v, i) => v !== before.memory[i]) };
-  return { after, row };
+
+/** Execute one instruction with the C++ machine and describe it for the trace. */
+export function executeStep(before, runInstruction) {
+  const result = runInstruction(before);
+  const opcode = before.memory[before.pc];
+  const changedMemory = result.memory.some((value, index) => value !== before.memory[index]);
+  const after = {
+    pc: result.pc, r0: result.r0, r1: result.r1, outputCount: before.outputCount + result.outputCharacters,
+    // Long traces hold many snapshots, so unchanged memory is shared between them.
+    memory: changedMemory ? result.memory : before.memory,
+    step: before.step + 1, status: result.halted ? "halted" : "running",
+  };
+  return { after, address: before.pc, opcode, operand: opcode >= 8 ? before.memory[(before.pc + 1) & 15] : null, emitted: result.emitted, mnemonic: names[opcode] };
+}
+
+const sameMachineState = (a, b) => a.pc === b.pc && a.r0 === b.r0 && a.r1 === b.r1 && a.memory.every((value, index) => value === b.memory[index]);
+
+/**
+ * Run a program in batches until it halts or repeats a machine state. The
+ * tortoise takes one step for every two of the hare; when they match, the
+ * program is in a cycle.
+ */
+export function createEmulation(memory, runInstruction) {
+  let hare = initialSnapshot(memory);
+  let tortoise = hare;
+  return {
+    advance(count) {
+      const rows = [];
+      while (rows.length < count && hare.status === "running") {
+        const row = executeStep(hare, runInstruction);
+        rows.push(row);
+        hare = row.after;
+        if (hare.step % 2 !== 0) continue;
+        tortoise = executeStep(tortoise, runInstruction).after;
+        if (hare.status === "running" && sameMachineState(tortoise, hare)) {
+          hare = { ...hare, status: "cycled" };
+          row.after = hare;
+        }
+      }
+      return rows;
+    },
+  };
 }
 
 export function readDebugHistory(storage) {

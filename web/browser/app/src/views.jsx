@@ -4,7 +4,7 @@ import { ProfilePrivacySettingsView, contributorProfilePath } from "./contributo
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { formatFullRangeEstimate } from "./controllers/range-estimate.js";
 import { copyTextToClipboard } from "./controllers/error-diagnostic.js";
-import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_TRACE_LIMIT } from "./controllers/program-emulator.js";
+import { initialSnapshot, parseProgram, readDebugHistory, saveDebugHistory, EMULATOR_STEP_LIMIT } from "./controllers/program-emulator.js";
 import { parseJsonApiResponse } from "./controllers/api-response-log.js";
 import { parseGeneralizationInput } from "./controllers/generalization-input.js";
 import { buildGeneralization, patternText } from "./controllers/generalization-pattern.js";
@@ -20,6 +20,12 @@ function ErrorDiagnosticCopy({ diagnostic }) {
     setCopyStatus(copied ? "Diagnostic hex copied." : "Copy was blocked. Select the diagnostic below to copy it.");
   }}>Copy diagnostic hex</button><span role="status" aria-live="polite">{copyStatus}</span>{copyStatus.includes("Select the diagnostic") && <code className="error-diagnostic-value" tabIndex="0">{diagnostic}</code>}</div>;
 }
+
+// The emulator keeps every step but shows a limited number of rows at once. Runs
+// start one instruction at a time, then speed up for long programs.
+const EMULATOR_VISIBLE_STATES = 500;
+const EMULATOR_SINGLE_STEPS = 200;
+const EMULATOR_BATCH_STEPS = 500;
 
 function GeneralizationInfo({ title, children }) {
   const id = `generalization-info-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
@@ -191,11 +197,11 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   const [input, setInput] = React.useState("");
   const [loaded, setLoaded] = React.useState(null);
   const [state, setState] = React.useState(null);
-  const [trace, setTrace] = React.useState([]);
   const [selected, setSelected] = React.useState(0);
   const [running, setRunning] = React.useState(false);
-  const [output, setOutput] = React.useState([]);
   const [cycle, setCycle] = React.useState(null);
+  // The first trace row to show, or null to follow the newest.
+  const [windowStart, setWindowStart] = React.useState(null);
   const [cyclePointers, setCyclePointers] = React.useState({ tortoiseIndex: 0, hareIndex: 0 });
   const [tab, setTab] = React.useState("trace");
   const [history, setHistory] = React.useState(() => readDebugHistory());
@@ -204,49 +210,51 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
     ? "That sign-in link is invalid, expired, or already used. Request a new link and try again."
     : "");
   const worker = React.useRef(null);
-  const currentRef = React.useRef(null), traceRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
+  const currentRef = React.useRef(null), traceRef = React.useRef([]), outputRef = React.useRef([]), busyRef = React.useRef(false), runningRef = React.useRef(false), stepRef = React.useRef(null);
   const parsed = parseProgram(input);
   const emulatorParams = new URLSearchParams(window.location.search);
   const requestedProgram = emulatorParams.get("program");
-  const snapshots = [state?.initial, ...trace.map(row => row.after)].filter(Boolean);
-  const shown = snapshots[Math.min(selected, snapshots.length - 1)] || null;
-  const tortoiseSnapshot = snapshots[cyclePointers.tortoiseIndex] || null;
-  const hareSnapshot = snapshots[cyclePointers.hareIndex] || null;
+  const trace = traceRef.current, output = outputRef.current;
+  const snapshotAt = index => index === 0 ? state?.initial ?? null : trace[index - 1]?.after ?? null;
+  const shown = snapshotAt(Math.min(selected, trace.length));
+  const tortoiseSnapshot = snapshotAt(cyclePointers.tortoiseIndex);
+  const hareSnapshot = snapshotAt(cyclePointers.hareIndex);
+  const stateCount = trace.length + 1;
+  const firstShown = Math.max(0, Math.min(windowStart ?? stateCount, stateCount - EMULATOR_VISIBLE_STATES));
+  const lastShown = Math.min(stateCount, firstShown + EMULATOR_VISIBLE_STATES) - 1;
+  const firstShownRow = Math.max(0, firstShown - 1);
+  const goToStep = value => {
+    const target = Math.max(0, Math.min(trace.length, Math.trunc(Number(value)) || 0));
+    setSelected(target); setWindowStart(Math.max(0, target - 10));
+  };
   const resetRun = (program, source = null) => {
     const p = typeof program === "string" ? parseProgram(program) : program;
     if (p.error) { setError(p.error); return; }
     worker.current?.terminate(); worker.current = null; busyRef.current=false; runningRef.current=false;
     const initial = initialSnapshot(p.memory);
-    currentRef.current = initial; traceRef.current = [];
-    setInput(p.nibbles); setLoaded({ ...p, source }); setState({ initial, current: initial, source }); setTrace([]); setSelected(0); setOutput([]); setCycle(null); setCyclePointers({ tortoiseIndex: 0, hareIndex: 0 }); setError(""); setRunning(false);
+    currentRef.current = initial; traceRef.current = []; outputRef.current = [];
+    setInput(p.nibbles); setLoaded({ ...p, source }); setState({ initial, current: initial, source }); setSelected(0); setWindowStart(null); setCycle(null); setCyclePointers({ tortoiseIndex: 0, hareIndex: 0 }); setError(""); setRunning(false);
     const activeWorker = new Worker(new URL("./controllers/program-emulator.worker.js", import.meta.url), { type: "module" });
     worker.current = activeWorker;
     activeWorker.onmessage = ({ data }) => {
       if (worker.current !== activeWorker) return;
       busyRef.current = false;
       if (data.error) { const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(data.error); runningRef.current=false; setRunning(false); return; }
-      const nextRows = [...traceRef.current, data.row];
-      traceRef.current = nextRows;
-      const hareIndex = nextRows.length;
-      const pointers = { tortoiseIndex: Math.floor(hareIndex / 2), hareIndex };
-      setCyclePointers(pointers);
-      setTrace(nextRows); setSelected(hareIndex);
-      if (data.row.emitted !== null) setOutput(values => [...values, data.row.emitted]);
-      const snapshotsAfterStep = [initial, ...nextRows.map(row => row.after)];
-      const tortoise = snapshotsAfterStep[pointers.tortoiseIndex];
-      const hare = snapshotsAfterStep[pointers.hareIndex];
-      const sameMachineState = tortoise && hare && tortoise.pc === hare.pc && tortoise.r0 === hare.r0 && tortoise.r1 === hare.r1 && tortoise.memory.every((value, index) => value === hare.memory[index]);
-      if (data.after.status === "running" && hareIndex >= 2 && hareIndex % 2 === 0 && sameMachineState) {
-        const cycleMatch = { tortoiseIndex: pointers.tortoiseIndex, hareIndex };
-        setCycle(cycleMatch);
-        const cycled = { ...data.after, status: "cycled" };
-        currentRef.current = cycled; setState(s => ({ ...s, current: cycled })); runningRef.current=false; setRunning(false); return;
+      for (const row of data.rows) {
+        traceRef.current.push(row);
+        if (row.emitted !== null) outputRef.current.push(row.emitted);
       }
-      currentRef.current = data.after; setState(s => ({ ...s, current: data.after }));
-      if (data.after.status !== "running") { runningRef.current=false; setRunning(false); }
-      else if (runningRef.current) window.setTimeout(() => stepRef.current?.(), 0);
+      const hareIndex = traceRef.current.length;
+      const pointers = { tortoiseIndex: Math.floor(hareIndex / 2), hareIndex };
+      const after = traceRef.current.at(-1).after;
+      setCyclePointers(pointers); setSelected(hareIndex); setWindowStart(null);
+      if (after.status === "cycled") setCycle(pointers);
+      currentRef.current = after; setState(s => ({ ...s, current: after }));
+      if (after.status !== "running") { runningRef.current=false; setRunning(false); }
+      else if (runningRef.current) window.setTimeout(() => stepRef.current?.(traceRef.current.length < EMULATOR_SINGLE_STEPS ? 1 : EMULATOR_BATCH_STEPS), 0);
     };
     activeWorker.onerror = event => { if(worker.current!==activeWorker)return;const failed={...currentRef.current,status:"error"};currentRef.current=failed;setState(s=>({...s,current:failed}));setError(event.message||"Emulator worker failed.");runningRef.current=false;setRunning(false); };
+    activeWorker.postMessage({ type: "load", memory: p.memory });
   };
   React.useEffect(() => {
     if (!requestedProgram) return;
@@ -262,12 +270,12 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
       ...(emulatorParams.get("contributors") ? { alias: emulatorParams.get("contributors") } : {}),
     });
   }, [requestedProgram, loaded?.nibbles]);
-  const step = () => {
+  const step = (count = 1) => {
     const current = currentRef.current, rows = traceRef.current;
     if (!current || current.status !== "running" || busyRef.current) { runningRef.current=false; setRunning(false); return; }
-    if (rows.length >= EMULATOR_TRACE_LIMIT) { const limited={...current,status:"step-limit"}; currentRef.current=limited; setState(s=>({...s,current:limited})); setError(`Step limit reached (${EMULATOR_TRACE_LIMIT} retained snapshots). Reset to start a new trace.`); runningRef.current=false; setRunning(false); return; }
+    if (rows.length >= EMULATOR_STEP_LIMIT) { const limited={...current,status:"step-limit"}; currentRef.current=limited; setState(s=>({...s,current:limited}));  runningRef.current=false; setRunning(false); return; }
     if (!rows.length) { const ok = saveDebugHistory(loaded.nibbles, loaded.source); setHistory(readDebugHistory()); setSaveMessage(ok ? "Saved locally on this device." : "Local history could not be saved; execution is unaffected."); }
-    busyRef.current=true; worker.current?.postMessage({ type: "step", id: rows.length + 1, current });
+    busyRef.current=true; worker.current?.postMessage({ type: "advance", count: Math.min(count, EMULATOR_STEP_LIMIT - rows.length) });
   };
   stepRef.current=step;
   React.useEffect(() => { runningRef.current=running; if(running) stepRef.current?.(); }, [running]);
@@ -276,7 +284,7 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
   return <section className="page-section emulator-page"><p className="eyebrow">INSPECT A 4917 PROGRAM</p><h1>Program emulator</h1>
     <div className="emulator-editor"><label htmlFor="emulator-program">Program nibbles</label><textarea id="emulator-program" value={input} onChange={e => { const value=e.target.value; setInput(value); const edited=parseProgram(value); if (loaded && edited.nibbles && edited.nibbles !== loaded.nibbles) resetRun(edited,{ label: "Edited copy" }); }} placeholder="8A 30 or 1, 8, 10, 14" rows="2"/><div className="emulator-input-meta"><span>{parsed.nibbles ? `${parsed.length} nibbles · ${parsed.nibbles}` : "Hex digits (0–F), or comma-separated values (0–15)"}</span><button className="button button-primary" disabled={!!parsed.error} onClick={() => resetRun(parsed, { label: "Custom program" })}>Load program</button></div>{parsed.error && input.length > 0 && <p className="inline-error" role="alert">{parsed.error}</p>}</div>
     {loaded && <p className="emulator-provenance"><strong>{loaded.source?.label ?? "Custom program"}</strong> · {loaded.length} nibbles{loaded.source?.outputScore ? ` · score ${loaded.source.outputScore}` : ""}{loaded.source?.alias ? ` · ${loaded.source.alias}` : ""}{loaded.source?.candidateRange ? ` · range ${loaded.source.candidateRange}` : ""}</p>}
-    <div className="emulator-layout"><div className="emulator-machine"><div className="emulator-controls"><button className="button button-primary" onClick={step} disabled={!state || state.current.status !== "running" || running}>Step</button><button className="button" onClick={() => {runningRef.current=true;setRunning(true);}} disabled={!state || state.current.status !== "running" || running}>Run</button><button className="button" onClick={() => {runningRef.current=false;setRunning(false);}} disabled={!running}>Pause</button><button className="button button-quiet" onClick={() => loaded && resetRun(loaded, loaded.source)} disabled={!loaded}>Reset</button><span role="status">{running ? "Running" : state?.current.status ?? "Ready"}</span></div>
+    <div className="emulator-layout"><div className="emulator-machine"><div className="emulator-controls"><button className="button button-primary" onClick={() => step()} disabled={!state || state.current.status !== "running" || running}>Step</button><button className="button" onClick={() => {runningRef.current=true;setRunning(true);}} disabled={!state || state.current.status !== "running" || running}>Run</button><button className="button" onClick={() => {runningRef.current=false;setRunning(false);}} disabled={!running}>Pause</button><button className="button button-quiet" onClick={() => loaded && resetRun(loaded, loaded.source)} disabled={!loaded}>Reset</button><span role="status">{running ? "Running" : state?.current.status ?? "Ready"}</span></div>
       {state && <div className="cycle-watch" aria-label="Tortoise and hare cycle detection pointers">
         <div><span className="cycle-pointer tortoise">T</span><strong>Tortoise</strong><span>State #{cyclePointers.tortoiseIndex} · PC {tortoiseSnapshot?.pc.toString(16).toUpperCase().padStart(2,"0") ?? "—"}</span></div>
         <div><span className="cycle-pointer hare">H</span><strong>Hare</strong><span>State #{cyclePointers.hareIndex} · PC {hareSnapshot?.pc.toString(16).toUpperCase().padStart(2,"0") ?? "—"}</span></div>
@@ -293,33 +301,40 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
       <div className="trace-scroll" role="region" aria-label="Full execution trace table" tabIndex="0"><table className="trace-table">
         <thead><tr><th scope="col">Step</th><th scope="col">Address</th><th scope="col">Instruction</th><th scope="col">Operand</th><th scope="col">R0<br/><small>before / after</small></th><th scope="col">R1<br/><small>before / after</small></th><th scope="col">PC</th><th scope="col">Cumulative output length</th><th scope="col">Memory / event</th></tr></thead>
         <tbody>
-          {state && <tr data-cycle-state="0" className={`emulator-trace-row ${selected === 0 ? "selected" : ""} ${cyclePointers.tortoiseIndex === 0 ? "cycle-tortoise" : ""} ${cyclePointers.hareIndex === 0 ? "cycle-hare" : ""} ${cycle && (cycle.tortoiseIndex === 0 || cycle.hareIndex === 0) ? "cycle-match" : ""}`} role="button" tabIndex="0" aria-label={`Initial state · ${cyclePointers.tortoiseIndex === 0 ? "Tortoise · " : ""}${cyclePointers.hareIndex === 0 ? "Hare · " : ""}restore snapshot`} aria-current={selected === 0 ? "step" : undefined} onClick={() => setSelected(0)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(0); } }}>
+          {state && firstShown === 0 && <tr data-cycle-state="0" className={`emulator-trace-row ${selected === 0 ? "selected" : ""} ${cyclePointers.tortoiseIndex === 0 ? "cycle-tortoise" : ""} ${cyclePointers.hareIndex === 0 ? "cycle-hare" : ""} ${cycle && (cycle.tortoiseIndex === 0 || cycle.hareIndex === 0) ? "cycle-match" : ""}`} role="button" tabIndex="0" aria-label={`Initial state · ${cyclePointers.tortoiseIndex === 0 ? "Tortoise · " : ""}${cyclePointers.hareIndex === 0 ? "Hare · " : ""}restore snapshot`} aria-current={selected === 0 ? "step" : undefined} onClick={() => setSelected(0)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(0); } }}>
             <td>Initial{cyclePointers.tortoiseIndex === 0 && <> <span className="cycle-marker tortoise">T</span></>}{cyclePointers.hareIndex === 0 && <> <span className="cycle-marker hare">H</span></>}</td><td className="trace-unchanged">—</td><td className="trace-unchanged">—</td><td className="trace-unchanged">—</td><td className="trace-unchanged">{state.initial.r0.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-unchanged">{state.initial.r1.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-unchanged">{state.initial.pc.toString(16).toUpperCase().padStart(2,"0")}</td><td className="trace-output">0 chars</td><td className="trace-memory">[{state.initial.memory.map(value => value.toString(16).toUpperCase()).join(",")}]</td>
           </tr>}
-          {trace.map((row,i) => {
-            const delta=(row.after.pc-row.before.pc+16)&15;
+          {trace.slice(firstShownRow, lastShown).map((row,offset) => {
+            const i=firstShownRow+offset, before=snapshotAt(i);
+            const delta=(row.after.pc-before.pc+16)&15;
             const movement=delta===1?"advance-one":delta===2?"advance-two":"jump";
             const explanation=delta===1?"Program counter incremented forward by one address":delta===2?"Program counter advanced forward by two addresses":"Program counter jumped to a target";
-            const changedCells=row.after.memory.flatMap((value,address)=>value===row.before.memory[address]?[]:[`${address.toString(16).toUpperCase()}:${value.toString(16).toUpperCase()}`]);
+            const changedCells=row.after.memory.flatMap((value,address)=>value===before.memory[address]?[]:[`${address.toString(16).toUpperCase()}:${value.toString(16).toUpperCase()}`]);
             const memoryEvent=changedCells.length?changedCells.join(" · "):row.after.status==="halted"?"HALT":"—";
             const hex=value=>value.toString(16).toUpperCase().padStart(2,"0");
             const stateIndex = i + 1;
             return <tr key={i} data-cycle-state={stateIndex} className={`emulator-trace-row ${selected===stateIndex?"selected":""} ${cyclePointers.tortoiseIndex === stateIndex ? "cycle-tortoise" : ""} ${cyclePointers.hareIndex === stateIndex ? "cycle-hare" : ""} ${cycle && (cycle.tortoiseIndex === stateIndex || cycle.hareIndex === stateIndex) ? "cycle-match" : ""}`} role="button" tabIndex="0" aria-label={`Step ${String(i+1).padStart(2,"0")}: ${row.mnemonic} at ${hex(row.address)}${cyclePointers.tortoiseIndex === stateIndex ? " · Tortoise pointer" : ""}${cyclePointers.hareIndex === stateIndex ? " · Hare pointer" : ""} · restore state after instruction`} aria-current={selected===stateIndex?"step":undefined} onClick={() => setSelected(stateIndex)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(stateIndex); } }}>
               <td>{String(i+1).padStart(2,"0")}{cyclePointers.tortoiseIndex === stateIndex && <> <span className="cycle-marker tortoise">T</span></>}{cyclePointers.hareIndex === stateIndex && <> <span className="cycle-marker hare">H</span></>}</td><td>{hex(row.address)}</td><td className="trace-instruction">{row.mnemonic}</td><td className={row.operand===null?"trace-unchanged":"trace-operand"}>{row.operand===null?"—":hex(row.operand)}</td>
-              <td>{row.before.r0===row.after.r0?<span className="trace-unchanged">{hex(row.after.r0)}</span>:<><span className="trace-before">{hex(row.before.r0)}</span> <span className="trace-after changed">{hex(row.after.r0)}</span></>}</td>
-              <td>{row.before.r1===row.after.r1?<span className="trace-unchanged">{hex(row.after.r1)}</span>:<><span className="trace-before">{hex(row.before.r1)}</span> <span className="trace-after changed">{hex(row.after.r1)}</span></>}</td>
-              <td>{delta===1||delta===2?<span className={`trace-pc ${movement}`} title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`}>{hex(row.after.pc)}</span>:<span className="trace-pc pc-jump" title={explanation} aria-label={`${explanation}: ${row.before.pc} to ${row.after.pc}`}><span className="trace-before">{hex(row.before.pc)}</span> → {hex(row.after.pc)}</span>}</td>
+              <td>{before.r0===row.after.r0?<span className="trace-unchanged">{hex(row.after.r0)}</span>:<><span className="trace-before">{hex(before.r0)}</span> <span className="trace-after changed">{hex(row.after.r0)}</span></>}</td>
+              <td>{before.r1===row.after.r1?<span className="trace-unchanged">{hex(row.after.r1)}</span>:<><span className="trace-before">{hex(before.r1)}</span> <span className="trace-after changed">{hex(row.after.r1)}</span></>}</td>
+              <td>{delta===1||delta===2?<span className={`trace-pc ${movement}`} title={explanation} aria-label={`${explanation}: ${before.pc} to ${row.after.pc}`}>{hex(row.after.pc)}</span>:<span className="trace-pc pc-jump" title={explanation} aria-label={`${explanation}: ${before.pc} to ${row.after.pc}`}><span className="trace-before">{hex(before.pc)}</span> → {hex(row.after.pc)}</span>}</td>
               <td className="trace-output">{row.after.outputCount.toLocaleString()} chars</td><td className={memoryEvent==="—"?"trace-unchanged":"trace-memory"}>{memoryEvent}</td>
             </tr>;
           })}
         </tbody>
       </table></div>
+      {stateCount > EMULATOR_VISIBLE_STATES && <div className="trace-window" role="group" aria-label="Trace rows shown">
+        <span>Showing states {firstShown.toLocaleString()}–{lastShown.toLocaleString()} of {trace.length.toLocaleString()}</span>
+        <button className="button button-quiet" disabled={running || firstShown === 0} onClick={() => setWindowStart(Math.max(0, firstShown - EMULATOR_VISIBLE_STATES))}>Earlier</button>
+        <button className="button button-quiet" disabled={running || lastShown === trace.length} onClick={() => setWindowStart(firstShown + EMULATOR_VISIBLE_STATES)}>Later</button>
+        <form onSubmit={event => { event.preventDefault(); goToStep(new FormData(event.currentTarget).get("step")); }}><label>Step <input name="step" type="number" min="0" max={trace.length} defaultValue={0} disabled={running}/></label><button className="button button-quiet" disabled={running}>Go</button></form>
+      </div>}
       <div className="trace-status"><span>Initial snapshot + every executed instruction</span><span>{trace.length} executed steps · {(state?.current.status ?? "READY").toUpperCase()}</span></div>
       {cycle && <section className="cycle-detection" role="status" aria-label="Detected cycle">
         <h3>Cycle detected</h3>
         <p>The tortoise and hare met: their full machine states are equal. Output count does not affect cycle detection.</p>
         <div className="cycle-states">
-          {[{ label: `Tortoise · state #${cycle.tortoiseIndex}`, snapshot: snapshots[cycle.tortoiseIndex] }, { label: `Hare · state #${cycle.hareIndex}`, snapshot: snapshots[cycle.hareIndex] }].map(({ label, snapshot }, index) => <React.Fragment key={label}>
+          {[{ label: `Tortoise · state #${cycle.tortoiseIndex}`, snapshot: snapshotAt(cycle.tortoiseIndex) }, { label: `Hare · state #${cycle.hareIndex}`, snapshot: snapshotAt(cycle.hareIndex) }].map(({ label, snapshot }, index) => <React.Fragment key={label}>
             {index === 1 && <span className="cycle-equals" aria-label="equals">=</span>}
             <article className="cycle-state">
               <h4>{label}</h4><code>PC {snapshot.pc.toString(16).toUpperCase().padStart(2,"0")} · R0 {snapshot.r0.toString(16).toUpperCase().padStart(2,"0")} · R1 {snapshot.r1.toString(16).toUpperCase().padStart(2,"0")}</code>
@@ -328,7 +343,7 @@ export function ProgramEmulatorPageView({ account = { state: "guest" }, publicWi
           </React.Fragment>)}
         </div>
       </section>}
-      {trace.length >= EMULATOR_TRACE_LIMIT && <p role="alert">Trace limit reached ({EMULATOR_TRACE_LIMIT} snapshots). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}
+      {state?.current.status === "step-limit" && <p role="alert">Step limit reached ({EMULATOR_STEP_LIMIT.toLocaleString()} steps). Reset to start a new trace.</p>}{error && <p role="status">{error}</p>}
     </section>}
     <details><summary>Load example</summary><h2>Notable published examples</h2><p>These are a bounded selection of validated public winner records, not a full archive. <Link to="/leaderboard">Browse the contribution leaderboard</Link>.</p>{publicWinners.state === "loading" && <p role="status">Loading published examples…</p>}{publicWinners.state === "not-ready" && <p>Public winner examples are not available yet.</p>}{["error","unavailable"].includes(publicWinners.state) && <p role="alert">Public examples could not be loaded. <button className="text-link" onClick={onRetryPublicWinners}>Retry</button></p>}{publicWinners.state === "empty" && <p>No validated public winner examples are available.</p>}{publicWinners.state === "ready" && <ul>{publicWinners.rows.map((record,i) => <li className="public-winner-row" key={`${record.robohashId}-${record.programLength}-${record.candidateId}`}><MeshvatarAvatar seed={record.robohashId} className="robohash-avatar"/><button className="text-link" onClick={() => resetRun(record.program,{label:"Public leaderboard",alias:record.alias,outputScore:record.outputLength,contributionRank:record.contributionRank,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · {record.alias}{record.aliasSelected ? "" : " · uncredited"} (rank {record.contributionRank}) · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}{account.state === "signed-in" ? <><h2>My best programs</h2>{personalWinners.state === "loading" && <p role="status">Loading your best programs…</p>}{personalWinners.state === "unavailable" && <p>Your personal winner records are not available right now. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "error" && <p role="alert">Your personal best programs could not be loaded. <button className="text-link" onClick={onRetryPersonalWinners}>Retry</button></p>}{personalWinners.state === "empty" && <p>No personal best programs have been recorded yet.</p>}{personalWinners.state === "ready" && <ul>{personalWinners.rows.map(record => <li key={record.programLength}><button className="text-link" onClick={() => resetRun(record.program,{label:"Personal best",outputScore:record.outputLength,candidateRange:`${record.candidateRange.startId}–${record.candidateRange.endId}`,candidateId:record.candidateId,semanticsRevision:record.semanticsRevision})}><code>{record.program}</code> · {record.programLength} nibbles · score {record.outputLength} · candidates {record.candidateRange.startId}–{record.candidateRange.endId}</button></li>)}</ul>}</> : account.state !== "loading" && <p><Link to="/login">Sign in</Link> to view personal best programs.</p>}</details>
   </section>;
@@ -1147,7 +1162,7 @@ export function GeneralizationPageView() {
       }
       if (data.type === "representative") {
         const result = data.representative;
-        const generalized = buildGeneralization({ memory: parsed.memory, length, accessMask: result.accessMask, outcome: result });
+        const generalized = buildGeneralization({ memory: parsed.memory, length, ...result });
         setAnalysis({ ...parsed, ...result, ...generalized, checkedVariants: [] });
         if (!generalized.variants.length) { setStatus("complete"); stopWorker(); return; }
         const variants = generalized.variants.map(variant => ({
@@ -1179,7 +1194,7 @@ export function GeneralizationPageView() {
   const labelFor = termination => ({ halted: "Halted", cycle: "Cycle detected", error: "Evaluator error", "step-limit": "Step limit reached" }[termination] ?? "Unknown");
 
   return <div className="page-container route-page generalization-page">
-    <header className="route-heading"><p className="eyebrow">LOCAL PROGRAM ANALYSIS</p><h1>Generalize a program</h1><p>Run one candidate with the canonical evaluator, inspect its complete memory footprint, and see which declared cells were untouched.</p></header>
+    <header className="route-heading"><p className="eyebrow">LOCAL PROGRAM ANALYSIS</p><h1>Generalize a program</h1><p>Run one candidate with the canonical evaluator, inspect its complete memory footprint, and see which cells could hold something else.</p></header>
     <form className="generalization-input-card" onSubmit={onAnalyze}>
       <fieldset className="generalization-mode">
         <legend>Input type</legend>
@@ -1209,31 +1224,33 @@ export function GeneralizationPageView() {
         <div><div className="generalization-metric-title"><span>Declared length</span><GeneralizationInfo title="Declared length">How many leading nibbles belong to the program. Trailing zero nibbles count when included in this length.</GeneralizationInfo></div><strong>{analysis.length} nibbles</strong></div>
         <div><div className="generalization-metric-title"><span>Output score</span><GeneralizationInfo title="Output score">The number of characters emitted by this evaluation. A score-preserving range keeps this count, though the emitted text can differ.</GeneralizationInfo></div><strong>{BigInt(analysis.outputCharacters).toLocaleString()} chars</strong></div>
         <div><div className="generalization-metric-title"><span>Steps</span><GeneralizationInfo title="Steps">The number of instruction steps the evaluator executed before it halted, detected a cycle, or reached another stopping condition.</GeneralizationInfo></div><strong>{BigInt(analysis.steps).toLocaleString()}</strong></div>
-        <div><div className="generalization-metric-title"><span>Full-range cells</span><GeneralizationInfo title="Full-range cells">Declared memory cells the evaluator never accessed. Each can vary freely from 0 through F, shown as * in the pattern.</GeneralizationInfo></div><strong>{analysis.wildcardCount}</strong></div>
+        <div><div className="generalization-metric-title"><span>Full-range cells</span><GeneralizationInfo title="Full-range cells">Declared memory cells whose starting value is never read, because the program ignores them or overwrites them first. Each can vary freely from 0 through F, shown as * in the pattern.</GeneralizationInfo></div><strong>{analysis.wildcardCount}</strong></div>
         <div><div className="generalization-metric-title"><span>Score-preserving ranges</span><GeneralizationInfo title="Score-preserving ranges">Output-only cells that can vary within the displayed digit range while keeping the output character count the same. The output text may change.</GeneralizationInfo></div><strong>{analysis.rangeCount}</strong></div>
-        <div><div className="generalization-metric-title"><span>Represented candidates</span><GeneralizationInfo title="Represented candidates">The number of programs described by the generalized pattern: multiply the available choices in every * cell and score-preserving range. It is not a count of verified winners.</GeneralizationInfo></div><strong>{analysis.familySize === null ? "Unavailable" : BigInt(analysis.familySize).toLocaleString()}</strong></div>
+        <div><div className="generalization-metric-title"><span>Interchangeable operations</span><GeneralizationInfo title="Interchangeable operations">Instructions that only change a register the program never uses. Each can be swapped for any operation listed in its cell without changing the output.</GeneralizationInfo></div><strong>{analysis.operationCount}</strong></div>
+        <div><div className="generalization-metric-title"><span>Represented candidates</span><GeneralizationInfo title="Represented candidates">The number of programs described by the generalized pattern: multiply the available choices in every variable cell. It is not a count of verified winners.</GeneralizationInfo></div><strong>{analysis.familySize === null ? "Unavailable" : BigInt(analysis.familySize).toLocaleString()}</strong></div>
       </div>
       <div className="generalization-layout">
         <section className="generalization-panel">
-          <div className="generalization-panel-heading"><h3>16-cell memory access map<GeneralizationInfo title="16-cell memory access map">Each tile is one of the evaluator's 16 memory cells. The colors and border styles show whether its value is fixed, can vary within a score-preserving range, is untouched and fully variable, or lies outside the declared length.</GeneralizationInfo></h3><span>Access mask from the full evaluator trace</span></div>
+          <div className="generalization-panel-heading"><h3>16-cell memory access map<GeneralizationInfo title="16-cell memory access map">Each tile is one of the evaluator's 16 memory cells. The colors and border styles show whether its value is fixed, can vary within a score-preserving range, can be swapped for another operation, is never read and fully variable, or lies outside the declared length.</GeneralizationInfo></h3><span>From the full evaluator trace</span></div>
           <div className="generalization-memory" aria-label="Memory access map">
-            {analysis.cells.map(cell => <div key={cell.index} className={`generalization-cell ${cell.kind} ${cell.accessed ? "accessed" : ""}`} aria-label={`Cell ${cell.index.toString(16).toUpperCase()}: ${cell.kind === "wildcard" ? "any nibble 0 through F" : cell.kind === "range" ? `score-preserving range ${cell.range}` : cell.kind === "padding" ? "zero padding" : `fixed at ${cell.value.toString(16).toUpperCase()}`}${cell.accessed ? ", accessed" : ", untouched"}`}>
-              <small>{cell.index.toString(16).toUpperCase().padStart(2, "0")}</small><strong>{cell.kind === "wildcard" ? "*" : cell.kind === "range" ? cell.range : cell.value.toString(16).toUpperCase()}</strong><span>{cell.kind === "wildcard" ? "0–F" : cell.kind === "range" ? "SCORE" : cell.kind === "padding" ? "PAD" : cell.accessed ? "USED" : "FIXED"}</span>
+            {analysis.cells.map(cell => <div key={cell.index} className={`generalization-cell ${cell.kind} ${cell.accessed ? "accessed" : ""}`} aria-label={`Cell ${cell.index.toString(16).toUpperCase()}: ${cell.kind === "wildcard" ? "any nibble 0 through F" : cell.kind === "range" ? `score-preserving range ${cell.label}` : cell.kind === "operation" ? `interchangeable operations ${cell.label}` : cell.kind === "padding" ? "zero padding" : `fixed at ${cell.value.toString(16).toUpperCase()}`}${cell.accessed ? ", accessed" : ", untouched"}`}>
+              <small>{cell.index.toString(16).toUpperCase().padStart(2, "0")}</small><strong>{cell.kind === "wildcard" ? "*" : cell.choices ? cell.label : cell.value.toString(16).toUpperCase()}</strong><span>{cell.kind === "wildcard" ? "0–F" : cell.kind === "range" ? "SCORE" : cell.kind === "operation" ? "SWAP" : cell.kind === "padding" ? "PAD" : cell.accessed ? "USED" : "FIXED"}</span>
             </div>)}
           </div>
-          <div className="generalization-legend"><span><i className="fixed-key"/>Accessed cell · value fixed</span><span><i className="range-key"/>Output-only cell · same score-width range</span><span><i className="wildcard-key"/>Untouched declared cell · * = full 0–F range</span><span><i className="padding-key"/>Outside declared length · fixed zero</span></div>
+          <div className="generalization-legend"><span><i className="fixed-key"/>Accessed cell · value fixed</span><span><i className="range-key"/>Output-only cell · same score-width range</span><span><i className="operation-key"/>Operation on an unused register · swappable</span><span><i className="wildcard-key"/>Starting value never read · * = full 0–F range</span><span><i className="padding-key"/>Outside declared length · fixed zero</span></div>
           <p className="generalization-access-summary">Accessed {analysis.cells.filter(cell => cell.index < analysis.length && cell.accessed).length} of {analysis.length} declared cells. Padding remains zero, even when the evaluator also reads it.</p>
         </section>
         <section className="generalization-panel generalization-pattern-panel">
-          <div className="generalization-panel-heading"><h3>Generalized pattern<GeneralizationInfo title="Generalized pattern">Fixed cells keep their exact nibble. [0–9] or [A–F] marks an output-only cell with the same output width. * marks an untouched declared cell that can be any nibble from 0 through F.</GeneralizationInfo></h3><button className="button button-quiet" type="button" onClick={copyPattern}>Copy pattern</button></div>
+          <div className="generalization-panel-heading"><h3>Generalized pattern<GeneralizationInfo title="Generalized pattern">Fixed cells keep their exact nibble. [0–9] or [A–F] marks an output-only cell with the same output width. Other bracketed sets, such as [1–7], list operations that can replace each other because their register is never used. * marks a declared cell whose starting value is never read, so it can be any nibble from 0 through F.</GeneralizationInfo></h3><button className="button button-quiet" type="button" onClick={copyPattern}>Copy pattern</button></div>
           <code className="generalization-pattern">{patternText(analysis.cells)}</code>
           <p className="generalization-family">{analysis.canGeneralize ? `${analysis.wildcardCount} wildcard cells · ${BigInt(analysis.familySize).toLocaleString()} represented candidates` : "No family claim: this execution did not produce a complete usable access trace."}</p>
           {copyStatus && <p className="inline-status" role="status">{copyStatus}</p>}
           <div className="generalization-spot-checks"><h4>Example spot checks</h4>{analysis.checkedVariants.length ? <ul>{analysis.checkedVariants.map((variant, index) => {
-            const same = variant.result.termination === analysis.termination && variant.result.outputCharacters === analysis.outputCharacters;
+            const halted = analysis.termination === "halted";
+            const same = variant.result.termination === analysis.termination && (!halted || variant.result.outputCharacters === analysis.outputCharacters);
             const cell = Array.isArray(variant.changedCell) ? variant.changedCell.map(value => value.toString(16).toUpperCase()).join(", ") : variant.changedCell.toString(16).toUpperCase();
-            return <li key={`${cell}-${index}`}><span>Changed cell {cell}</span><strong>{same ? "Same termination and score" : "Different result — examples only"}</strong></li>;
-          })}</ul> : <p>No declared wildcard cells were available for sample variants.</p>}<small>Spot checks are examples. The conservative access mask supports the generalization claim.</small></div>
+            return <li key={`${cell}-${index}`}><span>Changed cell {cell}</span><strong>{same ? halted ? "Same termination and score" : "Same termination" : "Different result — examples only"}</strong></li>;
+          })}</ul> : <p>No variable cells were available for sample variants.</p>}<small>Spot checks are examples. The evaluator's trace of which values the program uses supports the generalization claim.</small></div>
         </section>
       </div>
       <aside className="generalization-warning"><strong>Analysis only.</strong> Score-preserving output ranges may change the emitted text. This representative pattern does not prove campaign coverage or optimality and cannot prune server allocations. Results stay in this browser; no run, lease, receipt, or contribution record is created.</aside>

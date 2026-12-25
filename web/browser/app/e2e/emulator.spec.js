@@ -280,3 +280,29 @@ test("public and personal example errors recover through their retry controls", 
   expect(publicReads).toBe(2);
   expect(personalReads).toBe(2);
 });
+
+test("runs a program past 10,000 steps and can show any part of its trace", async ({ page }) => {
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(false), 401));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaignList()));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributions(0)));
+  await page.route("**/api/v1/leaderboard/winners?limit=20", route => fulfillProto(route, winnerList(WinnerLeaderboardResponse, 0, [])));
+  await page.goto("/emulator");
+  await page.getByLabel("Program nibbles").fill("18FE424F0925B2E2");
+  await page.getByRole("button", { name: "Load program" }).click();
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.locator(".emulator-controls [role=status]")).toHaveText("halted", { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Full trace (11078)" })).toBeVisible();
+  await expect(page.locator(".emulator-registers strong").nth(3)).toHaveText("2957");
+
+  const rows = page.locator(".emulator-trace-row");
+  await expect(rows).toHaveCount(500);
+  await expect(rows.last()).toHaveAttribute("data-cycle-state", "11078");
+  const trace = page.getByRole("group", { name: "Trace rows shown" });
+  await trace.getByRole("button", { name: "Earlier" }).click();
+  await expect(rows.last()).toHaveAttribute("data-cycle-state", "10578");
+  await trace.getByLabel("Step").fill("1");
+  await trace.getByRole("button", { name: "Go" }).click();
+  await expect(rows.first()).toHaveAttribute("data-cycle-state", "0");
+  await expect(page.locator('[data-cycle-state="1"]')).toHaveClass(/selected/);
+  await expect(page.locator(".emulator-registers strong").first()).toHaveText("01");
+});

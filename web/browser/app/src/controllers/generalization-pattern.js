@@ -1,60 +1,56 @@
 const HEX = "0123456789ABCDEF";
-export const TERMINATION_NAMES = ["halted", "step limit", "cycle", "error"];
+const ALL_VALUES = 0xffff;
+const ONE_CHARACTER = 0x03ff;
+const TWO_CHARACTERS = 0xfc00;
 
-export function buildGeneralization({ memory, length, accessMask, outcome }) {
+const valuesIn = mask => Array.from({ length: 16 }, (_, value) => value).filter(value => mask & (1 << value));
+
+/** Write a value set compactly: runs of three or more become a range, as in "1–7" or "4,6,7". */
+export function choiceLabel(mask) {
+  const runs = [];
+  for (const value of valuesIn(mask)) {
+    const run = runs.at(-1);
+    if (run && run.at(-1) === value - 1) run.push(value);
+    else runs.push([value]);
+  }
+  return runs.map(run => run.length > 2 ? `${HEX[run[0]]}–${HEX[run.at(-1)]}` : run.map(value => HEX[value]).join(",")).join(",");
+}
+
+function cellKind(mask) {
+  if (mask === ALL_VALUES) return "wildcard";
+  if (mask === ONE_CHARACTER || mask === TWO_CHARACTERS) return "range";
+  return valuesIn(mask).length > 1 ? "operation" : "fixed";
+}
+
+export function buildGeneralization({ memory, length, accessMask, cellChoices, termination }) {
   if (!Array.isArray(memory) || memory.length !== 16) throw new TypeError("memory must contain 16 nibbles");
   if (!Number.isInteger(length) || length < 1 || length > 16) throw new RangeError("invalid declared length");
   if (!Number.isInteger(accessMask) || accessMask < 0 || accessMask > 0xffff) throw new RangeError("invalid access mask");
-  if (!Number.isInteger(outcome.outputOperandMask) || outcome.outputOperandMask < 0 || outcome.outputOperandMask > 0xffff)
-    throw new RangeError("invalid output-operand mask");
-  const canGeneralize = outcome.termination !== "error" && outcome.termination !== "step limit";
-  let wildcardCount = 0;
-  let rangeCount = 0;
-  let familyCardinality = 1n;
+  if (!Array.isArray(cellChoices) || cellChoices.length !== 16 ||
+      cellChoices.some((mask, index) => !Number.isInteger(mask) || mask < 0 || mask > ALL_VALUES || !(mask & (1 << memory[index]))))
+    throw new RangeError("invalid cell choices");
+  const canGeneralize = termination === "halted" || termination === "cycle";
   const cells = memory.map((value, index) => {
-    if (index >= length) return { index, value: 0, kind: "padding", accessed: Boolean(accessMask & (1 << index)) };
     const accessed = Boolean(accessMask & (1 << index));
-    if (canGeneralize && !accessed) {
-      wildcardCount += 1;
-      familyCardinality *= 16n;
-      return { index, value, kind: "wildcard", accessed: false };
-    }
-    if (canGeneralize && outcome.termination === "halted" &&
-        (outcome.outputOperandMask & (1 << index)) !== 0) {
-      const range = value < 10 ? { label: "0–9", size: 10n } : { label: "A–F", size: 6n };
-      rangeCount += 1;
-      familyCardinality *= range.size;
-      return { index, value, kind: "range", accessed: true, range: range.label };
-    }
-    return { index, value, kind: "fixed", accessed };
+    if (index >= length) return { index, value: 0, kind: "padding", accessed };
+    const kind = canGeneralize ? cellKind(cellChoices[index]) : "fixed";
+    return { index, value, kind, accessed, ...(kind === "fixed" ? {} : { choices: valuesIn(cellChoices[index]), label: choiceLabel(cellChoices[index]) }) };
   });
-  const familySize = canGeneralize ? familyCardinality : null;
-  const variants = [];
-  if (canGeneralize) {
-    for (const cell of cells) {
-      if (!(["wildcard", "range"].includes(cell.kind)) || variants.length >= 3) continue;
-      const variant = [...memory];
-      if (cell.kind === "range") variant[cell.index] = cell.value < 10 ? (cell.value + 1) % 10 : 10 + ((cell.value - 9) % 6);
-      else variant[cell.index] = (variant[cell.index] + 1 + cell.index) & 15;
-      variants.push({ memory: variant, changedCell: cell.index });
-    }
-    if (wildcardCount + rangeCount > 1) {
-      const variant = [...memory];
-      const changedCells = cells.filter(cell => cell.kind === "wildcard" || cell.kind === "range").slice(0, 2);
-      for (const cell of changedCells) variant[cell.index] = cell.kind === "range"
-        ? cell.value < 10 ? (cell.value + 1) % 10 : 10 + ((cell.value - 9) % 6)
-        : (cell.value + 7) & 15;
-      if (changedCells.length > 1) variants.push({ memory: variant, changedCell: changedCells.map(cell => cell.index) });
-    }
+  const variable = cells.filter(cell => cell.choices);
+  const count = kind => cells.filter(cell => cell.kind === kind).length;
+  const change = (cell, offset) => cell.choices[(cell.choices.indexOf(cell.value) + 1 + offset % (cell.choices.length - 1)) % cell.choices.length];
+  const variants = variable.slice(0, 3).map(cell => ({ memory: memory.with(cell.index, change(cell, cell.index)), changedCell: cell.index }));
+  if (variable.length > 1) {
+    const changed = variable.slice(0, 2);
+    variants.push({ memory: changed.reduce((next, cell) => next.with(cell.index, change(cell, 6)), memory), changedCell: changed.map(cell => cell.index) });
   }
-  return { cells, wildcardCount, rangeCount, familySize: familySize?.toString() ?? null, variants, canGeneralize };
+  return {
+    cells, variants, canGeneralize,
+    wildcardCount: count("wildcard"), rangeCount: count("range"), operationCount: count("operation"),
+    familySize: canGeneralize ? variable.reduce((size, cell) => size * BigInt(cell.choices.length), 1n).toString() : null,
+  };
 }
 
 export function patternText(cells) {
-  return cells.map(cell => cell.kind === "wildcard" ? "*" : cell.kind === "range" ? `[${cell.range}]` : HEX[cell.value]).join(" ");
-}
-
-export function u64Words(decimal) {
-  const id = BigInt(decimal);
-  return { low: Number(id & 0xffff_ffffn), high: Number((id >> 32n) & 0xffff_ffffn) };
+  return cells.map(cell => cell.kind === "wildcard" ? "*" : cell.choices ? `[${cell.label}]` : HEX[cell.value]).join(" ");
 }
