@@ -122,10 +122,13 @@ makes the program loop. The new rule tracks how each starting value is used.
 - Its test runs the allowed variants, alone and combined, for every program up
   to length 4 and 96,000 longer random ones.
 - It was compared with Haskell on 125,536 programs. Every single-cell choice
-  that only Haskell allowed came from its output-digit rule. Of those, 1,185
-  gave a different result when run.
+  that only Haskell allowed came from its output-digit rule. When run, 1,185 of
+  those values gave a different result and 3,449 did not. The 3,449 are cells
+  whose value really is used but happens not to matter, as in `9 0 5 11`, so
+  there is no safe rule to port.
+- In 68,250 cells of those programs it allows values Haskell did not.
 - It also finds cells that are overwritten before they are read, which the web
-  page used to treat as fixed. In 68,250 cells it allows values Haskell did not.
+  page used to treat as fixed. Haskell already treated those as free.
 
 **Emulator**
 

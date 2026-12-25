@@ -68,9 +68,19 @@ output and for output-character score. See theorem
 `historicalHaskellPattern_unsound` in `Formalisation/UnusedSuffix.lean`.
 
 The Haskell generalizer has since been removed (proposal 050). Its replacement,
-`i4917_candidate_cell_choices` in `c-impl/src/machine.cpp`, keeps the width and
-register filters described here and is tested by running the variants it
-allows. The rest of this section describes the Haskell version, which filters dead-register substitutions by both the
+`i4917_candidate_cell_choices` in `c-impl/src/machine.cpp`, is more
+permissive than the rules described here, and these proofs do not cover it:
+
+- Loading R0 clears the record that R0 includes R1. The flag proved here is
+  sticky.
+- ADD and SUB count as writing only R0, not both registers.
+- Any cell that is executed, and otherwise only loaded into an unused register,
+  can change opcode, not just the proved `[9 or 10, 0, 8, 10..15, 0, …]` shape.
+- Output ranges also apply to cells loaded into an unused register, and to
+  programs that cycle.
+
+Its evidence is the `cell-choice-equivalence` test, which runs the variants it
+allows, not a proof. The rest of this section describes the Haskell version, which filters dead-register substitutions by both the
 registers proven dead by the whole-run analysis and the original instruction
 width. It allows one-cell silent opcodes 1–7 and two-cell LOAD opcodes 9–10
 only when their register effects are dead. A register value used only in a

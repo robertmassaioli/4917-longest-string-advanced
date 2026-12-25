@@ -212,7 +212,7 @@ middle or revisits the changed cells, and no STORE changes either instruction
 before fetch. Variable-width instructions must be moved as whole opcode-plus-
 operand blocks, with operand references and jump targets accounted for. The
 new Lean module verifies the local effect rules, not this whole-program
-control-flow side condition, so the Haskell generalizer should not yet use
+control-flow side condition, so a generalizer should not yet use
 these lemmas to merge arbitrary programs or prune search branches.
 
 ## Maximum-output proof work

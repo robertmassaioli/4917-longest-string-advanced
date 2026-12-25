@@ -1,6 +1,7 @@
 # 4917 C++ implementation
 
-This is the performance-oriented C++17 peer to `haskell-impl/`. The processor
+This is the main C++17 implementation. `haskell-impl/` holds a small independent
+processor used to check it. The processor
 core uses fixed-width machine values and keeps bounded execution allocation-
 free. Its hot runner has a dedicated dispatch loop; `i4917_step` remains the
 reference single-step operation for diagnostics and differential checks.
