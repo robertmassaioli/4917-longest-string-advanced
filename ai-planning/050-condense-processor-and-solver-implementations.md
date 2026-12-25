@@ -157,8 +157,8 @@ makes the program loop. The new rule tracks how each starting value is used.
   message and `benchmark-search.js` are gone, along with a "Full-space
   benchmark" card whose button was not connected to anything.
 - GPU checks for ties, tiny ranges and 32-bit boundaries now run at length 16.
-- The C and WASM batch search functions stay. C tests use them, and they could
-  help speed up real CPU runs.
+- The C and WASM batch search functions stay, because C tests use them.
+  [Proposal 051](051-condense-search-implementations.md) suggests removing them.
 
 **Speed test**
 
