@@ -174,12 +174,11 @@ async function signInDevelopmentAccount(page, email = `new-volunteer-${process.p
   expect(sessionBody.authenticated).toBe(true);
 }
 
-async function evaluate(page, { length, id, backend }) {
+async function evaluate(page, { length, id }) {
   await page.goto("/");
   await openDiagnostics(page);
   await page.locator("#length").fill(String(length));
   await page.locator("#id").fill(id);
-  await page.locator("#backend").selectOption(backend);
   await page.locator("#start").click();
   await expect(page.locator("#output")).toContainText('"outcome"', { timeout: 20_000 });
   return JSON.parse(await page.locator("#output").textContent());
@@ -234,39 +233,21 @@ async function evaluateCpuFixtures(page, fixtures) {
     const sendNext = () => {
       const fixture = fixtures[index];
       const id = fixture.program.reduce((value, nibble) => value * 16n + BigInt(nibble), 0n).toString();
-      worker.postMessage({ type: "evaluate", backend: "cpu", id, length: fixture.program.length, cpuBudget: 100_000 });
+      worker.postMessage({ type: "evaluate", id, length: fixture.program.length, cpuBudget: 100_000 });
     };
     sendNext();
   }), fixtures);
 }
 
-async function searchRange(page, length, backend) {
-  await page.goto("/");
-  return page.evaluate(({ length, backend }) => new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
-    const timeout = setTimeout(() => { worker.terminate(); reject(new Error(`${backend} length-${length} search timed out`)); }, 120_000);
-    worker.onmessage = ({ data }) => {
-      if (data.type === "search-result") {
-        clearTimeout(timeout); worker.terminate(); resolve(data.result);
-      } else if (data.type === "error") {
-        clearTimeout(timeout); worker.terminate(); reject(new Error(data.message));
-      }
-    };
-    worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
-    worker.postMessage({ type: "search", backend, length, chunkSize: 8192 });
-  }), { length, backend });
-}
-
 const nativeSearchGoldens = [
-  // Native CLI search_space_count is the full domain; visited IDs omit the
-  // first-cell-zero prefix, which is reported separately as skipped.
-  { length: 1, searchSpaceSize: "16", skippedZeroLeadingIds: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
+  // Visited IDs omit the first-cell-zero prefix.
+  { length: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
     errors: 0, bestOutputCharacters: "1", winnerCount: 1, firstWinnerProgram: [8] },
-  { length: 2, searchSpaceSize: "256", skippedZeroLeadingIds: 16, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
+  { length: 2, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
     errors: 0, bestOutputCharacters: "2", winnerCount: 6, firstWinnerProgram: [8, 10] },
-  { length: 3, searchSpaceSize: "4096", skippedZeroLeadingIds: 256, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
+  { length: 3, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
     errors: 0, bestOutputCharacters: "3", winnerCount: 6, firstWinnerProgram: [8, 10, 8] },
-  { length: 4, searchSpaceSize: "65536", skippedZeroLeadingIds: 4096, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
+  { length: 4, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
     errors: 0, bestOutputCharacters: "32", winnerCount: 24, firstWinnerProgram: [3, 8, 10, 15] },
 ];
 
@@ -284,7 +265,7 @@ function pageItems(page) {
 }
 
 test("WASM CPU evaluates a halting output program in the worker", async ({ page }) => {
-  const result = await evaluate(page, { length: 2, id: "143", backend: "cpu" });
+  const result = await evaluate(page, { length: 2, id: "143" });
   expect(result).toMatchObject({
     outcome: "halted",
     backend: "wasm",
@@ -294,7 +275,7 @@ test("WASM CPU evaluates a halting output program in the worker", async ({ page 
 });
 
 test("WASM CPU reports a complete-state cycle", async ({ page }) => {
-  const result = await evaluate(page, { length: 2, id: "208", backend: "cpu" });
+  const result = await evaluate(page, { length: 2, id: "208" });
   expect(result).toMatchObject({
     outcome: "cycled",
     backend: "wasm",
@@ -325,35 +306,22 @@ test("WASM CPU matches native C instruction, branch, cycle, and self-modificatio
   })));
 });
 
-test("WASM exhaustive range totals match native C search goldens for lengths one through four", async ({ page }) => {
-  for (const expected of nativeSearchGoldens) {
-    const result = await searchRange(page, expected.length, "cpu");
-    expect(result).toMatchObject({ backend: "wasm-cpu-packed-aggregate", ...expected });
-  }
-});
-
-test("WASM CPU accepts length-seven and eight batches for sustained speed testing", async ({ page }) => {
+test("assigned CPU totals match native C search goldens for lengths one through four", async ({ page }) => {
   await page.goto("/");
-  const progress = await page.evaluate(() => Promise.all([7, 8].map(length => new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
-    const timeout = setTimeout(() => { worker.terminate(); reject(new Error(`length-${length} batch did not start`)); }, 15_000);
-    worker.onmessage = ({ data }) => {
-      if (data.type === "search-progress") {
-        clearTimeout(timeout);
-        worker.postMessage({ type: "cancel" });
-        worker.terminate();
-        resolve(data);
-      } else if (data.type === "error") {
-        clearTimeout(timeout); worker.terminate(); reject(new Error(data.message));
-      }
-    };
-    worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
-    worker.postMessage({ type: "search", backend: "cpu", length, chunkSize: 256 });
-  }))));
-  expect(progress.map(({ total, processed, backend }) => ({ total, hasProgress: processed > 0, backend }))).toEqual([
-    { total: 251_658_240, hasProgress: true, backend: "wasm-cpu-packed-aggregate" },
-    { total: 4_026_531_840, hasProgress: true, backend: "wasm-cpu-packed-aggregate" },
-  ]);
+  for (const expected of nativeSearchGoldens) {
+    const start = 1n << BigInt(4 * (expected.length - 1));
+    const end = 1n << BigInt(4 * expected.length);
+    expect(end - start).toBe(BigInt(expected.candidateIdsVisited));
+    const { result } = await evaluateAssignedUnit(page, syntheticAssignment(expected.length, start, end), "cpu", "high");
+    expect(result.outcomes).toEqual({ pruned: String(expected.staticallyPruned), halted: String(expected.halted),
+      cycled: String(expected.cycled), errors: String(expected.errors) });
+    // Winners are grouped by effective length; the goldens rank all of them together.
+    const best = Object.values(result.winnersByLength).filter(bucket => bucket.bestScore === expected.bestOutputCharacters);
+    const winners = best.flatMap(bucket => bucket.winners.map(winner => BigInt(winner.id))).sort((a, b) => a < b ? -1 : 1);
+    expect(winners.length).toBe(expected.winnerCount);
+    expect(winners[0]).toBe(expected.firstWinnerProgram.reduce((id, nibble) => id * 16n + BigInt(nibble), 0n));
+    expect(Object.values(result.winnersByLength).every(bucket => BigInt(bucket.bestScore) <= BigInt(expected.bestOutputCharacters))).toBe(true);
+  }
 });
 
 test("assigned CPU preserves every tied winner in a two-ID interval", async ({ page }) => {
@@ -372,7 +340,6 @@ test("invalid candidate IDs are rejected before a worker starts", async ({ page 
   await openDiagnostics(page);
   await page.locator("#length").fill("1");
   await page.locator("#id").fill("16");
-  await page.locator("#backend").selectOption("cpu");
   await page.locator("#start").click();
   await expect(page.locator("#output")).toHaveText("candidate ID is outside its declared length");
   await expect(page.locator("#cancel")).toBeDisabled();
@@ -392,26 +359,6 @@ test("local server serves the Solve configuration module", async ({ page }) => {
   expect(response.ok()).toBe(true);
   expect(response.headers()["content-type"]).toContain("javascript");
   expect(await response.text()).toContain("buildRunStopCondition");
-});
-
-test("browser search exhausts the length-one candidate IDs", async ({ page }) => {
-  await page.goto("/");
-  await openDiagnostics(page);
-  await page.locator("#search-length").selectOption("1");
-  await page.locator("#search").click();
-  await expect(page.locator("#search-output")).toContainText('"schema": "4917-browser-search-v1"', { timeout: 20_000 });
-  const result = JSON.parse(await page.locator("#search-output").textContent());
-  expect(result).toMatchObject({
-    length: 1,
-    candidateIdsVisited: 15,
-    staticallyPruned: 12,
-    halted: 3,
-    cycled: 0,
-    errors: 0,
-    bestOutputCharacters: "1",
-    winnerCount: 1,
-    firstWinnerProgram: [8],
-  });
 });
 
 test("WASM batch search aggregates arbitrary unsigned candidate IDs", async ({ page }) => {
@@ -461,44 +408,6 @@ test("WASM batch search aggregates arbitrary unsigned candidate IDs", async ({ p
   });
   expect(values).toEqual([6, 3, 3, 0, 0, 1, 0, 3, 0x80000000, 0]);
   expect(rejectsZeroLeading).toBe(true);
-});
-
-test("bounded WASM completion pool merges unsigned ID batches exactly", async ({ page }) => {
-  await page.goto("/");
-  const result = await page.evaluate(async () => {
-    const { WasmCompletionPool, mergeWasmCompletion } = await import("/wasm-completion-pool.js");
-    const pool = new WasmCompletionPool();
-    const totals = { processed: 0, staticallyPruned: 0, halted: 0, cycled: 0, errors: 0,
-      best: 1n, winners: 0, firstWinner: null };
-    const batches = [
-      new Uint32Array([0x80000020, 0x10000000]),
-      new Uint32Array([0x80000000, 0x80000000]),
-      new Uint32Array([0xd0000000, 0xffffffff]),
-    ];
-    try {
-      const results = await Promise.all(batches.map((ids) => pool.submit(8, ids)));
-      for (const { values } of results) mergeWasmCompletion(totals, values);
-      const saturated = Array.from({ length: pool.maxOutstanding }, () =>
-        pool.submit(8, new Uint32Array([0x80000000])));
-      const overCapacityError = await pool.submit(8, new Uint32Array([0x80000000]))
-        .then(() => null, (error) => error.message);
-      await Promise.all(saturated);
-      const interrupted = pool.submit(8, new Uint32Array([0x80000000]));
-      pool.close(new Error("test cancellation"));
-      const cancellationError = await interrupted.then(() => null, (error) => error.message);
-      return { processed: totals.processed, staticallyPruned: totals.staticallyPruned,
-        halted: totals.halted, cycled: totals.cycled, errors: totals.errors,
-        best: totals.best.toString(), winners: totals.winners,
-        firstWinner: totals.firstWinner, outstanding: pool.outstanding,
-        maxOutstanding: pool.maxOutstanding, overCapacityError, cancellationError };
-    } finally {
-      pool.close();
-    }
-  });
-  expect(result).toEqual({ processed: 6, staticallyPruned: 3, halted: 3, cycled: 0, errors: 0,
-    best: "1", winners: 3, firstWinner: 0x80000000, outstanding: 0, maxOutstanding: 8,
-    overCapacityError: "completion worker pool is at its bounded capacity",
-    cancellationError: "test cancellation" });
 });
 
 test("automatic assigned-unit GPU failure discards the attempt and completes the whole unit on CPU", async ({ page }) => {
@@ -1263,40 +1172,32 @@ test("stopping before the worker finishes never submits a partial candidate rang
   expect(resultSubmissions).toBe(0);
 });
 
-test("WebGPU shader executes when a usable adapter is exposed @webgpu", async ({ page }) => {
-  const result = await evaluate(page, { length: 1, id: "0", backend: "gpu" });
-  test.skip(result.backend !== "webgpu", `WebGPU unavailable: ${result.gpu?.reason ?? "adapter test did not execute"}`);
-  expect(result).toMatchObject({ outcome: "halted", backend: "webgpu", steps: "1" });
-});
-
-test("assigned-unit WebGPU matches WASM across lengths, ties, tiny ranges, and uint32 edges @webgpu", async ({ page }) => {
+test("assigned-unit WebGPU matches WASM on ties, tiny ranges, and uint32 edges @webgpu", async ({ page }) => {
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
   test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  // A short program followed by zeros is the same program at length 16.
+  const padded = (program, length) => program << BigInt(4 * (16 - length));
+  const winner = 16_045_690_916_696_761_880n;
   const cases = [
-    { length: 1, start: 8n, end: 10n },
-    { length: 2, start: 128n, end: 130n }, // equal scores at effective lengths 1 and 2
-    { length: 2, start: 129n, end: 131n, sameLengthTie: true }, // tied length-2 winners
-    { length: 4, start: 0x8000n, end: 0x8001n },
-    { length: 8, start: 0x8000_0000n, end: 0x8000_0001n },
-    { length: 8, start: 0x8097_54f4n, end: 0x8097_54f5n, intensity: "low" }, // loop exceeds the 8-step GPU budget
-    { length: 8, start: 0xffff_ffffn, end: 0x1_0000_0000n },
+    { start: winner, end: winner + 1n, best: "178" },
+    { start: winner - 1n, end: winner + 2n, best: "178" },
+    { start: padded(8n, 1), end: padded(8n, 1) + 1n },
+    // A program that loops for longer than the old shader's eight-step limit.
+    { start: padded(0x8097_54f4n, 8), end: padded(0x8097_54f4n, 8) + 2n },
+    // The low word of the ID wraps, on its own and inside a range.
+    { start: 0xdead_bee1_ffff_ffffn, end: 0xdead_bee2_0000_0000n },
+    { start: 0xdead_bee1_ffff_ff00n, end: 0xdead_bee2_0000_0100n },
+    // 300 tied one-character programs across a tile boundary.
+    { start: 0x8000_0000_0000_0001n, end: 0x8000_0000_0000_012dn },
   ];
-  for (const fixture of cases) {
-    const assignment = syntheticAssignment(fixture.length, fixture.start, fixture.end);
-    const intensity = fixture.intensity ?? "high";
-    const cpu = await evaluateAssignedUnit(page, assignment, "cpu", intensity);
-    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", intensity);
+  for (const { start, end, best } of cases) {
+    const assignment = syntheticAssignment(16, start, end);
+    const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", "high");
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
-    if (fixture.intensity === "low") expect(gpu.gpuFallbackCandidates).toBe(1);
-    if (fixture.start === 128n) expect(gpu.result.winnersByLength).toEqual({
-      "1": { bestScore: "1", winners: [{ id: "128" }] },
-      "2": { bestScore: "1", winners: [{ id: "129" }] },
-    });
-    if (fixture.sameLengthTie) expect(gpu.result.winnersByLength["2"]).toEqual({
-      bestScore: "1", winners: [{ id: "129" }, { id: "130" }],
-    });
+    if (best) expect(gpu.result.winnersByLength["16"].bestScore).toBe(best);
   }
 });
 
@@ -1388,19 +1289,6 @@ test("length-16 Floyd searches a seven-nibble prefix's nine-nibble suffix withou
   expect(result.progressMessages.some(message => message.heartbeat && message.phase === "webgpu-batch" &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
     message.gpuFallbackCandidates === 0), JSON.stringify(result.progressMessages.slice(0, 5))).toBe(true);
-});
-
-test("WebGPU exhaustive range totals match native C goldens for lengths one through four @webgpu", async ({ page }) => {
-  test.setTimeout(180_000);
-  await page.goto("/");
-  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
-  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
-  for (const expected of nativeSearchGoldens) {
-    const result = await searchRange(page, expected.length, "webgpu");
-    expect(result).toMatchObject({ backend: "webgpu+wasm-completion", ...expected });
-    expect(result.searchSpaceSize).toBe(String(result.candidateIdsVisited + result.skippedZeroLeadingIds));
-    expect(result.gpuCandidates + result.gpuFallbackCandidates).toBe(expected.candidateIdsVisited);
-  }
 });
 
 test("account controls require sign-in before participation", async ({ page }) => {

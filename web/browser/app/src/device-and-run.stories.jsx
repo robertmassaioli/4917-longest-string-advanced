@@ -19,7 +19,7 @@ export const SpeedTestRunning = { render: () => <DeviceCheckView speedTest={{ st
 export const SpeedTestResults = { render: () => <DeviceCheckView speedTest={{ state: "complete", result: {
   cpu: { rate: 1_240_000, elapsedSeconds: 30, history: cpuHistory },
   cpuMulticore: { rate: 2_340_000, elapsedSeconds: 30, history: gpuHistory }, cpuWorkers: 4,
-  gpu: { rate: 900_000, elapsedSeconds: 30, history: gpuHistory }, recommendedBackend: "cpu", fastestCpuBackend: "cpu-multicore", length: 6,
+  gpu: { rate: 900_000, elapsedSeconds: 30, history: gpuHistory }, recommendedBackend: "cpu", fastestCpuBackend: "cpu-multicore", length: 16,
 } }} /> };
 const diagnosticHex = encodeErrorDiagnostic(new Error("Worker script failed to load"), { code: "EVALUATOR_START" });
 export const DeviceCheckFailed = { render: () => <DeviceCheckView state="error" error="The CPU evaluator worker could not start." diagnostic={diagnosticHex} /> };

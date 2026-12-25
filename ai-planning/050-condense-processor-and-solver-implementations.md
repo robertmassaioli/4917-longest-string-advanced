@@ -12,12 +12,12 @@ Decided by Robert on 2026-12-25.
 | --- | --- | --- |
 | Q1. How much Haskell should stay? | Only the check on C++: `Processor.hs`, the oracle and the processor tests | Done |
 | Q2. Teach the web generalizer Haskell's unused-register rule first? | Yes | Done |
-| Q3. Remove the three WebGPU shaders the product does not use? | Yes | **To do** |
+| Q3. Remove the three WebGPU shaders the product does not use? | Yes | Done |
 | Q4. Run the web emulator on the C++ rules through WASM? | Yes | Done |
 | Q5. Remove the experimental C backtracking search? | **No, it stays** | Nothing to do |
 | Q6. Delete the old planning documents in the root folder? | **No, they stay** | Nothing to do |
 
-**Status:** Partially implemented (Q1, Q2 and Q4 done; Q3 and the C++ switches remain)  
+**Status:** Partially implemented (Q1 to Q4 done; the C++ switches and example files remain)  
 **Created:** 2026-12-25
 
 ## Goal
@@ -33,24 +33,25 @@ not slow down the search.
 | C++ `machine.cpp`, 4 instruction switches | CLI, WASM (web and server), native app | **Keep** as the main implementation; reduce the switches |
 | Metal `metal_search.mm`, 2 switches | Native app, Metal CLI | **Keep**, both |
 | WebGPU `solver-search-wide-tiled.wgsl` | Web runs and speed test | **Keep** |
-| WebGPU `solver-search-wide.wgsl` | Nothing loads it | **Remove** |
-| WebGPU `solver.wgsl`, `solver-search.wgsl` | Tests and a benchmark script only | **Remove** (Q3) |
+| WebGPU `solver-search-wide.wgsl` | Nothing loaded it | **Removed** (Q3) |
+| WebGPU `solver.wgsl`, `solver-search.wgsl` | Tests, a benchmark script and the home page's diagnostics panel | **Removed** (Q3) |
 | JavaScript `program-emulator.js` | Web emulator | **Replaced** with WASM (Q4) |
 | C `backtracking_search.c` | Its own command only | **Keep** as research code (Q5) |
 | Haskell `Processor.hs` | Differential check in CI | **Keep** |
 | Haskell `TrackedProcessor.hs` and everything built on it | Haskell CLI only | **Removed** (Q1) |
 | Lean `Machine.lean` | Proofs | **Keep**; the proofs depend on it |
 
-### Why the short-length shaders are not used
+### Why the short-length shaders could go
 
 - The run API rejects any assignment that is not length 16.
-- The speed test uses length 16 whenever it measures WebGPU.
-- Length 16 always goes to the tiled shader. `solver.wgsl` serves lengths 1–8
-  and single-program evaluation, which only tests request. `solver-search.wgsl`
-  serves the `search` message, which the app sends only for CPU tests.
+- The speed test used length 16 whenever it measured WebGPU.
+- Length 16 always goes to the tiled shader. `solver.wgsl` served lengths 1–8
+  and single-program evaluation. `solver-search.wgsl` served the `search`
+  message, which the app sent only for CPU speed tests.
 
-`solver-search-wide.wgsl` is still copied by the build, served by the server and
-listed in a server test, and the browser README describes it as current.
+An earlier version of this proposal said only tests and a benchmark script used
+these. That was wrong: the "Evaluate one candidate" diagnostic on the home page
+also used `solver.wgsl`. It now runs on the CPU only.
 
 ### Why Metal keeps two switches
 
@@ -144,6 +145,35 @@ makes the program loop. The new rule tracks how each starting value is used.
   step is kept, not just a window, because the cycle display needs the state
   halfway back. Unchanged memory is shared between steps to save space.
 
+**WebGPU**
+
+- One shader remains. The three others, the WASM completion pool, the `search`
+  message and `benchmark-search.js` are gone, along with a "Full-space
+  benchmark" card whose button was not connected to anything.
+- GPU checks for ties, tiny ranges and 32-bit boundaries now run at length 16.
+- The C and WASM batch search functions stay. C tests use them, and they could
+  help speed up real CPU runs.
+
+**Speed test**
+
+- The CPU test used that `search` message on programs of length 6 to 8. Run in
+  Node on an Apple Silicon Mac, it reported 23 million candidates a second,
+  about 400 times the 55,000 of a real run. It now runs real length-16 work,
+  like the GPU test. Saved results from the old test are ignored.
+- In Chromium on the same Mac, the new test reported 19,941 a second for one
+  core, and real runs managed 16,922 and 23,365 depending on the prefix. Eight
+  cores reached 162,698 and WebGPU 249,514,232.
+- At those speeds a range takes WebGPU under five minutes, eight cores about
+  five days and one core about 40 days. The limit is half of the 24-hour lease,
+  so CPU-only devices are now told they are too slow instead of being given
+  work they cannot finish. Making real CPU runs faster is separate work.
+
+**Known gap in the tests**
+
+`web/browser/e2e/evaluator.spec.js` has 39 tests without the `@webgpu` tag, and
+no Playwright project runs them. Run by hand, 26 fail, and the same 26 failed
+before this work. They need repairing or removing separately.
+
 **Haskell**
 
 - 903 lines remain of 8,482, and the library depends only on `vector`.
@@ -154,16 +184,11 @@ makes the program loop. The new rule tracks how each starting value is used.
 
 Each stage is its own commit and leaves every test passing.
 
-1. **Reduce WebGPU to one shader** (Q3). Remove `solver-search-wide.wgsl` with
-   its build, server and README entries. Move tie, tiny-range and 32-bit
-   boundary tests to length 16. Then remove `solver.wgsl`, `solver-search.wgsl`,
-   `searchRangeGpu`, `tryGpu`, the short-length assigned path, and the WASM
-   completion pool if nothing else uses it.
-2. **Reduce the C++ switches.** Keep the packed search loop, which is the fast
+1. **Reduce the C++ switches.** Keep the packed search loop, which is the fast
    path. Try to have `i4917_step`, `i4917_run_bounded` and `advance_execution`
    share one inlined function. Keep the change only if the search benchmarks do
    not slow down.
-3. **Shared example files.** `spec/cases/` holds three files that no test reads.
+2. **Shared example files.** `spec/cases/` holds three files that no test reads.
    Either make the C++ and Haskell tests read them or remove them.
 
 ### Old documents

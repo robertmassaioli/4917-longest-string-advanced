@@ -1,18 +1,13 @@
 # Browser evaluator baseline
 
 This directory contains the React volunteer client, its Storybook presentation
-states, and a browser correctness and search harness. The
+states, and a browser correctness harness. The
 single-candidate CPU path runs the resumable C++ core compiled to WASM in a
-dedicated Web Worker. The candidate evaluator can also try WebGPU with
-`solver.wgsl` and send pending/error candidates to the CPU evaluator. The
-full-space range search can use the parallel WGSL kernel in
-`solver-search.wgsl`; candidates exceeding its 256-instruction slice complete
-through the exact packed WASM aggregate evaluator. CPU-only search remains
-available for comparison. Assigned length-16 campaign ranges use the separate
-parallel `solver-search-wide.wgsl` kernel with split 64-bit candidate IDs;
-candidates that exceed the GPU instruction budget complete through the exact
-resumable WASM evaluator. Device speed checks exercise this same length-16
-assigned-range path rather than extrapolating from the short full-space search.
+dedicated Web Worker. Campaign work is always length 16, and an assigned range
+runs either on that same CPU path or on the one WebGPU kernel,
+`solver-search-wide-tiled.wgsl`, which handles split 64-bit candidate IDs.
+The device check and speed test run the same length-16 assigned-range code as a
+real run on both CPU and GPU, so their rates predict real run times.
 Length-16 range workers publish batch progress and send ten-second heartbeat
 updates while a GPU batch or exact WASM fallback is still running; the live-run
 panel labels the active phase and keeps the last confirmed candidate count.
@@ -25,7 +20,9 @@ if the browser does not report a count, it uses one worker. Multicore WASM
 remains selectable even when WebGPU is available. The speed test measures
 single-worker WASM, the configured multicore WASM count when greater than one,
 and WebGPU when available, then saves the fastest measured backend as the
-device's default. Each phase measures 30 seconds after warm-up.
+device's default. Each phase measures up to 30 seconds, and CPU phases stop at
+10 seconds when WebGPU is at least twice as fast. A device too slow to finish
+one range within half its lease is told so instead of being given work.
 
 ## Build and run
 
@@ -217,21 +214,6 @@ use Chromium flags for WebGPU and require browser/hardware support; they are
 not part of `test:all`. Playwright artifacts in `test-results/` and
 `playwright-report/` are generated locally and ignored by git.
 
-Run the browser search benchmark (all six full spaces by default) from this
-directory after building WASM:
-
-```sh
-bun run benchmark
-bun run benchmark -- 4 5 6
-bun run benchmark:gpu
-```
-
-Each JSON line reports elapsed time, candidate IDs per second, evaluated and
-statically pruned counts, terminal classifications, and the best output found.
-The default command measures exhaustive packed-WASM CPU search. The GPU command
-uses the same browser flags as `test:gpu`; retain its results separately because
-GPU dispatch, readback, and bounded-slice completion have different costs.
-
 Native differential tests (including exhaustive candidate domains through
 length 4 and resumable comparisons through length 3):
 
@@ -251,13 +233,8 @@ decimal-string/BigInt behavior and exact low/high u32 conversion.
 
 ## Limits of this baseline
 
-Both WGSL paths directly evaluate candidates with exact machine memory,
-instruction pointers, registers, output counters, and complete-state cycle
-detection. Range search dispatches up to 8,192 candidates at a time and finishes
-candidates still running after 256 instructions from their canonical start
-using the exact WASM aggregate evaluator. GPU partial state is not imported
-into the C++ continuation. GPU range search supports lengths 1–8; CPU-only
-aggregate range search supports lengths 1–6. Length 8 contains 4,294,967,296
-IDs before the zero-leading prefix is skipped. Length 7 and 8 measurements and
-the comparison with native Metal are in
+The WGSL kernel supports length 16 only. The CPU path accepts assigned ranges
+of any length, but evaluates one candidate at a time, so it is far slower than
+the packed WASM batch search. Earlier short-length WebGPU kernels were removed;
+their measurements remain in
 [WEBGPU_LENGTH_7_8.md](benchmarks/WEBGPU_LENGTH_7_8.md).

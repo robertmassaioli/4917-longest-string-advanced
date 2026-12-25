@@ -859,10 +859,8 @@ export function DiagnosticLabView() {
     setOutput("Evaluating candidate…");
     worker.onmessage = ({ data }) => {
       if (data.type === "result") {
-        const status = data.status ?? data.gpu?.status;
-        setOutput(JSON.stringify({ outcome: status === 0 ? "halted" : status === 1 ? "cycled" : "unknown",
-          backend: data.backend, steps: data.steps, outputCharacters: data.outputCharacters,
-          ...(data.gpu?.reason ? { gpuUnavailableReason: data.gpu.reason } : {}) }, null, 2));
+        setOutput(JSON.stringify({ outcome: data.status === 0 ? "halted" : data.status === 1 ? "cycled" : "unknown",
+          backend: data.backend, steps: data.steps, outputCharacters: data.outputCharacters }, null, 2));
         worker.terminate();
         if (workerRef.current === worker) workerRef.current = null;
         setRunning(false);
@@ -880,11 +878,10 @@ export function DiagnosticLabView() {
       setRunning(false);
     };
     worker.postMessage({ type: "evaluate", id: document.querySelector("#id").value.trim(),
-      length: Number(document.querySelector("#length").value), backend: document.querySelector("#backend").value });
+      length: Number(document.querySelector("#length").value) });
   };
   return <details className="diagnostic-lab"><summary>Evaluator diagnostics</summary>
-    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><label className="field">Backend<select id="backend"><option value="auto">Automatic</option><option value="gpu">WebGPU, then CPU fallback</option><option value="cpu">WASM CPU</option></select></label><button id="start" className="button button-light" onClick={evaluate} disabled={running}>Evaluate candidate</button> <button id="cancel" className="button button-quiet" onClick={cancel} disabled={!running}>Cancel</button><pre id="output" className="run-output" aria-live="polite">{output}</pre></section>
-    <section className="diagnostic-card"><h3>Full-space benchmark</h3><p>Developer-only exhaustive search. This can take a long time and use substantial device power.</p><label className="field">Program length<select id="search-length" defaultValue="6">{[1,2,3,4,5,6,7,8].map(length=><option key={length} value={length}>{length}</option>)}</select></label><label className="field">Backend<select id="search-backend"><option value="auto">Automatic</option><option value="webgpu">WebGPU</option><option value="cpu">WASM CPU</option></select></label><button id="search" className="button button-light">Search full space</button><pre id="search-output" className="run-output" aria-live="polite">Ready. Full-space search is a developer diagnostic.</pre></section>
+    <section className="diagnostic-card"><h3>Evaluate one candidate</h3><p>Developer diagnostic. This does not reserve campaign work.</p><label className="field">Declared length (1–16)<input id="length" type="number" min="1" max="16" defaultValue="4"/></label><label className="field">Candidate ID<input id="id" inputMode="numeric" defaultValue="143"/></label><button id="start" className="button button-light" onClick={evaluate} disabled={running}>Evaluate candidate</button> <button id="cancel" className="button button-quiet" onClick={cancel} disabled={!running}>Cancel</button><pre id="output" className="run-output" aria-live="polite">{output}</pre></section>
   </details>;
 }
 
