@@ -236,7 +236,7 @@ CampaignCoordinator::CampaignCoordinator(QUrl serverBaseUrl, QObject *parent,
         SubmissionReceipt receiptMessage;
         lastReceipt_ = receiptMessage.ParseFromArray(receipt.constData(), static_cast<int>(receipt.size()))
             ? QStringLiteral("Received %1 · submission %2 · job %3")
-                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::UTC).toLocalTime().toString(Qt::ISODate),
+                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::utc()).toLocalTime().toString(Qt::ISODate),
                      QString::fromStdString(receiptMessage.submission_id()), QString::fromStdString(receiptMessage.job_id()))
             : QStringLiteral("Server receipt saved.");
         clearAssignment(false);
@@ -325,8 +325,8 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
     activeJobId_ = QString::fromStdString(assignment.job_id());
     evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
     currentPrefix_ = QString::fromStdString(assignment.prefix());
-    leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), QTimeZone::UTC);
-    startedAt_ = QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC);
+    leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(assignment.lease().expires_at_ms()), QTimeZone::utc());
+    startedAt_ = QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::utc());
     solver_ = dependencies_.createSolver(i4917::CandidateRange{prefix, 0, i4917::kCandidateSuffixSize});
     if (!solver_) { updateStatus(QStringLiteral("error"), QStringLiteral("No compatible native solver backend is available.")); running_ = false; return; }
     requestId_.clear();
@@ -338,7 +338,7 @@ void CampaignCoordinator::onAssignment(const QByteArray &serializedAssignment) {
 
 void CampaignCoordinator::solveChunk() {
     if (!running_ || !solver_) { solverTimer_.stop(); return; }
-    if (QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC) >= leaseExpiresAt_) {
+    if (QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::utc()) >= leaseExpiresAt_) {
         solverTimer_.stop(); running_ = false; updateStatus(QStringLiteral("lease-expired"), QStringLiteral("This assignment expired before the range completed. It will not be submitted.")); return;
     }
     solver_->advance(solver_->preferredBatchSize());
@@ -401,7 +401,7 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         SubmissionReceipt receiptMessage;
         lastReceipt_ = receiptMessage.ParseFromArray(receiptBytes.constData(), static_cast<int>(receiptBytes.size()))
             ? QStringLiteral("Received %1 · submission %2 · job %3")
-                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::UTC).toLocalTime().toString(Qt::ISODate),
+                .arg(QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(receiptMessage.received_at_ms()), QTimeZone::utc()).toLocalTime().toString(Qt::ISODate),
                      QString::fromStdString(receiptMessage.submission_id()), QString::fromStdString(receiptMessage.job_id()))
             : QStringLiteral("Server receipt saved.");
     }
@@ -432,10 +432,10 @@ bool CampaignCoordinator::restoreCheckpoint(QString *error) {
         }
         currentPrefix_ = QString::fromStdString(assignment.prefix());
         evaluatorBuildId_ = QString::fromStdString(assignment.evaluator().build_id());
-        startedAt_ = work.startedAt > 0 ? QDateTime::fromMSecsSinceEpoch(work.startedAt, QTimeZone::UTC) : QDateTime{};
+        startedAt_ = work.startedAt > 0 ? QDateTime::fromMSecsSinceEpoch(work.startedAt, QTimeZone::utc()) : QDateTime{};
         progressClock_.start(); lastProgressMs_ = 0;
         lastProgressCandidates_ = solver_->progress().completedCandidates; candidatesPerSecond_ = 0;
-        leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(work.expiresAt, QTimeZone::UTC);
+        leaseExpiresAt_ = QDateTime::fromMSecsSinceEpoch(work.expiresAt, QTimeZone::utc());
         const auto identity = currentEvaluatorIdentity();
         if (assignment.evaluator().build_id() != identity.buildId.toStdString() ||
             assignment.evaluator().semantics_revision() != identity.semanticsRevision.toStdString()) {
@@ -521,9 +521,9 @@ QJsonObject CampaignCoordinator::status() const {
     if (solver_ && candidatesPerSecond_ > 0.0) {
         const double seconds = static_cast<double>(i4917::kCandidateSuffixSize - completed) / candidatesPerSecond_;
         object.insert(QStringLiteral("estimatedSecondsRemaining"), seconds);
-        object.insert(QStringLiteral("estimatedCompletion"), QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC).addMSecs(static_cast<qint64>(seconds * 1000.0)).toLocalTime().toString(Qt::ISODate));
+        object.insert(QStringLiteral("estimatedCompletion"), QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::utc()).addMSecs(static_cast<qint64>(seconds * 1000.0)).toLocalTime().toString(Qt::ISODate));
     }
-    if (startedAt_.isValid()) object.insert(QStringLiteral("elapsedSeconds"), startedAt_.secsTo(QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::UTC)));
+    if (startedAt_.isValid()) object.insert(QStringLiteral("elapsedSeconds"), startedAt_.secsTo(QDateTime::fromMSecsSinceEpoch(nowMs(), QTimeZone::utc())));
     return object;
 }
 
