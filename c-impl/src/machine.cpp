@@ -64,86 +64,66 @@ void i4917_init(i4917_state *s, const uint8_t *program, size_t length) {
         memcpy(s->memory, program, length);
 }
 
+namespace {
+
+/* The one general-purpose statement of what each instruction does. Callers must
+   pass a valid state. on_halt runs for HALT. on_output receives a printed value
+   and returns false to refuse it, which leaves the state unchanged and makes
+   this return false. The search has its own packed form for speed. */
+template <typename OnHalt, typename OnOutput>
+inline bool execute_instruction(uint8_t *memory, uint8_t &r0, uint8_t &r1, uint8_t &pc,
+                                OnHalt on_halt, OnOutput on_output) {
+    const uint8_t next = static_cast<uint8_t>((pc + 1U) & 15U);
+    const uint8_t after_operand = static_cast<uint8_t>((pc + 2U) & 15U);
+    const uint8_t operand = memory[next];
+    switch (memory[pc]) {
+    case 0: on_halt(); pc = next; break;
+    case 1: r0 = static_cast<uint8_t>((r0 + r1) & 15U); pc = next; break;
+    case 2: r0 = static_cast<uint8_t>((r0 + 16U - r1) & 15U); pc = next; break;
+    case 3: r0 = static_cast<uint8_t>((r0 + 1U) & 15U); pc = next; break;
+    case 4: r1 = static_cast<uint8_t>((r1 + 1U) & 15U); pc = next; break;
+    case 5: r0 = static_cast<uint8_t>((r0 - 1U) & 15U); pc = next; break;
+    case 6: r1 = static_cast<uint8_t>((r1 - 1U) & 15U); pc = next; break;
+    case 7: pc = next; break;
+    case 8:
+        if (!on_output(operand)) return false;
+        pc = after_operand;
+        break;
+    case 9: r0 = memory[operand]; pc = after_operand; break;
+    case 10: r1 = memory[operand]; pc = after_operand; break;
+    case 11: memory[operand] = r0; pc = after_operand; break;
+    case 12: memory[operand] = r1; pc = after_operand; break;
+    case 13: pc = operand; break;
+    case 14: pc = r0 == 0 ? operand : after_operand; break;
+    case 15: pc = r0 != 0 ? operand : after_operand; break;
+    default: break;
+    }
+    return true;
+}
+
+// Adds the characters that printing value takes, or returns false on overflow.
+inline bool add_output(uint64_t &characters, uint8_t value) {
+    const uint64_t width = value < 10U ? 1U : 2U;
+    if (characters > UINT64_MAX - width) return false;
+    characters += width;
+    return true;
+}
+
+} // namespace
+
 i4917_error i4917_step(i4917_state *s, i4917_event *event) {
     if (!i4917_state_valid(s) || event == NULL)
         return I4917_INVALID_STATE;
     *event = {};
-    const uint8_t pc = s->pc;
-    const uint8_t op = s->memory[pc];
-    const uint8_t operand_pc = (uint8_t)((pc + 1u) & 15u);
-    const uint8_t after_operand = (uint8_t)((pc + 2u) & 15u);
-    const uint8_t operand = s->memory[operand_pc];
-    const uint8_t target = s->memory[operand];
-    const uint8_t next = (uint8_t)((pc + 1u) & 15u);
-    switch (op) {
-    case 0:
-        s->pc = next;
-        event->halted = true;
-        break;
-    case 1:
-        s->r0 = (uint8_t)((s->r0 + s->r1) & 15u);
-        s->pc = next;
-        break;
-    case 2:
-        s->r0 = (uint8_t)((s->r0 + 16u - s->r1) & 15u);
-        s->pc = next;
-        break;
-    case 3:
-        s->r0 = (uint8_t)((s->r0 + 1u) & 15u);
-        s->pc = next;
-        break;
-    case 4:
-        s->r1 = (uint8_t)((s->r1 + 1u) & 15u);
-        s->pc = next;
-        break;
-    case 5:
-        s->r0 = (uint8_t)((s->r0 - 1u) & 15u);
-        s->pc = next;
-        break;
-    case 6:
-        s->r1 = (uint8_t)((s->r1 - 1u) & 15u);
-        s->pc = next;
-        break;
-    case 7:
-        s->pc = next;
-        break;
-    case 8:
-        if (s->output_characters > UINT64_MAX - (operand < 10 ? 1u : 2u))
-            return I4917_OVERFLOW;
-        s->output_characters += operand < 10 ? 1u : 2u;
-        s->pc = after_operand;
-        event->emitted = true;
-        event->value = operand;
-        break;
-    case 9:
-        s->r0 = target;
-        s->pc = after_operand;
-        break;
-    case 10:
-        s->r1 = target;
-        s->pc = after_operand;
-        break;
-    case 11:
-        s->memory[operand] = s->r0;
-        s->pc = after_operand;
-        break;
-    case 12:
-        s->memory[operand] = s->r1;
-        s->pc = after_operand;
-        break;
-    case 13:
-        s->pc = operand;
-        break;
-    case 14:
-        s->pc = s->r0 == 0 ? operand : after_operand;
-        break;
-    case 15:
-        s->pc = s->r0 != 0 ? operand : after_operand;
-        break;
-    default:
-        return I4917_INVALID_STATE;
-    }
-    return I4917_OK;
+    const bool executed = execute_instruction(
+        s->memory, s->r0, s->r1, s->pc, [event] { event->halted = true; },
+        [s, event](uint8_t value) {
+            if (!add_output(s->output_characters, value)) return false;
+            event->emitted = true;
+            event->value = value;
+            return true;
+        });
+    return executed ? I4917_OK : I4917_OVERFLOW;
 }
 
 static bool same_execution(const i4917_state *a, const i4917_state *b) {
@@ -180,37 +160,10 @@ i4917_run_result i4917_run_bounded(const i4917_state *initial, uint64_t limit) {
     uint64_t output = 0;
     uint64_t steps = 0;
     while (steps < limit) {
-        const uint8_t op = s.memory[pc];
-        const uint8_t operand_pc = static_cast<uint8_t>((pc + 1U) & 15U);
-        const uint8_t after_operand = static_cast<uint8_t>((pc + 2U) & 15U);
-        const uint8_t operand = s.memory[operand_pc];
-        const uint8_t next = operand_pc;
         bool halted = false;
-        switch (op) {
-        case 0: pc = next; halted = true; break;
-        case 1: r0 = static_cast<uint8_t>((r0 + r1) & 15U); pc = next; break;
-        case 2: r0 = static_cast<uint8_t>((r0 + 16U - r1) & 15U); pc = next; break;
-        case 3: r0 = static_cast<uint8_t>((r0 + 1U) & 15U); pc = next; break;
-        case 4: r1 = static_cast<uint8_t>((r1 + 1U) & 15U); pc = next; break;
-        case 5: r0 = static_cast<uint8_t>((r0 - 1U) & 15U); pc = next; break;
-        case 6: r1 = static_cast<uint8_t>((r1 - 1U) & 15U); pc = next; break;
-        case 7: pc = next; break;
-        case 8: {
-            const uint64_t amount = operand < 10 ? 1U : 2U;
-            if (output > UINT64_MAX - amount) {
-                s.r0 = r0; s.r1 = r1; s.pc = pc; s.output_characters = output;
-                return result(s, steps, 0, I4917_RUN_ERROR);
-            }
-            output += amount; pc = after_operand; break;
-        }
-        case 9: r0 = s.memory[operand]; pc = after_operand; break;
-        case 10: r1 = s.memory[operand]; pc = after_operand; break;
-        case 11: s.memory[operand] = r0; pc = after_operand; break;
-        case 12: s.memory[operand] = r1; pc = after_operand; break;
-        case 13: pc = operand; break;
-        case 14: pc = r0 == 0 ? operand : after_operand; break;
-        case 15: pc = r0 != 0 ? operand : after_operand; break;
-        default:
+        if (!execute_instruction(
+                s.memory, r0, r1, pc, [&halted] { halted = true; },
+                [&output](uint8_t value) { return add_output(output, value); })) {
             s.r0 = r0; s.r1 = r1; s.pc = pc; s.output_characters = output;
             return result(s, steps, 0, I4917_RUN_ERROR);
         }
@@ -227,27 +180,7 @@ i4917_run_result i4917_run_bounded(const i4917_state *initial, uint64_t limit) {
 /* Detector states ignore output: speculative steps must not overflow before
    the actual execution does. Public stepping still validates every state. */
 static void advance_execution(i4917_state *s) {
-    const uint8_t pc = s->pc;
-    const uint8_t next = static_cast<uint8_t>((pc + 1U) & 15U);
-    const uint8_t after_operand = static_cast<uint8_t>((pc + 2U) & 15U);
-    switch (s->memory[pc]) {
-    case 0: s->pc = next; break;
-    case 1: s->r0 = static_cast<uint8_t>((s->r0 + s->r1) & 15U); s->pc = next; break;
-    case 2: s->r0 = static_cast<uint8_t>((s->r0 + 16U - s->r1) & 15U); s->pc = next; break;
-    case 3: s->r0 = static_cast<uint8_t>((s->r0 + 1U) & 15U); s->pc = next; break;
-    case 4: s->r1 = static_cast<uint8_t>((s->r1 + 1U) & 15U); s->pc = next; break;
-    case 5: s->r0 = static_cast<uint8_t>((s->r0 - 1U) & 15U); s->pc = next; break;
-    case 6: s->r1 = static_cast<uint8_t>((s->r1 - 1U) & 15U); s->pc = next; break;
-    case 7: s->pc = next; break;
-    case 8: s->pc = after_operand; break;
-    case 9: s->r0 = s->memory[s->memory[next]]; s->pc = after_operand; break;
-    case 10: s->r1 = s->memory[s->memory[next]]; s->pc = after_operand; break;
-    case 11: s->memory[s->memory[next]] = s->r0; s->pc = after_operand; break;
-    case 12: s->memory[s->memory[next]] = s->r1; s->pc = after_operand; break;
-    case 13: s->pc = s->memory[next]; break;
-    case 14: s->pc = s->r0 == 0 ? s->memory[next] : after_operand; break;
-    case 15: s->pc = s->r0 != 0 ? s->memory[next] : after_operand; break;
-    }
+    execute_instruction(s->memory, s->r0, s->r1, s->pc, [] {}, [](uint8_t) { return true; });
 }
 
 static i4917_run_result replay_execution(const i4917_state &initial, uint64_t limit,
