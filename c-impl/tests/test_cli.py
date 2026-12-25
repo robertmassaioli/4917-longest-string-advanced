@@ -3,7 +3,10 @@
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
+
+CASES = Path(__file__).resolve().parents[2] / "spec" / "cases"
 
 
 def main():
@@ -54,6 +57,19 @@ def main():
     )
     default_limit = succeeds("run", "--program", "13,0", "--json")
     assert '"steps":"10000"' in default_limit
+
+    # The example programs in spec/cases, which the Haskell tests also run.
+    rows = [line.split() for line in (CASES / "results.txt").read_text().splitlines()
+            if line.strip() and not line.startswith("#")]
+    assert sorted(row[0] for row in rows) == sorted(path.name for path in CASES.glob("*.csv"))
+    for name, limit, *expected in rows:
+        got = json.loads(succeeds("run", "--program", (CASES / name).read_text().strip(),
+                                  "--max-steps", limit, "--json"))
+        actual = [got["termination"], got["steps"],
+                  ",".join(map(str, got["output_values"])) or "-",
+                  ",".join(map(str, got["memory"])),
+                  str(got["r0"]), str(got["r1"]), str(got["pc"]), got["output_characters"]]
+        assert actual == expected, (name, actual, expected)
 
     # Without a limit, a trace runs to HALT or the first repeated state. This
     # length-16 program needs more steps than the default limit for `run`.

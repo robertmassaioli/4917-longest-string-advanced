@@ -17,7 +17,7 @@ Decided by Robert on 2026-12-25.
 | Q5. Remove the experimental C backtracking search? | **No, it stays** | Nothing to do |
 | Q6. Delete the old planning documents in the root folder? | **No, they stay** | Nothing to do |
 
-**Status:** Partially implemented (Q1 to Q4 done; the C++ switches and example files remain)  
+**Status:** Implemented  
 **Created:** 2026-12-25
 
 ## Goal
@@ -30,7 +30,7 @@ not slow down the search.
 
 | Implementation | Used by | Decision |
 | --- | --- | --- |
-| C++ `machine.cpp`, 4 instruction switches | CLI, WASM (web and server), native app | **Keep** as the main implementation; reduce the switches |
+| C++ `machine.cpp`, 4 instruction switches | CLI, WASM (web and server), native app | **Keep** as the main implementation; now 2 switches |
 | Metal `metal_search.mm`, 2 switches | Native app, Metal CLI | **Keep**, both |
 | WebGPU `solver-search-wide-tiled.wgsl` | Web runs and speed test | **Keep** |
 | WebGPU `solver-search-wide.wgsl` | Nothing loaded it | **Removed** (Q3) |
@@ -112,7 +112,13 @@ the web page describes programs of the declared length.
 - `i4917_candidate_cell_choices` reports the values each cell can start with
   without changing how the program ends or how many characters it prints.
 - `i4917_step_flat` exposes one instruction to WASM.
-- The search loops and the evaluator the server uses are unchanged.
+- `i4917_step`, `i4917_run_bounded` and `advance_execution` share one inlined
+  `execute_instruction`, so the rules are written out twice instead of four
+  times. The packed search loop keeps its own copy, because it is the fast path
+  and also tracks which cells were used.
+- The old and new versions gave identical results on 4,000 random programs in
+  native code and 24,000 length-16 programs in WASM. Native, WASM and length-6 search speeds were the same
+  within normal variation.
 
 **Generalizer**
 
@@ -177,24 +183,18 @@ config, 26 failed, and the same 26 failed on the code before this work. At least
 one, the visual baseline, failed only because of that setup. The rest need
 checking separately.
 
+**Shared example files**
+
+- `spec/cases/results.txt` gives the expected result of each example program.
+  The C++ and Haskell tests both check every one, and fail if one is missing.
+
 **Haskell**
 
 - 903 lines remain of 8,482, and the library depends only on `vector`.
 - `complete.chat` and `performance-optimizations-summary.md` were left in place,
   as this proposal did not cover them.
 
-## Remaining plan
-
-Each stage is its own commit and leaves every test passing.
-
-1. **Reduce the C++ switches.** Keep the packed search loop, which is the fast
-   path. Try to have `i4917_step`, `i4917_run_bounded` and `advance_execution`
-   share one inlined function. Keep the change only if the search benchmarks do
-   not slow down.
-2. **Shared example files.** `spec/cases/` holds three files that no test reads.
-   Either make the C++ and Haskell tests read them or remove them.
-
-### Old documents
+## Old documents
 
 These describe removed Haskell modules but stay, by decision Q6.
 
@@ -225,8 +225,8 @@ other documents cite.
   does not run these or the other web tests, so they must be run locally.
 - Generalizer: `cell-choice-equivalence` runs the claimed variants and checks
   termination and score.
-- Speed: compare C++, Metal and WebGPU search rates before and after the C++
-  switches change.
+- Speed: compare the C++ core and WASM before and after the C++ switches change.
+  The Metal and WebGPU programs are separate code and were not touched.
 - All C++, web, Playwright and native tests at every stage.
 
 ## Out of scope

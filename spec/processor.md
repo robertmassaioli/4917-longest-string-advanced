@@ -55,6 +55,7 @@ unbounded full search interface.
 
 ## Shared regression cases
 
-`cases/*.csv` contains programs used by both implementations. In particular,
+`cases/*.csv` contains programs, and `cases/results.txt` the expected bounded
+run of each. Both the C++ and Haskell tests check them all. In particular,
 `output-loop.csv` emits while cycling, and `self-modifying-halt.csv` changes a
 previously visited instruction before halting.

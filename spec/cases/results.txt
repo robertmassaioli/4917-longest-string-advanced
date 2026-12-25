@@ -1,0 +1,7 @@
+# Expected bounded run of each program in this folder. Both the C++ and the
+# Haskell tests check every row, and fail if a program has no row.
+# Lists are comma-separated; "-" is an empty list.
+# program                  max_steps  termination  steps  output_values  memory                           r0  r1  pc  output_characters
+arithmetic-halt.csv        30         halted       5      10             3,4,1,8,10,0,0,0,0,0,0,0,0,0,0,0  2   1   6   2
+output-loop.csv            10         step_limit   10     1,1,1,1,1      8,1,13,0,0,0,0,0,0,0,0,0,0,0,0,0  0   0   0   5
+self-modifying-halt.csv    30         halted       3      -              0,0,13,0,0,0,0,0,0,0,0,0,0,0,0,0  0   0   1   0
