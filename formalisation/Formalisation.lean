@@ -32,5 +32,6 @@ import Formalisation.ModularLoop
 import Formalisation.LaneSchedule
 import Formalisation.UnusedSuffix
 import Formalisation.SuffixIndependence
+import Formalisation.CellChoices
 
 /-! Public imports for the Lean 4917 formalisation. -/

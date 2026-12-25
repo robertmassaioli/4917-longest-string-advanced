@@ -49,6 +49,40 @@ equivalence relation and needs its own proof.
 These results are in `Formalisation/UnusedSuffix.lean` and are checked by
 `lake build`.
 
+## The general rule used by the generalizer
+
+`Formalisation/CellChoices.lean` models `i4917_candidate_cell_choices`
+(`c-impl/src/machine.cpp`), the rule behind the web page's Generalize view, and
+proves it for every program and every combination of allowed values:
+
+- `halting_sound`: if the program halts, every variant halts after the same
+  number of steps and prints the same number of characters.
+- `looping_sound`: if the program loops, no variant ever halts.
+
+Each idea in the rule has its own theorem:
+
+| Idea | Theorem |
+| --- | --- |
+| A cell that is never read can hold anything | `unread_free` |
+| So can a cell that is overwritten before it is read | `overwritten_unused` |
+| So can a cell only loaded into a register that is never used | `unused_load_free` |
+| A cell that is only printed can hold any value with as many digits | `printed_choices`, `printed_same_class` |
+| Which opcodes can replace each other when R0 or R1 is never used | `swappable_opcodes` |
+| Swapping one-cell operations changes nothing that matters | `oneCell_step` |
+| Swapping LOAD R0 and LOAD R1 changes nothing that matters | `twoCell_step` |
+| A register the analysis reports as unused cannot affect the run, even though ADD and SUB mix R1 into R0 and LOAD R0 clears that | `unused_r0_irrelevant`, `unused_r1_irrelevant` |
+| Cells read as data stay the same | `data_same` |
+| Every instruction keeps the original and the variant in step | `step_related` |
+| Allowed values can be combined | `halting_sound`, `looping_sound` |
+| A loop needs two laps of analysis, and two are enough | `two_laps_suffice`, `one_lap_is_not_enough` |
+
+**What is not proved.** The theorems are about the Lean model, not the C++
+code. For a loop they assume that the analysis runs for two laps after a
+repeated state. The C++ does this because its evaluator goes round once more
+after detecting the repeat, but that was checked by reading the code. The
+`cell-choice-equivalence` test checks the C++ itself. For loops, the variant is
+only proved never to halt; what it prints may differ.
+
 ## Counterexample found in the Haskell generalizer
 
 The Haskell output for the all-zero seed allowed entry opcodes
@@ -67,31 +101,11 @@ It executes LOAD R0 from address 0, then reaches OUTPUT 15. The seed
 output and for output-character score. See theorem
 `historicalHaskellPattern_unsound` in `Formalisation/UnusedSuffix.lean`.
 
-The Haskell generalizer has since been removed (proposal 050). Its replacement,
-`i4917_candidate_cell_choices` in `c-impl/src/machine.cpp`, is more
-permissive than the rules described here, and these proofs do not cover it:
-
-- Loading R0 clears the record that R0 includes R1. The flag proved here is
-  sticky.
-- ADD and SUB count as writing only R0, not both registers.
-- Any cell that is executed, and otherwise only loaded into an unused register,
-  can change opcode, not just the proved `[9 or 10, 0, 8, 10..15, 0, …]` shape.
-- Output ranges also apply to cells loaded into an unused register, and to
-  programs that cycle.
-
-Its evidence is the `cell-choice-equivalence` test, which runs the variants it
-allows, not a proof. The rest of this section describes the Haskell version, which filters dead-register substitutions by both the
-registers proven dead by the whole-run analysis and the original instruction
-width. It allows one-cell silent opcodes 1–7 and two-cell LOAD opcodes 9–10
-only when their register effects are dead. A register value used only in a
-combination is considered dead when the resulting R0 is never consumed. The
-mixed code/data exception is currently limited to the proved entry shape
-`[9 or 10, 0, 8, 10..15, 0, …]`; other mixed-use cells stay fixed. This allows
-the observed `9` ↔ `10` swap and the one-cell NOP substitution while
-preventing the demonstrated one-cell-to-two-cell substitution and changes to
-live registers. The Lean results certify the documented execution shapes;
-they do not yet prove every trace-based wildcard or substitution the Haskell
-generalizer can produce. Those still need universal soundness checks.
+The Haskell generalizer has since been removed (proposal 050) and replaced by
+the rule proved above. It had a second fault: it let a printed cell take any
+digit even when the same value also decided a jump. `printed_and_used_is_fixed`
+shows this for `[9, 3, 8, 0, 15]`. The old tracking of R1 is still described by
+`Formalisation/R1Consumption.lean`.
 
 ## Rules for future generalizer changes
 
@@ -120,7 +134,7 @@ generalizer can produce. Those still need universal soundness checks.
 
 ## Current limits
 
-The Lean code proves the rules above and the concrete Haskell counterexample.
-It does not yet prove a general trace-footprint algorithm, symbolic register
-analysis, loop generalisation, or soundness of every pattern produced by the
-Haskell implementation. Those require further proof-producing rules.
+The general rule looks at how one program runs, so it only allows changes that
+keep every step in line with the original. It does not find variants that work
+for other reasons, such as two different values that happen to reach the same
+branch.

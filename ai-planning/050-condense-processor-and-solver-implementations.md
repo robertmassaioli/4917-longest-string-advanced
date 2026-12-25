@@ -121,6 +121,10 @@ makes the program loop. The new rule tracks how each starting value is used.
 
 - Its test runs the allowed variants, alone and combined, for every program up
   to length 4 and 96,000 longer random ones.
+- Lean proves the rule for every program and every combination of allowed
+  values, with a theorem for each idea; see
+  [`GENERALISATION_SOUNDNESS.md`](../formalisation/GENERALISATION_SOUNDNESS.md).
+  The Lean model and the C++ gave the same choices on 12,000 random programs.
 - It was compared with Haskell on 125,536 programs. Every single-cell choice
   that only Haskell allowed came from its output-digit rule. When run, 1,185 of
   those values gave a different result and 3,449 did not. The 3,449 are cells

@@ -203,8 +203,8 @@ with HALT changes the program's output when execution starts at the pair.
 
 This supports adding commutation-aware grouping to the generalization
 algorithm, but it does not justify freely reordering bytes in a candidate
-program. The current `generalize` command traces one concrete program and
-wildcards unused or generalized cells; it does not compare programs modulo
+program. The current generalizer traces one concrete program and finds the
+other values each cell could hold; it does not compare programs modulo
 instruction order. A safe extension would canonicalize *decoded adjacent
 instruction effects* only when a certificate applies and the control-flow
 analysis establishes that both execute consecutively, no jump enters the
@@ -214,6 +214,10 @@ operand blocks, with operand references and jump targets accounted for. The
 new Lean module verifies the local effect rules, not this whole-program
 control-flow side condition, so a generalizer should not yet use
 these lemmas to merge arbitrary programs or prune search branches.
+
+`Formalisation/CellChoices.lean` proves that generalizer sound for every program,
+with one theorem for each idea it uses. See
+[`GENERALISATION_SOUNDNESS.md`](GENERALISATION_SOUNDNESS.md).
 
 ## Maximum-output proof work
 

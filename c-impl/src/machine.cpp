@@ -745,7 +745,7 @@ extern "C" bool i4917_candidate_cell_choices(uint32_t length, uint32_t id_low, u
 
     uint16_t accessed = 0;
     uint16_t output_only = 0;
-    // The traced form is needed because it follows a cycle all the way round.
+    // The traced form is needed because it follows a cycle for two laps.
     const i4917_run_result run = i4917_detail::run_search_aggregate_candidate_with_accesses(
         candidate_id, length, accessed, output_only);
     for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
@@ -753,8 +753,10 @@ extern "C" bool i4917_candidate_cell_choices(uint32_t length, uint32_t id_low, u
     if (run.termination != I4917_HALTED && run.termination != I4917_CYCLE)
         return true;
 
-    // A cycle result covers the lead-in and at least one whole cycle, so these
-    // steps include every use the program will ever make of an initial value.
+    // For a cycle, the traced form goes round once more after it finds the repeat,
+    // so these steps cover two laps. One is not enough: R1 can be added to R0 late
+    // in the first lap and used early in the second. The rule is proved in
+    // formalisation/Formalisation/CellChoices.lean.
     i4917_state state;
     i4917_init(&state, program.data(), program.size());
     const InitialValueUse use = trace_initial_value_use(state, run.steps);

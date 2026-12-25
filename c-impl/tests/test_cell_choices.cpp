@@ -93,6 +93,9 @@ int main() {
     expect_choices({1, 9, 4, 8, 0, 0}, 4, 0x03ff, "output cell also loaded into an unused register");
     expect_choices({9, 0, 8, 12, 0}, 0, 0x0600, "opcode loaded only into an unused register");
 
+    // R1 is added to R0 late in the first lap and decides a jump early in the second.
+    expect_choices({7, 7, 7, 7, 7, 7, 7, 15, 12, 1, 13, 7, 0}, 0, 1U << 7U, "R1 used on the second lap");
+
     std::mt19937_64 random(0x4917);
     for (uint32_t length = 1; length <= 4U; ++length)
         for (uint64_t id = 0; id < uint64_t{1} << (4U * length); ++id)
