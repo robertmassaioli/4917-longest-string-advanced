@@ -1,6 +1,6 @@
 # Explaining the length-5 winners
 
-Exhaustive enumeration found 72 length-5 programs tied for the best score: 62 output characters. Running the built `4917-cli generalize` command on each winner confirms that every one halts after 125 steps and that the 72 programs fall into 12 emitted patterns, with six winners per pattern.
+Exhaustive enumeration found 72 length-5 programs tied for the best score: 62 output characters. Generalizing each winner confirms that every one halts after 125 steps and that the 72 programs fall into 12 emitted patterns, with six winners per pattern.
 
 The 12 patterns have a simple shape: three placements of `PRINT`, crossed with the two choices for updating R1 (`INC_R1` or `DEC_R1`) and the two choices for combining R1 into R0 (`ADD` or `SUB`). Each pattern leaves the `PRINT` operand as `AnyOf 10–15`. Those six operand values are the six winners in that group.
 

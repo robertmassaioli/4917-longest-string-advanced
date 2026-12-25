@@ -4,7 +4,7 @@
 
 The length-8 domain is all `16^8 = 4,294,967,296` vectors over nibble values 0–15. Each vector is loaded at cells 0–7 and zero-padded through cell 15. Only halted candidates count toward the score; cyclic candidates are ineligible. The score is the number of decimal characters emitted, so printing a value from 10 through 15 contributes two characters.
 
-The exhaustive C++ enumeration used the same `i4917_detail::run_search_program` core as the production search. It completed the full domain with zero errors. Every tied winner was then passed once to the Haskell CLI's `generalize` command. The resulting patterns below group winners by exact emitted wildcard pattern.
+The exhaustive C++ enumeration used the same `i4917_detail::run_search_program` core as the production search. It completed the full domain with zero errors. Every tied winner was then passed once to the Haskell CLI's `generalize` command, since replaced by the web app's Generalize page. The resulting patterns below group winners by exact emitted wildcard pattern.
 
 | Length | Candidates | Halted | Cycled | Errors | Best characters | Tied winners |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -18,9 +18,9 @@ All 102 winners use both registers, and `generalize` reports that R0 contains an
 
 The 16 six-winner patterns share a print operand `x` at the indicated PRINT instruction, where `x` ranges over 10–15. That preserves two characters per print and therefore preserves the 482-character score, while changing the emitted text. The loop/control structure also varies: patterns include ADD/SUB updates to R0, increments or decrements of either register, and JZ/JNZ loop tests. In the six singleton patterns, the output operand is fixed as part of the control-flow arrangement, including JMP/JZ/JNZ alternatives. Their patterns cannot be merged with the 16 six-winner classes merely because the scores agree.
 
-## What the Haskell step traces show
+## What the step traces show
 
-I ran the Haskell CLI `trace` command on **all 102 winning length-8 programs listed here**. Each trace halted, printed 241 values, and reported 482 output characters. The full candidate space of 4,294,967,296 programs was screened by the exhaustive C++ search above; the step-by-step Haskell audit covers every winner, not every losing candidate. The longest trace took 1,897 steps, so `--max-steps 10000` covered them all.
+I ran the Haskell CLI `trace` command, since replaced by `4917-cpp trace`, on **all 102 winning length-8 programs listed here**. Each trace halted, printed 241 values, and reported 482 output characters. The full candidate space of 4,294,967,296 programs was screened by the exhaustive C++ search above; the step-by-step Haskell audit covers every winner, not every losing candidate. The longest trace took 1,897 steps, so `--max-steps 10000` covered them all.
 
 The traces fall into four execution-cost classes. They all print 241 times; the different step totals come from how often a conditional branch takes an extra instruction or a two-instruction detour.
 

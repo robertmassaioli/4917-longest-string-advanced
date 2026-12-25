@@ -67,7 +67,10 @@ It executes LOAD R0 from address 0, then reaches OUTPUT 15. The seed
 output and for output-character score. See theorem
 `historicalHaskellPattern_unsound` in `Formalisation/UnusedSuffix.lean`.
 
-The Haskell generalizer now filters dead-register substitutions by both the
+The Haskell generalizer has since been removed (proposal 050). Its replacement,
+`i4917_candidate_cell_choices` in `c-impl/src/machine.cpp`, keeps the width and
+register filters described here and is tested by running the variants it
+allows. The rest of this section describes the Haskell version, which filters dead-register substitutions by both the
 registers proven dead by the whole-run analysis and the original instruction
 width. It allows one-cell silent opcodes 1–7 and two-cell LOAD opcodes 9–10
 only when their register effects are dead. A register value used only in a

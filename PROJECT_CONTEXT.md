@@ -66,15 +66,13 @@ The 4917 supports 16 instructions, divided into single and two-byte operations:
 - Goal: Find the program of given length that outputs the most characters
 
 ## Implementation Architecture
-This project uses a **Haskell implementation** with advanced optimizations:
 
-### Core Features:
-- **Persistent memoization/caching**: Results cached across runs
-- **Pattern analysis and detection**: Recognizes execution patterns
-- **Advanced loop/halt detection**: Optimizes program filtering
-- **Execution tracing**: Detailed debugging and analysis
-- **Search strategies**: Multiple algorithms for efficient exploration
-- **Performance optimization**: Significantly faster than naive brute force
+- **C++ core (`c-impl/`)**: the main implementation. The CLI, the WASM build used
+  by the web app and server, and the native app all compile it.
+- **Metal and WebGPU searches**: GPU versions of the rules, kept separate for speed.
+- **Haskell processor (`haskell-impl/`)**: a small, independent copy used only to
+  check the C++ results.
+- **Lean model (`formalisation/`)**: proofs about the machine and its programs.
 
 ## Search Space Complexity
 - **Length N programs**: 16^N possible combinations
@@ -91,50 +89,13 @@ This project uses a **Haskell implementation** with advanced optimizations:
 - **Length 15**: ~1.15 quintillion programs
 - **Length 16**: ~18.4 quintillion programs
 
-## Key Components
-
-### Core Modules:
-- **Processor**: 4917 CPU emulator with optimized execution
-- **BruteForceSearch**: Exhaustive program testing with advanced filtering
-- **ExecutionTracing**: Detailed execution analysis and debugging
-- **PatternCache**: Persistent memoization system for performance
-- **AdvancedPatternCache**: Enhanced caching with pattern recognition
-- **Commands**: CLI interface for search, benchmarking, and testing
-
-### Available Commands:
-- `search --length N`: Find longest output programs for length N
-- `cache-demo`: Demonstrate caching performance benefits
-- `benchmark`: Performance testing across different program lengths
-- `test`: Run comprehensive test suite
-
 ## Building and Running
 
-### Build System:
-This project uses **Haskell Stack** for dependency management and building:
+See `README.markdown` for the main commands and `c-impl/README.md` for all of them.
+`4917-cpp` provides `run`, `trace`, `search`, `dataset` and `step`.
 
-```bash
-# Build the project
-stack build
-
-# Run commands
-stack exec cli4917 -- <command> <options>
-```
-
-### Execution Safety:
-**Important for macOS users**: Use `gtimeout` to prevent system unresponsiveness during long-running searches:
-
-```bash
-# Install gtimeout via homebrew if not available
-brew install coreutils
-
-# Run with timeout (example: 2 minute timeout)
-gtimeout 120 stack exec cli4917 -- search --length 8
-
-# For other platforms, use regular timeout
-timeout 120 stack exec cli4917 -- search --length 8
-```
-
-This is especially important for longer program lengths (7+) where search times can become extremely long or potentially infinite due to the exponential search space.
+Exhaustive searches grow by a factor of 16 for each extra nibble, so expect long
+runs from length 8 upwards.
 
 ## Why This Matters
 This is a **computational exploration project** that:

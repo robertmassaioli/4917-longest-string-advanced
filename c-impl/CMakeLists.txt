@@ -203,7 +203,7 @@ endif()
 
 if(I4917_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
   foreach(target 4917_core 4917-cpp 4917-replay-worker 4917-metal-search 4917-tests
-                 4917-search-aggregate-tests 4917-range-search-tests 4917-bench 4917-google-bench)
+                 4917-search-aggregate-tests 4917-range-search-tests 4917-cell-choice-tests 4917-bench 4917-google-bench)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       if(NOT target STREQUAL "4917_core")

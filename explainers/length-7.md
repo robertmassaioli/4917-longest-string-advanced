@@ -6,7 +6,7 @@ The exhaustive search considers all `16^7 = 268,435,456` seven-nibble vectors. E
 
 Length 7 has 26 tied winners, each emitting 172 characters. The search summary reports 243,947,408 halts and 24,488,048 cycles, with no errors. The source traces show that each winner emits 86 values, all two-character decimal values, then halts.
 
-The exact programs below are grouped by the pattern emitted by `4917-cli generalize`. In the families with `k`, each listed winner uses one value from 10 through 15. The CLI generalizes that PRINT operand to `AnyOf [10-15]`; this preserves the character count, but the emitted text changes with the chosen value.
+The exact programs below are grouped by their generalized pattern, which the web app's Generalize page also shows (declared length 16). In the families with `k`, each listed winner uses one value from 10 through 15. Generalizing turns that PRINT operand into `AnyOf [10-15]`; this preserves the character count, but the emitted text changes with the chosen value.
 
 ## Generalized pattern groups
 
@@ -19,7 +19,7 @@ The exact programs below are grouped by the pattern emitted by `4917-cli general
 | 15, 17, 19, 21, 23, 25 | `[8,k,1,14,4,1,15]`, `k = 10…15` | `[PRINT, k (PRINT operand), ADD, JZ, INC_R1, ADD, JNZ, HALT, HALT, *,*,*,*,*,*,*]` |
 | 16, 18, 20, 22, 24, 26 | `[8,k,2,14,4,2,15]`, `k = 10…15` | `[PRINT, k (PRINT operand), SUB, JZ, INC_R1, SUB, JNZ, HALT, HALT, *,*,*,*,*,*,*]` |
 
-Each list gives cells 0–15 in order. `*` means the CLI marks a cell as unused and accepts any nibble there. In the four families, `k` is a PRINT operand and the CLI marks it `AnyOf`: any value from 10 through 15 prints two characters. The names `JZ`, `JNZ`, `JMP`, and `PRINT` denote the opcodes stored in their cells; their following cells hold operands. Some cells serve both roles: for example, cell 2 is the JZ target operand and the INC_R1 instruction in the two special variants. The branch targets shown in parentheses are operand values, not additional memory cells.
+Each list gives cells 0–15 in order. `*` means a cell is unused and accepts any nibble. In the four families, `k` is a PRINT operand marked `AnyOf`: any value from 10 through 15 prints two characters. The names `JZ`, `JNZ`, `JMP`, and `PRINT` denote the opcodes stored in their cells; their following cells hold operands. Some cells serve both roles: for example, cell 2 is the JZ target operand and the INC_R1 instruction in the two special variants. The branch targets shown in parentheses are operand values, not additional memory cells.
 
 The two middle variants remain separate generalized patterns. Their differing cell 4 is a different opcode (`JMP` versus `JZ`), so `generalize` does not combine them. All 26 winners appear in the table.
 

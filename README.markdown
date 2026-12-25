@@ -6,201 +6,46 @@ This project finds the **longest possible output string** that can be generated 
 
 ## Quick Start
 
-Build and run the Haskell implementation:
-
-```bash
-cd haskell-impl
-stack build
-stack exec 4917-cli -- --help
-```
-
-The performance-oriented C++ peer is built separately with CMake:
+The main implementation is the C++ core in `c-impl/`. Its CLI runs, traces and
+searches programs:
 
 ```bash
 cd c-impl
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
-./build/make-release/4917-cpp run --program 3,4,1,8,10,0 --json
+./build/make-release/4917-cpp run --program 3,4,1,8,10,0
+./build/make-release/4917-cpp trace --program 3,4,1,8,10,0
+./build/make-release/4917-cpp search --length 5
 ```
 
-The shared processor contract and semantic differences are documented in
-[`spec/processor.md`](spec/processor.md). See [`c-impl/README.md`](c-impl/README.md)
-for C commands, tests, differential checks, benchmarks, and sanitizer builds.
+See [`c-impl/README.md`](c-impl/README.md) for every command, the Metal search,
+differential checks, benchmarks and sanitizer builds. The processor contract is
+documented in [`spec/processor.md`](spec/processor.md).
 
-## Building and Running
+The web app in `web/` runs the same C++ core through WASM. Its Program emulator
+page steps through a program, and its Generalize page shows which cells can
+change without affecting the result.
 
-### Build Commands
+## Haskell check
 
-```bash
-# Build everything (library, executable, tests, benchmarks)
-stack build
-
-# Build with optimizations
-stack build --ghc-options -O2
-
-# Build only the library
-stack build cli4917:lib
-
-# Build only the executable
-stack build cli4917:exe
-
-# Build only tests
-stack build cli4917:test
-
-# Build only benchmarks
-stack build cli4917:bench
-```
-
-### Available CLI Commands
-
-The main CLI provides several commands for different use cases:
+`haskell-impl/` holds a small, separately written processor. It exists to catch
+mistakes in the C++ rules, which every other CPU build shares:
 
 ```bash
-# Show all available commands
-stack exec 4917-cli -- --help
-
-# Search for optimal programs
-stack exec 4917-cli -- search --length 3                    # Length 3 programs
-stack exec 4917-cli -- search --length 6 --verbose          # Length 6 with detailed output
-stack exec 4917-cli -- search --length 4 --fresh            # Clear cache before search
-
-# Demonstrate caching performance
-stack exec 4917-cli -- cache-demo                           # Default length 3
-stack exec 4917-cli -- cache-demo --length 4 --verbose      # Length 4 with details
-stack exec 4917-cli -- cache-demo --fresh                   # Start with fresh cache
-
-# Run performance benchmarks (legacy CLI)
-stack exec 4917-cli -- benchmark                            # Quick benchmarks
-stack exec 4917-cli -- benchmark --all --verbose            # All benchmarks with details
-
-# Run demonstrations
-stack exec 4917-cli -- demo                                 # Demo lengths 1-6
-stack exec 4917-cli -- demo --length 4 --verbose            # Demo specific length
-
-# Solve specific tasks
-stack exec 4917-cli -- solve --task-file tasks.txt --verbose
-
-# Trace a program's memory/register usage and emit its generalized pattern
-stack exec 4917-cli -- generalize --program 8,5,0
-```
-
-### Running Tests
-
-```bash
-# Run the full test suite
+cd haskell-impl
 stack test
-
-# Run tests with verbose output
-stack test --test-arguments "--verbose"
-
-# Run specific test modules
-stack test --test-arguments "--match ProcessorSpec"
-stack test --test-arguments "--match TrackedProcessorSpec"
-
-# Run tests with coverage
-stack test --coverage
-
-# Run tests in fast mode (fewer examples)
-stack test --fast
 ```
 
-### Running Benchmarks
-
-The project includes comprehensive benchmark suites for performance testing both processors:
-
-#### Original Processor Benchmarks
-
-```bash
-# Show available benchmark phases for original processor
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--list"
-
-# Run all benchmark phases
-stack bench cli4917:bench:processor-bench
-
-# Run specific benchmark phases
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--phase 1"      # Individual instructions
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--phase 2"      # Comprehensive programs
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--phase 3"      # Performance analysis
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--phase 4"      # Scaling analysis
-
-# Run with options
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--phase 1 --verbose"
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--time-limit 30"
-
-# Save results
-stack bench cli4917:bench:processor-bench --benchmark-arguments="--output processor-results.html"
-```
-
-#### TrackedProcessor Benchmarks
-
-```bash
-# Show available benchmark phases for TrackedProcessor
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--list"
-
-# Run all benchmark phases
-stack bench cli4917:bench:trackedprocessor-bench
-
-# Run specific benchmark phases
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 1"  # Individual instructions
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 2"  # Comprehensive programs
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 1 --phase 2"
-
-# Run with options
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 1 --verbose"
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--time-limit 30"
-
-# Use timeout for safety (prevents system unresponsiveness)
-gtimeout 120 stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 1"  # macOS
-timeout 120 stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--phase 1"   # Linux
-
-# Save results
-stack bench cli4917:bench:trackedprocessor-bench --benchmark-arguments="--output tracked-results.html"
-```
-
-#### Benchmark Phases
-
-**Original Processor (processor-bench):**
-- **Phase 1**: Individual Instructions (16 benchmarks) - All 16 instructions with 3 test scenarios each
-- **Phase 2**: Comprehensive Programs (4 benchmarks) - 4 complex programs with 3 test scenarios each
-- **Phase 3**: Performance Analysis (4 benchmarks) - Statistical analysis of instruction and program performance
-- **Phase 4**: Scaling Analysis (6 benchmarks) - Performance characteristics across different program lengths
-
-**TrackedProcessor (trackedprocessor-bench):**
-- **Phase 1**: Individual Instructions (48 benchmarks) - All 16 instructions with 3 test scenarios each
-- **Phase 2**: Comprehensive Programs (20 benchmarks) - 4 complex programs with 5 test scenarios each  
-- **Phase 3**: TrackedProcessor Features (TBD) - Enhanced tracking capability benchmarks
-- **Phase 4**: Performance Comparisons (TBD) - TrackedProcessor vs Original Processor
-- **Phase 5**: Legacy Compatibility (4 benchmarks) - Simple benchmark programs
-
-### Performance and Safety
-
-**Important for long-running operations**: Use timeouts to prevent system unresponsiveness:
-
-```bash
-# Install timeout tools if needed
-brew install coreutils  # macOS (provides gtimeout)
-
-# Use with search operations
-gtimeout 300 stack exec 4917-cli -- search --length 8       # 5 minute timeout
-gtimeout 120 stack bench --benchmark-arguments="--phase 1"  # 2 minute timeout
-
-# Use with benchmarks
-gtimeout 600 stack bench                                    # 10 minute timeout for full suite
-```
+To compare the two implementations, configure the C++ build with
+`-DI4917_ENABLE_HASKELL_DIFFERENTIAL=ON` and run its tests.
 
 ## Goal
 
 Find the program of a given length (3-8 instructions) that produces the longest possible output string when executed on the 4917 microprocessor.
 
-## Features
-
-- **Advanced Caching**: Persistent memoization with pattern analysis
-- **Optimization Strategies**: HALT detection, loop analysis, dead code elimination
-- **Performance Monitoring**: Detailed execution tracing and benchmarking
-- **Correctness**: Comprehensive test suite ensuring accurate results
-
 ## Dependencies
 
-- **Haskell Stack** (for building and running)
-- **GHC** 8.10+ (managed by Stack)
+- CMake 3.20+ and a C++17 compiler
+- Bun, and Emscripten for the WASM build, for the web app
+- Haskell Stack, only for the Haskell check

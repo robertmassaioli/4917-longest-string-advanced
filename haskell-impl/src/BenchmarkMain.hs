@@ -1,6 +1,0 @@
-module Main where
-
-import Benchmark
-
-main :: IO ()
-main = runAllBenchmarks

@@ -2,133 +2,22 @@
 
 ## Open questions
 
-### Q1. How much of the Haskell implementation should stay?
+None currently identified.
 
-**Why it matters:** Haskell is the largest cleanup available: about 8,500
-lines including tests and benchmarks. A small part of it is also the only
-independent executable check on the C++ results.
+## Decisions
 
-**Worked example:** someone changes how `LOAD` behaves in `machine.cpp`. WASM,
-the CLI and the native app all compile that file, so they agree with each other
-and are all wrong. The `haskell-differential` CI job catches it, because
-`Processor.hs` was written separately.
+Decided by Robert on 2026-12-25.
 
-**Options:**
+| Question | Decision | State |
+| --- | --- | --- |
+| Q1. How much Haskell should stay? | Only the check on C++: `Processor.hs`, the oracle and the processor tests | Done |
+| Q2. Teach the web generalizer Haskell's unused-register rule first? | Yes | Done |
+| Q3. Remove the three WebGPU shaders the product does not use? | Yes | **To do** |
+| Q4. Run the web emulator on the C++ rules through WASM? | Yes | Done |
+| Q5. Remove the experimental C backtracking search? | **No, it stays** | Nothing to do |
+| Q6. Delete the old planning documents in the root folder? | **No, they stay** | Nothing to do |
 
-- **A — keep only the check:** `Processor.hs`, `oracle/Main.hs` and the
-  processor tests. Removes about 7,600 lines and most dependencies.
-- **B — also keep `run`, `trace` and `generalize`:** nothing useful is lost,
-  but Haskell stays a second product to maintain.
-- **C — keep everything:** no work and no risk, but no cleanup.
-
-**Recommendation: A — keep only the check.** The web app and C++ CLI cover the
-rest once the two gaps in [Haskell commands](#haskell-commands-and-their-replacements)
-are closed. The main cost is that old `stack run` instructions in the
-explainers must be updated or marked historical.
-
-### Q2. Should the web generalizer learn Haskell's unused-register rule first?
-
-**Why it matters:** this is the only useful analysis that exists solely in
-Haskell. Deleting it first would lose a working reference to test against.
-
-**Worked example:** for program `3 8 1 0`, the web page reports
-`3 8 [0–9] 0`, a family of 10. Haskell also sees that the first instruction only
-changes a register nobody reads, so it accepts `1`–`7` there: a family of 70.
-
-**Options:**
-
-- **A — port it, then delete the Haskell version:** the C++ evaluator records
-  whether each register is consumed, and the web page uses that. Compare the
-  two on every short program before deletion.
-- **B — drop it:** simpler, but the web page keeps reporting smaller families
-  than it could, and the explainers rely on these patterns.
-
-**Recommendation: A — port it first.** It makes the web page strictly more
-informative. The cost is a change to the WASM result format. The rule must be
-checked by running the variants, not assumed correct because Haskell has it.
-
-### Q3. Should all three unused WebGPU shaders go?
-
-**Why it matters:** four shaders each carry their own copy of the instruction
-rules, but the product only runs one.
-
-**Worked example:** a fix to `advance` in `solver-search-wide-tiled.wgsl` must
-be repeated in `solver.wgsl` and `solver-search.wgsl` to keep the GPU tests
-meaningful, although no visitor ever runs those two.
-
-**Options:**
-
-- **A — keep only `solver-search-wide-tiled.wgsl`:** move the useful test cases
-  to length 16 and remove the short-length GPU code.
-- **B — also keep `solver-search.wgsl`:** retains the exhaustive GPU check
-  for lengths 1–4, but that checks a shader nobody uses.
-
-**Recommendation: A — keep one shader.** Tests should exercise what ships. The
-cost is losing GPU support for lengths 1–8 in the benchmark script and tests;
-exhaustive short-length checks remain on WASM and C++.
-
-### Q4. Should the web emulator use WASM instead of its own JavaScript rules?
-
-**Why it matters:** proposal [022](022-program-emulator.md) said the emulator
-should share the canonical semantics "instead of creating a second
-interpreter". The implementation did create one.
-
-**Worked example:** a rule is corrected in C++, but the emulator still shows
-the old behaviour, so a visitor stepping through a winner sees a different score
-from the leaderboard.
-
-**Options:**
-
-- **A — call C++ through WASM:** export a single-step function and keep the
-  JavaScript for display only.
-- **B — keep the JavaScript and test it against WASM:** smaller change, but the
-  duplicate remains.
-
-**Recommendation: A — use WASM.** It removes a copy instead of guarding it. The
-cost is loading the WASM file on the emulator page.
-
-### Q5. Should the experimental C backtracking search stay?
-
-**Why it matters:** `backtracking_search.c` (497 lines) has its own copy of the
-rules and is not used by the web app or native app.
-
-**Worked example:** a new contributor sees two C searches and cannot tell which
-is current. Proposal [039](039-demand-driven-backtracking-search.md) records
-that this one is competitive at length 3 but slower from length 4, and about
-four times slower than the ordinary search at length 6 (1.451 s against 0.348 s).
-
-**Options:**
-
-- **A — remove it and keep the write-ups:** proposal 039 and the benchmark
-  notes stay, naming the last commit that contains the code.
-- **B — keep it as research code:** cheap to resume, but it must be updated
-  whenever shared code changes.
-
-**Recommendation: A — remove it,** unless you plan to return to it soon. Later
-tuning made it about 6% faster at length 7, which does not change its purpose.
-The code remains in git history.
-
-### Q6. What should happen to the old planning documents in the root folder?
-
-**Why it matters:** they describe Haskell modules this proposal removes, and
-sit beside the current documentation.
-
-**Worked example:** a reader opens `memory-tracking-device-proposal.md`, its
-near-identical "copy" and `memory-tracking.old.md`, and cannot tell which, if
-any, applies.
-
-**Options:**
-
-- **A — delete the ones listed under [Old documents](#old-documents).**
-- **B — move them to `ai-planning/notes/`:** easier to find, but keeps about
-  4,600 lines of outdated text.
-
-**Recommendation: A — delete them.** Git history keeps them. Findings that are
-still cited, such as the optimal programs list, stay.
-
----
-
-**Status:** Proposed  
+**Status:** Partially implemented (Q1, Q2 and Q4 done; Q3 and the C++ switches remain)  
 **Created:** 2026-12-25
 
 ## Goal
@@ -146,10 +35,10 @@ not slow down the search.
 | WebGPU `solver-search-wide-tiled.wgsl` | Web runs and speed test | **Keep** |
 | WebGPU `solver-search-wide.wgsl` | Nothing loads it | **Remove** |
 | WebGPU `solver.wgsl`, `solver-search.wgsl` | Tests and a benchmark script only | **Remove** (Q3) |
-| JavaScript `program-emulator.js` | Web emulator | **Replace** with WASM (Q4) |
-| C `backtracking_search.c` | Its own command only | **Remove** (Q5) |
+| JavaScript `program-emulator.js` | Web emulator | **Replaced** with WASM (Q4) |
+| C `backtracking_search.c` | Its own command only | **Keep** as research code (Q5) |
 | Haskell `Processor.hs` | Differential check in CI | **Keep** |
-| Haskell `TrackedProcessor.hs` and everything built on it | Haskell CLI only | **Remove** after Q2 |
+| Haskell `TrackedProcessor.hs` and everything built on it | Haskell CLI only | **Removed** (Q1) |
 | Lean `Machine.lean` | Proofs | **Keep**; the proofs depend on it |
 
 ### Why the short-length shaders are not used
@@ -170,6 +59,9 @@ checks; the other uses a compact 32-bit count for bounded batches. Merging them
 could slow the GPU loop, so it is out of scope.
 
 ## Haskell commands and their replacements
+
+This section describes the position before the work. Both gaps are now closed;
+see [What was built](#what-was-built).
 
 | Haskell command | In the web app? | Elsewhere | Lost if removed |
 | --- | --- | --- | --- |
@@ -210,35 +102,64 @@ Haskell also treats cells after the program as free, where the web page keeps
 them at zero. That is a difference in the question asked, not a lost feature:
 the web page describes programs of the declared length.
 
-## Plan
+## What was built
+
+**C++ core**
+
+- `4917-cpp trace` streams every instruction to HALT or the first repeated
+  state. On the 11,078-step program its rows match the Haskell trace exactly.
+- `i4917_candidate_cell_choices` reports the values each cell can start with
+  without changing how the program ends or how many characters it prints.
+- `i4917_step_flat` exposes one instruction to WASM.
+- The search loops and the evaluator the server uses are unchanged.
+
+**Generalizer**
+
+The rule was not copied as it stood, because Haskell's output-digit rule was
+wrong for some programs. For `9 3 8 0 F` it allowed any digit in cell 3, but 5
+makes the program loop. The new rule tracks how each starting value is used.
+
+- Its test runs the allowed variants, alone and combined, for every program up
+  to length 4 and 96,000 longer random ones.
+- It was compared with Haskell on 125,536 programs. Every single-cell choice
+  that only Haskell allowed came from its output-digit rule. Of those, 1,185
+  gave a different result when run.
+- It also finds cells that are overwritten before they are read, which the web
+  page used to treat as fixed. In 68,250 cells it allows values Haskell did not.
+
+**Emulator**
+
+- It runs the C++ step through WASM. The old and new steps matched on 81,920
+  states covering every opcode, program counter and operand.
+- It keeps up to 100,000 steps in memory and shows 500 rows at a time. Every
+  step is kept, not just a window, because the cycle display needs the state
+  halfway back. Unchanged memory is shared between steps to save space.
+
+**Haskell**
+
+- 903 lines remain of 8,482, and the library depends only on `vector`.
+- `complete.chat` and `performance-optimizations-summary.md` were left in place,
+  as this proposal did not cover them.
+
+## Remaining plan
 
 Each stage is its own commit and leaves every test passing.
 
-1. **Remove what nothing uses.** `solver-search-wide.wgsl` and its build and
-   server entries; Haskell's `CachingDemo`, `PatternMatching` and its test, and
-   the two demo scripts outside the build; the old documents (Q6).
-2. **Reduce WebGPU to one shader** (Q3). Move tie, tiny-range and 32-bit
-   boundary tests to length 16 first. Then remove the two shaders,
+1. **Reduce WebGPU to one shader** (Q3). Remove `solver-search-wide.wgsl` with
+   its build, server and README entries. Move tie, tiny-range and 32-bit
+   boundary tests to length 16. Then remove `solver.wgsl`, `solver-search.wgsl`,
    `searchRangeGpu`, `tryGpu`, the short-length assigned path, and the WASM
    completion pool if nothing else uses it.
-3. **Close the two Haskell gaps.** Add C++ `trace`, lift the emulator limit, and
-   port the unused-register rule (Q2).
-4. **Move the emulator to WASM** (Q4). Before switching, compare the old and new
-   step functions over every opcode and program counter.
-5. **Reduce Haskell to the check** (Q1). Update the README, `PROJECT_CONTEXT.md`
-   and explainers to use C++ or web equivalents.
-6. **Remove the C backtracking search** (Q5).
-7. **Reduce the C++ switches.** Keep the packed search loop, which is the fast
+2. **Reduce the C++ switches.** Keep the packed search loop, which is the fast
    path. Try to have `i4917_step`, `i4917_run_bounded` and `advance_execution`
    share one inlined function. Keep the change only if the search benchmarks do
    not slow down.
-
-Stage 5 must not start until stage 3 is finished.
-
-`spec/cases/` holds three shared example files that no test reads. As part of
-stage 1, either make the C++ and Haskell tests read them or remove them.
+3. **Shared example files.** `spec/cases/` holds three files that no test reads.
+   Either make the C++ and Haskell tests read them or remove them.
 
 ### Old documents
+
+These describe removed Haskell modules but stay, by decision Q6.
 
 None of these are linked from elsewhere, except where noted:
 
@@ -265,10 +186,10 @@ other documents cite.
   stage that touches either.
 - WASM against the remaining shader: the `@webgpu` tests on a real GPU. GitHub
   does not run these or the other web tests, so they must be run locally.
-- Generalizer: compare new C++ results with Haskell for every program up to
-  length 4, then run the claimed variants and confirm termination and score.
-- Speed: compare C++, Metal and WebGPU search rates before and after stages 2
-  and 7.
+- Generalizer: `cell-choice-equivalence` runs the claimed variants and checks
+  termination and score.
+- Speed: compare C++, Metal and WebGPU search rates before and after the C++
+  switches change.
 - All C++, web, Playwright and native tests at every stage.
 
 ## Out of scope

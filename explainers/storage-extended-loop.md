@@ -50,12 +50,12 @@ R1 retains the phase value 1. The loop therefore lasts 135, 120, ..., 15
 rounds. The output value also decreases, so only the first batch prints
 two-character values.
 
-I ran this program with the Haskell CLI `trace` command. It halted after
+I ran this program with the `trace` command. It halted after
 5,598 instructions with 1,157 output characters. For example:
 
 ```sh
-cd haskell-impl
-stack run -- trace --program 1,8,10,14,4,2,4,15,0,9,2,5,11,2,14,2 --max-steps 5598
+cd c-impl
+./build/make-release/4917-cpp trace --program 1,8,10,14,4,2,4,15,0,9,2,5,11,2,14,2
 ```
 
 ## A 15-nibble variant: 962 characters
@@ -79,12 +79,12 @@ produces 240 more prints of 10. At the second exit, the new JNZ at cell 11
 falls through because R0 is zero. The instruction at cell 13 stores zero
 over the JZ at cell 14, and the zero-padded cell 15 halts the machine.
 
-The Haskell CLI trace confirms that this 15-nibble program halts after 2,925
+A full trace confirms that this 15-nibble program halts after 2,925
 instructions with 962 output characters:
 
 ```sh
-cd haskell-impl
-stack run -- trace --program 1,8,10,14,4,2,4,15,0,10,5,5,11,11,14 --detect-loops
+cd c-impl
+./build/make-release/4917-cpp trace --program 1,8,10,14,4,2,4,15,0,10,5,5,11,11,14
 ```
 
 Changing its fixed PRINT operand at cell 2 from 10 to 15 gives

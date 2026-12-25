@@ -9,26 +9,22 @@ Address:  0  1  2   3   4  5  6   7  8  9  10 11 12 13 14 15
 Program: [1, 8, 15, 14, 4, 2, 4, 15, 0, 9, 2, 5, 11, 2, 14, 2]
 ```
 
-The Haskell CLI trace confirms that it halts after **11,078 instructions**,
+A full trace confirms that it halts after **11,078 instructions**,
 prints **1,816 values**, and scores **2,957 output characters**. This is the
 longest length-16 output found in this exploration. It is an observed
 candidate, not a proof or exhaustive search result establishing the maximum
 for length 16.
 
-Run it from `haskell-impl/` with:
+Run it from `c-impl/` with:
 
 ```sh
-stack run -- trace --program 1,8,15,14,4,2,4,15,0,9,2,5,11,2,14,2 --max-steps 11078
+./build/make-release/4917-cpp trace --program 1,8,15,14,4,2,4,15,0,9,2,5,11,2,14,2
 ```
 
-## Haskell CLI generalization
+## Generalization
 
-The CLI's dynamic memory-usage generalizer reports this program as halted
-after 11,078 steps with 2,957 output characters. Run it with:
-
-```sh
-stack run -- generalize --program 1,8,15,14,4,2,4,15,0,9,2,5,11,2,14,2
-```
+The web app's Generalize page reports this program as halted after 11,078
+steps with 2,957 output characters.
 
 Its optimized pattern requires every cell:
 
@@ -36,7 +32,7 @@ Its optimized pattern requires every cell:
 [1, 8, 15, 14, 4, 2, 4, 15, 0, 9, 2, 5, 11, 2, 14, 2]
 ```
 
-The CLI therefore finds no generalized alternatives for this candidate: the
+It therefore finds no generalized alternatives for this candidate: the
 reported class contains one 16-nibble program, reduced from `16^16` possible
 memory images. The changing output and counter values arise from the program
 modifying memory while it runs; they do not make any initial nibble optional.

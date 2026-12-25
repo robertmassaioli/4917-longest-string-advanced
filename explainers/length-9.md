@@ -51,28 +51,23 @@ The winner replay command was:
 
 It returned `termination: halted`, `steps: 1825`, and `output_characters: 678`.
 
-## Haskell CLI execution diagnostics
+## Execution diagnostics
 
-I checked the winner with all three Haskell CLI commands relevant to execution
-and inspection. The top-level help lists `run`, `trace`, and `generalize`;
-the separate `search`, `solve`, and demo commands do not inspect this supplied
-program's execution.
-
-From `haskell-impl/`, the commands were:
+I checked the winner with the commands that inspect one program. From
+`c-impl/`:
 
 ```sh
-stack run -- run --program 8,8,13,1,14,5,2,6,15 --max-steps 1000000
-stack run -- trace --program 8,8,13,1,14,5,2,6,15
-stack run -- generalize --program 8,8,13,1,14,5,2,6,15
+./build/make-release/4917-cpp run --program 8,8,13,1,14,5,2,6,15 --max-steps 1000000
+./build/make-release/4917-cpp trace --program 8,8,13,1,14,5,2,6,15
 ```
 
 `run` and `trace` both report HALT after **1,825 instructions** and **678
-output characters**. The trace has 1,825 instruction rows plus the initial
-state and final status. It shows no memory changes, 226 executions of each
+output characters**. The trace has 1,825 instruction rows and a final
+status. It shows no memory changes, 226 executions of each
 PRINT, and 16 times when the conditional jump at address 4 takes the DEC R0
 path. The final instructions are JNZ at address 8 falling through to HALT at
-address 10, with R0 = 0, R1 = 14, and 678 characters emitted. `generalize`
-reports the same steps and score; its memory pattern is detailed below.
+address 10, with R0 = 0, R1 = 14, and 678 characters emitted. The web
+app's Generalize page reports the same steps and score; its memory pattern is detailed below.
 
 ## Program layout and control flow
 
@@ -141,17 +136,11 @@ of 15 rounds. Every round emits `(8, 13)`, giving 452 values and
 `226 × (1 + 2) = 678` output characters. Each round uses eight instructions;
 the 16 zero-sum rounds also execute DEC R0 once. Therefore the loop takes
 `226 × 8 + 16 = 1,824` instructions, followed by the one HALT instruction,
-matching the Haskell trace's 1,825-step count.
+matching the trace's 1,825-step count.
 
-## Haskell CLI generalization
+## Generalization
 
-The Haskell CLI generalizer was also run on the winning nine-nibble program:
-
-```sh
-cd haskell-impl
-stack run -- generalize --program 8,8,13,1,14,5,2,6,15
-```
-
+Enter the program on the web app's Generalize page with a declared length of 16.
 It reports a halted execution in 1,825 steps with 678 output characters. Its
 optimized 16-cell memory pattern requires addresses 0–10 and leaves addresses
 11–15 unused:

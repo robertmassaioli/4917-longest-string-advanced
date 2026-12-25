@@ -12,7 +12,7 @@ The exhaustive results report 14 halted candidates, 2 cycled candidates, no erro
 
 ## Generalized pattern
 
-Running `4917-cli generalize --program 8` reports this equivalence class:
+The web app's Generalize page, with a declared length of 16, reports this equivalence class:
 
 ```text
 8[0123456789]0*************

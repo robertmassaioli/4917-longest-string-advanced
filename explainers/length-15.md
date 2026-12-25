@@ -11,7 +11,7 @@ Address:  0  1  2   3   4  5  6   7  8  9   10 11 12 13 14
 Program: [1, 8, 15, 14, 4, 2, 4, 15, 0, 10, 5, 5, 11, 11, 14]
 ```
 
-The Haskell CLI trace confirms that it halts after **2,925 instructions**
+A full trace confirms that it halts after **2,925 instructions**
 with **962 output characters**. It prints 15 for 481 rounds, so each print
 contributes two characters. The earlier variant prints 10 for those same 481
 rounds and ties at 962 characters. Changing the fixed printed value from 10
@@ -20,25 +20,21 @@ cell 2 is not used as a changing outer-loop counter here. This is a found
 candidate, not an exhaustive search result or a proof of the maximum for
 length 15.
 
-From `haskell-impl/`, run:
+From `c-impl/`, run:
 
 ```sh
-stack run -- trace --program 1,8,10,14,4,2,4,15,0,10,5,5,11,11,14 --detect-loops
+./build/make-release/4917-cpp trace --program 1,8,10,14,4,2,4,15,0,10,5,5,11,11,14
 ```
 
-For the 15-print variant above, use loop detection instead of a step limit:
+For the 15-print variant above:
 
 ```sh
-stack run -- trace --program 1,8,15,14,4,2,4,15,0,10,5,5,11,11,14 --detect-loops
+./build/make-release/4917-cpp trace --program 1,8,15,14,4,2,4,15,0,10,5,5,11,11,14
 ```
 
-## Haskell CLI generalization
+## Generalization
 
-Run the CLI's dynamic memory-usage generalizer with:
-
-```sh
-stack run -- generalize --program 1,8,15,14,4,2,4,15,0,10,5,5,11,11,14
-```
+Enter the program on the web app's Generalize page with a declared length of 16.
 
 It reports a halted execution in 2,925 steps with 962 output characters. The
 optimized 16-cell memory pattern is:
@@ -48,7 +44,7 @@ optimized 16-cell memory pattern is:
 ```
 
 Every cell is required except address 2, the PRINT operand. Any value from
-10 through 15 preserves two output characters per round, so the CLI finds six
+10 through 15 preserves two output characters per round, so there are six
 members of this equivalence class. The generalizer counts a 16-cell memory
 image; for the length-15 program domain, the final zero is fixed padding, and
 the same six candidates sit within the `16^15` possible 15-nibble programs.

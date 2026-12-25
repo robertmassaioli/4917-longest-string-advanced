@@ -1,5 +1,9 @@
 # Haskell test suite
 
+This project is a small, separately written 4917 processor. Its only job is to
+check the C++ implementation: `4917-oracle` answers the questions asked by
+`c-impl/tests/differential.py`, and the specs here check the processor itself.
+
 Run the complete suite from `haskell-impl`:
 
 ```sh
@@ -11,7 +15,7 @@ the random seed when a property fails. Replay a failure with the reported seed
 and an optional test-name filter:
 
 ```sh
-stack test --test-arguments="--seed=807154426 --match=ProgramExecution"
+stack test --test-arguments="--seed=807154426 --match=boundary"
 ```
 
 Increase property coverage for a stress run with `--qc-max-success`; the
