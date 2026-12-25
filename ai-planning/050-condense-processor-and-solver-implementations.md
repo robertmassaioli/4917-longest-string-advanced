@@ -124,7 +124,9 @@ makes the program loop. The new rule tracks how each starting value is used.
 - Lean proves the rule for every program and every combination of allowed
   values, with a theorem for each idea; see
   [`GENERALISATION_SOUNDNESS.md`](../formalisation/GENERALISATION_SOUNDNESS.md).
-  The Lean model and the C++ gave the same choices on 12,000 random programs.
+  The C++ gave the same choices as the Lean model's step rules on 12,000 random
+  programs, and as the exact function the theorems describe on the 8,129 of them
+  that ran for at most 30 steps.
 - It was compared with Haskell on 125,536 programs. Every single-cell choice
   that only Haskell allowed came from its output-digit rule. When run, 1,185 of
   those values gave a different result and 3,449 did not. The 3,449 are cells
@@ -203,6 +205,6 @@ other documents cite.
 
 - Changing the 4917 rules, scoring or search results.
 - Merging the Metal and WebGPU programs. They target different systems.
-- Changing the Lean proofs.
+- Changing the existing Lean proofs. The generalizer's proof is a new module.
 - Adding web tests to GitHub. It would make this work safer, but it is a
   separate change.

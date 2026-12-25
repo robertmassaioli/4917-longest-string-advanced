@@ -17,9 +17,9 @@ for every matching memory, execution has the same declared outcome
 ```
 
 The outcome must be explicit. The current `SoundMemoryPattern` uses exact
-output values and HALT. Search may later use a weaker outcome such as
-termination class plus output-character count, but that is a different
-equivalence relation and needs its own proof.
+output values and HALT. The generalizer uses a weaker outcome, how the program
+ends plus its output-character count, which is proved separately in
+`Formalisation/CellChoices.lean`.
 
 ## Rules currently proved
 
@@ -79,8 +79,10 @@ Each idea in the rule has its own theorem:
 **What is not proved.** The theorems are about the Lean model, not the C++
 code. For a loop they assume that the analysis runs for two laps after a
 repeated state. The C++ does this because its evaluator goes round once more
-after detecting the repeat, but that was checked by reading the code. The
-`cell-choice-equivalence` test checks the C++ itself. For loops, the variant is
+after detecting the repeat; that was checked by reading the code, and a case in
+the `cell-choice-equivalence` test guards it. That test also runs the variants
+the C++ allows, and the model gave the same choices as the C++ on 8,129 random
+programs. For loops, the variant is
 only proved never to halt; what it prints may differ.
 
 ## Counterexample found in the Haskell generalizer
