@@ -89,6 +89,11 @@ private:
 };
 }
 
+// Header names ignore case, and Qt versions differ in the case they send.
+static bool sendsAccessToken(const QByteArray &request, const QByteArray &token) {
+    return request.contains("\r\nAuthorization: Bearer " + token) || request.contains("\r\nauthorization: Bearer " + token);
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     const QString scenario = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("retry");
@@ -140,7 +145,7 @@ int main(int argc, char **argv) {
                 respond(socket, 200, "application/json", QJsonDocument(token).toJson(QJsonDocument::Compact));
             } else if (requestLine.startsWith("POST /api/v1/campaigns/longest-program-search-v1/leases ")) {
                 ++leaseRequests;
-                assert(headers.contains("Authorization: Bearer fixture-access"));
+                assert(sendsAccessToken(headers, "fixture-access"));
                 AssignedCandidateRange assignment;
                 assignment.set_campaign_id("longest-program-search-v1"); assignment.set_job_id("fixture-job");
                 assignment.set_prefix("0123456"); assignment.mutable_lease()->set_generation(8);
@@ -153,7 +158,7 @@ int main(int argc, char **argv) {
                 respond(socket, 200, "application/protobuf", protobuf(response));
             } else if (requestLine.startsWith("POST /api/v1/campaigns/longest-program-search-v1/results:batch ")) {
                 ++resultRequests;
-                assert(headers.contains("Authorization: Bearer fixture-access"));
+                assert(sendsAccessToken(headers, "fixture-access"));
                 SubmitCandidateRangeBatchRequest submitted;
                 const QByteArray body = request.mid(headerEnd + 4, contentLength);
                 assert(submitted.ParseFromArray(body.constData(), static_cast<int>(body.size())));

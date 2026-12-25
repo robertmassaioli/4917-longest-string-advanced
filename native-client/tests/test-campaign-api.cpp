@@ -29,6 +29,11 @@ void sendHttp(QTcpSocket *socket, const QByteArray &body) {
 }
 }
 
+// Header names ignore case, and Qt versions differ in the case they send.
+static bool sendsAccessToken(const QByteArray &request, const QByteArray &token) {
+    return request.contains("\r\nAuthorization: Bearer " + token) || request.contains("\r\nauthorization: Bearer " + token);
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QTcpServer server;
@@ -79,7 +84,7 @@ int main(int argc, char **argv) {
             const int contentLength = header.mid(contentLengthStart, contentLengthEnd - contentLengthStart).trimmed().toInt(&lengthOk);
             if (!lengthOk || requestBuffer->size() < headerEnd + 4 + contentLength) return;
             const QByteArray request = *requestBuffer;
-            assert(request.contains("Authorization: Bearer test-access"));
+            assert(sendsAccessToken(request, "test-access"));
             ++requestCount;
             if (request.startsWith("POST /api/v1/campaigns/longest-program-search-v1/leases"))
                 sendHttp(socket, responseBytes(leaseResponse));

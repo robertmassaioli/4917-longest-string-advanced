@@ -5,12 +5,38 @@
 #include "runs.pb.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QStandardPaths>
 
 #include <cassert>
+
+// Last, because its macros can break the headers above.
+#ifdef Q_OS_WIN
+#define NOMINMAX
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+
+// The file's access list as text, such as "D:P(A;;FA;;;S-1-5-21-...)".
+static QString accessList(const QString &path) {
+    const std::wstring native = QDir::toNativeSeparators(path).toStdWString();
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    LPWSTR text = nullptr;
+    if (GetNamedSecurityInfoW(native.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS) return {};
+    QString result;
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1,
+                                                             DACL_SECURITY_INFORMATION, &text, nullptr)) {
+        result = QString::fromWCharArray(text);
+        LocalFree(text);
+    }
+    LocalFree(descriptor);
+    return result;
+}
+#endif
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
@@ -26,9 +52,18 @@ int main(int argc, char **argv) {
       QStringLiteral("account-123"), QStringLiteral("device-456")};
     QString error;
     assert(store.save(original, &error));
+#ifdef Q_OS_WIN
+    // Qt only approximates permissions on Windows, so check the real access
+    // list: nothing inherited, and full access for exactly one user.
+    const QString access = accessList(store.path());
+    assert(access.startsWith(QStringLiteral("D:P")));
+    assert(access.count(QLatin1Char('(')) == 1);
+    assert(access.contains(QStringLiteral("(A;;FA;;;")));
+#else
     const QFileDevice::Permissions permission = QFileInfo(store.path()).permissions();
     assert((permission & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
                           QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0);
+#endif
 
     i4917::client::StoredCredential restored;
     assert(store.load(&restored, &error));
