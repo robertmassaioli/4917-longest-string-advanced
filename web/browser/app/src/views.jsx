@@ -477,8 +477,8 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
         <aside className="speed-test-side" aria-label="Speed test phases and controls">
           <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{(speedTest.histories?.["cpu-multicore"] || speedResult?.cpuMulticore) && progressRow("cpu-multicore", `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
           <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
-            <span>Warm-up is extra. CPU measurements may stop early when WebGPU is much faster.</span></div>
-          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Quick searches advance to longer program lengths to smooth the graph. The timer keeps running between GPU batch reports.</p></details>
+            <span>CPU measurements may stop early when WebGPU is much faster.</span></div>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Every phase searches the same length-16 programs, with the same code, as a real run. The timer keeps running between GPU batch reports.</p></details>
         </aside>
       </div>
     </section>
@@ -631,7 +631,7 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
     <section role="dialog" aria-modal="true" aria-labelledby="run-preflight-title" className="setup-card"
       style={{ width: "min(100%, 620px)", boxShadow: "0 24px 90px rgba(0,0,0,.55)" }}>
       <p className="eyebrow">BEFORE YOUR RUN</p>
-      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : "Your run is ready"}</h2>
+      <h2 id="run-preflight-title" style={{ marginTop: 0 }}>{state === "testing" ? "Checking your device speed" : state === "ready" && !(plan?.batchSize > 0) ? "This run can’t start" : "Your run is ready"}</h2>
       {state === "error" && <p role="alert">{error || "The run check failed. Review your settings and try again."}</p>}
       {state === "testing" ? <>
         <p>We measure WebGPU first, then compare the available WASM CPU paths. A CPU path below half of WebGPU’s measured rate stops after 10 seconds; otherwise it runs for up to 30 seconds. The fastest measured option determines the sequential batch size.</p>
@@ -649,7 +649,7 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
           : "This allocation is estimated to exceed 30 minutes, so the browser will upload each completed range promptly."} The plan also respects your remaining run allowance and time, the five-result request limit, and the lease safety window.</p>
         {reusedSavedSpeedTest && <p role="status">Using the speed test saved on this device. Run the speed test again from Device Performance to refresh it.</p>}
       </> : <>
-        <p role="alert">This device cannot finish one full candidate range within the available time and lease safety limits. Change the compute method or run settings, then try again.</p>
+        <p role="alert">{rate ? `At ${rate.toLocaleString()} candidates/second, one candidate range would take this device about ${formatFullRangeEstimate(rate).replace("~", "")}. ` : ""}This device cannot finish one full candidate range within the available time and lease safety limits. A browser with WebGPU is usually much faster.</p>
       </>}
       <div className="setup-footer">
         <p>{state === "testing" ? "No run or candidate range is requested until this check is complete." : "You can review this estimate before the run starts."}</p>

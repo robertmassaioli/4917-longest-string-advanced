@@ -22,7 +22,7 @@ function runLocalAuthCommand(script, args = []) {
 test("magic-link volunteer can submit a candidate-range contribution", async ({ page }) => {
   runLocalAuthCommand("web/local/src/dev/seed-dev-users.ts");
   await page.addInitScript(() => {
-    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({
       cpu: { rate: 1_000_000_000_000, elapsedSeconds: 30 }, cpuMulticore: null, cpuWorkers: 1, gpu: null,
       recommendedBackend: "cpu", fastestCpuBackend: "cpu", fastestBackend: "cpu",
     }));

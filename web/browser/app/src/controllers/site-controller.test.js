@@ -77,6 +77,9 @@ test("winner read rejects invalid program length and candidate provenance", asyn
   await controller.initialize(); assert.equal(controller.getSnapshot().publicWinners.state,"error"); controller.dispose();
 });
 
+const isFullRange = ({ assignment: { interval } }) =>
+  BigInt(interval.endId) - BigInt(interval.startId) === 1n << 36n;
+
 test("speed test saves the fastest measured evaluator as the preferred path", async t => {
   const values = new Map([["p18-run-configuration-v1", JSON.stringify({ mode: "manual", intensity: "low", cpuWorkers: "1" })]]);
   const storage = {
@@ -87,21 +90,11 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
   class BenchmarkWorker {
     postMessage(message) {
-      const { backend, length } = message;
       // Multicore is always measured too, so keep its total below the GPU
       // however many cores this machine has.
-      const rate = backend === "gpu" ? 200 : message.range ? 1 : 100;
-      if (message.type === "solve-unit") {
-        const elapsedSeconds = message.warmup ? 1 : 30;
-        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
-          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: elapsedSeconds,
-          benchmarkCandidateCount: rate * elapsedSeconds } }));
-        return;
-      }
-      setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
-        backend, candidateIdsPerSecond: rate, elapsedSeconds: length === 1 ? 1 : 30,
-        candidateIdsVisited: rate * (length === 1 ? 1 : 30),
-      } } }));
+      const rate = message.backend === "gpu" ? 200 : isFullRange(message) ? 100 : 1;
+      setImmediate(() => this.onmessage?.({ data: { type: "solve-result",
+        benchmarkElapsedSeconds: 30, benchmarkCandidateCount: rate * 30 } }));
     }
     terminate() {}
   }
@@ -111,7 +104,7 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
     await controller.runSpeedTest();
     assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "gpu", recommendedBackend: "gpu" });
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
-    assert.equal(JSON.parse(values.get("p18-last-speed-test-v1")).recommendedBackend, "gpu");
+    assert.equal(JSON.parse(values.get("p18-last-speed-test-v2")).recommendedBackend, "gpu");
     controller.dispose();
   } finally {
     if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
@@ -130,26 +123,17 @@ test("speed test reads configured CPU workers and selects the fastest measured e
   class ConfiguredWorker {
     postMessage(message) {
       requests.push(message);
-      const rate = message.backend === "gpu" ? 100 : message.range ? 200 : 50;
-      if (message.type === "solve-unit") {
-        const elapsedSeconds = message.warmup ? 1 : 30;
-        setImmediate(() => this.onmessage?.({ data: { type: "solve-result", backendUsed: "webgpu",
-          benchmarkCandidatesPerSecond: rate, benchmarkElapsedSeconds: elapsedSeconds,
-          benchmarkCandidateCount: rate * elapsedSeconds } }));
-        return;
-      }
-      setImmediate(() => this.onmessage?.({ data: { type: "search-result", result: {
-        backend: message.backend, candidateIdsPerSecond: rate,
-        elapsedSeconds: message.length === 1 ? 1 : 30, candidateIdsVisited: rate * (message.length === 1 ? 1 : 30),
-      } } }));
+      const rate = message.backend === "gpu" ? 100 : isFullRange(message) ? 50 : 200;
+      setImmediate(() => this.onmessage?.({ data: { type: "solve-result",
+        benchmarkElapsedSeconds: 30, benchmarkCandidateCount: rate * 30 } }));
     }
     terminate() {}
   }
   try {
     const controller = createSiteController({ WorkerImpl: createBenchmarkClock(t).wrap(ConfiguredWorker) });
     await controller.runSpeedTest();
-    const multiRanges = requests.filter(request => request.range && request.backend === "cpu");
-    assert.ok(multiRanges.length >= 4);
+    const multiRanges = requests.filter(request => request.backend === "cpu" && !isFullRange(request));
+    assert.equal(multiRanges.length, 2);
     assert.equal(controller.getSnapshot().speedTest.result.cpuWorkers, 2);
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "cpu");
     controller.dispose();

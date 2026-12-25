@@ -80,7 +80,7 @@ async function installSavedSpeedTest(page, backend = "cpu") {
   await page.evaluate(backend => {
     const gpu = backend === "gpu" ? { rate: 2_000_000_000_000, elapsedSeconds: 30 } : null;
     const cpu = backend === "cpu" ? { rate: 1_000_000_000_000, elapsedSeconds: 30 } : { rate: 500_000, elapsedSeconds: 30 };
-    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({
       cpu, cpuMulticore: null, cpuWorkers: 1, gpu,
       recommendedBackend: backend, fastestCpuBackend: "cpu", fastestBackend: backend,
     }));
@@ -595,12 +595,12 @@ for (const methodCase of [
     await setRangeCount(page, "1", { backend: methodCase.backend, cpuWorkers: methodCase.cpuWorkers });
     if (methodCase.cpuWorkers > 1) {
       await page.evaluate(() => {
-        const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v1"));
+        const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v2"));
         speed.cpuWorkers = 2;
         speed.cpuMulticore = { rate: 1_000_000, elapsedSeconds: 30 };
         speed.fastestCpuBackend = "cpu-multicore";
         speed.fastestBackend = "cpu-multicore";
-        localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(speed));
+        localStorage.setItem("p18-last-speed-test-v2", JSON.stringify(speed));
       });
     }
     await startRun(page);
@@ -659,9 +659,9 @@ test("client with a range estimate over thirty minutes uploads each completed re
   await page.locator("#solve-backend").selectOption("cpu");
   await installSavedSpeedTest(page, "cpu");
   await page.evaluate(() => {
-    const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v1"));
+    const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v2"));
     speed.cpu.rate = Math.floor(Number(1n << 36n) * 1000 / (45 * 60 * 1000));
-    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify(speed));
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify(speed));
   });
   await page.goto("/");
   await startRun(page);

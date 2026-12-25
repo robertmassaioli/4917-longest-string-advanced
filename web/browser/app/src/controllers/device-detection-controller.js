@@ -1,18 +1,19 @@
 import { encodeErrorDiagnostic } from "./error-diagnostic.js";
 import { partitionCandidateInterval, resolveCpuWorkerCount } from "../../../cpu-worker-pool.js";
 
-const CALIBRATION_LENGTH = 4;
 const CALIBRATION_TIMEOUT_MS = 15_000;
-const SPEED_TEST_LENGTH = 6;
+const SPEED_TEST_LENGTH = 16;
 const SPEED_TEST_BACKEND_SECONDS = 30;
 const SPEED_TEST_WASM_SHORT_SECONDS = 10;
 const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
-const SPEED_TEST_FAST_RUN_RATIO = 0.75;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
-const LENGTH16_GPU_SAMPLE_SIZE = 65_536n;
-const LENGTH16_GPU_SUFFIX_SIZE = 1n << 36n;
-let length16GpuSampleIndex = 0n;
+const SAMPLE_PREFIX_START = 0xdeadbeen << 36n;
+const FULL_RANGE_SIZE = 1n << 36n;
+// The device check only has to prove an evaluator works, so each gets a sample
+// it finishes quickly.
+const PROBE_SIZE = { webgpu: 65_536n, cpu: 4_096n };
+let sampleIndex = 0n;
 
 function workerErrorFromMessage(message) {
   const raw = String(message || "Worker failed");
@@ -26,75 +27,29 @@ function workerErrorFromMessage(message) {
   return error;
 }
 
-function runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup = false, fullRange = false }) {
+/**
+ * Runs part of a real length-16 assignment through the workers, and the code,
+ * that a campaign run uses. A speed test takes the full range, which outlasts
+ * the timed window, so the workers stay busy until the caller stops them.
+ */
+function runBenchmark({ backend, workerCount = 1, timeoutMs = CALIBRATION_TIMEOUT_MS,
+  WorkerImpl, onProgress, signal, fullRange = false }) {
   return new Promise((resolve, reject) => {
-    const prefixStart = BigInt("0xdeadbee") << 36n;
-    // The speed comparison runs one real 7/9 assignment so the worker and GPU
-    // stay alive for the timed window and reach the production batch size. The
-    // separate capability check stays short and only verifies initialization.
-    const sampleSize = fullRange ? LENGTH16_GPU_SUFFIX_SIZE : LENGTH16_GPU_SAMPLE_SIZE;
-    const suffixStart = fullRange ? 0n
-      : (length16GpuSampleIndex++ * LENGTH16_GPU_SAMPLE_SIZE) % LENGTH16_GPU_SUFFIX_SIZE;
-    const startId = prefixStart + suffixStart;
-    const endId = startId + sampleSize;
-    const assignment = {
-      protocolVersion: 3,
-      kind: "assigned-interval",
-      jobId: `device-check-length16-${fullRange ? "full-range" : length16GpuSampleIndex}`,
-      campaignId: "device-check-length16",
-      runId: "device-check-length16",
-      length: 16,
-      interval: { startId: startId.toString(), endId: endId.toString() },
-      lease: { generation: "1" },
-      evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" },
-    };
-    const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
-    let settled = false;
-    let timeout;
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      signal?.removeEventListener("abort", abort);
-      worker.terminate();
-      callback(value);
-    };
-    const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener("abort", abort, { once: true });
-    timeout = setTimeout(() => finish(reject, new Error(`webgpu check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
-    worker.onmessage = ({ data }) => {
-      if (data.type === "solve-progress") {
-        onProgress?.("webgpu", { ...data, processed: Number(data.completed), total: Number(data.total),
-          backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe" });
-      } else if (data.type === "solve-result") {
-        const elapsedSeconds = data.benchmarkElapsedSeconds;
-        const candidates = data.benchmarkCandidateCount;
-        finish(resolve, { backend: "webgpu", sampleKind: fullRange ? "full 9-nibble suffix range" : "short length-16 device probe",
-          length: 16, rate: data.benchmarkCandidatesPerSecond, elapsedSeconds, candidates });
-      } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
-      else if (data.type === "solve-cancelled" || data.type === "solve-time-expired")
-        finish(reject, new Error(data.type));
-    };
-    worker.onerror = event => {
-      event.preventDefault?.();
-      finish(reject, event.error instanceof Error ? event.error : new Error(event.message || "WebGPU worker failed"));
-    };
-    worker.postMessage({ type: "solve-unit", assignment, backend: "gpu", intensity: "high", warmup,
-      remainingMs: null, deadlineEpochMs: null });
-  });
-}
-
-function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, timeoutMs = CALIBRATION_TIMEOUT_MS,
-  WorkerImpl, onProgress, signal, warmup = false, fullGpuRange = false }) {
-  if (backend === "webgpu" && length === 16)
-    return runLength16GpuBenchmark({ WorkerImpl, onProgress, signal, timeoutMs, warmup, fullRange: fullGpuRange });
-  return new Promise((resolve, reject) => {
+    const gpu = backend === "webgpu";
+    const evaluator = gpu ? "webgpu" : "wasm-cpu";
+    const concurrency = backend === "cpu-multicore" ? workerCount : 1;
+    const sampleKind = fullRange ? "full 9-nibble suffix range" : "short length-16 device probe";
+    const sampleSize = fullRange ? FULL_RANGE_SIZE : PROBE_SIZE[gpu ? "webgpu" : "cpu"];
+    const sampleId = sampleIndex++;
+    const startId = SAMPLE_PREFIX_START + (fullRange ? 0n : (sampleId * sampleSize) % FULL_RANGE_SIZE);
+    const intervals = partitionCandidateInterval(startId.toString(), (startId + sampleSize).toString(), concurrency);
     const workers = [];
     const progress = new Map();
     const results = new Map();
+    const startedAt = performance.now();
+    // Only the GPU path reports its own timing.
+    const secondsFor = seconds => seconds ?? Math.max((performance.now() - startedAt) / 1000, 0.001);
     let settled = false;
-    const concurrency = backend === "cpu-multicore" ? workerCount : 1;
     let timeout;
     const finish = (callback, value) => {
       if (settled) return;
@@ -107,31 +62,31 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
     const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
+    timeout = setTimeout(() => finish(reject, new Error(`${backend} check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
     try {
-      const firstNonzero = 1n << BigInt(4 * (length - 1));
-      const domainEnd = 1n << BigInt(4 * length);
-      const intervals = partitionCandidateInterval(firstNonzero.toString(), domainEnd.toString(), concurrency);
-      timeout = setTimeout(() => finish(reject, new Error(`${backend} check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
-      for (let index = 0; index < concurrency; index++) {
+      intervals.forEach((interval, index) => {
         const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
         workers.push(worker);
         worker.onmessage = ({ data }) => {
-          if (data.type === "search-progress") {
-            progress.set(index, data);
-            const elapsedSeconds = Math.max(...[...progress.values()].map(item => item.elapsedSeconds ?? 0));
-            const processed = [...progress.values()].reduce((sum, item) => sum + (item.processed ?? 0), 0);
-            const total = [...progress.values()].reduce((sum, item) => sum + (item.total ?? 0), 0);
-            onProgress?.(backend, { ...data, backend, elapsedSeconds, processed, total,
-              rate: elapsedSeconds > 0 ? Math.round(processed / elapsedSeconds) : 0 });
-          } else if (data.type === "search-result") {
-            results.set(index, data.result);
-            if (results.size === concurrency) {
-              const elapsedSeconds = Math.max(...[...results.values()].map(result => result.elapsedSeconds));
-              const candidates = [...results.values()].reduce((sum, result) => sum + result.candidateIdsVisited, 0);
-              finish(resolve, { backend: data.result.backend, rate: Math.round(candidates / elapsedSeconds),
-                elapsedSeconds, candidates });
-            }
+          if (data.type === "solve-progress") {
+            progress.set(index, { processed: Number(data.completed), elapsedSeconds: secondsFor(data.elapsedSeconds) });
+            const latest = [...progress.values()];
+            const elapsedSeconds = Math.max(...latest.map(item => item.elapsedSeconds));
+            const processed = latest.reduce((sum, item) => sum + item.processed, 0);
+            onProgress?.(backend, { ...data, backend: evaluator, sampleKind, elapsedSeconds, processed,
+              total: Number(sampleSize), rate: elapsedSeconds > 0 ? Math.round(processed / elapsedSeconds) : 0 });
+          } else if (data.type === "solve-result") {
+            results.set(index, {
+              candidates: data.benchmarkCandidateCount ?? Number(BigInt(interval.endId) - BigInt(interval.startId)),
+              elapsedSeconds: secondsFor(data.benchmarkElapsedSeconds) });
+            if (results.size < intervals.length) return;
+            const elapsedSeconds = Math.max(...[...results.values()].map(result => result.elapsedSeconds));
+            const candidates = [...results.values()].reduce((sum, result) => sum + result.candidates, 0);
+            finish(resolve, { backend: evaluator, sampleKind, length: SPEED_TEST_LENGTH,
+              rate: Math.round(candidates / elapsedSeconds), elapsedSeconds, candidates });
           } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
+          else if (data.type === "solve-cancelled" || data.type === "solve-time-expired")
+            finish(reject, new Error(data.type));
         };
         worker.onerror = event => {
           event.preventDefault?.();
@@ -141,9 +96,13 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
             line: event.lineno, column: event.colno };
           finish(reject, error);
         };
-        worker.postMessage({ type: "search", length, backend: backend === "webgpu" ? "webgpu" : "cpu",
-          chunkSize: 65_536, ...(concurrency > 1 ? { range: intervals[index] } : {}) });
-      }
+        const jobId = `device-check-length16-${fullRange ? "full-range" : sampleId}-${index}`;
+        worker.postMessage({ type: "solve-unit", backend: gpu ? "gpu" : "cpu", intensity: "high",
+          remainingMs: null, deadlineEpochMs: null,
+          assignment: { protocolVersion: 3, kind: "assigned-interval", jobId, campaignId: "device-check-length16",
+            runId: "device-check-length16", length: SPEED_TEST_LENGTH, interval, lease: { generation: "1" },
+            evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" } } });
+      });
     } catch (error) {
       error.diagnosticDetail ??= { message: error.message, file: "/evaluator-worker.js", line: 0, column: 0 };
       finish(reject, error);
@@ -153,13 +112,7 @@ function runBenchmark({ backend, workerCount = 1, length = CALIBRATION_LENGTH, t
 
 async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1,
   comparisonRate = null, shortDurationSeconds = SPEED_TEST_WASM_SHORT_SECONDS }) {
-  // CPU startup calibration uses a short search. WebGPU instead does its setup
-  // as part of one long assigned-range run, matching real work and avoiding a
-  // second worker/device initialization immediately before measurement.
-  if (backend !== "webgpu") {
-    await runBenchmark({ backend, workerCount, length: 1,
-      timeoutMs: CALIBRATION_TIMEOUT_MS, WorkerImpl, signal, warmup: true });
-  }
+  // Setup is timed as part of one long assigned-range run, as in a real run.
   let measuredSeconds = 0;
   const measurementStartedAt = performance.now();
   const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
@@ -168,11 +121,8 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
   let candidates = 0;
   let evaluator = "";
   let latestRate = 0;
-  let searchLength = backend === "webgpu" ? 16 : SPEED_TEST_LENGTH;
-  let highestSearchLength = searchLength;
-  const maxSearchLength = backend === "webgpu" ? 16 : 8;
   // Keep a separate, fixed-cadence graph buffer for the whole timed phase.
-  // Worker progress is irregular (and restarts when the search length grows),
+  // Worker progress is irregular (and restarts if a sample finishes early),
   // so store the latest interval rate on a stable 100 ms timeline instead of
   // drawing directly from worker messages or trimming older points.
   const graphBuffer = [];
@@ -222,10 +172,9 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
       let latestProgress = null;
       let previousProgress = null;
       try {
-        highestSearchLength = Math.max(highestSearchLength, searchLength);
         const sample = await runBenchmark({
-          backend, length: searchLength, timeoutMs: (durationSeconds + 15) * 1000,
-          workerCount, WorkerImpl, signal: sampleAbort.signal, fullGpuRange: backend === "webgpu",
+          backend, timeoutMs: (durationSeconds + 15) * 1000,
+          workerCount, WorkerImpl, signal: sampleAbort.signal, fullRange: true,
           onProgress: (_workerBackend, progress) => {
             latestProgress = progress;
             if (previousProgress) {
@@ -269,8 +218,6 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
           graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
         }
         report();
-        if (sample.elapsedSeconds < durationSeconds * SPEED_TEST_FAST_RUN_RATIO && searchLength < maxSearchLength)
-          searchLength++;
       } catch (error) {
         if (!activeSampleReachedDuration) throw error;
         const elapsed = Math.max(0, elapsedSinceStart() - sampleStartedAt);
@@ -295,8 +242,7 @@ async function measureBackend(backend, { WorkerImpl, onProgress, signal, duratio
     clearInterval(clockTimer);
   }
   return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
-    candidates, length: highestSearchLength,
-    sampleKind: backend === "webgpu" ? "full 9-nibble suffix range" : `length-${highestSearchLength} full-space sample`,
+    candidates, length: SPEED_TEST_LENGTH, sampleKind: "full 9-nibble suffix range",
     history: graphBuffer };
 }
 
@@ -352,12 +298,12 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
     cpu: results.cpu, cpuMulticore: results["cpu-multicore"] ?? null, cpuWorkers,
     fastestCpuBackend: fastestCpu === results["cpu-multicore"] ? "cpu-multicore" : fastestCpu ? "cpu" : null,
     fastestBackend: recommendedBackend,
-    gpu: results.webgpu, recommendedBackend, length: SPEED_TEST_LENGTH, gpuSampleLength: 16,
+    gpu: results.webgpu, recommendedBackend, length: SPEED_TEST_LENGTH,
     environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS; open the HTTPS link to test GPU acceleration.",
   };
 }
 
-/** Runs a short known-size range through the same evaluator workers used for real work. */
+/** Runs a short length-16 range through the same evaluator workers used for real work. */
 export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, signal,
   secureContext = globalThis.isSecureContext === true } = {}) {
   if (typeof WorkerImpl !== "function") throw new Error("Web Workers are not available in this browser");
@@ -365,7 +311,7 @@ export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, sign
     if (error.name === "AbortError") throw error;
     return { available: false, reason: error.message, cause: error };
   });
-  const gpu = await runBenchmark({ backend: "webgpu", length: 16, WorkerImpl, onProgress, signal }).catch(error => {
+  const gpu = await runBenchmark({ backend: "webgpu", WorkerImpl, onProgress, signal }).catch(error => {
     if (error.name === "AbortError") throw error;
     const unavailableInWorker = /webgpu unavailable in this worker/i.test(error.message);
     const insecureContext = !secureContext;

@@ -1,4 +1,6 @@
-export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v1";
+// v1 results are ignored: their CPU speed came from short programs on a faster
+// path than real runs use, so it was far too high.
+export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v2";
 export const LAST_DEVICE_CHECK_STORAGE_KEY = "p18-last-device-check-v1";
 
 function isBackendResult(value) {

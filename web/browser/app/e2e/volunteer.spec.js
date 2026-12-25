@@ -107,7 +107,7 @@ test("a run preflight explains the saved fastest evaluator and batch before crea
   const runRequests = [];
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({ recommendedBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
       fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
       gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
       cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
@@ -236,6 +236,26 @@ test("scheduled run options show, save, and restore selected days, hours, and lo
   for (const day of ["mon", "wed", "fri", "sun"]) await expect(page.locator(`input[name="schedule-day"][value="${day}"]`)).not.toBeChecked();
 });
 
+test("a device too slow for one range is told so instead of being given work", async ({ page }) => {
+  const leases = [];
+  await page.addInitScript(() => {
+    localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
+      fastestCpuBackend: "cpu", cpuWorkers: 1, cpu: { rate: 55_000, elapsedSeconds: 30 } }));
+  });
+  await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
+  await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
+  await page.route("**/api/v1/leaderboard/contributions?limit=20", route => fulfillProto(route, contributionSnapshot(0, [])));
+  await page.route("**/api/v1/config", route => fulfillProto(route, config(24 * 60 * 60 * 1000)));
+  await page.route("**/api/v1/campaigns/*/leases", route => { leases.push(route.request().method()); return fulfillProto(route, leaseResponse(false)); });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start run" }).click();
+  const dialog = page.getByRole("dialog", { name: "This run can’t start" });
+  await expect(dialog).toContainText("55,000 candidates/second, one candidate range would take this device about 14d");
+  await expect(dialog.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  expect(leases).toEqual([]);
+});
+
 test("configured multicore WASM searches disjoint real worker ranges and submits one complete result", async ({ page }) => {
   test.setTimeout(60_000);
   await page.route("**/ui.js", route => route.abort());
@@ -245,7 +265,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
       mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
     }));
-    localStorage.setItem("p18-last-speed-test-v1", JSON.stringify({ recommendedBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
       fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
       gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
       cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
@@ -268,13 +288,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
           } } }), 0);
           return;
         }
-        if (message.type !== "search") return this.worker.postMessage(message);
-        const rate = message.backend === "webgpu" ? 500_000_000 : message.range ? 2_000_000_000_000 : 1_000_000_000_000;
-        const elapsedSeconds = message.length === 1 ? 1 : 30;
-        setTimeout(() => this.onmessage?.({ data: { type: "search-result", result: {
-          backend: message.backend === "webgpu" ? "webgpu" : "wasm-cpu-packed-aggregate",
-          candidateIdsPerSecond: rate, elapsedSeconds, candidateIdsVisited: rate * elapsedSeconds,
-        } } }), 0);
+        this.worker.postMessage(message);
       }
       terminate() { this.worker.terminate(); }
     };
