@@ -11,8 +11,10 @@ def main():
     parser.add_argument('--stack', required=True)
     parser.add_argument('--haskell-dir', required=True)
     args = parser.parse_args()
-    subprocess.run([args.stack, 'build', 'cli4917:exe:4917-oracle'], cwd=args.haskell_dir,
-                   text=True, capture_output=True, timeout=900, check=True)
+    build = subprocess.run([args.stack, 'build', 'cli4917:exe:4917-oracle'], cwd=args.haskell_dir,
+                           text=True, capture_output=True, timeout=900)
+    if build.returncode != 0:
+        raise SystemExit(f'stack build failed with exit code {build.returncode}:\n{build.stdout}{build.stderr}')
     cases = [([3,4,1,8,10,0], 30), ([8,1,13,0], 31), ([11,0,13,0], 30),
              ([14,4,3,0,7], 20), ([8,9,8,10,8,15,0], 50)]
     rng = random.Random(0x4917)

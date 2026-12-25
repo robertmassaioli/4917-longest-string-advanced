@@ -13,6 +13,9 @@ endif()
 find_package(Protobuf REQUIRED)
 find_package(absl CONFIG QUIET)
 find_package(SQLite3 REQUIRED)
+if(NOT TARGET SQLite3::SQLite3) # CMake before 4.3 only provides the older name.
+  add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif()
 
 set(PROTO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../shared/proto/longest_string/v1")
 set(RUNS_PROTO "${PROTO_ROOT}/runs.proto")

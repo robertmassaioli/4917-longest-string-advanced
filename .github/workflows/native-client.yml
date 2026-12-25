@@ -12,7 +12,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: Linux
-          - os: macos-14
+          - os: macos-15
             platform: macOS
           - os: windows-2022
             platform: Windows
@@ -25,7 +25,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes qt6-base-dev libprotobuf-dev protobuf-compiler libsqlite3-dev
+          sudo apt-get install --yes qt6-base-dev qt6-svg-dev libprotobuf-dev protobuf-compiler libsqlite3-dev
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
