@@ -115,7 +115,7 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
         }
       }
     }
-    return planCandidateBatch({ speedTest, leaseDurationMs: server.maxLeaseDurationMs || DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+    return planCandidateBatch({ speedTest, backend: config?.backend, leaseDurationMs: server.maxLeaseDurationMs || DEFAULT_CANDIDATE_RANGE_LEASE_MS,
       configuredMaximum: Number(readSavedRunConfiguration(storage)?.requestedRanges ?? 5), remainingRanges,
       remainingTimeMs });
   }

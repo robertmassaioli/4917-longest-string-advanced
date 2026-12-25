@@ -649,10 +649,10 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
           : "This allocation is estimated to exceed 30 minutes, so the browser will upload each completed range promptly."} The plan also respects your remaining run allowance and time, the five-result request limit, and the lease safety window.</p>
         {reusedSavedSpeedTest && <p role="status">Using the speed test saved on this device. Run the speed test again from Device Performance to refresh it.</p>}
       </> : <>
-        <p role="alert">{rate ? `At ${rate.toLocaleString()} candidates/second, one candidate range would take this device about ${formatFullRangeEstimate(rate).replace("~", "")}. ` : ""}This device cannot finish one full candidate range within the available time and lease safety limits. A browser with WebGPU is usually much faster.</p>
+        <p role="alert">{rate ? `At ${rate.toLocaleString()} candidates/second, one candidate range would take this device about ${formatFullRangeEstimate(rate).replace("~", "")}. ` : ""}This device cannot finish one full candidate range within the available time and lease safety limits. Change the compute method or run settings, then try again. WebGPU is usually much faster than the CPU.</p>
       </>}
       <div className="setup-footer">
-        <p>{state === "testing" ? "No run or candidate range is requested until this check is complete." : "You can review this estimate before the run starts."}</p>
+        <p>{state === "testing" ? "No run or candidate range is requested until this check is complete." : state === "ready" && !(plan?.batchSize > 0) ? "No candidate range was requested." : "You can review this estimate before the run starts."}</p>
         <div className="setup-actions">
           <button className="button button-light" onClick={onCancel}>Cancel</button>
           {state === "ready" && <button className="button button-primary" onClick={onContinue} disabled={plan?.batchSize < 1}>Continue</button>}
@@ -836,7 +836,7 @@ export function HistoryView({ state = "unavailable", items = [] }) {
 
 export function CapabilityNotice({ state = "supported", error = "", diagnostic = "" }) {
   if (state === "unsupported") return <section className="capability-notice capability-error" role="alert"><div><strong>The evaluator could not start in this browser.</strong><span>{error || "The CPU worker failed during its startup check. This does not yet tell us whether the worker or WebAssembly load failed."}</span></div><ErrorDiagnosticCopy diagnostic={diagnostic}/></section>;
-  return <section className="capability-notice"><strong>An account is required to participate.</strong><span>WebGPU is optional. The exact WASM CPU path remains available.</span></section>;
+  return <section className="capability-notice"><strong>An account is required to participate.</strong><span>WebGPU is much faster. Most devices are too slow to finish a candidate range on the CPU alone.</span></section>;
 }
 
 export function DiagnosticLabView() {

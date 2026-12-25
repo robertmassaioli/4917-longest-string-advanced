@@ -56,3 +56,11 @@ test("reports no batch when no evaluator is usable or even one range exceeds lim
   assert.equal(planCandidateBatch({ speedTest: {} }).batchSize, 0);
   assert.equal(planCandidateBatch({ speedTest: speedTest(1), remainingTimeMs: 1 }).batchSize, 0);
 });
+
+test("choosing the CPU plans with CPU speed, even when WebGPU was measured faster", () => {
+  const measured = { cpu: { rate: 20_000 }, cpuMulticore: { rate: 160_000 }, cpuWorkers: 8, gpu: { rate: 250_000_000 } };
+  assert.equal(planCandidateBatch({ speedTest: measured, backend: "cpu" }).batchSize, 0);
+  assert.equal(planCandidateBatch({ speedTest: measured, backend: "cpu" }).fastest.rate, 160_000);
+  for (const backend of ["auto", "gpu", undefined])
+    assert.equal(planCandidateBatch({ speedTest: measured, backend }).fastest.backend, "gpu");
+});

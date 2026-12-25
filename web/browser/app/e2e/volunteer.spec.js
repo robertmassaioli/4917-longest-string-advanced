@@ -241,7 +241,8 @@ test("a device too slow for one range is told so instead of being given work", a
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
     localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
-      fastestCpuBackend: "cpu", cpuWorkers: 1, cpu: { rate: 55_000, elapsedSeconds: 30 } }));
+      fastestCpuBackend: "cpu", cpuWorkers: 1, cpu: { rate: 55_000, elapsedSeconds: 30 },
+      gpu: { rate: 250_000_000, elapsedSeconds: 30 } }));
   });
   await page.route("**/api/v1/account/session", route => fulfillProto(route, accountSession(true)));
   await page.route("**/api/v1/campaigns", route => fulfillProto(route, campaigns([{ campaignId: "longest-program-search", length: 16 }])));
@@ -252,6 +253,7 @@ test("a device too slow for one range is told so instead of being given work", a
   await page.getByRole("button", { name: "Start run" }).click();
   const dialog = page.getByRole("dialog", { name: "This run can’t start" });
   await expect(dialog).toContainText("55,000 candidates/second, one candidate range would take this device about 14d");
+  await expect(dialog).toContainText("Change the compute method");
   await expect(dialog.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
   expect(leases).toEqual([]);
 });

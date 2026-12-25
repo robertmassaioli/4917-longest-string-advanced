@@ -8,22 +8,24 @@ function validPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-export function fastestMeasuredBackend(speedTest) {
+/** An explicit CPU choice counts only CPU speeds: the run will never use the GPU. */
+export function fastestMeasuredBackend(speedTest, chosenBackend = "auto") {
   const candidates = [
     { backend: "cpu", label: "WASM CPU (one worker)", rate: speedTest?.cpu?.rate, cpuWorkers: 1 },
     { backend: "cpu", label: `WASM CPU (${speedTest?.cpuWorkers ?? 1} workers)`, rate: speedTest?.cpuMulticore?.rate,
       cpuWorkers: speedTest?.cpuWorkers ?? 1 },
     { backend: "gpu", label: "WebGPU", rate: speedTest?.gpu?.rate },
-  ].filter(candidate => validPositiveInteger(candidate.rate));
+  ].filter(candidate => validPositiveInteger(candidate.rate) &&
+    (chosenBackend !== "cpu" || candidate.backend === "cpu"));
   candidates.sort((left, right) => right.rate - left.rate);
   return candidates[0] ?? null;
 }
 
 /** Plans the largest sequential batch that stays within the lease, run and UI limits. */
-export function planCandidateBatch({ speedTest, leaseDurationMs = DEFAULT_CANDIDATE_RANGE_LEASE_MS,
+export function planCandidateBatch({ speedTest, backend, leaseDurationMs = DEFAULT_CANDIDATE_RANGE_LEASE_MS,
   configuredMaximum = MAX_CANDIDATE_BATCH_SIZE, remainingRanges = Infinity, remainingTimeMs = Infinity,
   maximumBatchSize = MAX_CANDIDATE_BATCH_SIZE, batchProcessingWindowMs = DEFAULT_BATCH_PROCESSING_WINDOW_MS } = {}) {
-  const fastest = fastestMeasuredBackend(speedTest);
+  const fastest = fastestMeasuredBackend(speedTest, backend);
   const maxRequested = Number.isSafeInteger(configuredMaximum) && configuredMaximum > 0
     ? Math.min(configuredMaximum, MAX_CANDIDATE_BATCH_SIZE) : 1;
   const serverMaximum = Number.isSafeInteger(maximumBatchSize) && maximumBatchSize > 0

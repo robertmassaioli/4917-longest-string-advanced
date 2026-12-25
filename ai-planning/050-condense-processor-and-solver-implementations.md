@@ -166,13 +166,16 @@ makes the program loop. The new rule tracks how each starting value is used.
 - At those speeds a range takes WebGPU under five minutes, eight cores about
   five days and one core about 40 days. The limit is half of the 24-hour lease,
   so CPU-only devices are now told they are too slow instead of being given
-  work they cannot finish. Making real CPU runs faster is separate work.
+  work they cannot finish. The same applies when a visitor chooses CPU on a
+  device with WebGPU; the plan used to go by the GPU speed. Making real CPU runs faster is separate work.
 
 **Known gap in the tests**
 
 `web/browser/e2e/evaluator.spec.js` has 39 tests without the `@webgpu` tag, and
-no Playwright project runs them. Run by hand, 26 fail, and the same 26 failed
-before this work. They need repairing or removing separately.
+no Playwright project runs them. In a one-off parallel run with a temporary
+config, 26 failed, and the same 26 failed on the code before this work. At least
+one, the visual baseline, failed only because of that setup. The rest need
+checking separately.
 
 **Haskell**
 
