@@ -66,7 +66,7 @@ if(EMSCRIPTEN)
     "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=worker"
     "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses','_i4917_candidate_cell_choices','_i4917_step_flat']"
     "--no-entry")
   set_target_properties(i4917-wasm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/wasm
@@ -79,7 +79,7 @@ if(EMSCRIPTEN)
     "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=node"
     "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
     "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses']"
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses','_i4917_candidate_cell_choices','_i4917_step_flat']"
     "--no-entry")
   set_target_properties(i4917-wasm-node PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
@@ -129,6 +129,10 @@ if(I4917_BUILD_TESTS)
   target_include_directories(4917-search-aggregate-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(4917-search-aggregate-tests PRIVATE 4917_core)
   add_test(NAME search-aggregate-equivalence COMMAND 4917-search-aggregate-tests)
+  add_executable(4917-cell-choice-tests tests/test_cell_choices.cpp)
+  target_include_directories(4917-cell-choice-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(4917-cell-choice-tests PRIVATE 4917_core)
+  add_test(NAME cell-choice-equivalence COMMAND 4917-cell-choice-tests)
   add_executable(4917-range-search-tests tests/test_range_search.cpp)
   target_link_libraries(4917-range-search-tests PRIVATE 4917_core)
   add_test(NAME assigned-range-search COMMAND 4917-range-search-tests)

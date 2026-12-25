@@ -2,6 +2,7 @@
 """Command-level contract checks for the 4917 C frontend."""
 
 import argparse
+import json
 import subprocess
 
 
@@ -54,9 +55,24 @@ def main():
     default_limit = succeeds("run", "--program", "13,0", "--json")
     assert '"steps":"10000"' in default_limit
 
+    # Without a limit, a trace runs to HALT or the first repeated state. This
+    # length-16 program needs more steps than the default limit for `run`.
+    long_program = "1,8,15,14,4,2,4,15,0,9,2,5,11,2,14,2"
+    long_trace = [json.loads(line) for line in
+                  succeeds("trace", "--program", long_program, "--json").splitlines()]
+    assert len(long_trace) == 11079, len(long_trace)
+    assert long_trace[-1] == {"schema": "4917-trace-end-v1", "termination": "halted",
+                              "steps": "11078", "output_characters": "2957"}
+    assert "termination: cycle after 1 steps" in succeeds("trace", "--program", "13,0")
+    assert "1: [0] INC R0; R0 0->1" in succeeds("trace", "--program", "3,8,1,0")
+    assert "termination: step_limit after 2 steps" in succeeds(
+        "trace", "--program", "3,8,1,0", "--max-steps", "2")
+
     rejects()
     rejects("nonsense", diagnostic="unknown command")
     rejects("run", diagnostic="--program")
+    rejects("trace", diagnostic="--program")
+    rejects("trace", "--program", "0", "--max-steps", "x", diagnostic="invalid")
     rejects("search", diagnostic="--length")
     rejects("step", diagnostic="--memory")
     rejects("run", "--program", diagnostic="--program")

@@ -53,6 +53,7 @@ validates 1–16 nibble values.
 ```sh
 ./build/make-release/4917-cpp run --program 3,4,1,8,10,0 --max-steps 100
 ./build/make-release/4917-cpp run --program 8,1,13,0 --max-steps 20 --json
+./build/make-release/4917-cpp trace --program 3,4,1,8,10,0
 ./build/make-release/4917-cpp search --length 3 --json
 ./build/make-release/4917-backtracking-search --length 4
 ./build/make-release/4917-cpp dataset --length 10 --count 1000 --strategy random --seed 41 > candidates.jsonl
@@ -66,6 +67,11 @@ validates 1–16 nibble values.
 schema is `4917-run-v1`; output values and final machine state are included.
 Exit codes are 0 for a completed or limited run, 1 for an execution error, and
 2 for invalid arguments or input.
+
+`trace` prints every executed instruction with its registers, output count and
+memory changes. Without `--max-steps` it runs to HALT or the first repeated
+machine state, however many steps that takes. `--json` writes one
+`4917-trace-v1` object per instruction, then a `4917-trace-end-v1` summary.
 
 `search` examines N-cell nibble vectors in lexicographic order, padded to 16
 memory cells. Programs whose first nibble is zero halt immediately with output

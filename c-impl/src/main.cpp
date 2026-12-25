@@ -159,6 +159,82 @@ int run_cmd(const std::string &csv, uint64_t limit, bool json) {
     return termination == I4917_RUN_ERROR ? 1 : 0;
 }
 
+const char *mnemonic(uint8_t op) {
+    static constexpr std::array<const char *, 16> kNames{
+        "HALT", "ADD R0, R1", "SUB R0, R1", "INC R0", "INC R1", "DEC R0", "DEC R1", "NOP",
+        "OUTPUT", "LOAD R0", "LOAD R1", "STORE R0", "STORE R1", "JMP", "JZ", "JNZ"};
+    return kNames[op & 15U];
+}
+
+// Stream every executed instruction. Without a limit, stop at HALT or when the
+// machine state (memory, registers and PC) first repeats.
+int trace_cmd(const std::string &csv, bool limited, uint64_t limit, bool json) {
+    std::array<uint8_t, I4917_MEMORY_SIZE> program{};
+    size_t length = 0;
+    if (!parse_csv(csv, program, length)) {
+        std::fputs("invalid program: expected 1-16 comma-separated values from 0 through 15\n", stderr);
+        return 2;
+    }
+    i4917_state state;
+    i4917_init(&state, program.data(), length);
+    i4917_termination termination = I4917_LIMIT_REACHED;
+    if (!limited) {
+        const i4917_run_result run = i4917_run_until_halt_or_cycle(&state);
+        limit = run.steps;
+        termination = run.termination;
+    }
+    uint64_t steps = 0;
+    while (steps < limit) {
+        const i4917_state before = state;
+        i4917_event event{};
+        if (i4917_step(&state, &event) != I4917_OK) {
+            termination = I4917_RUN_ERROR;
+            break;
+        }
+        ++steps;
+        const uint8_t op = before.memory[before.pc];
+        const unsigned operand = before.memory[(before.pc + 1U) & 15U];
+        if (json) {
+            std::printf("{\"schema\":\"4917-trace-v1\",\"step\":\"%" PRIu64
+                        "\",\"address\":%u,\"opcode\":%u,\"instruction\":\"%s\",\"operand\":",
+                        steps, static_cast<unsigned>(before.pc), static_cast<unsigned>(op), mnemonic(op));
+            if (op >= 8U) std::printf("%u", operand);
+            else std::fputs("null", stdout);
+            std::fputs(",\"event_value\":", stdout);
+            if (event.emitted) std::printf("%u", static_cast<unsigned>(event.value));
+            else std::fputs("null", stdout);
+            std::fputs(",", stdout);
+            state_json(state);
+            std::puts("}");
+        } else {
+            std::printf("%" PRIu64 ": [%u] %s", steps, static_cast<unsigned>(before.pc), mnemonic(op));
+            if (op >= 8U) std::printf(" %u", operand);
+            std::printf("; R0 %u->%u R1 %u->%u PC %u->%u; output characters %" PRIu64,
+                        static_cast<unsigned>(before.r0), static_cast<unsigned>(state.r0),
+                        static_cast<unsigned>(before.r1), static_cast<unsigned>(state.r1),
+                        static_cast<unsigned>(before.pc), static_cast<unsigned>(state.pc),
+                        state.output_characters);
+            for (unsigned cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
+                if (before.memory[cell] != state.memory[cell])
+                    std::printf("; memory[%u] %u->%u", cell, static_cast<unsigned>(before.memory[cell]),
+                                static_cast<unsigned>(state.memory[cell]));
+            std::puts("");
+        }
+        if (event.halted) {
+            termination = I4917_HALTED;
+            break;
+        }
+    }
+    if (json)
+        std::printf("{\"schema\":\"4917-trace-end-v1\",\"termination\":\"%s\",\"steps\":\"%" PRIu64
+                    "\",\"output_characters\":\"%" PRIu64 "\"}\n",
+                    term(termination), steps, state.output_characters);
+    else
+        std::printf("termination: %s after %" PRIu64 " steps; output characters: %" PRIu64 "\n",
+                    term(termination), steps, state.output_characters);
+    return termination == I4917_RUN_ERROR ? 1 : 0;
+}
+
 int step_cmd(const std::string &csv, uint64_t r0, uint64_t r1, uint64_t pc,
              uint64_t output_characters, bool json) {
     std::array<uint8_t, I4917_MEMORY_SIZE> memory{};
@@ -864,6 +940,15 @@ int main(int argc, char **argv) {
     run->add_flag("--json", json, "Write machine-readable JSON")
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
+    CLI::App *trace = app.add_subcommand("trace", "Show every instruction a program executes");
+    trace->add_option("--program", program, "Program values (1-16 nibbles)")
+        ->required()->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    CLI::Option *trace_limit = trace->add_option(
+        "--max-steps", max_steps_text, "Stop after at most N instructions (default: HALT or a repeated state)")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+    trace->add_flag("--json", json, "Write one JSON object per instruction")
+        ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
+
     CLI::App *search = app.add_subcommand(
         "search", "Exhaustively search programs of a given length (repeat-triggered generalization by default)");
     search->add_option("--length", length_text, "Program length (1-16)")
@@ -918,7 +1003,8 @@ int main(int argc, char **argv) {
         ->multi_option_policy(CLI::MultiOptionPolicy::Throw);
 
     if (argc > 1 && std::strcmp(argv[1], "--help") != 0 && std::strcmp(argv[1], "-h") != 0 &&
-        std::strcmp(argv[1], "run") != 0 && std::strcmp(argv[1], "search") != 0 &&
+        std::strcmp(argv[1], "run") != 0 && std::strcmp(argv[1], "trace") != 0 &&
+        std::strcmp(argv[1], "search") != 0 &&
         std::strcmp(argv[1], "step") != 0 && std::strcmp(argv[1], "dataset") != 0) {
         std::fprintf(stderr, "4917-cpp: unknown command '%s'\nUsage: 4917-cpp <command> [OPTIONS]\n",
                      argv[1]);
@@ -948,6 +1034,11 @@ int main(int argc, char **argv) {
             !read_number(seed_text, "dataset", "--seed", seed))
             return 2;
         return dataset_cmd(length, count, dataset_max_steps, strategy, dataset_program, seed);
+    }
+    if (trace->parsed()) {
+        if (!read_number(max_steps_text, "trace", "--max-steps", limit))
+            return 2;
+        return trace_cmd(program, trace_limit->count() > 0, limit, json);
     }
     if (run->parsed())
         return run_cmd(program, limit, json);

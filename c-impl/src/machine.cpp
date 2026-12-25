@@ -653,6 +653,149 @@ extern "C" bool i4917_evaluate_candidate_with_accesses(
     return true;
 }
 
+namespace {
+
+constexpr uint16_t cell_bit(uint8_t cell) {
+    return static_cast<uint16_t>(uint16_t{1} << cell);
+}
+
+// How an execution used the values that its cells and registers held.
+struct InitialValueUse {
+    uint16_t fetched = 0;   // initial value executed as an opcode
+    uint16_t printed = 0;   // initial value printed by OUTPUT
+    uint16_t read = 0;      // initial value read as any other operand
+    uint16_t loaded_r0 = 0; // initial value loaded into R0
+    uint16_t loaded_r1 = 0; // initial value loaded into R1
+    bool r0_used = false;   // R0 reached a store or a conditional jump
+    bool r1_used = false;   // likewise R1, directly or after being added to R0
+};
+
+InitialValueUse trace_initial_value_use(i4917_state state, uint64_t steps) {
+    InitialValueUse use;
+    uint16_t overwritten = 0;
+    bool r0_includes_r1 = false;
+    for (uint64_t n = 0; n < steps; ++n) {
+        const uint8_t op = state.memory[state.pc];
+        const uint8_t operand_cell = static_cast<uint8_t>((state.pc + 1U) & 15U);
+        const uint8_t operand = state.memory[operand_cell];
+        const uint16_t original = static_cast<uint16_t>(~overwritten);
+        use.fetched = static_cast<uint16_t>(use.fetched | (cell_bit(state.pc) & original));
+        const uint16_t operand_read = static_cast<uint16_t>(cell_bit(operand_cell) & original);
+        if (op == 8U)
+            use.printed = static_cast<uint16_t>(use.printed | operand_read);
+        else if (op > 8U)
+            use.read = static_cast<uint16_t>(use.read | operand_read);
+        const uint16_t target = static_cast<uint16_t>(cell_bit(operand) & original);
+        if (op == 1U || op == 2U) {
+            r0_includes_r1 = true;
+        } else if (op == 9U) {
+            use.loaded_r0 = static_cast<uint16_t>(use.loaded_r0 | target);
+            r0_includes_r1 = false;
+        } else if (op == 10U) {
+            use.loaded_r1 = static_cast<uint16_t>(use.loaded_r1 | target);
+        } else if (op == 12U) {
+            use.r1_used = true;
+        } else if (op == 11U || op == 14U || op == 15U) {
+            use.r0_used = true;
+            use.r1_used = use.r1_used || r0_includes_r1;
+        }
+        if (op == 11U || op == 12U)
+            overwritten = static_cast<uint16_t>(overwritten | cell_bit(operand));
+        i4917_event event;
+        state.output_characters = 0;
+        if (i4917_step(&state, &event) != I4917_OK || event.halted)
+            break;
+    }
+    return use;
+}
+
+// Opcodes that can replace op without changing instruction boundaries, memory,
+// output or any register that is used. ADD and SUB read R1 but write only R0.
+uint32_t silent_replacements(uint8_t op, bool r0_used, bool r1_used) {
+    constexpr uint32_t kWritesR0 = 1U << 1U | 1U << 2U | 1U << 3U | 1U << 5U;
+    constexpr uint32_t kWritesR1 = 1U << 4U | 1U << 6U;
+    uint32_t one_cell = 1U << 7U;
+    uint32_t two_cells = 0;
+    if (!r0_used) {
+        one_cell |= kWritesR0;
+        two_cells |= 1U << 9U;
+    }
+    if (!r1_used) {
+        one_cell |= kWritesR1;
+        two_cells |= 1U << 10U;
+    }
+    const uint32_t self = 1U << op;
+    if ((one_cell & self) != 0U) return one_cell;
+    if ((two_cells & self) != 0U) return two_cells;
+    return self;
+}
+
+} // namespace
+
+extern "C" bool i4917_candidate_cell_choices(uint32_t length, uint32_t id_low, uint32_t id_high,
+                                             uint32_t output[16]) {
+    if (output == nullptr) return false;
+    std::fill(output, output + I4917_MEMORY_SIZE, 0U);
+    if (length < 1U || length > I4917_MEMORY_SIZE) return false;
+    const uint64_t candidate_id = (static_cast<uint64_t>(id_high) << 32U) | id_low;
+    std::array<uint8_t, I4917_MEMORY_SIZE> program{};
+    if (!i4917_detail::candidate_id_valid(candidate_id, length) ||
+        !i4917_detail::decode_candidate_id(candidate_id, length, program))
+        return false;
+
+    uint16_t accessed = 0;
+    uint16_t output_only = 0;
+    // The traced form is needed because it follows a cycle all the way round.
+    const i4917_run_result run = i4917_detail::run_search_aggregate_candidate_with_accesses(
+        candidate_id, length, accessed, output_only);
+    for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
+        output[cell] = 1U << program[cell];
+    if (run.termination != I4917_HALTED && run.termination != I4917_CYCLE)
+        return true;
+
+    // A cycle result covers the lead-in and at least one whole cycle, so these
+    // steps include every use the program will ever make of an initial value.
+    i4917_state state;
+    i4917_init(&state, program.data(), program.size());
+    const InitialValueUse use = trace_initial_value_use(state, run.steps);
+    const uint16_t read_as_data = static_cast<uint16_t>(
+        use.read | (use.r0_used ? use.loaded_r0 : 0U) | (use.r1_used ? use.loaded_r1 : 0U));
+    for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell) {
+        const uint16_t bit = cell_bit(cell);
+        const bool fetched = (use.fetched & bit) != 0U;
+        const bool printed = (use.printed & bit) != 0U;
+        if ((read_as_data & bit) != 0U || (fetched && printed))
+            continue;
+        if (fetched)
+            output[cell] = silent_replacements(program[cell], use.r0_used, use.r1_used);
+        else if (printed)
+            output[cell] = program[cell] < 10U ? 0x03ffU : 0xfc00U;
+        else
+            output[cell] = 0xffffU;
+    }
+    return true;
+}
+
+bool i4917_step_flat(uint8_t state[19], uint8_t output[4]) {
+    if (state == nullptr || output == nullptr) return false;
+    i4917_state machine{};
+    std::copy(state, state + I4917_MEMORY_SIZE, machine.memory);
+    machine.r0 = state[16];
+    machine.r1 = state[17];
+    machine.pc = state[18];
+    i4917_event event;
+    if (i4917_step(&machine, &event) != I4917_OK) return false;
+    std::copy(machine.memory, machine.memory + I4917_MEMORY_SIZE, state);
+    state[16] = machine.r0;
+    state[17] = machine.r1;
+    state[18] = machine.pc;
+    output[0] = event.emitted ? 1U : 0U;
+    output[1] = event.value;
+    output[2] = static_cast<uint8_t>(machine.output_characters);
+    output[3] = event.halted ? 1U : 0U;
+    return true;
+}
+
 i4917_resumable *i4917_resume_create(const uint8_t *program, size_t length) {
     if (length == 0 || length > I4917_MEMORY_SIZE || program == nullptr)
         return nullptr;

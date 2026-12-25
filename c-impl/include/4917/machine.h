@@ -82,6 +82,18 @@ bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids, uint32_t c
 bool i4917_evaluate_candidate_with_accesses(uint32_t length, uint32_t id_low, uint32_t id_high,
                                             uint32_t output[11]);
 
+/* For each memory cell, the values it can start with while the candidate keeps
+   the same termination and output-character count. Bit V of output[cell] means
+   value V is allowed; the original value always is. Any combination of allowed
+   values may be used together. The emitted text and step count may change. */
+bool i4917_candidate_cell_choices(uint32_t length, uint32_t id_low, uint32_t id_high,
+                                  uint32_t output[16]);
+
+/* Execute one instruction with i4917_step. state[0..18] is the memory, R0, R1
+   and PC, updated in place. output[0..3]: whether a value was emitted, that
+   value, its output characters, and whether the program halted. */
+bool i4917_step_flat(uint8_t state[19], uint8_t output[4]);
+
 #ifdef __cplusplus
 }
 #endif
