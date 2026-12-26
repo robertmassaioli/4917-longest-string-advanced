@@ -4,8 +4,8 @@
 const SUFFIX_BITS = 36n;
 const SUFFIX_SIZE = 1n << SUFFIX_BITS;
 // The search shares work between neighbouring programs, so bigger steps are faster.
-// A step cannot be interrupted, and at this size even slow programs take well under
-// the time of a slice on a typical computer.
+// A step cannot be interrupted: most take a few milliseconds, but the slowest seen
+// took about 70 ms on a fast computer, so much bigger ones would delay cancelling.
 export const STEP_CANDIDATES = 65536;
 // How long to search before letting the worker handle messages such as cancel.
 export const CPU_SLICE_MS = { low: 25, balanced: 50, high: 100 };

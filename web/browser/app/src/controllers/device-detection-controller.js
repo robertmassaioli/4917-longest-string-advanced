@@ -8,7 +8,9 @@ const SPEED_TEST_WASM_SHORT_SECONDS = 10;
 const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_RATE_SMOOTHING = 0.35;
-const SAMPLE_PREFIX_START = 0xdeadbeen << 36n;
+// CPU speed varies greatly between ranges. The start of this one runs at close to the
+// average speed of 150 random ranges; an easy range would make plans too hopeful.
+const SAMPLE_PREFIX_START = 0xdcfffd9n << 36n;
 const FULL_RANGE_SIZE = 1n << 36n;
 // The device check only has to prove an evaluator works, so each gets a sample
 // it finishes quickly.

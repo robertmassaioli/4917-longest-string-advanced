@@ -14,7 +14,7 @@ None currently identified. The choices made while building this are listed under
 CPU runs used to try programs one at a time. They now search a block of 65,536
 neighbouring programs as a tree, sharing the work the programs have in common.
 Results are identical, and on this Mac the browser's CPU search does the same work
-in 2.6 times less time. The browser and the native CPU search both use it, because
+in 2.5 times less time. The browser and the native CPU search both use it, because
 both call `RangeSearch`. GPU searches are unchanged.
 
 ## How it works
@@ -42,9 +42,14 @@ total and winner with running each program alone.
 - **Checkpoints keep their format.** `advance` takes the largest aligned block that
   fits its budget, so progress is still one number and saved native runs resume.
 - **Steps of 65,536 programs, up from 2,048 (browser) and 2,000 (native).** Steps of
-  1,048,576 were about 20% faster, but one took up to 193 ms on this Mac. A step
-  can't be interrupted, so a slow computer would respond badly to pause or cancel.
+  1,048,576 were about 20% faster, but a step can't be interrupted. Most steps of
+  65,536 take a few milliseconds, yet the slowest seen took 72 ms on this Mac, so
+  bigger ones could make a slow computer unresponsive to pause or cancel.
 - **The one-at-a-time evaluator stays.** The command line, Metal and the tests use it.
+- **The browser speed test moves from prefix `deadbee` to `dcfffd9`.** CPU speed now
+  depends far more on the range. Over 150 random ranges a program took 23.5 ns on
+  average, but 5.7 ns where the old test ran, so it would have promised about 4 times
+  the real speed. The new place takes 19.4 ns. GPU tests use the same place.
 - **Saved browser speed tests are ignored once.** They hold the old CPU speed, so
   each browser tests again.
 
@@ -55,21 +60,26 @@ slow places count for more.
 
 | Test | Total time |
 |---|---|
-| Browser, shipped code in Chromium, one worker, 20 places | 2.63x faster |
-| Native, steps of 65,536, 128 parts of 2^20 programs | 3.80x faster (slowest part 1.17x) |
-| Native, steps of 1,048,576, same parts | 4.53x faster (slowest part 1.29x) |
+| Browser, shipped code in Chromium, one worker, 32 random places of 2^22 programs | 2.54x faster (slowest place 1.02x) |
+| Native search library, steps of 65,536, 128 parts of 2^20 programs | 3.80x faster (slowest part 1.17x) |
+| The same with another seed, 64 parts, one thread | 4.82x faster (slowest part 1.44x) |
+| Native search library, steps of 1,048,576, same parts | 4.53x faster (slowest part 1.29x) |
 
-In the browser the slowest place gained 1.23x. The easiest gained thousands of
-times, but those were quick already. The native parts had no mismatch in any total
-or winner. The browser test measured speed only; the Playwright tests check its
-results.
+Every total and winner matched in every row. Places are random and leave out ranges
+the server would hold back.
+
+From those 150 ranges, one native thread should take about 27 minutes for an average
+range, and 1.2 hours or more for the slowest 5%. The slowest was about 2.2 hours.
+These are estimates from samples.
 
 The hill-climb report, `c-impl/benchmarks/cpu-tree-search-hill-climb-2026-12-27.md`,
 covers how this version was chosen and what was rejected.
 
 ## Not covered
 
-- A whole range has not been timed, nor a slower computer.
+- No slow range has been run to the end. One very easy range (`29701e4`) was, and it
+  resumed from a checkpoint halfway.
+- A slower computer has not been tried.
 - Progress is still lost when a browser CPU run is paused. That is separate work.
 
 ## Rollout
