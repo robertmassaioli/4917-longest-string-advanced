@@ -55,7 +55,32 @@ const table = size => one(`${saved}
 ${brent.replace(/^/gm, "  ")}
     }`);
 
+const landmark = body => `    if (s.pc <= before) {\n${body.replace(/^/gm, "  ")}\n    }`;
+// The same check with no branches inside, so lanes in a group never split on it.
+const selected = `    let here = s.pc <= before;
+    if (here && same(s, saved)) { return vec3<u32>(1u, 0u, 0u); }
+    visits += u32(here);
+    let refresh = visits == power;
+    saved.lo = select(saved.lo, s.lo, refresh);
+    saved.hi = select(saved.hi, s.hi, refresh);
+    saved.r0 = select(saved.r0, s.r0, refresh);
+    saved.r1 = select(saved.r1, s.r1, refresh);
+    saved.pc = select(saved.pc, s.pc, refresh);
+    power = select(power, power * 2u, refresh);
+    visits = select(visits, 0u, refresh);`;
+// Keeps the previous saved state as well as the newest.
+const pair = brent.replace("if (same(s, saved))", "if (same(s, saved) || same(s, older))").replace("{ saved = s;", "{ older = saved; saved = s;");
+const twice = () => {
+  const text = one(saved, landmark(brent)), from = text.indexOf("    let before"), to = text.lastIndexOf("  }\n}");
+  const step = `    {\n${text.slice(from, to)}    }\n`;
+  return text.slice(0, from) + step + step + text.slice(to);
+};
+
 const bodies = {
+  "landmark, no branches": one(saved, selected),
+  "landmark, two saved": one(`${saved}\n  var older = initial;`, landmark(pair)),
+  "landmark, x3 refresh": one(saved, landmark(brent.replace("power *= 2u", "power *= 3u"))),
+  "landmark, 2 steps a loop": twice(),
   "Brent, every step": one(saved, brent),
   "one landmark": one(saved, `    if (s.pc <= before) {\n${brent.replace(/^/gm, "  ")}\n    }`),
   "Brent, every 2 steps": unrolled(2),

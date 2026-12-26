@@ -96,7 +96,9 @@ private:
     OneLandmark backup_;
 };
 
-template <class Detector> Outcome run(uint64_t memory, Detector &detector) {
+// EveryStep checks after each instruction instead, as today's search does. It is the
+// control: any gain over it comes from the detection and not from this loop.
+template <bool EveryStep = false, class Detector> Outcome run(uint64_t memory, Detector &detector) {
     uint64_t output = 0, steps = 0;
     unsigned r0 = 0, r1 = 0, pc = 0;
     detector.start(memory);
@@ -123,7 +125,7 @@ template <class Detector> Outcome run(uint64_t memory, Detector &detector) {
         case 14: next = r0 == 0 ? x : after; break;
         default: next = r0 != 0 ? x : after; break;
         }
-        const bool landmark = next <= pc;
+        const bool landmark = EveryStep || next <= pc;
         pc = next;
         if (landmark && detector.repeats(memory, r0 << 8U | r1 << 4U | pc)) return {false, 0, steps};
     }

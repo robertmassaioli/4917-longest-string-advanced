@@ -16,8 +16,8 @@
 using namespace i4917_detail;
 constexpr uint64_t kSize = 1U << 20U;
 constexpr int kSearches = 7;
-static const char *const kNames[kSearches] = {"today", "same loop, one landmark", "4 landmarks by address",
-    "10 landmarks by address", "table of 10", "table of 16", "table of 64"};
+static const char *const kNames[kSearches] = {"today", "control: every step", "one landmark",
+    "10 landmarks by address", "table of 64", "table of 256", "table of 1024"};
 
 template <class Run> static double time_block(uint64_t first, tree::Results &r, Run run) {
     const auto start = std::chrono::steady_clock::now();
@@ -50,11 +50,10 @@ int main(int argc, char **argv) {
     for (int t = 0; t < atoi(argv[3]); ++t) pool.emplace_back([&] {
         struct All {
             landmarks::OneLandmark one;
-            landmarks::LandmarkPerAddress<4> four;
             landmarks::LandmarkPerAddress<10> ten;
-            landmarks::LandmarkTable<10> t10;
-            landmarks::LandmarkTable<16> t16;
             landmarks::LandmarkTable<64> t64;
+            landmarks::LandmarkTable<256> t256;
+            landmarks::LandmarkTable<1024> t1024;
         };
         auto all = std::make_unique<All>();
         for (size_t k; (k = next++) < blocks;) {
@@ -67,12 +66,13 @@ int main(int argc, char **argv) {
             seconds[k][0] = time_block(first, r[0], [](uint64_t id) {
                 const i4917_run_result o = run_search_aggregate_candidate(id, 16);
                 return landmarks::Outcome{o.termination == I4917_HALTED, o.output_characters, o.steps}; });
-            landmark(1, all->one);
-            landmark(2, all->four);
+            seconds[k][1] = time_block(first, r[1], [&](uint64_t id) {
+                return landmarks::run<true>(tree::reverse_nibbles(id), all->one); });
+            landmark(2, all->one);
             landmark(3, all->ten);
-            landmark(4, all->t10);
-            landmark(5, all->t16);
-            landmark(6, all->t64);
+            landmark(4, all->t64);
+            landmark(5, all->t256);
+            landmark(6, all->t1024);
             for (int i = 0; i < kSearches; ++i) right[k][i] = r[i] == r[0] && r[i].halted + r[i].cycled + r[i].pruned == kSize;
         }
     });
