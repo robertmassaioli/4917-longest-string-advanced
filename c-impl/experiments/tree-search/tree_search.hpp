@@ -53,7 +53,7 @@ inline bool never_halts(const Machine &s) {
 }
 
 #ifndef TREE_SWITCH
-#define TREE_SWITCH 8
+#define TREE_SWITCH 2
 #endif
 
 #ifndef TREE_VERSIONS
@@ -390,7 +390,7 @@ inline void explore(Node s, Results &out) {
             return;
         }
         if (++s.distance == s.power) {
-            if (s.power >= 2 && never_halts(h)) {
+            if (s.power >= 4 && never_halts(h)) {
                 out.family(s.initial, s.decided, false, 0);
                 return;
             }
