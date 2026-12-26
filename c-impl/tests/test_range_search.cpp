@@ -123,6 +123,25 @@ int main() {
              CandidateRange{0x8100000U, 0, 1}})
         compareWithReference(range, 701);
 
+    // Whole blocks, blocks cut short at either end, and one program at a time. The
+    // search shares work inside a block, so each budget takes a different path.
+    for (const uint64_t budget : {uint64_t{1}, uint64_t{4096}, uint64_t{65536}, uint64_t{1} << 40U}) {
+        compareWithReference({0x18fe424U, 5000003ULL, budget == 1 ? 3000U : 70001U}, budget);
+        compareWithReference({0x6473f16U, 65536U * 7U, budget == 1 ? 3000U : 65536U}, budget);
+    }
+
+    // A prefix that halts before reading anything else, so 65,536 programs are one
+    // family. Each member that cannot print still counts as pruned.
+    compareWithReference({0x7000000U, 0, 65536}, 65536);
+    // The best length-7 program never reads its last seven cells, so all 65,536
+    // members score 172 and are listed as winners of their own lengths.
+    compareWithReference({0x18ae41fU, 0, 65536}, 65536);
+    i4917::RangeSearch family({0x18ae41fU, 0, 65536});
+    family.advance(65536);
+    assert(family.progress().winnersByLength[7].candidateIds.size() == 1);
+    assert(family.progress().winnersByLength[16].bestScore == 172);
+    assert(family.progress().winnersByLength[16].candidateIds.size() == 65536 - 4096);
+
     // A length-2 program is recorded, even though it prints one character.
     RangeSearch shortProgram({0x8100000U, 0, 1});
     shortProgram.advance(1);

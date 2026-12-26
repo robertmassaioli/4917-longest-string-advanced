@@ -1,10 +1,11 @@
 #include "4917/range_search.hpp"
 
 #include "candidate_range.hpp"
-#include "machine_internal.hpp"
+#include "tree_search.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -100,6 +101,87 @@ void validate_progress(const RangeProgress &progress) {
     }
 }
 
+// Larger blocks gain nothing, and a block cannot be interrupted.
+constexpr unsigned kMaxBlockCells = 5;
+
+constexpr uint64_t block_size(unsigned freeCells) { return uint64_t{1} << (4U * freeCells); }
+
+// Adds each family of programs that the tree search reports to the range's totals.
+class FamilyCounter {
+public:
+    void start(RangeProgress &progress) {
+        progress_ = &progress;
+        note_winners();
+    }
+
+    void family(uint64_t initial, uint16_t decided, bool halts, uint64_t output) {
+        unsigned freeCells = 0;
+        for (uint32_t open = static_cast<uint32_t>(~decided) & 0xffffU; open != 0; open &= open - 1U)
+            ++freeCells;
+        // Undecided cells are zero in `initial`, so they do not look like a print or
+        // a store. Of their 16 values, 13 do not.
+        uint64_t pruned = 0;
+        if (has_no_output_or_store(initial)) {
+            pruned = 1;
+            for (unsigned i = 0; i < freeCells; ++i) pruned *= 13U;
+        }
+        const uint64_t run = block_size(freeCells) - pruned;
+        progress_->outcomes.pruned += pruned;
+        (halts ? progress_->outcomes.halted : progress_->outcomes.cycled) += run;
+        if (!halts || run == 0) return;
+        for (uint32_t length = 1; length <= 16; ++length) {
+            if (!records_winner(length, output) || output < progress_->winnersByLength[length].bestScore)
+                continue;
+            // A program of this length has a digit in its last cell and zeros after it.
+            if (length < 16 && initial >> (4U * length) != 0) continue;
+            const unsigned last = length - 1U;
+            if (length > 1 && (decided >> last & 1U) != 0 && i4917_detail::cell_value(initial, last) == 0)
+                continue;
+            add_winners(initial, decided, 0, length, output);
+        }
+    }
+
+    // A block visits its programs out of order, but winners are listed by ID.
+    void finish_block() {
+        for (uint32_t length = 1; length <= 16; ++length) {
+            WinnerBucket &bucket = progress_->winnersByLength[length];
+            const size_t sorted = bucket.bestScore == best_[length] ? count_[length] : 0;
+            if (bucket.candidateIds.size() > sorted)
+                std::sort(bucket.candidateIds.begin() + static_cast<std::ptrdiff_t>(sorted),
+                          bucket.candidateIds.end());
+        }
+        note_winners();
+    }
+
+private:
+    void note_winners() {
+        for (uint32_t length = 1; length <= 16; ++length) {
+            best_[length] = progress_->winnersByLength[length].bestScore;
+            count_[length] = progress_->winnersByLength[length].candidateIds.size();
+        }
+    }
+
+    void add_winners(uint64_t program, uint16_t decided, unsigned from, uint32_t length, uint64_t output) {
+        while (from < length && (decided >> from & 1U) != 0) ++from;
+        if (from < length) {
+            for (uint64_t value = from + 1U == length && length > 1 ? 1 : 0; value < 16; ++value)
+                add_winners(program | value << (4U * from), decided, from + 1U, length, output);
+            return;
+        }
+        if (has_no_output_or_store(program)) return;
+        WinnerBucket &bucket = progress_->winnersByLength[length];
+        if (output > bucket.bestScore) {
+            bucket.bestScore = output;
+            bucket.candidateIds.clear();
+        }
+        bucket.candidateIds.push_back(i4917_detail::reverse_cells(program));
+    }
+
+    RangeProgress *progress_ = nullptr;
+    std::array<uint64_t, 17> best_{};
+    std::array<size_t, 17> count_{};
+};
+
 } // namespace
 
 RangeSearch::RangeSearch(CandidateRange range) {
@@ -111,40 +193,23 @@ RangeSearch::RangeSearch(CandidateRange range) {
 
 void RangeSearch::advance(uint64_t candidateBudget) {
     if (candidateBudget == 0 || progress_.complete) return;
-    const uint64_t remaining = progress_.range.suffixCount - progress_.completedCandidates;
-    const uint64_t count = std::min(candidateBudget, remaining);
-    for (uint64_t offset = 0; offset < count; ++offset) {
+    uint64_t remaining = std::min(candidateBudget,
+                                  progress_.range.suffixCount - progress_.completedCandidates);
+    static thread_local FamilyCounter counter;
+    static thread_local i4917_detail::TreeSearch<FamilyCounter> search(counter);
+    counter.start(progress_);
+    while (remaining != 0) {
+        // Take the largest aligned block that fits, so that the cursor stays a single
+        // number and a checkpoint means what it always has.
         const uint64_t suffix = progress_.range.suffixStart + progress_.completedCandidates;
-        const uint64_t id = candidate_id(progress_.range, suffix);
-        ++progress_.completedCandidates;
-        if (has_no_output_or_store(id)) {
-            ++progress_.outcomes.pruned;
-            continue;
-        }
-        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, 16);
-        switch (result.termination) {
-        case I4917_HALTED: {
-            ++progress_.outcomes.halted;
-            const uint32_t length = effective_length(id);
-            if (records_winner(length, result.output_characters)) {
-                WinnerBucket &bucket = progress_.winnersByLength[length];
-                if (result.output_characters > bucket.bestScore) {
-                    bucket.bestScore = result.output_characters;
-                    bucket.candidateIds.clear();
-                    bucket.candidateIds.push_back(id);
-                } else if (result.output_characters == bucket.bestScore) {
-                    bucket.candidateIds.push_back(id);
-                }
-            }
-            break;
-        }
-        case I4917_CYCLE:
-            ++progress_.outcomes.cycled;
-            break;
-        default:
-            ++progress_.outcomes.errors;
-            break;
-        }
+        unsigned freeCells = 0;
+        while (freeCells < kMaxBlockCells && (suffix & (block_size(freeCells + 1) - 1)) == 0 &&
+               block_size(freeCells + 1) <= remaining)
+            ++freeCells;
+        search.block(candidate_id(progress_.range, suffix), 16U - freeCells);
+        counter.finish_block();
+        progress_.completedCandidates += block_size(freeCells);
+        remaining -= block_size(freeCells);
     }
     progress_.complete = progress_.completedCandidates == progress_.range.suffixCount;
 }

@@ -294,3 +294,18 @@ Run these from `formalisation/`:
 lake build                 # Check and build the Lean project
 lake env lean Formalisation.lean  # Check the public module directly
 ```
+
+## Tree search
+
+`Formalisation/TreeSearch.lean` proves the ideas behind `c-impl/src/tree_search.hpp`,
+which searches neighbouring programs together:
+
+| Idea | Theorem |
+| --- | --- |
+| Cells a run never reads cannot change it | `undecided_cells_irrelevant` |
+| A closed region with no HALT and no store to its own control cells runs forever | `region_never_halts` |
+| Returning to the same known cells, registers and address is a loop | `partial_repeat_never_halts` |
+| A block of instructions is one linear update of the registers | `Block.start`, `Block.extend_describes` |
+
+These cover the ideas, not the C++ code. `4917-range-search-check` and
+`c-impl/tests/test_range_search.cpp` compare the code with running every program alone.

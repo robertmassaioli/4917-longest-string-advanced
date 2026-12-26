@@ -3,9 +3,10 @@
 
 const SUFFIX_BITS = 36n;
 const SUFFIX_SIZE = 1n << SUFFIX_BITS;
-// Checking the clock this often costs almost nothing, and even slow programs
-// get through a step in a few milliseconds.
-const STEP_CANDIDATES = 2048;
+// The search shares work between neighbouring programs, so bigger steps are faster.
+// A step cannot be interrupted, and at this size even slow programs take well under
+// the time of a slice on a typical computer.
+export const STEP_CANDIDATES = 65536;
 // How long to search before letting the worker handle messages such as cancel.
 export const CPU_SLICE_MS = { low: 25, balanced: 50, high: 100 };
 export const CPU_PROGRESS_INTERVAL_MS = 200;

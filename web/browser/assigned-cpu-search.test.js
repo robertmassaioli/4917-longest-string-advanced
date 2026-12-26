@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CPU_PROGRESS_INTERVAL_MS, CPU_SLICE_MS, assignedCpuRange, searchAssignedRange } from "./assigned-cpu-search.js";
+import { CPU_PROGRESS_INTERVAL_MS, CPU_SLICE_MS, STEP_CANDIDATES, assignedCpuRange, searchAssignedRange } from "./assigned-cpu-search.js";
 
 const interval = (start, end, length = 16) => ({ length, interval: { startId: String(start), endId: String(end) } });
 
@@ -12,6 +12,8 @@ test("an assignment becomes a prefix and suffix range", () => {
   for (const [start, end, length] of [[5n, 5n], [-1n, 5n], [0n, (1n << 64n) + 1n], [0n, (1n << 36n) + 1n], [0n, 4n, 15]])
     assert.throws(() => assignedCpuRange(interval(start, end, length)), RangeError);
 });
+
+const STEPS_TOTAL = 2000n * BigInt(STEP_CANDIDATES);
 
 // Stands in for the WASM module: every advance takes `stepMs` on a fake clock.
 function fakeModule({ steps, stepMs }) {
@@ -39,14 +41,14 @@ test("slices are timed, so a slow device yields as often as a fast one", async (
       const { Module, clock, calls } = fakeModule({ steps: 2000, stepMs });
       const progress = [];
       let sliceStart = 0, longest = 0;
-      const result = await searchAssignedRange(Module, interval(0n, 2000n * 2048n), {
+      const result = await searchAssignedRange(Module, interval(0n, STEPS_TOTAL), {
         intensity, stopCheck: () => null, now: () => clock.now,
         onProgress: (completed, total) => progress.push([clock.now, completed, total]),
         yieldToWorker: async () => { longest = Math.max(longest, clock.now - sliceStart); sliceStart = clock.now; },
       });
       assert.ok(longest >= CPU_SLICE_MS[intensity] - 1e-6 && longest <= CPU_SLICE_MS[intensity] + stepMs + 1e-6, `${longest}`);
-      assert.equal(result.halted, 2000n * 2048n);
-      assert.deepEqual(progress.at(-1).slice(1), [2000n * 2048n, 2000n * 2048n], "completion is always reported");
+      assert.equal(result.halted, STEPS_TOTAL);
+      assert.deepEqual(progress.at(-1).slice(1), [STEPS_TOTAL, STEPS_TOTAL], "completion is always reported");
       assert.ok(progress.slice(1, -1).every(([time], index) => time - progress[index][0] >= CPU_PROGRESS_INTERVAL_MS));
       assert.deepEqual([calls.freed, calls.destroyed], [1, 1]);
     }
@@ -64,6 +66,6 @@ test("a stopped or failed search returns no result and frees its memory", async 
   }
   const { Module, clock, calls } = fakeModule({ steps: 1, stepMs: 1 });
   await assert.rejects(searchAssignedRange(Module, interval(0n, 5000n),
-    { stopCheck: () => null, now: () => clock.now, onProgress() {} }), /counted 2048 of 5000/);
+    { stopCheck: () => null, now: () => clock.now, onProgress() {} }), new RegExp(`counted ${STEP_CANDIDATES} of 5000`));
   assert.deepEqual([calls.freed, calls.destroyed], [1, 1]);
 });

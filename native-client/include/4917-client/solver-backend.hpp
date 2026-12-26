@@ -26,6 +26,8 @@ public:
     static std::unique_ptr<CppCpuBackend> restore(const std::vector<uint8_t> &checkpoint);
 
     QString name() const override { return QStringLiteral("C++ CPU"); }
+    // Bigger batches share more work, and this one still takes only milliseconds.
+    uint64_t preferredBatchSize() const override { return 65'536; }
     const i4917::RangeProgress &progress() const override { return search_.progress(); }
     void advance(uint64_t candidateBudget) override { search_.advance(candidateBudget); }
     std::vector<uint8_t> checkpoint() const override { return search_.checkpoint(); }

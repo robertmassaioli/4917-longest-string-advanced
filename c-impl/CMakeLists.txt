@@ -184,6 +184,10 @@ if(I4917_BUILD_BENCHMARKS)
   if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     target_compile_options(4917-bench PRIVATE -O3 -Wall -Wextra -Wpedantic)
   endif()
+  # Compares the assigned-range search with running every program on its own.
+  add_executable(4917-range-search-check benchmarks/range_search_check.cpp)
+  target_include_directories(4917-range-search-check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(4917-range-search-check PRIVATE 4917_core)
 endif()
 
 if(I4917_BUILD_GOOGLE_BENCHMARKS)
