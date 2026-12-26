@@ -239,6 +239,77 @@ struct Node {
     uint64_t output, power, distance;
 };
 
+// Everything reachable from one address, treating `fork` as already accounted for.
+struct Reach {
+    bool done = false, safe = false;
+    uint16_t written = 0, control = 0;
+};
+
+inline Reach reach(const Machine &s, unsigned from, unsigned fork) {
+    Reach r;
+    r.done = true;
+    uint16_t seen = static_cast<uint16_t>(1U << fork), todo = static_cast<uint16_t>(1U << from & ~seen);
+    while (todo != 0) {
+        const unsigned p = static_cast<unsigned>(__builtin_ctz(todo));
+        todo &= static_cast<uint16_t>(todo - 1U);
+        seen |= static_cast<uint16_t>(1U << p);
+        if (!(s.known >> p & 1U)) return r;
+        const unsigned op = cell(s.memory, p), q = (p + 1U) & 15U, after = (p + 2U) & 15U;
+        r.control |= static_cast<uint16_t>(1U << p);
+        uint16_t next;
+        if (op == 0) return r;
+        if (op < 8) next = static_cast<uint16_t>(1U << q);
+        else if (op <= 10) next = static_cast<uint16_t>(1U << after);
+        else {
+            if (!(s.known >> q & 1U)) return r;
+            r.control |= static_cast<uint16_t>(1U << q);
+            const unsigned x = cell(s.memory, q);
+            next = op == 13 ? 0 : static_cast<uint16_t>(1U << after);
+            if (op <= 12) r.written |= static_cast<uint16_t>(1U << x);
+            else next |= static_cast<uint16_t>(1U << x);
+        }
+        if (r.written & r.control) return r;
+        todo |= static_cast<uint16_t>(next & ~seen);
+    }
+    r.safe = true;
+    return r;
+}
+
+// The same proof as never_halts, for the children of one fork. They differ in a single
+// cell, so what is reachable beyond the current instruction is worked out only once.
+class ForkProof {
+public:
+    ForkProof(const Machine &parent, unsigned need) : s_(parent), need_(need) {}
+
+    bool child_never_halts(unsigned v) {
+        const unsigned p = s_.pc, q = (p + 1U) & 15U, after = (p + 2U) & 15U;
+        const unsigned op = need_ == p ? v : cell(s_.memory, p);
+        uint16_t written = 0, control = static_cast<uint16_t>(1U << p);
+        if (op == 0) return false;
+        if (op < 8) return covers(q, written, control);
+        if (op <= 10) return covers(after, written, control);
+        if (need_ != q && !(s_.known >> q & 1U)) return false;
+        const unsigned x = need_ == q ? v : cell(s_.memory, q);
+        control |= static_cast<uint16_t>(1U << q);
+        if (op <= 12) written = static_cast<uint16_t>(1U << x);
+        else if (!covers(x, written, control)) return false;
+        return op == 13 || covers(after, written, control);
+    }
+
+private:
+    bool covers(unsigned from, uint16_t &written, uint16_t &control) {
+        Reach &r = from_[from];
+        if (!r.done) r = reach(s_, from, s_.pc);
+        written |= r.written;
+        control |= r.control;
+        return r.safe && (written & control) == 0;
+    }
+
+    const Machine &s_;
+    unsigned need_;
+    Reach from_[16];
+};
+
 inline void explore(Node s, Results &out) {
     for (;;) {
         Machine &h = s.now;
@@ -258,9 +329,25 @@ inline void explore(Node s, Results &out) {
         if (need < 16) {
             const uint16_t bit = static_cast<uint16_t>(1U << need);
             const bool saved_known = s.saved.known & bit;
+            // A value that is only printed or loaded cannot change where the program goes.
+            const bool opcode = need == p;
+            const unsigned current = opcode ? 0 : cell(h.memory, p);
+            if (!opcode && current <= 10 && never_halts(h)) {
+                out.family(s.initial, s.decided, false, 0);
+                return;
+            }
+            ForkProof proof(h, need);
             for (uint64_t v = 0; v < 16; ++v) {
-                Node child = s;
                 const uint64_t placed = v << (4U * need);
+                if (opcode && v == 0) {
+                    out.family(s.initial, s.decided | bit, true, s.output);
+                    continue;
+                }
+                if ((opcode || current > 10) && proof.child_never_halts(static_cast<unsigned>(v))) {
+                    out.family(s.initial | placed, s.decided | bit, false, 0);
+                    continue;
+                }
+                Node child = s;
                 child.now.memory |= placed;
                 child.now.known |= bit;
                 child.initial |= placed;
