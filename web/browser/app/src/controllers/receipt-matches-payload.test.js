@@ -74,3 +74,12 @@ test("rejects a receipt when the tie count differs", () => {
   receipt.result.winnersByLength[2].tiedPrograms = "4999";
   assert.equal(receiptMatchesPayload(receipt, record), false);
 });
+
+test("a saved result that lists every tie matches its trimmed receipt", () => {
+  const record = payload();
+  const winners = Array.from({ length: 1500 }, (_, index) => ({ id: String(1000 + index) }));
+  record.result.winnersByLength = { 16: { bestScore: "50", winners } };
+  const receipt = { state: "received", validation: "pending", submissionId: "submission-1", jobId: "job-1",
+    result: { ...structuredClone(result), winnersByLength: { 16: { bestScore: "50", winners: winners.slice(0, 1000), tiedPrograms: "1500" } } } };
+  assert.equal(receiptMatchesPayload(receipt, record), true);
+});

@@ -1,3 +1,5 @@
+import { MAX_LISTED_WINNERS } from "./candidate-range.js";
+
 const DATABASE_NAME = "proposal18-browser-uploads-v1";
 const STORE_NAME = "complete-units";
 const QUEUE_KEY = "pending";
@@ -30,7 +32,9 @@ function canonicalReceiptResult(result) {
         const bucket = winners[length];
         if (!bucket || !Array.isArray(bucket.winners)) return null;
         return [length, String(bucket.bestScore), bucket.winners.map(winner => String(winner.id))
-          .sort((left, right) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0),
+          .sort((left, right) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0)
+          // The server trims results saved before the limit, which list every tie.
+          .slice(0, MAX_LISTED_WINNERS),
           String(bucket.tiedPrograms ?? bucket.winners.length)];
       }),
   });

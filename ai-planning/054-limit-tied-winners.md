@@ -37,6 +37,9 @@ winners. The next highest had 32,000.
 - **Results sent to the server:** `LengthResult` has a new `tied_programs` field, sent
   only when some ties are not listed. The server checks it, and includes it when it
   compares two volunteers' results.
+- **Upload size:** a range can list about 87 KB of winners, but the server refused any
+  upload over 80 KB, so such a range could never be submitted. Results now have their own
+  allowance of 128 KB each.
 - **Leaderboard:** unlisted ties are added to the total for their score. It already
   listed only 1,000 programs per score (proposal 046).
 - **Saved progress in the native app:** the format is now version 2. Version 1 files
@@ -50,6 +53,10 @@ range between workers, gives the same list.
 A client from before this change lists every tie. The server trims that list to the same
 form, so it still matches a newer client's result for the same range. Results that list
 every tie keep the same digest as before.
+
+A browser page that was already open before the update won't recognise the trimmed
+receipt for a result with more than 1,000 ties, so it will keep retrying that upload.
+Reloading the page fixes it. The service isn't live yet, so this isn't handled further.
 
 ## What is lost
 

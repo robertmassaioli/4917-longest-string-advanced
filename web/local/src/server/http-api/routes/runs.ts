@@ -87,7 +87,7 @@ export function registerAccountCampaignRoutes(app: LocalApiApp, service: Account
     const accountId = context.get("accountId"), campaignId = context.req.param("campaignId");
     assertCampaignAvailable(options.campaigns, campaignId);
     const request = await decodeProtobufRequest(context.req.raw,
-      options.maxRequestBytes * MAX_BATCH_SUBMISSIONS, SubmitCandidateRangeBatchRequest);
+      (options.maxRequestBytes + MAX_WINNER_LIST_BYTES) * MAX_BATCH_SUBMISSIONS, SubmitCandidateRangeBatchRequest);
     const submissions = request.getSubmissionsList();
     if (submissions.length < 1 || submissions.length > MAX_BATCH_SUBMISSIONS)
       throw new HttpError(400, `submissions must contain between 1 and ${MAX_BATCH_SUBMISSIONS} items`);
@@ -129,6 +129,8 @@ export function registerAccountCampaignRoutes(app: LocalApiApp, service: Account
 }
 
 const MAX_BATCH_SUBMISSIONS = 5;
+/** 1,000 winners at each of the ten lengths from 7 to 16 take about 120 KB. */
+const MAX_WINNER_LIST_BYTES = 128 * 1024;
 function assertCampaignAvailable(campaigns: AccountCampaignRouteOptions["campaigns"], campaignId: string): void {
   if (!campaignId) throw new HttpError(400, "campaignId is required");
   if (campaigns && !campaigns.some(campaign => campaign.campaignId === campaignId))

@@ -211,13 +211,17 @@ test("native device authorization approves a worker and bearer credentials are r
   const tiedResult = { protocolVersion: 3, kind: "unit-result", jobId: tiedAssignment.jobId, campaignId: tiedAssignment.campaignId,
     leaseGeneration: tiedAssignment.lease.generation, evaluator: tiedAssignment.evaluator,
     outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
-    winnersByLength: { "16": { bestScore: "172", tiedPrograms: "268435456",
-      winners: Array.from({ length: 1100 }, (_, index) => index).filter(index => index % 16 !== 0).slice(0, 1000)
-        .map(index => ({ id: (firstId + BigInt(index)).toString() })) } } };
+    // The longest lists a range can have, when its prefix halts without reading any more.
+    winnersByLength: Object.fromEntries(Array.from({ length: 9 }, (_, index) => {
+      const length = index + 8, step = 16n ** BigInt(16 - length), ties = 15 * 16 ** index;
+      const winners = Array.from({ length: 1100 }, (_, digit) => digit).filter(digit => digit % 16 !== 0)
+        .slice(0, Math.min(ties, 1000)).map(digit => ({ id: (firstId + BigInt(digit) * step).toString() }));
+      return [String(length), { bestScore: "172", winners, ...(ties > 1000 ? { tiedPrograms: String(ties) } : {}) }];
+    })) };
   const tiedPayload = { submissionId: "tied-submission", assignment: tiedAssignment, result: tiedResult };
   const tiedReply = await browserApi.request("/api/v1/campaigns/campaign-1/results:batch", { submissions: [tiedPayload] });
   const tiedReceipt = tiedReply.outcomes[0].receipt;
-  assert.equal(tiedReceipt?.result.winnersByLength["16"].tiedPrograms, "268435456", JSON.stringify(tiedReply.outcomes[0]).slice(0, 300));
+  assert.equal(tiedReceipt?.result.winnersByLength["16"].tiedPrograms, String(15 * 16 ** 8), JSON.stringify(tiedReply.outcomes[0]).slice(0, 300));
   assert.equal(receiptMatchesPayload(tiedReceipt, tiedPayload), true);
   assert.deepEqual(service.listCertifiedEvaluators("campaign-1").map(item => item.backend), ["C++ CPU"]);
   assert.equal(service.revokeEvaluator({ campaignId: "campaign-1", semanticsRevision: "machine-1", buildId: "native-build-1",

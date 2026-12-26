@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   MAX_LISTED_WINNERS,
   candidateSpaceSize,
+  canonicalRangeFindingBytes,
   canonicalUnitResultBytes,
   parseAssignedInterval,
   parseCanonicalUnitResult,
@@ -111,8 +112,12 @@ test("ties beyond the listed winners are counted, checked and compared", () => {
   assert.deepEqual(parse({ winners: ids }), capped, "a client that lists every tie agrees with one that does not");
   assert.equal("tiedPrograms" in parse({ winners: listed }).winnersByLength["16"]!, false);
 
-  const finding = (bucket: object) => canonicalUnitResultBytes(parse(bucket), wide);
-  assert.notEqual(finding({ winners: listed, tiedPrograms: "3840" }), finding({ winners: listed, tiedPrograms: "3839" }));
+  const raw = (tiedPrograms: string) => result({ outcomes,
+    winnersByLength: { "16": { bestScore: "50", winners: listed, tiedPrograms } } });
+  assert.notEqual(canonicalRangeFindingBytes(raw("3840"), wide), canonicalRangeFindingBytes(raw("3839"), wide),
+    "volunteers who count different ties disagree");
+  assert.notEqual(canonicalUnitResultBytes(parse({ winners: listed, tiedPrograms: "3840" }), wide),
+    canonicalUnitResultBytes(parse({ winners: listed, tiedPrograms: "3839" }), wide));
 
   assert.throws(() => parse({ winners: listed.slice(1), tiedPrograms: "3840" }), /tiedPrograms/);
   assert.throws(() => parse({ winners: listed, tiedPrograms: "1000" }), /tiedPrograms/);
