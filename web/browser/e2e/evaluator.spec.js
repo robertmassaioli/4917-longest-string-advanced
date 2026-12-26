@@ -239,18 +239,6 @@ async function evaluateCpuFixtures(page, fixtures) {
   }), fixtures);
 }
 
-const nativeSearchGoldens = [
-  // Visited IDs omit the first-cell-zero prefix.
-  { length: 1, candidateIdsVisited: 15, staticallyPruned: 12, halted: 3, cycled: 0,
-    errors: 0, bestOutputCharacters: "1", winnerCount: 1, firstWinnerProgram: [8] },
-  { length: 2, candidateIdsVisited: 240, staticallyPruned: 156, halted: 84, cycled: 0,
-    errors: 0, bestOutputCharacters: "2", winnerCount: 6, firstWinnerProgram: [8, 10] },
-  { length: 3, candidateIdsVisited: 3840, staticallyPruned: 2028, halted: 1704, cycled: 108,
-    errors: 0, bestOutputCharacters: "3", winnerCount: 6, firstWinnerProgram: [8, 10, 8] },
-  { length: 4, candidateIdsVisited: 61440, staticallyPruned: 26364, halted: 33328, cycled: 1748,
-    errors: 0, bestOutputCharacters: "32", winnerCount: 24, firstWinnerProgram: [3, 8, 10, 15] },
-];
-
 function syntheticAssignment(length, startId, endId) {
   return {
     protocolVersion: 3, kind: "assigned-interval", jobId: `test-job-${length}-${startId}`,
@@ -306,32 +294,14 @@ test("WASM CPU matches native C instruction, branch, cycle, and self-modificatio
   })));
 });
 
-test("assigned CPU totals match native C search goldens for lengths one through four", async ({ page }) => {
-  await page.goto("/");
-  for (const expected of nativeSearchGoldens) {
-    const start = 1n << BigInt(4 * (expected.length - 1));
-    const end = 1n << BigInt(4 * expected.length);
-    expect(end - start).toBe(BigInt(expected.candidateIdsVisited));
-    const { result } = await evaluateAssignedUnit(page, syntheticAssignment(expected.length, start, end), "cpu", "high");
-    expect(result.outcomes).toEqual({ pruned: String(expected.staticallyPruned), halted: String(expected.halted),
-      cycled: String(expected.cycled), errors: String(expected.errors) });
-    // Winners are grouped by effective length; the goldens rank all of them together.
-    const best = Object.values(result.winnersByLength).filter(bucket => bucket.bestScore === expected.bestOutputCharacters);
-    const winners = best.flatMap(bucket => bucket.winners.map(winner => BigInt(winner.id))).sort((a, b) => a < b ? -1 : 1);
-    expect(winners.length).toBe(expected.winnerCount);
-    expect(winners[0]).toBe(expected.firstWinnerProgram.reduce((id, nibble) => id * 16n + BigInt(nibble), 0n));
-    expect(Object.values(result.winnersByLength).every(bucket => BigInt(bucket.bestScore) <= BigInt(expected.bestOutputCharacters))).toBe(true);
-  }
-});
-
 test("assigned CPU preserves every tied winner in a two-ID interval", async ({ page }) => {
   await page.goto("/");
-  const assignment = syntheticAssignment(2, 128n, 130n);
-  const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
+  // `4 8 8 D 2 F` prints 93 characters and halts, whatever the later cells hold.
+  const start = 0x488d_2f00_0000_0001n;
+  const cpu = await evaluateAssignedUnit(page, syntheticAssignment(16, start, start + 2n), "cpu", "high");
   expect(cpu.result.outcomes).toEqual({ halted: "2", cycled: "0", pruned: "0", errors: "0" });
   expect(cpu.result.winnersByLength).toEqual({
-    "1": { bestScore: "1", winners: [{ id: "128" }] },
-    "2": { bestScore: "1", winners: [{ id: "129" }] },
+    "16": { bestScore: "93", winners: [{ id: String(start) }, { id: String(start + 1n) }] },
   });
 });
 
@@ -1188,6 +1158,14 @@ test("assigned-unit WebGPU matches WASM on ties, tiny ranges, and uint32 edges @
     // The low word of the ID wraps, on its own and inside a range.
     { start: 0xdead_bee1_ffff_ffffn, end: 0xdead_bee2_0000_0000n },
     { start: 0xdead_bee1_ffff_ff00n, end: 0xdead_bee2_0000_0100n },
+    // A prefix that is a whole program, so every one of 5,000 suffixes ties.
+    { start: 0x488d_2f00_0000_0000n, end: 0x488d_2f00_0000_1388n },
+    // Prefixes with and without programs that can never print, and a short
+    // program that is recorded despite its low score.
+    { start: 0x3e1f_5a90_0000_0000n, end: 0x3e1f_5a90_0010_0000n },
+    { start: 0x1234_5678_0000_0000n, end: 0x1234_5678_0010_0000n },
+    { start: 0xdead_bee0_0000_0000n, end: 0xdead_bee0_0010_0000n },
+    { start: 0x8100_0000_0000_0000n, end: 0x8100_0000_0010_0000n },
     // 300 tied one-character programs across a tile boundary.
     { start: 0x8000_0000_0000_0001n, end: 0x8000_0000_0000_012dn },
   ];

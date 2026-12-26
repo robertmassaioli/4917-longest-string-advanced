@@ -36,7 +36,7 @@ async function contributionRuntimeFixture(context: { after(callback: () => void)
   const wasmDirectory = join(staticDirectory, "wasm");
   await mkdir(wasmDirectory, { recursive: true });
   for (const asset of ["index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js",
-    "upload-queue.js", "assigned-unit-backend.js", "assigned-cpu-progress.js", "cpu-worker-pool.js", "evaluator-worker.js",
+    "upload-queue.js", "assigned-unit-backend.js", "assigned-cpu-search.js", "cpu-worker-pool.js", "evaluator-worker.js",
     "wide-gpu-reduction.js", "solver-search-wide-tiled.wgsl"]) {
     const sourceRoot = ["index.html", "app.js"].includes(asset)
       ? join(ROOT, "web/browser/dist") : join(ROOT, "web/browser");

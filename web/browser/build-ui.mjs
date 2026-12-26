@@ -16,7 +16,7 @@ await build({
 await mkdir(dist, { recursive: true });
 for (const asset of ["candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js", "upload-queue.js",
   "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
-  "wide-gpu-reduction.js", "assigned-cpu-progress.js", "solver-search-wide-tiled.wgsl"]) {
+  "wide-gpu-reduction.js", "assigned-cpu-search.js", "solver-search-wide-tiled.wgsl"]) {
   await copyFile(resolve(browserRoot, asset), resolve(dist, asset));
 }
 try { await access(resolve(browserRoot, "wasm")); await cp(resolve(browserRoot, "wasm"), resolve(dist, "wasm"), { recursive: true }); }

@@ -63,11 +63,14 @@ private:
     size_t cursor_ = 0;
 };
 
+bool range_valid(const CandidateRange &range) {
+    return range.prefix <= 0x0fffffffU && range.suffixStart <= kCandidateSuffixSize &&
+           range.suffixCount <= kCandidateSuffixSize - range.suffixStart;
+}
+
 void validate_progress(const RangeProgress &progress) {
     const auto &range = progress.range;
-    if (range.prefix > 0x0fffffffU || range.suffixStart > kCandidateSuffixSize ||
-        range.suffixCount > kCandidateSuffixSize - range.suffixStart ||
-        progress.completedCandidates > range.suffixCount)
+    if (!range_valid(range) || progress.completedCandidates > range.suffixCount)
         throw std::range_error("invalid range checkpoint bounds");
     if (progress.complete != (progress.completedCandidates == range.suffixCount))
         throw std::range_error("range checkpoint completion flag does not match its cursor");
@@ -100,8 +103,7 @@ void validate_progress(const RangeProgress &progress) {
 } // namespace
 
 RangeSearch::RangeSearch(CandidateRange range) {
-    if (range.prefix > 0x0fffffffU || range.suffixStart > kCandidateSuffixSize ||
-        range.suffixCount > kCandidateSuffixSize - range.suffixStart)
+    if (!range_valid(range))
         throw std::range_error("candidate range must fit one seven-nibble prefix");
     progress_.range = range;
     progress_.complete = range.suffixCount == 0;
@@ -209,3 +211,45 @@ RangeSearch RangeSearch::fromProgress(RangeProgress progress) {
 }
 
 } // namespace i4917
+
+namespace {
+uint64_t join_words(uint32_t low, uint32_t high) {
+    return (static_cast<uint64_t>(high) << 32U) | low;
+}
+void split_words(uint64_t value, uint32_t *output) {
+    output[0] = static_cast<uint32_t>(value);
+    output[1] = static_cast<uint32_t>(value >> 32U);
+}
+} // namespace
+
+i4917::RangeSearch *i4917_range_create(uint32_t prefix, uint32_t start_low, uint32_t start_high,
+                                       uint32_t count_low, uint32_t count_high) {
+    const i4917::CandidateRange range{prefix, join_words(start_low, start_high),
+                                      join_words(count_low, count_high)};
+    // Checked here because the WASM build cannot catch the constructor's error.
+    return i4917::range_valid(range) ? new i4917::RangeSearch(range) : nullptr;
+}
+
+bool i4917_range_advance(i4917::RangeSearch *search, uint32_t candidate_budget) {
+    search->advance(candidate_budget);
+    return search->progress().complete;
+}
+
+void i4917_range_progress(const i4917::RangeSearch *search, uint32_t output[10]) {
+    const i4917::RangeProgress &progress = search->progress();
+    split_words(progress.completedCandidates, output);
+    split_words(progress.outcomes.halted, output + 2);
+    split_words(progress.outcomes.cycled, output + 4);
+    split_words(progress.outcomes.pruned, output + 6);
+    split_words(progress.outcomes.errors, output + 8);
+}
+
+const uint64_t *i4917_range_winners(const i4917::RangeSearch *search, uint32_t length,
+                                    uint32_t output[3]) {
+    const i4917::WinnerBucket &bucket = search->progress().winnersByLength.at(length);
+    split_words(bucket.bestScore, output);
+    output[2] = static_cast<uint32_t>(bucket.candidateIds.size());
+    return bucket.candidateIds.data();
+}
+
+void i4917_range_destroy(i4917::RangeSearch *search) { delete search; }

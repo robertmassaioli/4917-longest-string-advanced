@@ -153,7 +153,7 @@ export async function serveStatic(directory: string, pathname: string): Promise<
   const assetPath = CLIENT_APP_ROUTES.has(routePath) || CONTRIBUTOR_PROFILE_ROUTE.test(routePath) ? "index.html" : normalized;
   const publicAssets = new Set([
     "index.html", "app.js", "app.css", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-schedule.js", "upload-queue.js", "assigned-unit-backend.js", "cpu-worker-pool.js", "evaluator-worker.js",
-    "wide-gpu-reduction.js", "assigned-cpu-progress.js", "protobuf-api.js", "solver-search-wide-tiled.wgsl", "machine.wasm", "machine.js",
+    "wide-gpu-reduction.js", "assigned-cpu-search.js", "protobuf-api.js", "solver-search-wide-tiled.wgsl", "machine.wasm", "machine.js",
   ]);
   const hashedBuildAsset = /^assets\/(?:program-emulator\.worker|generalization\.worker|evaluator-worker|machine)-[A-Za-z0-9_-]+\.(?:js|wasm)$/;
   // Vite's lazily loaded chunks, such as the Meshvatar models.

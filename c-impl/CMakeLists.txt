@@ -59,31 +59,36 @@ if(I4917_BUILD_CLI)
 endif()
 
 if(EMSCRIPTEN)
-  add_executable(i4917-wasm src/machine.cpp)
-  target_include_directories(i4917-wasm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_compile_features(i4917-wasm PRIVATE cxx_std_17)
-  target_link_options(i4917-wasm PRIVATE
-    "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=worker"
-    "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
-    "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses','_i4917_candidate_cell_choices','_i4917_step_flat']"
-    "--no-entry")
-  set_target_properties(i4917-wasm PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/browser/wasm
-    OUTPUT_NAME machine SUFFIX .js)
+  # The same module for browsers and for Node, which the server and tests use.
+  set(I4917_WASM_EXPORTS
+    malloc free
+    i4917_resume_create i4917_resume_advance_flat i4917_resume_checkpoint_size
+    i4917_resume_checkpoint_write i4917_resume_checkpoint_restore i4917_resume_destroy
+    i4917_range_create i4917_range_advance i4917_range_progress i4917_range_winners
+    i4917_range_destroy
+    i4917_search_range i4917_search_ids
+    i4917_evaluate_candidate_with_accesses i4917_candidate_cell_choices i4917_step_flat)
+  list(TRANSFORM I4917_WASM_EXPORTS PREPEND "'_")
+  list(TRANSFORM I4917_WASM_EXPORTS APPEND "'")
+  list(JOIN I4917_WASM_EXPORTS "," I4917_WASM_EXPORTS)
 
-  add_executable(i4917-wasm-node src/machine.cpp)
-  target_include_directories(i4917-wasm-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_compile_features(i4917-wasm-node PRIVATE cxx_std_17)
-  target_link_options(i4917-wasm-node PRIVATE
-    "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=node"
-    "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
-    "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_i4917_resume_create','_i4917_resume_advance_flat','_i4917_resume_checkpoint_size','_i4917_resume_checkpoint_write','_i4917_resume_checkpoint_restore','_i4917_resume_destroy','_i4917_search_range','_i4917_search_ids','_i4917_evaluate_candidate_with_accesses','_i4917_candidate_cell_choices','_i4917_step_flat']"
-    "--no-entry")
-  set_target_properties(i4917-wasm-node PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/local/wasm
-    OUTPUT_NAME machine SUFFIX .js)
+  function(add_wasm_module target environment output_directory)
+    add_executable(${target} src/machine.cpp src/range_search.cpp)
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_link_options(${target} PRIVATE
+      "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=${environment}"
+      "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
+      "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"
+      "-sEXPORTED_FUNCTIONS=[${I4917_WASM_EXPORTS}]"
+      "--no-entry")
+    set_target_properties(${target} PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../web/${output_directory}/wasm
+      OUTPUT_NAME machine SUFFIX .js)
+  endfunction()
+
+  add_wasm_module(i4917-wasm worker browser)
+  add_wasm_module(i4917-wasm-node node local)
 endif()
 
 # Apple GPU search backend. It runs bounded batches on Metal and sends every

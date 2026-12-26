@@ -24,7 +24,7 @@ import { SqliteNativeDeviceAuth } from "../auth/native-device-auth.ts";
 
 const REQUIRED_STATIC_ASSETS = [
   "index.html", "app.js", "brand-mark.svg", "candidate-range.js", "candidate-batch-planner.js", "canonical-result.js", "local-time-resolver.js", "solve-config.js", "run-configuration.js", "run-configuration-storage.js", "run-api.js", "run-schedule.js", "upload-queue.js", "cpu-worker-pool.js",
-  "assigned-unit-backend.js", "evaluator-worker.js", "wide-gpu-reduction.js", "assigned-cpu-progress.js",
+  "assigned-unit-backend.js", "evaluator-worker.js", "wide-gpu-reduction.js", "assigned-cpu-search.js",
   "solver-search-wide-tiled.wgsl",
 ];
 

@@ -61,4 +61,26 @@ private:
 
 } // namespace i4917
 
+/* RangeSearch for JavaScript, which cannot pass 64-bit integers to WASM. Each
+   one crosses as its low then its high 32-bit word. */
+extern "C" {
+
+/* Returns null when the range does not fit in one seven-nibble prefix. */
+i4917::RangeSearch *i4917_range_create(uint32_t prefix, uint32_t start_low, uint32_t start_high,
+                                       uint32_t count_low, uint32_t count_high);
+
+/* Searches up to candidate_budget more programs. True once the range is done. */
+bool i4917_range_advance(i4917::RangeSearch *search, uint32_t candidate_budget);
+
+/* output: completed, halted, cycled, pruned and errors, two words each. */
+void i4917_range_progress(const i4917::RangeSearch *search, uint32_t output[10]);
+
+/* output: the best score, two words, then the number of winners. Returns their
+   IDs as 64-bit integers, which stay valid until the next advance. */
+const uint64_t *i4917_range_winners(const i4917::RangeSearch *search, uint32_t length,
+                                    uint32_t output[3]);
+
+void i4917_range_destroy(i4917::RangeSearch *search);
+}
+
 #endif

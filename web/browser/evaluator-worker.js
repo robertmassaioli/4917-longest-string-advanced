@@ -1,7 +1,7 @@
 import createMachine from "./wasm/machine.js";
 import { decodeProgramId, splitU64 } from "./candidate-range.js";
 import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
-import { shouldReportAssignedCpuProgress, shouldYieldAssignedCpu } from "./assigned-cpu-progress.js";
+import { searchAssignedRange } from "./assigned-cpu-search.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
   shouldRecordWideWinner, canSkipWideGpuCompaction, minimumWideGpuEffectiveLength } from "./wide-gpu-reduction.js";
@@ -79,14 +79,6 @@ function effectiveLengthForId(id, declaredLength) {
   return length;
 }
 
-function recordUnitCandidate(totals, id, declaredLength, status, score = 0n) {
-  if (status === 0) {
-    totals.halted++;
-    recordUnitWinner(totals, id, declaredLength, score);
-  } else if (status === 1) totals.cycled++;
-  else totals.errors++;
-}
-
 // GPU tile summaries account for all terminal outcomes in bulk. Compacted
 // GPU winners only need to populate winner buckets; incrementing `halted`
 // again here would count every retained winner twice.
@@ -116,72 +108,11 @@ async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason 
   return { result, chunkInterval: assignment.interval, backendUsed, fallbackReason };
 }
 
-async function evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice) {
-  const programPtr = Module._malloc(program.length);
-  Module.HEAPU8.set(program, programPtr);
-  const handle = Module._i4917_resume_create(programPtr, program.length);
-  Module._free(programPtr);
-  if (!handle) throw new Error("WASM evaluator rejected the candidate");
-  try {
-    let status = 2;
-    while (status === 2) {
-      const stopped = stopCheck();
-      if (stopped) return stopped;
-      Module._i4917_resume_advance_flat(handle, instructionsPerSlice, outPtr);
-      status = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6)[0];
-      if (status === 2) await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    const values = new Uint32Array(Module.HEAPU8.buffer, outPtr, 6);
-    return { status, steps: (BigInt(values[2]) << 32n) | BigInt(values[1]),
-      score: (BigInt(values[4]) << 32n) | BigInt(values[3]) };
-  } finally { Module._i4917_resume_destroy(handle); }
-}
-
 async function solveAssignedUnitCpu(assignment, stopCheck, intensity) {
-  const length = assignment.length;
-  if (!Number.isInteger(length) || length < 1 || length > 16) throw new RangeError("assignment length must be 1 through 16");
-  const start = BigInt(assignment.interval.startId);
-  const end = BigInt(assignment.interval.endId);
-  if (start < 0n || end <= start || end > (1n << BigInt(4 * length))) throw new RangeError("invalid assigned interval");
-  const Module = await machine();
-  const stopped = stopCheck();
-  if (stopped) return { [stopped]: true };
-  const outPtr = Module._malloc(24);
-  const totals = createUnitTotals();
-  const instructionsPerSlice = ({ low: 1000, balanced: 10_000, high: 50_000 })[intensity] ?? 10_000;
-  let lastYieldAt = performance.now();
-  let lastProgressAt = lastYieldAt;
-  try {
-    let id = start;
-    while (id < end) {
-      const reason = stopCheck();
-      if (reason) return { [reason]: true };
-      const effectiveLength = effectiveLengthForId(id, length);
-      const program = decodeProgramId(id.toString(), length).slice(0, effectiveLength);
-      if (!program.some(op => op === 8 || op === 11 || op === 12)) {
-        totals.pruned++;
-      } else {
-        const evaluated = await evaluateWasmCandidate(Module, program, outPtr, stopCheck, instructionsPerSlice);
-        if (typeof evaluated === "string") return { [evaluated]: true };
-        recordUnitCandidate(totals, id, length, evaluated.status, evaluated.score);
-      }
-      id++;
-      const completed = id - start;
-      const total = end - start;
-      const now = performance.now();
-      if (shouldReportAssignedCpuProgress(completed, total, now, lastProgressAt)) {
-        self.postMessage({ type: "solve-progress", completed: completed.toString(), total: total.toString() });
-        lastProgressAt = now;
-      }
-      if (shouldYieldAssignedCpu(completed, total, now, lastYieldAt)) {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        lastYieldAt = performance.now();
-      }
-    }
-    const reason = stopCheck();
-    if (reason) return { [reason]: true };
-    return await makeUnitResponse(assignment, totals, "cpu");
-  } finally { Module._free(outPtr); }
+  const totals = await searchAssignedRange(await machine(), assignment, { stopCheck, intensity,
+    onProgress: (completed, total) => self.postMessage({ type: "solve-progress",
+      completed: completed.toString(), total: total.toString() }) });
+  return totals.stopped ? { [totals.stopped]: true } : makeUnitResponse(assignment, totals, "cpu");
 }
 
 function gpuTimeout(promise, operation, timeoutMs = 30_000) {

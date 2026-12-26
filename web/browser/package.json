@@ -23,7 +23,7 @@
     "test:e2e:local": "node scripts/playwright-run.js --project=live-local",
     "test:controllers": "node --test app/src/controllers/*.test.js candidate-batch-planner.test.js cpu-worker-pool.test.js run-schedule.test.js run-configuration.test.js run-configuration-storage.test.js run-api.test.js",
     "pretest": "bun run --cwd ../../shared generate",
-    "test": "node --test local-time-resolver.test.js solve-config.test.js run-configuration.test.js run-configuration-storage.test.js run-api.test.js assigned-unit-backend.test.js assigned-cpu-progress.test.js lease-renewal-controller.test.js cpu-worker-pool.test.js wide-gpu-reduction.test.js scripts/port-reservation.test.js scripts/gpu-lock-runner.test.js && node scripts/playwright-run.js --project=app --project=service",
+    "test": "node --test local-time-resolver.test.js solve-config.test.js run-configuration.test.js run-configuration-storage.test.js run-api.test.js assigned-unit-backend.test.js assigned-cpu-search.test.js lease-renewal-controller.test.js cpu-worker-pool.test.js wide-gpu-reduction.test.js scripts/port-reservation.test.js scripts/gpu-lock-runner.test.js && node scripts/playwright-run.js --project=app --project=service",
     "test:gpu-lock": "node --test scripts/gpu-lock-runner.test.js",
     "test:all": "bun run test:controllers && bun run --cwd ../local test && bun run test",
     "benchmark:gpu:length16": "node scripts/gpu-lock-runner.js node benchmark-assigned-length16.js",

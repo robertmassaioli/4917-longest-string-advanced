@@ -23,7 +23,7 @@ const backendAssets = [
   "/assigned-unit-backend.js",
   "/evaluator-worker.js",
   "/wide-gpu-reduction.js",
-  "/assigned-cpu-progress.js",
+  "/assigned-cpu-search.js",
   "/solver-search-wide-tiled.wgsl",
   "/machine.js",
   "/machine.wasm",
