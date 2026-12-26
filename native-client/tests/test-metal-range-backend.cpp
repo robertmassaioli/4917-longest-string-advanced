@@ -14,6 +14,23 @@ void assertSameWinners(const i4917::RangeProgress &left, const i4917::RangeProgr
         assert(left.winnersByLength[length].candidateIds == right.winnersByLength[length].candidateIds);
     }
 }
+
+// The two searches must agree on the winners and on how every program counted.
+void assertMatchesCpu(const i4917::CandidateRange &range, bool expectPruned) {
+    auto metal = i4917::MetalRangeSearch::create(range);
+    assert(metal);
+    while (!metal->progress().complete) metal->advance(range.suffixCount);
+    metal = i4917::MetalRangeSearch::restore(metal->checkpoint());
+    assert(metal);
+    i4917::RangeSearch cpu(range);
+    cpu.advance(range.suffixCount);
+    const auto &left = metal->progress().outcomes;
+    const auto &right = cpu.progress().outcomes;
+    assert(left.halted == right.halted && left.cycled == right.cycled);
+    assert(left.pruned == right.pruned && left.errors == right.errors);
+    assert((left.pruned != 0) == expectPruned);
+    assertSameWinners(metal->progress(), cpu.progress());
+}
 }
 
 int main() {
@@ -82,5 +99,17 @@ int main() {
     assert(lengthEleven.candidateIds.size() >= 2);
     assert(std::binary_search(lengthEleven.candidateIds.begin(), lengthEleven.candidateIds.end(), 1'172'812'605'615ULL << 20U));
     assert(std::binary_search(lengthEleven.candidateIds.begin(), lengthEleven.candidateIds.end(), 1'172'812'605'631ULL << 20U));
+
+    constexpr uint64_t suffixSize = i4917::kCandidateSuffixSize;
+    assertMatchesCpu({0xdeadbeeU, 0, 100000}, false);
+    assertMatchesCpu({0x1234567U, 0, 100000}, true);
+    assertMatchesCpu({0x3e1f5a9U, 0, 100000}, true);
+    assertMatchesCpu({0x0fffffffU, suffixSize - 100000, 100000}, true);
+    // The first program here is `8 1`, which is recorded despite its low score.
+    assertMatchesCpu({0x8100000U, 0, 100000}, false);
+    auto shortProgram = i4917::MetalRangeSearch::create({0x8100000U, 0, 1});
+    assert(shortProgram);
+    shortProgram->advance(1);
+    assert(shortProgram->progress().winnersByLength[2].candidateIds.size() == 1);
     return 0;
 }

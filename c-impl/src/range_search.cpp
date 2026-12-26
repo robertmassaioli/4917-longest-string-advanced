@@ -13,21 +13,16 @@
 namespace i4917 {
 namespace {
 
+using i4917_detail::effective_length;
+using i4917_detail::has_no_output_or_store;
+using i4917_detail::records_winner;
+
 constexpr std::array<uint8_t, 8> kMagic{'4', '9', '1', '7', 'R', 'N', 'G', 0};
 constexpr uint32_t kCheckpointVersion = 1;
 constexpr size_t kMaxCheckpointBytes = 64U * 1024U * 1024U;
 
 uint64_t candidate_id(const CandidateRange &range, uint64_t suffixOffset) {
     return (static_cast<uint64_t>(range.prefix) << kCandidateSuffixBits) | suffixOffset;
-}
-
-uint32_t effective_length(uint64_t id) {
-    uint32_t length = 16;
-    while (length > 1 && (id & 15U) == 0) {
-        id >>= 4U;
-        --length;
-    }
-    return length;
 }
 
 void append_u32(std::vector<uint8_t> &out, uint32_t value) {
@@ -89,7 +84,7 @@ void validate_progress(const RangeProgress &progress) {
         const auto &bucket = progress.winnersByLength[length];
         uint64_t previous = 0;
         bool first = true;
-        if (!bucket.candidateIds.empty() && (length < 7 || bucket.bestScore <= 15))
+        if (!bucket.candidateIds.empty() && !records_winner(length, bucket.bestScore))
             throw std::range_error("range checkpoint contains an ineligible winner bucket");
         for (uint64_t id : bucket.candidateIds) {
             const uint64_t start = candidate_id(range, range.suffixStart);
@@ -119,12 +114,17 @@ void RangeSearch::advance(uint64_t candidateBudget) {
     for (uint64_t offset = 0; offset < count; ++offset) {
         const uint64_t suffix = progress_.range.suffixStart + progress_.completedCandidates;
         const uint64_t id = candidate_id(progress_.range, suffix);
+        ++progress_.completedCandidates;
+        if (has_no_output_or_store(id)) {
+            ++progress_.outcomes.pruned;
+            continue;
+        }
         const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, 16);
         switch (result.termination) {
         case I4917_HALTED: {
             ++progress_.outcomes.halted;
             const uint32_t length = effective_length(id);
-            if (length >= 7 && result.output_characters > 15) {
+            if (records_winner(length, result.output_characters)) {
                 WinnerBucket &bucket = progress_.winnersByLength[length];
                 if (result.output_characters > bucket.bestScore) {
                     bucket.bestScore = result.output_characters;
@@ -143,7 +143,6 @@ void RangeSearch::advance(uint64_t candidateBudget) {
             ++progress_.outcomes.errors;
             break;
         }
-        ++progress_.completedCandidates;
     }
     progress_.complete = progress_.completedCandidates == progress_.range.suffixCount;
 }

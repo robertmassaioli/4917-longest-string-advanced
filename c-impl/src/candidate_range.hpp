@@ -15,6 +15,36 @@ struct CandidateEndpoint {
     bool is_domain_end;
 };
 
+// Tests all sixteen nibbles in parallel. A program with no OUTPUT (8) or STORE
+// (11, 12) digit in its initial memory can never print anything.
+inline bool has_no_output_or_store(uint64_t program) {
+    constexpr uint64_t lane = UINT64_C(0x1111111111111111);
+    const uint64_t b0 = program & lane;
+    const uint64_t b1 = (program >> 1) & lane;
+    const uint64_t b2 = (program >> 2) & lane;
+    const uint64_t b3 = (program >> 3) & lane;
+    const uint64_t is_8 = b3 & ~b2 & ~b1 & ~b0;
+    const uint64_t is_11 = b3 & ~b2 & b1 & b0;
+    const uint64_t is_12 = b3 & b2 & ~b1 & ~b0;
+    return (is_8 | is_11 | is_12) == 0;
+}
+
+// The length of a 16-cell program without its trailing zeros, at least 1.
+inline uint32_t effective_length(uint64_t program) {
+    uint32_t length = I4917_MEMORY_SIZE;
+    while (length > 1 && (program & 15U) == 0) {
+        program >>= 4U;
+        --length;
+    }
+    return length;
+}
+
+// Which halted programs an assigned-range search records. The browser applies
+// the same rule in shouldRecordWideWinner.
+inline bool records_winner(uint32_t length, uint64_t output_characters) {
+    return length < 7 || output_characters > 15;
+}
+
 inline bool candidate_length_valid(uint64_t length) {
     return length >= 1 && length <= I4917_MEMORY_SIZE;
 }

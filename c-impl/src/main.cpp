@@ -1,4 +1,5 @@
 #include "4917/machine.h"
+#include "candidate_range.hpp"
 #include "machine_internal.hpp"
 
 #include <CLI/CLI.hpp>
@@ -16,6 +17,8 @@
 #include <vector>
 
 namespace {
+
+using i4917_detail::has_no_output_or_store;
 
 struct SearchCount {
     uint64_t low = 0;
@@ -42,20 +45,6 @@ struct SearchCount {
         return is_two_to_64 ? "18446744073709551616" : std::to_string(low);
     }
 };
-
-// Test all sixteen nibbles in parallel. A qualifying program contains no
-// OUTPUT (8) or STORE (11, 12) opcode anywhere in its initial memory.
-bool has_no_output_or_store(uint64_t candidate_id) {
-    constexpr uint64_t lane = UINT64_C(0x1111111111111111);
-    const uint64_t b0 = candidate_id & lane;
-    const uint64_t b1 = (candidate_id >> 1) & lane;
-    const uint64_t b2 = (candidate_id >> 2) & lane;
-    const uint64_t b3 = (candidate_id >> 3) & lane;
-    const uint64_t is_8 = b3 & ~b2 & ~b1 & ~b0;
-    const uint64_t is_11 = b3 & ~b2 & b1 & b0;
-    const uint64_t is_12 = b3 & b2 & ~b1 & ~b0;
-    return (is_8 | is_11 | is_12) == 0;
-}
 
 bool number(std::string_view text, uint64_t &value) {
     if (text.empty())

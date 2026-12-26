@@ -1,9 +1,61 @@
+#include "4917/machine.h"
 #include "4917/range_search.hpp"
 
 #include <cassert>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
+
+// Runs every candidate with the general-purpose evaluator, which shares no code
+// with the packed search loop, and counts it by the documented rules.
+static i4917::RangeProgress reference(const i4917::CandidateRange &range) {
+    i4917::RangeProgress expected;
+    for (uint64_t offset = 0; offset < range.suffixCount; ++offset) {
+        const uint64_t id = (uint64_t{range.prefix} << 36U) | (range.suffixStart + offset);
+        i4917_state state{};
+        uint32_t length = 1;
+        bool canPrint = false;
+        for (uint32_t cell = 0; cell < 16; ++cell) {
+            const uint8_t value = static_cast<uint8_t>((id >> (4U * (15U - cell))) & 15U);
+            state.memory[cell] = value;
+            if (value != 0) length = cell + 1;
+            canPrint = canPrint || value == 8 || value == 11 || value == 12;
+        }
+        if (!canPrint) { ++expected.outcomes.pruned; continue; }
+        const i4917_run_result result = i4917_run_until_halt_or_cycle(&state);
+        if (result.termination == I4917_CYCLE) { ++expected.outcomes.cycled; continue; }
+        assert(result.termination == I4917_HALTED);
+        ++expected.outcomes.halted;
+        if (length >= 7 && result.output_characters <= 15) continue;
+        auto &bucket = expected.winnersByLength[length];
+        if (result.output_characters > bucket.bestScore) bucket.candidateIds.clear();
+        if (result.output_characters >= bucket.bestScore) {
+            bucket.bestScore = result.output_characters;
+            bucket.candidateIds.push_back(id);
+        }
+    }
+    return expected;
+}
+
+static void compareWithReference(const i4917::CandidateRange &range, uint64_t budget) {
+    i4917::RangeSearch search(range);
+    // Save and restore halfway, so the checkpoint has to accept every winner.
+    search.advance(range.suffixCount / 2);
+    search = i4917::RangeSearch::restore(search.checkpoint());
+    while (!search.progress().complete) search.advance(budget);
+    search = i4917::RangeSearch::restore(search.checkpoint());
+    const i4917::RangeProgress expected = reference(range);
+    const i4917::RangeProgress &actual = search.progress();
+    assert(actual.completedCandidates == range.suffixCount);
+    assert(actual.outcomes.halted == expected.outcomes.halted);
+    assert(actual.outcomes.cycled == expected.outcomes.cycled);
+    assert(actual.outcomes.pruned == expected.outcomes.pruned);
+    assert(actual.outcomes.errors == 0);
+    for (uint32_t length = 1; length <= 16; ++length) {
+        assert(actual.winnersByLength[length].bestScore == expected.winnersByLength[length].bestScore);
+        assert(actual.winnersByLength[length].candidateIds == expected.winnersByLength[length].candidateIds);
+    }
+}
 
 int main() {
     using i4917::CandidateRange;
@@ -25,7 +77,7 @@ int main() {
     RangeSearch first({0, 0, 4});
     first.advance(2);
     assert(first.progress().completedCandidates == 2);
-    assert(first.progress().outcomes.halted == 2);
+    assert(first.progress().outcomes.pruned == 2);
     assert(!first.progress().complete);
 
     const std::vector<uint8_t> saved = first.checkpoint();
@@ -34,9 +86,9 @@ int main() {
     assert(resumed.progress().complete);
     assert(resumed.progress().range.prefix == 0);
     assert(resumed.progress().completedCandidates == 4);
-    assert(resumed.progress().outcomes.halted == 4);
+    assert(resumed.progress().outcomes.halted == 0);
     assert(resumed.progress().outcomes.cycled == 0);
-    assert(resumed.progress().outcomes.pruned == 0);
+    assert(resumed.progress().outcomes.pruned == 4);
     assert(resumed.progress().outcomes.errors == 0);
     for (uint32_t length = 1; length <= 16; ++length)
         assert(resumed.progress().winnersByLength[length].candidateIds.empty());
@@ -45,7 +97,7 @@ int main() {
     const uint64_t expectedMaxId = UINT64_MAX;
     last.advance(1);
     assert(last.progress().complete);
-    assert(last.progress().outcomes.cycled == 1);
+    assert(last.progress().outcomes.pruned == 1);
     assert(last.progress().outcomes.halted == 0);
     const auto lastRestored = RangeSearch::restore(last.checkpoint());
     assert(lastRestored.progress().range.prefix == 0x0fffffffU);
@@ -59,6 +111,24 @@ int main() {
     try { (void)RangeSearch::restore(corrupt); }
     catch (const std::range_error &) { invalidRejected = true; }
     assert(invalidRejected);
+
+    // Ranges with and without programs that can never print, one that starts
+    // with the program `8 1`, one that starts with a short program scoring
+    // nothing, both ends of the ID space, and a single program.
+    for (const CandidateRange &range : {
+             CandidateRange{0xdeadbeeU, 0, 20000}, CandidateRange{0x1234567U, 0, 20000},
+             CandidateRange{0x3e1f5a9U, 5000000000ULL, 20000}, CandidateRange{0x8100000U, 0, 20000},
+             CandidateRange{0x0800000U, 0, 20000}, CandidateRange{0, 0, 20000},
+             CandidateRange{0x0fffffffU, suffixSize - 20000, 20000},
+             CandidateRange{0x8100000U, 0, 1}})
+        compareWithReference(range, 701);
+
+    // A length-2 program is recorded, even though it prints one character.
+    RangeSearch shortProgram({0x8100000U, 0, 1});
+    shortProgram.advance(1);
+    assert(shortProgram.progress().winnersByLength[2].bestScore == 1);
+    assert(shortProgram.progress().winnersByLength[2].candidateIds ==
+           std::vector<uint64_t>{0x8100000000000000ULL});
 
     return 0;
 }

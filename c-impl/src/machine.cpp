@@ -492,8 +492,8 @@ static i4917_run_result run_search_initialized_packed_aggregate(
             if (power > UINT64_MAX / 2U) {
                 if (accessed_locations != nullptr)
                     *accessed_locations = UINT16_MAX;
-            if (output_operand_locations != nullptr)
-                *output_operand_locations = 0;
+                if (output_operand_locations != nullptr)
+                    *output_operand_locations = 0;
                 return run_search_initialized_brent(unpack_packed_state(start, 0));
             }
             power *= 2U;

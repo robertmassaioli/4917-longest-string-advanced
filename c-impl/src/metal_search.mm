@@ -3,6 +3,7 @@
 
 #include "4917/machine.h"
 #include "4917/metal_range_search.hpp"
+#include "candidate_range.hpp"
 #include "machine_internal.hpp"
 
 #include <algorithm>
@@ -372,18 +373,6 @@ struct CandidateSignature {
     uint32_t termination = 0;
     bool valid = false;
 };
-
-bool host_no_output_or_store(uint64_t memory) {
-    constexpr uint64_t lane = UINT64_C(0x1111111111111111);
-    const uint64_t b0 = memory & lane;
-    const uint64_t b1 = (memory >> 1) & lane;
-    const uint64_t b2 = (memory >> 2) & lane;
-    const uint64_t b3 = (memory >> 3) & lane;
-    const uint64_t is8 = b3 & ~b2 & ~b1 & ~b0;
-    const uint64_t is11 = b3 & ~b2 & b1 & b0;
-    const uint64_t is12 = b3 & b2 & ~b1 & ~b0;
-    return (is8 | is11 | is12) == 0;
-}
 
 uint64_t power13(unsigned exponent) {
     uint64_t value = 1;
@@ -847,7 +836,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             const uint64_t suffix = representative_id & (block_size - 1U);
             const uint64_t class_size = block_size - suffix;
             const uint64_t prefix = representative_id >> (4U * wildcard_suffix);
-            uint64_t static_in_class = host_no_output_or_store(prefix)
+            uint64_t static_in_class = i4917_detail::has_no_output_or_store(prefix)
                 ? power13(wildcard_suffix) -
                     static_suffix_values_less_than(suffix, wildcard_suffix)
                 : 0;
@@ -1101,7 +1090,7 @@ int search(uint64_t length, uint64_t step_limit, bool json,
             uint32_t pending_skip = 0;
             while (!finished) {
                 if (trace_next) {
-                    if (host_no_output_or_store(base)) {
+                    if (i4917_detail::has_no_output_or_store(base)) {
                         statically_pruned.increment();
                         generalized_candidates.increment();
                         if (base == max_id) {
@@ -1274,14 +1263,6 @@ int search(uint64_t length, uint64_t step_limit, bool json,
 
 #ifdef I4917_METAL_BACKEND_LIBRARY
 namespace i4917 {
-namespace {
-uint32_t effective_program_length(uint64_t id) {
-    uint32_t length = 16;
-    while (length > 1 && (id & 15U) == 0) { id >>= 4U; --length; }
-    return length;
-}
-}
-
 struct MetalRangeSearch::Impl {
     RangeProgress progress;
     id<MTLDevice> device = nil;
@@ -1336,8 +1317,8 @@ struct MetalRangeSearch::Impl {
             }
             if (termination == kHalted) {
                 ++progress.outcomes.halted;
-                const uint32_t length = effective_program_length(candidateId);
-                if (length < 7 || outputCharacters <= 15) continue;
+                const uint32_t length = i4917_detail::effective_length(candidateId);
+                if (!i4917_detail::records_winner(length, outputCharacters)) continue;
                 WinnerBucket &bucket = progress.winnersByLength[length];
                 if (outputCharacters > bucket.bestScore) {
                     bucket.bestScore = outputCharacters;
