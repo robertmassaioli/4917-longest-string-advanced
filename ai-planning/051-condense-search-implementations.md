@@ -25,6 +25,8 @@ other reports none, so the results look different when nothing is wrong.
 **Recommendation: A — skip and count them.** Totals then mean the same thing on
 every device. The cost is small next to the overall gain.
 
+**Decision (Robert, 2026-12-26): A accepted.**
+
 ### Q2. Should winners shorter than 7 digits be recorded?
 
 **Why it matters:** The browser searches record any score for programs shorter
@@ -47,6 +49,8 @@ program `8 1`. A browser reports it as a winner; the native app does not.
 are, and three of the five places already agree. The cost is a small change to
 the native app.
 
+**Decision (Robert, 2026-12-26): A accepted.**
+
 ### Q3. Which command-line searches should stay?
 
 **Why it matters:** `4917-cpp search` has four implementations and six modes,
@@ -65,6 +69,8 @@ in four functions, and the tests must run all of them to prove they agree.
 that stay (see the table below). `--no-generalize` checks every program, so it
 is the reference for the default and for Metal. `--cursor-trigger-repeat` is
 another name for the default and can go too.
+
+**Decision (Robert, 2026-12-26): A accepted.**
 
 ### Q4. Should the batch search functions go?
 
@@ -86,7 +92,9 @@ functions in the WASM file that look like it and are not used.
 **Recommendation: A — remove both.** The C tests that compare them with single
 evaluations are replaced by the same comparison for `RangeSearch`.
 
-**Status:** Proposed  
+**Decision (Robert, 2026-12-26): A accepted.**
+
+**Status:** Implemented  
 **Created:** 2026-12-26
 
 ## Goal
@@ -94,7 +102,42 @@ evaluations are replaced by the same comparison for `RangeSearch`.
 Go from twelve search implementations to seven, and make volunteering with only
 a CPU practical. Winners must not change.
 
-## What exists today
+## Result
+
+All five stages are done. Seven searches remain.
+
+One whole range of 2^36 programs in Chromium on an Apple M4 Pro:
+
+| Prefix | CPU workers | Time | Programs a second |
+| --- | --- | --- | --- |
+| `deadbee` | 8 | 13.6 minutes | 84 million |
+| `9b38e1f` | 1 | 102 minutes | 11.2 million |
+
+The WebGPU search gave the same winners and the same four counts for both
+ranges.
+
+Other tests ran on the same Mac during part of the one-core run. Even so, short
+samples are a poor guide to a whole range: a sample of `9b38e1f` ran at 46
+million programs a second, about four times the speed of the whole range.
+
+- **Faster than the test below:** building the WASM module with optimisation
+  across files, and removing access tracking from the plain search loop, made
+  short samples up to about twice as fast as the first working version. The
+  command-line search is about 25% faster too.
+- **Saved native work still loads:** the checkpoint version is unchanged. A range
+  that was part-way through in the native app during the upgrade can report a
+  mix of old and new halted and pruned counts, and can miss its one program
+  shorter than 7 digits.
+- **Very long tie lists:** a range has up to 2^36 programs, and all of them can
+  tie. The server's screening keeps back ranges whose last nine digits are never
+  read, which covers the worst case. If another range still fills the browser's
+  memory, the run fails with an error and sends nothing.
+- **Pausing still restarts a range:** pausing, or hiding the tab, drops the range
+  in progress, and resuming starts it from the beginning. That is unchanged, but
+  costs more on a slow device. `RangeSearch` can save its progress, so the
+  browser could keep it in a later change.
+
+## What existed before
 
 A "search" here is separate code that goes through many programs and keeps the
 best scores.
