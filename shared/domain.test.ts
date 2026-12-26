@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  MAX_LISTED_WINNERS,
   candidateSpaceSize,
+  canonicalUnitResultBytes,
   parseAssignedInterval,
   parseCanonicalUnitResult,
   parseDecimalUint,
@@ -93,6 +95,28 @@ test("unit result canonicalizes all tied winners in deterministic ID order", () 
   assert.equal(parsed.validation.winnerReplay, "pending");
   assert.equal(parsed.validation.assurance, "unselected");
   assert.deepEqual(parsed.outcomes, { halted: "2", cycled: "0", pruned: "0", errors: "0" });
+});
+
+test("ties beyond the listed winners are counted, checked and compared", () => {
+  const wide = { ...assignment, length: 16, interval: { startId: "0", endId: "4096" } };
+  const outcomes = { halted: "4096", cycled: "0", pruned: "0", errors: "0" };
+  // IDs that end in a non-zero digit have length 16.
+  const ids = Array.from({ length: 4096 }, (_, id) => id).filter(id => id % 16 !== 0).map(id => ({ id: String(id) }));
+  const parse = (bucket: object) => parseCanonicalUnitResult(
+    result({ outcomes, winnersByLength: { "16": { bestScore: "50", ...bucket } } }), wide);
+  const listed = ids.slice(0, MAX_LISTED_WINNERS);
+
+  const capped = parse({ winners: listed, tiedPrograms: "3840" });
+  assert.deepEqual(capped.winnersByLength["16"], { bestScore: "50", winners: listed, tiedPrograms: "3840" });
+  assert.deepEqual(parse({ winners: ids }), capped, "a client that lists every tie agrees with one that does not");
+  assert.equal("tiedPrograms" in parse({ winners: listed }).winnersByLength["16"]!, false);
+
+  const finding = (bucket: object) => canonicalUnitResultBytes(parse(bucket), wide);
+  assert.notEqual(finding({ winners: listed, tiedPrograms: "3840" }), finding({ winners: listed, tiedPrograms: "3839" }));
+
+  assert.throws(() => parse({ winners: listed.slice(1), tiedPrograms: "3840" }), /tiedPrograms/);
+  assert.throws(() => parse({ winners: listed, tiedPrograms: "1000" }), /tiedPrograms/);
+  assert.throws(() => parse({ winners: listed, tiedPrograms: "4097" }), RangeError);
 });
 
 test("unit result may have halted candidates but no retained winners", () => {

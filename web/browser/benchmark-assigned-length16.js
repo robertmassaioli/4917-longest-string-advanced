@@ -165,7 +165,7 @@ try {
           // back through the DevTools protocol can exhaust the browser.
           const result = data.result ?? {};
           const winnerCountsByLength = Object.fromEntries(Object.entries(result.winnersByLength ?? {})
-            .map(([length, bucket]) => [length, bucket.winners.length]));
+            .map(([length, bucket]) => [length, Number(bucket.tiedPrograms ?? bucket.winners.length)]));
           const winnersByLength = Object.fromEntries(Object.entries(result.winnersByLength ?? {})
             .map(([length, bucket]) => [length, { bestScore: bucket.bestScore,
               winnerIds: bucket.winners.map(winner => winner.id) }]));

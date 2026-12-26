@@ -38,7 +38,7 @@ test("ties beyond the cap are counted, the earliest finds are kept, and personal
   try {
     const path = join(directory, "db.sqlite");
     const db = new Database(path);
-    operationalSchema(db, ["job-1", "job-2"]);
+    operationalSchema(db, ["job-1", "job-2", "job-3"]);
     const products = new SqliteLeaderboardProductStore(db);
     const start = 0x1234567n << 36n, end = 0x1234568n << 36n;
     // Length-16 programs end in a non-zero nibble, so every candidate decodes to a 16-nibble program.
@@ -49,9 +49,13 @@ test("ties beyond the cap are counted, the earliest finds are kept, and personal
       programs: Array.from({ length: LEADERBOARD_TIE_CAP - 2 }, (_, index) => program(index, "alice")), committedAtMs: 1 });
     products.commitAcceptedRange({ decisionId: "d-2", campaignId: "camp", semanticsRevision: "sem", acceptedJobIds: ["job-2"],
       programs: Array.from({ length: 7 }, (_, index) => program(LEADERBOARD_TIE_CAP - 2 + index, "carol")), committedAtMs: 2 });
+    // A result lists at most 1,000 ties per length and counts the others.
+    products.commitAcceptedRange({ decisionId: "d-3", campaignId: "camp", semanticsRevision: "sem", acceptedJobIds: ["job-3"],
+      programs: [program(LEADERBOARD_TIE_CAP + 5, "carol")],
+      unlistedTies: [{ programLength: 16, outputLength: "50", count: 268_000_000 }], committedAtMs: 3 });
     const count = (sql: string) => (db.prepare(sql).get() as { count: number }).count;
     assert.equal(count("SELECT COUNT(*) AS count FROM leaderboard_programs"), LEADERBOARD_TIE_CAP);
-    assert.equal(count("SELECT tied_programs AS count FROM leaderboard_score_batches"), LEADERBOARD_TIE_CAP + 5);
+    assert.equal(count("SELECT tied_programs AS count FROM leaderboard_score_batches"), LEADERBOARD_TIE_CAP + 6 + 268_000_000);
     assert.equal(count("SELECT COUNT(*) AS count FROM leaderboard_program_contributors WHERE contributor_account_id='carol'"), 2,
       "only carol's two programs inside the cap are stored as leaderboard rows");
     assert.equal(count("SELECT COUNT(*) AS count FROM leaderboard_programs WHERE candidate_id=?".replace("?", `'${program(0, "x").candidateId}'`)), 1,
@@ -65,7 +69,7 @@ test("ties beyond the cap are counted, the earliest finds are kept, and personal
     try {
       const [group] = winners.readCurrentWinners([{ campaignId: "camp", evaluator: { semanticsRevision: "sem" } }]);
       assert.equal(group?.winners.length, LEADERBOARD_TIE_CAP);
-      assert.equal(group?.tiedPrograms, LEADERBOARD_TIE_CAP + 5);
+      assert.equal(group?.tiedPrograms, LEADERBOARD_TIE_CAP + 6 + 268_000_000);
       const finds = winners.readProfileFinds("carol", [{ campaignId: "camp", evaluator: { semanticsRevision: "sem" } }]);
       assert.equal(finds[0]?.currentWinner, true, "a tied winner is a current winner whether or not its program was kept");
     } finally { winners.close(); }

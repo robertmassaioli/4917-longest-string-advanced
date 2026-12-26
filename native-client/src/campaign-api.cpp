@@ -133,6 +133,7 @@ CandidateRangeResult canonicalRangeResult(const AssignedCandidateRange &assignme
         auto *lengthResult = result.add_winners_by_length();
         lengthResult->set_effective_program_length(length);
         lengthResult->set_best_score(bucket.bestScore);
+        if (bucket.tiedPrograms > bucket.candidateIds.size()) lengthResult->set_tied_programs(bucket.tiedPrograms);
         for (uint64_t candidateId : bucket.candidateIds) lengthResult->add_winners()->set_id(candidateId);
     }
     return result;

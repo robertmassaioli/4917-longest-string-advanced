@@ -1340,12 +1340,7 @@ struct MetalRangeSearch::Impl {
                 ++progress.outcomes.halted;
                 const uint32_t length = i4917_detail::effective_length(candidateId);
                 if (!i4917_detail::records_winner(length, outputCharacters)) continue;
-                WinnerBucket &bucket = progress.winnersByLength[length];
-                if (outputCharacters > bucket.bestScore) {
-                    bucket.bestScore = outputCharacters;
-                    bucket.candidateIds.clear();
-                    bucket.candidateIds.push_back(candidateId);
-                } else if (outputCharacters == bucket.bestScore) bucket.candidateIds.push_back(candidateId);
+                progress.winnersByLength[length].add(outputCharacters, candidateId);
             } else if (termination == kCycled) ++progress.outcomes.cycled;
             else ++progress.outcomes.errors;
         }

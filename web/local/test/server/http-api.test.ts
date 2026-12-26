@@ -15,6 +15,8 @@ import { createLocalApiServer, listenLocalApi } from "../../src/server/http-api.
 import Protobuf from "../../../../shared/generated/proto/longest_string/v1/transport_pb.js";
 import RunsProtobuf from "../../../../shared/generated/proto/longest_string/v1/runs_pb.js";
 import { canonicalUnitResultBytes as browserCanonicalBytes } from "../../../browser/canonical-result.js";
+import { createRunApi } from "../../../browser/run-api.js";
+import { receiptMatchesPayload } from "../../../browser/upload-queue.js";
 
 interface Harness {
   now: { value: number };
@@ -197,6 +199,26 @@ test("native device authorization approves a worker and bearer credentials are r
     new Uint8Array(await foreignResponse.arrayBuffer())).getOutcomesList();
   assert.equal(foreignOutcomes[0]?.getStatus(), RunsProtobuf.BatchSubmissionStatus.BATCH_SUBMISSION_STATUS_REJECTED,
     "a different account cannot submit another account's assignment");
+
+  // The browser's own client sends a result with more ties than it lists, and the
+  // receipt that comes back must match what was sent.
+  const browserApi = createRunApi({ fetchImpl: async (path: string, init: any) => path.endsWith("/leases")
+    ? new Response(approvedLeaseBytes, { headers: { "content-type": "application/protobuf" } })
+    : fetch(`${api.baseUrl}${path}`, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token.accessToken}` } }) });
+  const decodedLease = await browserApi.request("/api/v1/campaigns/campaign-1/leases", { requestedRanges: 1, requestId: "decode-only" });
+  const tiedAssignment = decodedLease.assignments[0];
+  const firstId = BigInt(tiedAssignment.interval.startId);
+  const tiedResult = { protocolVersion: 3, kind: "unit-result", jobId: tiedAssignment.jobId, campaignId: tiedAssignment.campaignId,
+    leaseGeneration: tiedAssignment.lease.generation, evaluator: tiedAssignment.evaluator,
+    outcomes: { halted: CANDIDATE_RANGE_SIZE.toString(), cycled: "0", pruned: "0", errors: "0" },
+    winnersByLength: { "16": { bestScore: "172", tiedPrograms: "268435456",
+      winners: Array.from({ length: 1100 }, (_, index) => index).filter(index => index % 16 !== 0).slice(0, 1000)
+        .map(index => ({ id: (firstId + BigInt(index)).toString() })) } } };
+  const tiedPayload = { submissionId: "tied-submission", assignment: tiedAssignment, result: tiedResult };
+  const tiedReply = await browserApi.request("/api/v1/campaigns/campaign-1/results:batch", { submissions: [tiedPayload] });
+  const tiedReceipt = tiedReply.outcomes[0].receipt;
+  assert.equal(tiedReceipt?.result.winnersByLength["16"].tiedPrograms, "268435456", JSON.stringify(tiedReply.outcomes[0]).slice(0, 300));
+  assert.equal(receiptMatchesPayload(tiedReceipt, tiedPayload), true);
   assert.deepEqual(service.listCertifiedEvaluators("campaign-1").map(item => item.backend), ["C++ CPU"]);
   assert.equal(service.revokeEvaluator({ campaignId: "campaign-1", semanticsRevision: "machine-1", buildId: "native-build-1",
     reason: "Revoked by test", actorAccountId: "admin-account" }), true);

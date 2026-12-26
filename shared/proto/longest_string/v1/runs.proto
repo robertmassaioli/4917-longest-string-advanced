@@ -107,7 +107,10 @@ message WinningCandidate { uint64 id = 1 [jstype = JS_STRING]; }
 message LengthResult {
   uint32 effective_program_length = 1;
   uint64 best_score = 2 [jstype = JS_STRING];
+  // The 1,000 lowest tied IDs, or all of them if there are fewer.
   repeated WinningCandidate winners = 3;
+  // How many programs tie. Zero when every one is listed above.
+  uint64 tied_programs = 4 [jstype = JS_STRING];
 }
 message CandidateRangeResult {
   // Canonical UUID strings.
@@ -117,8 +120,7 @@ message CandidateRangeResult {
   uint64 lease_generation = 4 [jstype = JS_STRING];
   EvaluatorIdentity evaluator = 5;
   OutcomeCounts outcomes = 6;
-  // One entry per effective program length; winner IDs are the complete tie
-  // set. No fixed campaign length or client-provided digest is sent.
+  // One entry per effective program length. No fixed campaign length or client-provided digest is sent.
   repeated LengthResult winners_by_length = 7;
 }
 message ResultValidation {

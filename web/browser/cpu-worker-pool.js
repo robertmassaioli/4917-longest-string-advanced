@@ -1,3 +1,5 @@
+import { MAX_LISTED_WINNERS, winnerSummary } from "./candidate-range.js";
+
 export const MAX_CPU_WORKERS = 8;
 
 export function resolveCpuWorkerCount(setting = "auto", hardwareConcurrency = globalThis.navigator?.hardwareConcurrency,
@@ -79,23 +81,29 @@ export function mergeUnitResults(assignment, partials) {
         if (id < BigInt(partial.chunkInterval.startId) || id >= end || effectiveLengthForId(id, assignment.length) !== Number(length))
           throw new Error("CPU worker winner is outside its chunk or has the wrong effective length");
       }
-      const aggregate = winnersByLength[length] ??= { bestScore: null, winners: [] };
+      const tied = BigInt(bucket.tiedPrograms ?? bucket.winners.length);
+      if (tied < BigInt(bucket.winners.length)) throw new Error("CPU worker returned an invalid tie count");
+      const aggregate = winnersByLength[length] ??= { bestScore: null, winners: [], tiedPrograms: 0n };
       if (aggregate.bestScore === null || score > aggregate.bestScore) {
         aggregate.bestScore = score;
         aggregate.winners = [...bucket.winners];
-      } else if (score === aggregate.bestScore) aggregate.winners.push(...bucket.winners);
+        aggregate.tiedPrograms = tied;
+      } else if (score === aggregate.bestScore) {
+        aggregate.winners.push(...bucket.winners);
+        aggregate.tiedPrograms += tied;
+      }
     }
   }
   if (cursor !== expectedEnd) throw new Error("CPU worker results do not cover the complete assignment");
   const canonicalWinnersByLength = Object.fromEntries(Object.keys(winnersByLength)
     .sort((a, b) => Number(a) - Number(b))
-    .map(length => [length, {
-      bestScore: winnersByLength[length].bestScore.toString(),
+    .map(length => [length, winnerSummary({
+      ...winnersByLength[length],
       winners: winnersByLength[length].winners.sort((left, right) => {
         const a = BigInt(left.id), b = BigInt(right.id);
         return a < b ? -1 : a > b ? 1 : 0;
-      }),
-    }]));
+      }).slice(0, MAX_LISTED_WINNERS),
+    })]));
   return {
     protocolVersion: sorted[0].result.protocolVersion,
     kind: "unit-result",

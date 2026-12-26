@@ -23,6 +23,7 @@ export function canonicalUnitResultBytes(result, assignment) {
       length,
       result.winnersByLength[length].bestScore,
       result.winnersByLength[length].winners.map(winner => winner.id),
+      ...(result.winnersByLength[length].tiedPrograms === undefined ? [] : [result.winnersByLength[length].tiedPrograms]),
     ]),
   ]);
 }

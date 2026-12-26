@@ -113,6 +113,8 @@ export class SqliteLeaderboardProductStore {
     /** All operational attempts for this range, including expired and rejected attempts. */
     cleanupJobIds?: string[];
     programs: AcceptedLeaderboardProgram[];
+    /** Tied programs that the result counted but did not list. */
+    unlistedTies?: Array<{ programLength: number; outputLength: string; count: number }>;
     committedAtMs: number;
   }): "committed" | "already-committed" {
     validateInput(input);
@@ -142,7 +144,7 @@ export class SqliteLeaderboardProductStore {
       throw new RangeError("product data without a credited accepted job cannot attribute contributors");
     const keptAtScore = this.#db.prepare(`SELECT COUNT(*) AS count FROM leaderboard_programs
       WHERE campaign_id=? AND semantics_revision=? AND program_length=? AND output_length=?`);
-    const countTie = this.#db.prepare(`UPDATE leaderboard_score_batches SET tied_programs=tied_programs+1
+    const countTie = this.#db.prepare(`UPDATE leaderboard_score_batches SET tied_programs=tied_programs+?
       WHERE campaign_id=? AND semantics_revision=? AND program_length=? AND output_length=?`);
     for (const program of input.programs) {
         insertBatch.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength);
@@ -159,7 +161,7 @@ export class SqliteLeaderboardProductStore {
           // A candidate lies in one range and a range commits once, so a program not
           // stored yet is a new find. It is counted even when the tie cap leaves it out,
           // and the earliest finds are the ones kept (Proposal 046).
-          countTie.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength);
+          countTie.run(1, input.campaignId, input.semanticsRevision, program.programLength, program.outputLength);
           const kept = (keptAtScore.get(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength) as { count: number }).count;
           if (kept < LEADERBOARD_TIE_CAP) {
             insertProgram.run(input.campaignId, input.semanticsRevision, program.programLength, program.outputLength,
@@ -176,6 +178,9 @@ export class SqliteLeaderboardProductStore {
           candidateId: program.candidateId, startId: program.candidateRange.startId, endId: program.candidateRange.endId,
           contributors: contributors.size, foundAtMs: input.committedAtMs });
       }
+      // Its listed programs, added above, have already created the score's row.
+      for (const ties of input.unlistedTies ?? [])
+        countTie.run(ties.count, input.campaignId, input.semanticsRevision, ties.programLength, ties.outputLength);
       this.#pruneBatches(input.campaignId, input.semanticsRevision);
       this.#db.prepare(`INSERT INTO accepted_product_decisions
         (decision_id, campaign_id, semantics_revision, payload_hash, committed_at_ms) VALUES (?, ?, ?, ?, ?)`)
@@ -278,6 +283,11 @@ function validateInput(input: Parameters<SqliteLeaderboardProductStore["commitAc
     throw new RangeError("acceptedJobIds must contain unique non-empty IDs");
   if (input.cleanupJobIds && (new Set(input.cleanupJobIds).size !== input.cleanupJobIds.length || input.cleanupJobIds.some(id => !id)))
     throw new RangeError("cleanupJobIds must contain unique non-empty IDs");
+  for (const ties of input.unlistedTies ?? []) {
+    if (!Number.isSafeInteger(ties.count) || ties.count < 1 ||
+        !input.programs.some(program => program.programLength === ties.programLength && program.outputLength === ties.outputLength))
+      throw new RangeError("unlisted ties need a positive count and a listed program with the same length and score");
+  }
   const candidates = new Set<string>();
   for (const program of input.programs) {
     if (!Number.isSafeInteger(program.programLength) || program.programLength < 1 || program.programLength > 16 ||
@@ -299,6 +309,7 @@ function hashPayload(input: Parameters<SqliteLeaderboardProductStore["commitAcce
   const canonical = { campaignId: input.campaignId, semanticsRevision: input.semanticsRevision,
     acceptedJobIds: [...input.acceptedJobIds].sort(),
     cleanupJobIds: [...(input.cleanupJobIds ?? input.acceptedJobIds)].sort(),
+    ...(input.unlistedTies?.length ? { unlistedTies: input.unlistedTies } : {}),
     programs: [...input.programs].sort((a,b) => {
       const lengthOrder = a.programLength - b.programLength;
       if (lengthOrder !== 0) return lengthOrder;

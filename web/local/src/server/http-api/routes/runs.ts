@@ -149,7 +149,8 @@ function assignmentDomain(value: any): any {
 }
 function resultDomain(value: any): any {
   const winnersByLength = Object.fromEntries((value.winnersByLengthList ?? []).map((entry: any) =>
-    [String(entry.effectiveProgramLength), { bestScore: entry.bestScore, winners: entry.winnersList.map((winner: any) => ({ id: winner.id })) }]));
+    [String(entry.effectiveProgramLength), { bestScore: entry.bestScore, winners: entry.winnersList.map((winner: any) => ({ id: winner.id })),
+      ...(BigInt(entry.tiedPrograms || 0) > 0n ? { tiedPrograms: entry.tiedPrograms } : {}) }]));
   return { protocolVersion: 3, kind: "unit-result", jobId: value.jobId, campaignId: value.campaignId,
     leaseGeneration: value.leaseGeneration, evaluator: value.evaluator, outcomes: value.outcomes, winnersByLength };
 }
@@ -158,7 +159,8 @@ function candidateResultMessage(value: any): any {
     .setPruned(value.outcomes.pruned).setErrors(value.outcomes.errors);
   const winners = Object.entries(value.winnersByLength).map(([length, bucket]: [string, any]) => new LengthResult()
     .setEffectiveProgramLength(Number(length)).setBestScore(bucket.bestScore)
-    .setWinnersList(bucket.winners.map((winner: any) => new WinningCandidate().setId(winner.id))));
+    .setWinnersList(bucket.winners.map((winner: any) => new WinningCandidate().setId(winner.id)))
+    .setTiedPrograms(bucket.tiedPrograms ?? "0"));
   return new CandidateRangeResult().setJobId(value.jobId).setCampaignId(value.campaignId)
     .setLeaseGeneration(value.leaseGeneration).setEvaluator(new EvaluatorIdentity()
       .setSemanticsRevision(value.evaluator.semanticsRevision).setBuildId(value.evaluator.buildId))

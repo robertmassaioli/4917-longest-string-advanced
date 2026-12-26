@@ -99,6 +99,14 @@ int main(int argc, char **argv) {
     assert(canonical.winners_by_length(0).effective_program_length() == 8);
     assert(canonical.winners_by_length(0).best_score() == 19);
     assert(canonical.winners_by_length(0).winners_size() == 2);
+    assert(canonical.winners_by_length(0).tied_programs() == 0);
+    i4917::RangeProgress tied = progress;
+    tied.outcomes.halted = 5000;
+    tied.winnersByLength[8].tiedPrograms = 5000;
+    tied.winnersByLength[8].candidateIds.assign(i4917::kMaxListedWinners, 0x100000000ULL);
+    const CandidateRangeResult capped = i4917::client::canonicalRangeResult(assignment, tied);
+    assert(capped.winners_by_length(0).winners_size() == 1000);
+    assert(capped.winners_by_length(0).tied_programs() == 5000);
     assert(!i4917::client::agentSocketName().isEmpty());
 
     i4917::client::CppCpuBackend backend({0x07654321U, 0, 128});

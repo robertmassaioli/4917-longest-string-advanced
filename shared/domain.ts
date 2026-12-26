@@ -56,11 +56,13 @@ export interface CanonicalUnitResult {
     pruned: DecimalUint;
     errors: DecimalUint;
   };
-  /** Best score and complete tied set among retained winners, grouped by effective program length. */
+  /** Best score and tied programs among retained winners, grouped by effective program length. */
   winnersByLength: Record<string, {
     bestScore: DecimalUint;
-    /** Complete claimed tie set, sorted by candidate ID; never a first/count-only summary. */
+    /** The lowest MAX_LISTED_WINNERS claimed ties, sorted by candidate ID. */
     winners: Array<{ id: DecimalUint }>;
+    /** Every claimed tie. Present only when some are not listed. */
+    tiedPrograms?: DecimalUint;
   }>;
   validation: {
     report: "reported";
@@ -68,6 +70,13 @@ export interface CanonicalUnitResult {
     assurance: "unselected" | "pending" | "accepted" | "rejected";
   };
 }
+
+/** Programs can tie in their hundreds of millions, so only this many are listed per length. */
+export const MAX_LISTED_WINNERS = 1_000;
+
+/** Added only when needed, so results that list every tie keep their digest. */
+const unlistedTies = (bucket: { tiedPrograms?: DecimalUint }): DecimalUint[] =>
+  bucket.tiedPrograms === undefined ? [] : [bucket.tiedPrograms];
 
 /**
  * Exact v3 internal digest bytes: UTF-8 JSON for this fixed-order array. The
@@ -96,6 +105,7 @@ export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignment
       length,
       result.winnersByLength[length]!.bestScore,
       result.winnersByLength[length]!.winners.map(winner => winner.id),
+      ...unlistedTies(result.winnersByLength[length]!),
     ]),
   ]);
 }
@@ -105,7 +115,7 @@ export function canonicalUnitResultBytes(result: CanonicalUnitResult, assignment
  * found the same range result. Unlike the per-submission digest above, this
  * omits job, run, and lease identity while retaining the campaign, assigned
  * range, evaluator version, every outcome count, every best score, and every
- * tied winner ID. Parsing first validates each result against its own
+ * listed winner ID and tie count. Parsing first validates each result against its own
  * assignment and normalizes decimal values and winner ordering.
  */
 export function canonicalRangeFindingBytes(resultValue: unknown, assignmentValue: unknown): string {
@@ -128,6 +138,7 @@ export function canonicalRangeFindingBytes(resultValue: unknown, assignmentValue
       length,
       result.winnersByLength[length]!.bestScore,
       result.winnersByLength[length]!.winners.map(winner => winner.id),
+      ...unlistedTies(result.winnersByLength[length]!),
     ]),
   ]);
 }
@@ -303,7 +314,9 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
   for (const [key, rawBucket] of Object.entries(wire.winnersByLength).sort(([a], [b]) => Number(a) - Number(b))) {
     if (!/^(?:[1-9]|1[0-6])$/.test(key) || Number(key) > assignment.length)
       throw new RangeError(`winnersByLength key ${key} is outside the assigned program lengths`);
-    const bucket = object(rawBucket, `winnersByLength.${key}`, ["bestScore", "winners"]);
+    const hasTieCount = rawBucket !== null && typeof rawBucket === "object" && "tiedPrograms" in rawBucket;
+    const bucket = object(rawBucket, `winnersByLength.${key}`,
+      ["bestScore", "winners", ...(hasTieCount ? ["tiedPrograms"] : [])]);
     const bestScore = parseDecimalUint(bucket.bestScore, `winnersByLength.${key}.bestScore`).toString();
     if (!Array.isArray(bucket.winners)) throw new TypeError(`winnersByLength.${key}.winners must be an array`);
     if (bucket.winners.length === 0)
@@ -320,8 +333,18 @@ export function parseCanonicalUnitResult(value: unknown, assignmentValue: unknow
       return { id: normalizedId };
     });
     winners.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0));
-    winnerCount += BigInt(winners.length);
-    winnersByLength[key] = { bestScore, winners };
+    let tied = BigInt(winners.length);
+    if (hasTieCount) {
+      const claimed = parseDecimalUint(bucket.tiedPrograms, `winnersByLength.${key}.tiedPrograms`, UINT64_MAX);
+      if (winners.length !== MAX_LISTED_WINNERS || claimed <= tied)
+        throw new RangeError(`winnersByLength.${key}.tiedPrograms is only for ties beyond ${MAX_LISTED_WINNERS} listed winners`);
+      tied = claimed;
+    }
+    winnerCount += tied;
+    // Clients from before the limit list every tie, so trim them to the same form.
+    const listed = winners.slice(0, MAX_LISTED_WINNERS);
+    winnersByLength[key] = { bestScore, winners: listed,
+      ...(tied > BigInt(listed.length) ? { tiedPrograms: tied.toString() } : {}) };
   }
   if (winnerCount > counts.halted) throw new RangeError("reported winner set cannot exceed the halted candidate count");
 

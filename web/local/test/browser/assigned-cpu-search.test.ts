@@ -21,7 +21,7 @@ const search = (start: bigint, end: bigint, options = {}) => searchAssignedRange
 // check winners, and counts it by the browser's rules.
 function reference(start: bigint, end: bigint) {
   const totals = { halted: 0n, cycled: 0n, pruned: 0n, errors: 0n };
-  const winnersByLength: Record<string, { bestScore: bigint; winners: { id: string }[] }> = {};
+  const winnersByLength: Record<string, { bestScore: bigint; tiedPrograms: bigint; winners: { id: string }[] }> = {};
   const memory = Module._malloc(16), output = Module._malloc(24);
   for (let id = start; id < end; id++) {
     const program: number[] = decodeProgramId(id.toString(), 16);
@@ -40,9 +40,9 @@ function reference(start: bigint, end: bigint) {
     totals.halted++;
     const length = Math.max(1, program.findLastIndex(cell => cell !== 0) + 1);
     if (!shouldRecordWideWinner(score, length)) continue;
-    const bucket = winnersByLength[length] ??= { bestScore: score, winners: [] };
-    if (score > bucket.bestScore) Object.assign(bucket, { bestScore: score, winners: [] });
-    if (score === bucket.bestScore) bucket.winners.push({ id: id.toString() });
+    const bucket = winnersByLength[length] ??= { bestScore: score, tiedPrograms: 0n, winners: [] };
+    if (score > bucket.bestScore) Object.assign(bucket, { bestScore: score, tiedPrograms: 0n, winners: [] });
+    if (score === bucket.bestScore && ++bucket.tiedPrograms <= 1000n) bucket.winners.push({ id: id.toString() });
   }
   Module._free(memory); Module._free(output);
   return { ...totals, winnersByLength };
@@ -59,27 +59,28 @@ test("the CPU search matches running every program on its own", async () => {
     ["crosses a 32-bit boundary", at(0xdeadbeen, 0x1_ffff_f000n), at(0xdeadbeen, 0x2_0000_0400n)],
     ["first IDs", 0n, 5000n],
     ["last IDs", (1n << 64n) - 5000n, 1n << 64n],
+    ["more ties than are listed", at(0x488d2f0n), at(0x488d2f0n, 5000n)],
     ["a program scoring 178", 16_045_690_916_696_761_879n, 16_045_690_916_696_761_882n],
   ];
   for (const [name, start, end] of ranges)
     assert.deepEqual(plain(await search(start, end)), reference(start, end), name);
   const best = await search(16_045_690_916_696_761_880n, 16_045_690_916_696_761_881n);
-  assert.deepEqual(best.winnersByLength["16"], { bestScore: 178n, winners: [{ id: "16045690916696761880" }] });
+  assert.deepEqual(best.winnersByLength["16"], { bestScore: 178n, tiedPrograms: 1n, winners: [{ id: "16045690916696761880" }] });
 });
 
-test("winner lists survive the module's memory growing", async () => {
-  // This prefix is a whole program that prints 93 characters and halts, so
-  // every suffix ties. The IDs need more memory than the module starts with.
-  const start = at(0x488d2f0n), count = 3_000_000n;
+test("millions of ties are counted without the memory growing", async () => {
+  // This prefix is a whole program that prints 93 characters and halts, so every suffix ties.
+  const start = at(0x488d2f0n), count = 50_000_000n;
   const memoryBefore = Module.HEAPU8.buffer.byteLength;
   const result = await search(start, start + count);
-  assert.ok(Module.HEAPU8.buffer.byteLength > memoryBefore);
+  assert.equal(Module.HEAPU8.buffer.byteLength, memoryBefore);
   assert.equal(result.halted, count);
-  const winners = Object.values(result.winnersByLength) as { bestScore: bigint; winners: { id: string }[] }[];
-  assert.ok(winners.every(bucket => bucket.bestScore === 93n));
-  const ids = winners.flatMap(bucket => bucket.winners.map(winner => Number(BigInt(winner.id) - start))).sort((a, b) => a - b);
-  assert.equal(ids.length, Number(count));
-  assert.ok(ids.every((offset, index) => offset === index), "every program is listed exactly once");
+  const winners = Object.values(result.winnersByLength) as { bestScore: bigint; tiedPrograms: bigint; winners: { id: string }[] }[];
+  assert.ok(winners.every(bucket => bucket.bestScore === 93n && bucket.winners.length <= 1000));
+  assert.equal(winners.reduce((sum, bucket) => sum + bucket.tiedPrograms, 0n), count);
+  const longest = result.winnersByLength["16"]!.winners.map((winner: { id: string }) => Number(BigInt(winner.id) - start));
+  const lowest = Array.from({ length: 1100 }, (_, offset) => offset).filter(offset => offset % 16 !== 0).slice(0, 1000);
+  assert.deepEqual(longest, lowest, "the lowest IDs are the ones listed");
 });
 
 test("cancelling or running out of time returns no partial result", async () => {

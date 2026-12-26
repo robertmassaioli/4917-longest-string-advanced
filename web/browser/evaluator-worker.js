@@ -1,5 +1,5 @@
 import createMachine from "./wasm/machine.js";
-import { decodeProgramId, splitU64 } from "./candidate-range.js";
+import { MAX_LISTED_WINNERS, decodeProgramId, splitU64, winnerSummary } from "./candidate-range.js";
 import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { searchAssignedRange } from "./assigned-cpu-search.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
@@ -86,17 +86,20 @@ function recordUnitWinner(totals, id, declaredLength, score) {
   const effectiveLength = effectiveLengthForId(id, declaredLength);
   if (!shouldRecordWideWinner(Number(score), effectiveLength)) return;
   const key = String(effectiveLength);
-  const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [] };
+  const bucket = totals.winnersByLength[key] ??= { bestScore: null, winners: [], tiedPrograms: 0n };
   if (bucket.bestScore === null || score > bucket.bestScore) {
     bucket.bestScore = score;
-    bucket.winners = [{ id: id.toString() }];
-  } else if (score === bucket.bestScore) bucket.winners.push({ id: id.toString() });
+    bucket.winners = [];
+    bucket.tiedPrograms = 0n;
+  } else if (score < bucket.bestScore) return;
+  bucket.tiedPrograms++;
+  if (bucket.winners.length < MAX_LISTED_WINNERS) bucket.winners.push({ id: id.toString() });
 }
 
 async function makeUnitResponse(assignment, totals, backendUsed, fallbackReason = null) {
   const winnersByLength = Object.fromEntries(Object.keys(totals.winnersByLength)
     .sort((a, b) => Number(a) - Number(b))
-    .map(key => [key, { bestScore: totals.winnersByLength[key].bestScore.toString(), winners: totals.winnersByLength[key].winners }]));
+    .map(key => [key, winnerSummary(totals.winnersByLength[key])]));
   const result = {
     protocolVersion: assignment.protocolVersion, kind: "unit-result",
     jobId: assignment.jobId, campaignId: assignment.campaignId,
@@ -451,7 +454,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       // count/scan/scatter/readback sequence for this batch.
       let combined;
       if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength, minimumEffectiveLength)) {
-        combined = { terminalCounts: result.counts.slice(0, 4), winners: [] };
+        combined = { terminalCounts: result.counts.slice(0, 4), winners: [], unlisted: [] };
       } else {
         const compactedResult = await compactBatch(count, result);
         if (compactedResult.stop) return { [compactedResult.stop]: true };
@@ -471,6 +474,10 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         if (item.effectiveLength !== effectiveLengthForId(candidateId, length))
           throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
         recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
+      }
+      for (const { effectiveLength, outputScore, count: ties } of combined.unlisted) {
+        const bucket = totals.winnersByLength[String(effectiveLength)];
+        if (bucket?.bestScore === BigInt(outputScore)) bucket.tiedPrograms += BigInt(ties);
       }
       completedCandidates += BigInt(count);
       batchStart += BigInt(count);

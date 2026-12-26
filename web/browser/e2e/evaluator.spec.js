@@ -1111,6 +1111,8 @@ test("assigned-unit WebGPU matches WASM on ties, tiny ranges, and uint32 edges @
     { start: 0xdead_bee1_ffff_ff00n, end: 0xdead_bee2_0000_0100n },
     // A prefix that is a whole program, so every one of 5,000 suffixes ties.
     { start: 0x488d_2f00_0000_0000n, end: 0x488d_2f00_0000_1388n },
+    // Three million ties at one length, in several batches. Only 1,000 are listed.
+    { start: 0x18ae_41f0_0000_0000n, end: 0x18ae_41f0_0030_0000n, best: "172", ties: "2949120" },
     // Prefixes with and without programs that can never print, and a short
     // program that is recorded despite its low score.
     { start: 0x3e1f_5a90_0000_0000n, end: 0x3e1f_5a90_0010_0000n },
@@ -1120,13 +1122,14 @@ test("assigned-unit WebGPU matches WASM on ties, tiny ranges, and uint32 edges @
     // 300 tied one-character programs across a tile boundary.
     { start: 0x8000_0000_0000_0001n, end: 0x8000_0000_0000_012dn },
   ];
-  for (const { start, end, best } of cases) {
+  for (const { start, end, best, ties } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
     const gpu = await evaluateAssignedUnit(page, assignment, "gpu", "high");
     expect(gpu.backendUsed).toBe("webgpu");
     expect(gpu.result).toEqual(cpu.result);
     if (best) expect(gpu.result.winnersByLength["16"].bestScore).toBe(best);
+    if (ties) expect(gpu.result.winnersByLength["16"]).toMatchObject({ tiedPrograms: ties });
   }
 });
 

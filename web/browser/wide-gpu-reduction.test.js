@@ -272,3 +272,18 @@ test('cancellation at the pass boundary prevents the second GPU dispatch', async
   assert.deepEqual(skipped, { skipped: true });
   assert.equal(dispatched, false);
 });
+
+test('a batch lists the 1,000 lowest ties per length and counts the others', () => {
+  const rows = [];
+  for (let index = 0; index < 1500; index++) rows.push(index, 0 | (40 << 3) | (15 << 17));
+  rows.push(1500, 0 | (40 << 3) | (14 << 17));
+  const firstRows = splitWideGpuCompactedRows(new Uint32Array(rows), 1501, 100n);
+  assert.equal(firstRows.winners.length, 1001);
+  assert.deepEqual(firstRows.unlisted, [{ effectiveLength: 16, outputScore: 40, count: 500 }]);
+  const best = new Uint32Array(16); best[15] = 40; best[14] = 40;
+  const first = { counts: [0, 1501, 0, 0, 0], pendingCount: 0, bestByLength: best };
+  const combined = combineWideGpuPasses({ first, firstRows });
+  assert.deepEqual(combined.unlisted, firstRows.unlisted);
+  assert.deepEqual(combined.winners.filter(row => row.effectiveLength === 16).map(row => row.candidateId),
+    Array.from({ length: 1000 }, (_, index) => 100n + BigInt(index)));
+});

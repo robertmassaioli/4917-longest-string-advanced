@@ -11,6 +11,7 @@ namespace {
 void assertSameWinners(const i4917::RangeProgress &left, const i4917::RangeProgress &right) {
     for (uint32_t length = 1; length <= 16; ++length) {
         assert(left.winnersByLength[length].bestScore == right.winnersByLength[length].bestScore);
+        assert(left.winnersByLength[length].tiedPrograms == right.winnersByLength[length].tiedPrograms);
         assert(left.winnersByLength[length].candidateIds == right.winnersByLength[length].candidateIds);
     }
 }
@@ -105,6 +106,8 @@ int main() {
     assertMatchesCpu({0x1234567U, 0, 100000}, true);
     assertMatchesCpu({0x3e1f5a9U, 0, 100000}, true);
     assertMatchesCpu({0x0fffffffU, suffixSize - 100000, 100000}, true);
+    // Nearly every program here ties, far more than are listed.
+    assertMatchesCpu({0x18ae41fU, 0, 200000}, false);
     // The first program here is `8 1`, which is recorded despite its low score.
     assertMatchesCpu({0x8100000U, 0, 100000}, false);
     auto shortProgram = i4917::MetalRangeSearch::create({0x8100000U, 0, 1});

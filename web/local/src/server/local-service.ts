@@ -1723,8 +1723,11 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
     const resultRow = this.#db.prepare("SELECT result_json FROM submission_receipts WHERE job_id=?").get(source.operational.job_id) as {result_json:string};
     const stored = JSON.parse(resultRow.result_json) as CanonicalUnitResult;
     const programs: AcceptedLeaderboardProgram[] = [];
+    const unlistedTies: Array<{ programLength: number; outputLength: string; count: number }> = [];
     for (const [lengthText, bucket] of Object.entries(stored.winnersByLength)) {
       const programLength = Number(lengthText);
+      if (bucket.tiedPrograms !== undefined) unlistedTies.push({ programLength, outputLength: bucket.bestScore,
+        count: Number(bucket.tiedPrograms) - bucket.winners.length });
       for (const winner of bucket.winners) {
         const candidateId = winner.id;
         programs.push({ programLength, outputLength: bucket.bestScore, candidateId,
@@ -1746,6 +1749,7 @@ export class LocalDomainService implements ApplicationPort, ReceiptStore {
       acceptedJobIds,
       cleanupJobIds,
       programs,
+      unlistedTies,
       committedAtMs: this.#clock(),
     });
     this.#candidateValidation.markIngestionComplete(rangeId);

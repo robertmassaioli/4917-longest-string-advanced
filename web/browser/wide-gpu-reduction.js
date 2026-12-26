@@ -1,3 +1,5 @@
+import { MAX_LISTED_WINNERS } from "./candidate-range.js";
+
 export const WIDE_GPU_TILE_SIZE = 256;
 export const WIDE_GPU_SUMMARY_WORDS_PER_TILE = 21;
 const WIDE_GPU_PROFILE_SUMMARY_WORDS_PER_TILE = 22;
@@ -121,21 +123,32 @@ export function decodeWideGpuCompactRecord(encodedIndex, packedResult, batchStar
   };
 }
 
-/** Split a stable compaction into first-pass winners and unresolved IDs. */
+/**
+ * Split a stable compaction into first-pass winners and unresolved IDs. Rows come in ID
+ * order, so only the first MAX_LISTED_WINNERS per length and score are kept. `unlisted`
+ * counts the rest.
+ */
 export function splitWideGpuCompactedRows(words, outputCount, batchStart) {
   if (!Number.isInteger(outputCount) || outputCount < 0 || words.length < outputCount * 2)
     throw new RangeError("wide GPU compacted buffer is shorter than its declared row count");
   const winners = [];
   const unresolved = [];
+  const ties = new Map();
   let previousId = BigInt(batchStart) - 1n;
   for (let row = 0; row < outputCount; row++) {
     const item = decodeWideGpuCompactRecord(words[row * 2], words[row * 2 + 1], batchStart);
     if (item.candidateId <= previousId)
       throw new Error("WebGPU stable compaction returned candidate IDs out of order");
     previousId = item.candidateId;
-    (item.fallback ? unresolved : winners).push(item);
+    if (item.fallback) { unresolved.push(item); continue; }
+    const key = item.outputScore * 17 + item.effectiveLength;
+    const tied = (ties.get(key) ?? 0) + 1;
+    ties.set(key, tied);
+    if (tied <= MAX_LISTED_WINNERS) winners.push(item);
   }
-  return { winners, unresolved };
+  const unlisted = [...ties].filter(([, tied]) => tied > MAX_LISTED_WINNERS).map(([key, tied]) => ({
+    effectiveLength: key % 17, outputScore: Math.floor(key / 17), count: tied - MAX_LISTED_WINNERS }));
+  return { winners, unresolved, unlisted };
 }
 
 /** Merge independent per-effective-length maxima from bounded GPU passes. */
@@ -167,6 +180,7 @@ export function combineWideGpuPasses({ first, firstRows, second = null, secondRo
   let bestByLength = first.bestByLength;
   let terminalCounts = first.counts.slice(0, 4);
   let winners = [...firstRows.winners];
+  let unlisted = [...(firstRows.unlisted ?? [])];
   let fallbacks = [];
   if (second) {
     if (!secondRows || second.counts?.length !== 5 || secondRows.unresolved.length !== second.pendingCount ||
@@ -180,14 +194,17 @@ export function combineWideGpuPasses({ first, firstRows, second = null, secondRo
       return { ...item, candidateId: BigInt(secondIds[item.candidateIndex]) };
     };
     winners.push(...secondRows.winners.map(remap));
+    unlisted.push(...(secondRows.unlisted ?? []));
     fallbacks = secondRows.unresolved.map(remap);
   } else if (first.pendingCount !== 0) {
     throw new Error("wide GPU unresolved candidates require a second pass or exact fallback");
   }
-  winners = winners.filter(item => shouldRecordWideWinner(item.outputScore, item.effectiveLength) &&
-      item.outputScore === bestByLength[item.effectiveLength - 1])
+  const wins = item => shouldRecordWideWinner(item.outputScore, item.effectiveLength) &&
+    item.outputScore === bestByLength[item.effectiveLength - 1];
+  unlisted = unlisted.filter(wins);
+  winners = winners.filter(wins)
     .sort((left, right) => left.candidateId < right.candidateId ? -1 : left.candidateId > right.candidateId ? 1 : 0);
-  return { bestByLength, terminalCounts, winners, fallbacks, pendingCount: fallbacks.length };
+  return { bestByLength, terminalCounts, winners, unlisted, fallbacks, pendingCount: fallbacks.length };
 }
 
 /** Check cancellation at the pass boundary before submitting more GPU work. */

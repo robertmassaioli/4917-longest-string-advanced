@@ -31,9 +31,9 @@ function readWinners(Module, search, output) {
   for (let length = 1; length <= 16; length++) {
     const pointer = Module._i4917_range_winners(search, length, output);
     // Look the memory up each time: it moves whenever the module grows.
-    const [bestLow, bestHigh, count] = new Uint32Array(Module.HEAPU8.buffer, output, 3);
+    const [bestLow, bestHigh, count, tiedLow, tiedHigh] = new Uint32Array(Module.HEAPU8.buffer, output, 5);
     if (count === 0) continue;
-    winnersByLength[length] = { bestScore: u64(bestLow, bestHigh),
+    winnersByLength[length] = { bestScore: u64(bestLow, bestHigh), tiedPrograms: u64(tiedLow, tiedHigh),
       winners: Array.from(new BigUint64Array(Module.HEAPU8.buffer, pointer, count), id => ({ id: id.toString() })) };
   }
   return winnersByLength;
@@ -41,7 +41,7 @@ function readWinners(Module, search, output) {
 
 /**
  * Returns `{ stopped }` when `stopCheck` gives a reason to stop, otherwise the
- * outcome counts and every winner. A stopped search returns no partial result.
+ * outcome counts and the winners. A stopped search returns no partial result.
  */
 export async function searchAssignedRange(Module, assignment, { stopCheck, intensity, onProgress,
   now = () => performance.now(), yieldToWorker = () => new Promise(resolve => setTimeout(resolve, 0)) }) {

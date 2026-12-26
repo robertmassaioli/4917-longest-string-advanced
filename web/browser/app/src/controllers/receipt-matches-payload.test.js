@@ -64,3 +64,13 @@ test("rejects a receipt when a result outcome differs", () => {
 
   assert.equal(receiptMatchesPayload(receipt, record), false);
 });
+
+test("rejects a receipt when the tie count differs", () => {
+  const record = payload();
+  record.result.winnersByLength[2].tiedPrograms = "5000";
+  const receipt = { state: "received", validation: "pending", submissionId: "submission-1", jobId: "job-1",
+    result: structuredClone(record.result) };
+  assert.equal(receiptMatchesPayload(receipt, record), true);
+  receipt.result.winnersByLength[2].tiedPrograms = "4999";
+  assert.equal(receiptMatchesPayload(receipt, record), false);
+});

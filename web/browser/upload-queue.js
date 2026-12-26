@@ -30,7 +30,8 @@ function canonicalReceiptResult(result) {
         const bucket = winners[length];
         if (!bucket || !Array.isArray(bucket.winners)) return null;
         return [length, String(bucket.bestScore), bucket.winners.map(winner => String(winner.id))
-          .sort((left, right) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0)];
+          .sort((left, right) => BigInt(left) < BigInt(right) ? -1 : BigInt(left) > BigInt(right) ? 1 : 0),
+          String(bucket.tiedPrograms ?? bucket.winners.length)];
       }),
   });
 }

@@ -1,5 +1,14 @@
 export const MAX_LENGTH = 16;
 export const DOMAIN_END = 1n << 64n;
+// Programs can tie in their hundreds of millions. Each result lists the lowest IDs, up
+// to this many per program length, and counts the rest.
+export const MAX_LISTED_WINNERS = 1_000;
+
+/** The per-length winners of a result, with the tie count only when some are unlisted. */
+export function winnerSummary({ bestScore, winners, tiedPrograms }) {
+  return { bestScore: bestScore.toString(), winners,
+    ...(tiedPrograms > BigInt(winners.length) ? { tiedPrograms: tiedPrograms.toString() } : {}) };
+}
 
 export function parseExactDecimal(value, label = "integer") {
   if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value)) {

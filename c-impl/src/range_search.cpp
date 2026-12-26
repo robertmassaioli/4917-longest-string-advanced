@@ -19,7 +19,8 @@ using i4917_detail::has_no_output_or_store;
 using i4917_detail::records_winner;
 
 constexpr std::array<uint8_t, 8> kMagic{'4', '9', '1', '7', 'R', 'N', 'G', 0};
-constexpr uint32_t kCheckpointVersion = 1;
+// Version 1 listed every tied program and had no count of them.
+constexpr uint32_t kCheckpointVersion = 2;
 constexpr size_t kMaxCheckpointBytes = 64U * 1024U * 1024U;
 
 uint64_t candidate_id(const CandidateRange &range, uint64_t suffixOffset) {
@@ -90,6 +91,11 @@ void validate_progress(const RangeProgress &progress) {
         bool first = true;
         if (!bucket.candidateIds.empty() && !records_winner(length, bucket.bestScore))
             throw std::range_error("range checkpoint contains an ineligible winner bucket");
+        const size_t listed = bucket.candidateIds.size();
+        if (listed > kMaxListedWinners || bucket.tiedPrograms < listed ||
+            (bucket.tiedPrograms > listed && listed != kMaxListedWinners) ||
+            bucket.tiedPrograms > progress.outcomes.halted)
+            throw std::range_error("range checkpoint contains an invalid tie count");
         for (uint64_t id : bucket.candidateIds) {
             const uint64_t start = candidate_id(range, range.suffixStart);
             if (id < start || id - start >= range.suffixCount || effective_length(id) != length ||
@@ -132,24 +138,14 @@ public:
         for (uint32_t length = 1; length <= 16; ++length) {
             if (!records_winner(length, output) || output < progress_->winnersByLength[length].bestScore)
                 continue;
-            // A program of this length has a digit in its last cell and zeros after it.
-            if (length < 16 && initial >> (4U * length) != 0) continue;
-            const unsigned last = length - 1U;
-            if (length > 1 && (decided >> last & 1U) != 0 && i4917_detail::cell_value(initial, last) == 0)
-                continue;
-            add_winners(initial, decided, 0, length, output);
+            const uint64_t count = members(initial, decided, length);
+            if (count != 0) add_winners(initial, decided, length, output, count);
         }
     }
 
     // A block visits its programs out of order, but winners are listed by ID.
     void finish_block() {
-        for (uint32_t length = 1; length <= 16; ++length) {
-            WinnerBucket &bucket = progress_->winnersByLength[length];
-            const size_t sorted = bucket.bestScore == best_[length] ? count_[length] : 0;
-            if (bucket.candidateIds.size() > sorted)
-                std::sort(bucket.candidateIds.begin() + static_cast<std::ptrdiff_t>(sorted),
-                          bucket.candidateIds.end());
-        }
+        for (uint32_t length = 1; length <= 16; ++length) sort_and_trim(length);
         note_winners();
     }
 
@@ -161,20 +157,65 @@ private:
         }
     }
 
-    void add_winners(uint64_t program, uint16_t decided, unsigned from, uint32_t length, uint64_t output) {
-        while (from < length && (decided >> from & 1U) != 0) ++from;
-        if (from < length) {
-            for (uint64_t value = from + 1U == length && length > 1 ? 1 : 0; value < 16; ++value)
-                add_winners(program | value << (4U * from), decided, from + 1U, length, output);
-            return;
+    // Winners found by earlier blocks. They are in order and lower than any in this one.
+    size_t earlier(uint32_t length) const {
+        return progress_->winnersByLength[length].bestScore == best_[length] ? count_[length] : 0;
+    }
+
+    void sort_and_trim(uint32_t length) {
+        std::vector<uint64_t> &ids = progress_->winnersByLength[length].candidateIds;
+        if (ids.size() == earlier(length)) return;
+        std::sort(ids.begin() + static_cast<std::ptrdiff_t>(earlier(length)), ids.end());
+        if (ids.size() > kMaxListedWinners) ids.resize(kMaxListedWinners);
+    }
+
+    // How many programs in the family have this length and were run.
+    static uint64_t members(uint64_t initial, uint16_t decided, uint32_t length) {
+        // A program of this length has a digit in its last cell and zeros after it.
+        if (length < 16 && initial >> (4U * length) != 0) return 0;
+        const unsigned last = length - 1U;
+        uint64_t all = 1, silent = has_no_output_or_store(initial) ? 1 : 0;
+        for (unsigned cell = 0; cell < last; ++cell)
+            if ((decided >> cell & 1U) == 0) {
+                all *= 16U;
+                silent *= 13U;
+            }
+        const uint64_t zero = length > 1 ? 1 : 0;
+        if ((decided >> last & 1U) == 0) {
+            all *= 16U - zero;
+            silent *= 13U - zero;
+        } else if (zero != 0 && i4917_detail::cell_value(initial, last) == 0) {
+            return 0;
         }
-        if (has_no_output_or_store(program)) return;
+        return all - silent;
+    }
+
+    void add_winners(uint64_t initial, uint16_t decided, uint32_t length, uint64_t output, uint64_t count) {
         WinnerBucket &bucket = progress_->winnersByLength[length];
         if (output > bucket.bestScore) {
             bucket.bestScore = output;
+            bucket.tiedPrograms = 0;
             bucket.candidateIds.clear();
         }
-        bucket.candidateIds.push_back(i4917_detail::reverse_cells(program));
+        bucket.tiedPrograms += count;
+        // Any ID from this block would come after a list that is already full.
+        if (earlier(length) >= kMaxListedWinners) return;
+        list_members(initial, decided, 0, length, bucket.candidateIds,
+                     bucket.candidateIds.size() + kMaxListedWinners);
+        if (bucket.candidateIds.size() > 8 * kMaxListedWinners) sort_and_trim(length);
+    }
+
+    // Lists members in ID order until the list reaches the limit.
+    static void list_members(uint64_t program, uint16_t decided, unsigned from, uint32_t length,
+                             std::vector<uint64_t> &ids, size_t limit) {
+        while (from < length && (decided >> from & 1U) != 0) ++from;
+        if (from < length) {
+            for (uint64_t value = from + 1U == length && length > 1 ? 1 : 0; value < 16 && ids.size() < limit;
+                 ++value)
+                list_members(program | value << (4U * from), decided, from + 1U, length, ids, limit);
+            return;
+        }
+        if (!has_no_output_or_store(program)) ids.push_back(i4917_detail::reverse_cells(program));
     }
 
     RangeProgress *progress_ = nullptr;
@@ -232,6 +273,7 @@ std::vector<uint8_t> RangeSearch::checkpoint() const {
     for (uint32_t length = 1; length <= 16; ++length) {
         const WinnerBucket &bucket = progress_.winnersByLength[length];
         append_u64(bytes, bucket.bestScore);
+        append_u64(bytes, bucket.tiedPrograms);
         append_u64(bytes, static_cast<uint64_t>(bucket.candidateIds.size()));
         for (uint64_t id : bucket.candidateIds) append_u64(bytes, id);
         if (bytes.size() > kMaxCheckpointBytes) throw std::range_error("range checkpoint exceeds size limit");
@@ -242,7 +284,8 @@ std::vector<uint8_t> RangeSearch::checkpoint() const {
 RangeSearch RangeSearch::restore(const std::vector<uint8_t> &checkpointBytes) {
     Reader reader(checkpointBytes);
     reader.expect(kMagic);
-    if (reader.u32() != kCheckpointVersion) throw std::range_error("unsupported range checkpoint version");
+    const uint32_t version = reader.u32();
+    if (version != 1 && version != kCheckpointVersion) throw std::range_error("unsupported range checkpoint version");
     RangeProgress progress;
     progress.range.prefix = reader.u32();
     progress.range.suffixStart = reader.u64();
@@ -258,12 +301,18 @@ RangeSearch RangeSearch::restore(const std::vector<uint8_t> &checkpointBytes) {
     for (uint32_t length = 1; length <= 16; ++length) {
         WinnerBucket &bucket = progress.winnersByLength[length];
         bucket.bestScore = reader.u64();
+        if (version != 1) bucket.tiedPrograms = reader.u64();
         const uint64_t winnerCount = reader.u64();
         const uint64_t remainingBytes = checkpointBytes.size();
         if (winnerCount > (remainingBytes / sizeof(uint64_t)))
             throw std::range_error("invalid range checkpoint winner count");
         bucket.candidateIds.reserve(static_cast<size_t>(winnerCount));
         for (uint64_t i = 0; i < winnerCount; ++i) bucket.candidateIds.push_back(reader.u64());
+        if (version == 1) {
+            bucket.tiedPrograms = winnerCount;
+            if (winnerCount > kMaxListedWinners) bucket.candidateIds.resize(kMaxListedWinners);
+            bucket.candidateIds.shrink_to_fit();
+        }
     }
     if (!reader.finished()) throw std::range_error("unexpected trailing bytes in range checkpoint");
     validate_progress(progress);
@@ -310,10 +359,11 @@ void i4917_range_progress(const i4917::RangeSearch *search, uint32_t output[10])
 }
 
 const uint64_t *i4917_range_winners(const i4917::RangeSearch *search, uint32_t length,
-                                    uint32_t output[3]) {
+                                    uint32_t output[5]) {
     const i4917::WinnerBucket &bucket = search->progress().winnersByLength.at(length);
     split_words(bucket.bestScore, output);
     output[2] = static_cast<uint32_t>(bucket.candidateIds.size());
+    split_words(bucket.tiedPrograms, output + 3);
     return bucket.candidateIds.data();
 }
 

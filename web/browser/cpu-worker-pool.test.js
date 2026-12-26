@@ -55,3 +55,23 @@ test("partial summaries reject gaps, overlaps, and incomplete assignment coverag
     partial("102", "104", "1", ["102"])]), /gap\/overlap/);
   assert.throws(() => mergeUnitResults(assignment, [partial("100", "103", "1", ["100"])]), /complete assignment/);
 });
+
+test("merged workers keep the 1,000 lowest ties and count the rest", () => {
+  const wide = { ...assignment, length: 16, interval: { startId: "4096", endId: "12288" } };
+  // Program IDs that end in a non-zero digit have length 16.
+  const ids = (start, count) => Array.from({ length: count }, (_, index) => start + index).filter(id => id % 16).slice(0, 1000);
+  const chunk = (start, end, bestScore, winners, tiedPrograms) => ({ chunkInterval: { startId: String(start), endId: String(end) },
+    result: { ...partial("0", "1", "1", []).result, outcomes: { halted: String(end - start), cycled: "0", pruned: "0", errors: "0" },
+      winnersByLength: { "16": { bestScore, winners: winners.map(id => ({ id: String(id) })), ...(tiedPrograms ? { tiedPrograms } : {}) } } } });
+  const merge = (first, second) => mergeUnitResults(wide, [second, first]).winnersByLength["16"];
+  const low = ids(4096, 700), high = ids(8192, 1100);
+
+  const tied = merge(chunk(4096, 8192, "50", low), chunk(8192, 12288, "50", high, "3840"));
+  assert.equal(tied.tiedPrograms, String(low.length + 3840));
+  assert.deepEqual(tied.winners.map(winner => Number(winner.id)), [...low, ...high].slice(0, 1000));
+
+  const beaten = merge(chunk(4096, 8192, "51", low), chunk(8192, 12288, "50", high, "3840"));
+  assert.equal(beaten.winners.length, low.length);
+  assert.equal("tiedPrograms" in beaten, false, "ties at a beaten score are forgotten");
+  assert.throws(() => merge(chunk(4096, 8192, "50", low, "3"), chunk(8192, 12288, "50", high)), /tie count/);
+});

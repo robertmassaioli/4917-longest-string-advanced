@@ -25,13 +25,8 @@ static void one_by_one(const i4917::CandidateRange &range, i4917::RangeProgress 
         if (run.termination != I4917_HALTED) { ++r.outcomes.cycled; continue; }
         ++r.outcomes.halted;
         const uint32_t length = effective_length(id);
-        auto &bucket = r.winnersByLength[length];
-        if (!records_winner(length, run.output_characters) || run.output_characters < bucket.bestScore) continue;
-        if (run.output_characters > bucket.bestScore) {
-            bucket.bestScore = run.output_characters;
-            bucket.candidateIds.clear();
-        }
-        bucket.candidateIds.push_back(id);
+        if (records_winner(length, run.output_characters))
+            r.winnersByLength[length].add(run.output_characters, id);
     }
 }
 
@@ -78,7 +73,7 @@ int main(int argc, char **argv) {
                         actual.outcomes.pruned == expected.outcomes.pruned && actual.outcomes.errors == 0;
             for (uint32_t length = 1; length <= 16; ++length) {
                 const auto &a = actual.winnersByLength[length], &b = expected.winnersByLength[length];
-                same = same && a.bestScore == b.bestScore && a.candidateIds == b.candidateIds;
+                same = same && a.bestScore == b.bestScore && a.tiedPrograms == b.tiedPrograms && a.candidateIds == b.candidateIds;
             }
             if (!same) {
                 ++wrong;
