@@ -1,10 +1,10 @@
 # Length-7 cursor generalisation: first 50 representatives
 
-This worked example follows the cursor-based search path:
-
-```sh
-4917-cpp search --length 7 --generalize-cursor
-```
+This worked example follows a cursor-based search that ran every program with
+an access trace. That mode was slower than the default and has been removed; see
+[proposal 051](../ai-planning/051-condense-search-implementations.md). The
+default search, `4917-cpp search --length 7`, uses the same suffix rule, but only
+starts tracing after two neighbouring programs behave alike.
 
 An “evaluated” program here is a representative that the cursor actually
 simulates. The **generalized program** column shows the fixed prefix followed

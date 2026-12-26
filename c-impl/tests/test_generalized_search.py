@@ -4,18 +4,8 @@ import json
 import subprocess
 
 
-def run(binary, length, mode):
-    command = [binary, "search", "--length", str(length), "--json"]
-    if mode == "regions":
-        command.append("--generalize")
-    elif mode == "cursor":
-        command.append("--generalize-cursor")
-    elif mode == "repeat":
-        command.append("--cursor-trigger-repeat")
-    elif mode == "early-stop":
-        command.append("--cursor-trigger-early-stop")
-    elif mode == "break-even":
-        command.append("--cursor-trigger-break-even")
+def run(binary, length, *options):
+    command = [binary, "search", "--length", str(length), "--json", *options]
     return json.loads(subprocess.check_output(command, text=True))
 
 
@@ -38,19 +28,17 @@ def main():
         "winner_count",
         "first_winner",
     )
-    for length in range(1, 5):
-        baseline = run(args.binary, length, "baseline")
+    for length in range(1, 6):
+        every_program = run(args.binary, length, "--no-generalize")
+        default = run(args.binary, length)
+        for key in result_keys:
+            assert every_program[key] == default[key], (
+                f"length {length}: {key} differs: "
+                f"{every_program[key]!r} != {default[key]!r}"
+            )
         enumerated_space = 16**length - 16 ** (length - 1)
-        for mode in ("regions", "cursor", "repeat", "early-stop", "break-even"):
-            generalized = run(args.binary, length, mode)
-            for key in result_keys:
-                assert baseline[key] == generalized[key], (
-                    f"length {length} ({mode}): {key} differs: "
-                    f"{baseline[key]!r} != {generalized[key]!r}"
-                )
-            assert int(generalized["generalized_candidates"]) == enumerated_space
-            simulation_limit = enumerated_space * (2 if mode == "early-stop" else 1)
-            assert int(generalized["simulated_representatives"]) <= simulation_limit
+        assert int(default["generalized_candidates"]) == enumerated_space
+        assert int(default["simulated_representatives"]) <= enumerated_space
 
 
 if __name__ == "__main__":

@@ -100,6 +100,7 @@ def main():
     rejects("run", "--program", "0", "--program", "0")
     rejects("run", "--program", "0", "--json", "--json")
     rejects("search", "--length", "1", "--length", "2")
+    rejects("search", "--length", "1", "--generalize-cursor")
 
     rejects("run", "--program", "0", "--max-steps", "", diagnostic="--max-steps")
     rejects("run", "--program", "0", "--max-steps", "-1", diagnostic="invalid")
