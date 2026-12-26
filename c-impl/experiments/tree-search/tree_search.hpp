@@ -52,6 +52,139 @@ inline bool never_halts(const Machine &s) {
     return true;
 }
 
+#ifndef TREE_SWITCH
+#define TREE_SWITCH 8
+#endif
+
+// Runs a machine one straight-line block at a time. A block covers the register,
+// jump, load and output instructions up to the next conditional jump or store.
+// Its effect on the registers is r0' = a*r0 + b*r1 + c and r1' = d*r1 + e, mod 16.
+class BlockRunner {
+public:
+    enum class End { halted, loops, undecided };
+
+    // Stops at a halt, a proven loop, or just before reading an undecided cell.
+    End run(Machine &m, uint64_t &output) {
+        valid_ = 0;
+        stale_ = 0xffff;
+        for (auto &r : readers_) r = 0;
+        Machine saved = m;
+        uint64_t power = 1, distance = 0;
+        for (;;) {
+            const unsigned at = m.pc;
+            if (!(valid_ >> at & 1U)) compile(m, at);
+            // While memory is unchanged, the same block with the same registers is a repeat.
+            uint64_t *seen = seen_[at];
+            if (stale_ >> at & 1U) {
+                seen[0] = seen[1] = seen[2] = seen[3] = 0;
+                stale_ &= static_cast<uint16_t>(~(1U << at));
+            }
+            uint64_t &word = seen[m.r0 >> 2U];
+            const uint64_t mark = 1ULL << ((m.r0 & 3U) * 16U + m.r1);
+            if (word & mark) return End::loops;
+            word |= mark;
+
+            const Block &k = blocks_[at];
+            const unsigned r0 = (k.a * m.r0 + k.b * m.r1 + k.c) & 15U;
+            const unsigned r1 = (k.d * m.r1 + k.e) & 15U;
+            m.r0 = static_cast<uint8_t>(r0);
+            m.r1 = static_cast<uint8_t>(r1);
+            output += k.output;
+            switch (k.kind) {
+            case Kind::jump: m.pc = r0 == 0 ? k.zero : k.other; break;
+            case Kind::store0:
+            case Kind::store1: {
+                const unsigned x = k.zero;
+                const uint64_t v = k.kind == Kind::store0 ? r0 : r1;
+                const uint64_t memory = (m.memory & ~(15ULL << (4U * x))) | v << (4U * x);
+                m.pc = k.other;
+                if (memory == m.memory && (m.known >> x & 1U)) break;
+                m.memory = memory;
+                m.known |= static_cast<uint16_t>(1U << x);
+                valid_ &= static_cast<uint16_t>(~readers_[x]);
+                readers_[x] = 0;
+                stale_ = 0xffff;
+                // Brent's method over the moments when memory changes.
+                if (same(m, saved)) return End::loops;
+                if (++distance == power) {
+                    saved = m;
+                    power *= 2;
+                    distance = 0;
+                }
+                break;
+            }
+            case Kind::halt: return End::halted;
+            case Kind::loop: return End::loops;
+            case Kind::undecided: m.pc = k.other; return End::undecided;
+            }
+        }
+    }
+
+private:
+    enum class Kind : uint8_t { jump, store0, store1, halt, loop, undecided };
+    struct Block {
+        uint8_t a, b, c, d, e, zero, other;
+        Kind kind;
+        uint32_t output;
+    };
+
+    void compile(const Machine &m, unsigned at) {
+        unsigned a = 1, b = 0, c = 0, d = 1, e = 0, output = 0, p = at, zero = 0, other = 0;
+        uint16_t reads = 0, visited = 0;
+        Kind kind;
+        for (;;) {
+            if (visited >> p & 1U) { kind = Kind::loop; break; }
+            visited |= static_cast<uint16_t>(1U << p);
+            reads |= static_cast<uint16_t>(1U << p);
+            const unsigned q = (p + 1U) & 15U, after = (p + 2U) & 15U;
+            other = p;
+            if (!(m.known >> p & 1U)) { kind = Kind::undecided; break; }
+            const unsigned op = cell(m.memory, p);
+            if (op == 0) { kind = Kind::halt; break; }
+            if (op < 8) {
+                switch (op) {
+                case 1: b += d; c += e; break;
+                case 2: b -= d; c -= e; break;
+                case 3: ++c; break;
+                case 4: ++e; break;
+                case 5: --c; break;
+                case 6: --e; break;
+                default: break;
+                }
+                p = q;
+                continue;
+            }
+            reads |= static_cast<uint16_t>(1U << q);
+            if (!(m.known >> q & 1U)) { kind = Kind::undecided; break; }
+            const unsigned x = cell(m.memory, q);
+            if (op == 8) { output += x < 10 ? 1 : 2; p = after; continue; }
+            if (op == 13) { p = x; continue; }
+            if (op <= 10) {
+                reads |= static_cast<uint16_t>(1U << x);
+                if (!(m.known >> x & 1U)) { kind = Kind::undecided; break; }
+                const unsigned v = cell(m.memory, x);
+                if (op == 9) { a = b = 0; c = v; } else { d = 0; e = v; }
+                p = after;
+                continue;
+            }
+            if (op <= 12) { kind = op == 11 ? Kind::store0 : Kind::store1; zero = x; other = after; }
+            else { kind = Kind::jump; zero = op == 14 ? x : after; other = op == 14 ? after : x; }
+            break;
+        }
+        blocks_[at] = {static_cast<uint8_t>(a), static_cast<uint8_t>(b & 15U), static_cast<uint8_t>(c & 15U),
+                       static_cast<uint8_t>(d), static_cast<uint8_t>(e & 15U), static_cast<uint8_t>(zero),
+                       static_cast<uint8_t>(other), kind, output};
+        valid_ |= static_cast<uint16_t>(1U << at);
+        for (uint16_t r = reads; r != 0; r &= static_cast<uint16_t>(r - 1U))
+            readers_[__builtin_ctz(r)] |= static_cast<uint16_t>(1U << at);
+    }
+
+    Block blocks_[16];
+    uint64_t seen_[16][4];
+    uint16_t readers_[16];
+    uint16_t valid_ = 0, stale_ = 0xffff;
+};
+
 struct Node {
     Machine now, saved; // saved: Brent's comparison point
     uint64_t initial;
@@ -126,6 +259,18 @@ inline void explore(Node s, Results &out) {
             if (s.power >= 2 && never_halts(h)) {
                 out.family(s.initial, s.decided, false, 0);
                 return;
+            }
+            if (s.power >= TREE_SWITCH) {
+                static thread_local BlockRunner runner;
+                const BlockRunner::End end = runner.run(h, s.output);
+                if (end != BlockRunner::End::undecided) {
+                    out.family(s.initial, s.decided, end == BlockRunner::End::halted, s.output);
+                    return;
+                }
+                s.saved = h;
+                s.power = 1;
+                s.distance = 0;
+                continue;
             }
             s.saved = h;
             s.power *= 2;
