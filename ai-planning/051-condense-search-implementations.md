@@ -116,9 +116,10 @@ One whole range of 2^36 programs in Chromium on an Apple M4 Pro:
 The WebGPU search gave the same winners and the same four counts for both
 ranges.
 
-Other tests ran on the same Mac during part of the one-core run. Even so, short
-samples are a poor guide to a whole range: a sample of `9b38e1f` ran at 46
-million programs a second, about four times the speed of the whole range.
+Other tests ran on the same Mac during part of the one-core run. Speed varies
+within a range: a sample of `9b38e1f` ran at 46 million programs a second, about
+four times the average for the whole range. "Risks" covers what that means for
+planning.
 
 - **Faster than the test below:** building the WASM module with optimisation
   across files, and removing access tracking from the plain search loop, made
@@ -255,9 +256,14 @@ page's "Evaluate one candidate" diagnostic uses it too.
 
 - **Work already in progress:** the WASM file changes, so servers must run
   `bun run build:runtime` in `web/local`, as for any evaluator change.
-- **Speed varies by range:** the speed test measures one place. On the slowest
-  place measured, one core ran at about 28% of the speed test's place. The
-  planner's limit is half the lease, which leaves some room.
+- **Speed varies by range:** the speed test measures only the start of
+  `deadbee`, at about 12.8 million programs a second on one core. The two whole
+  ranges averaged 11.2 million on one core and 10.5 million for each of eight
+  workers, so the planner's estimate was within about 20% on both. That is only
+  two ranges on one Mac. A range that ran throughout at the slowest place
+  measured, about 28% of the speed test's place, would take 3.6 times as long
+  as planned. The planner allows half the lease, which covers only twice as
+  long, so a slow device could still run out of time on such a range.
 
 ## Out of scope
 
