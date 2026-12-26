@@ -18,6 +18,12 @@ using i4917_detail::effective_length;
 using i4917_detail::has_no_output_or_store;
 using i4917_detail::records_winner;
 
+#if defined(_MSC_VER)
+#define I4917_NOINLINE __declspec(noinline)
+#else
+#define I4917_NOINLINE __attribute__((noinline))
+#endif
+
 constexpr std::array<uint8_t, 8> kMagic{'4', '9', '1', '7', 'R', 'N', 'G', 0};
 // Version 1 listed every tied program and had no count of them.
 constexpr uint32_t kCheckpointVersion = 2;
@@ -138,8 +144,12 @@ public:
         for (uint32_t length = 1; length <= 16; ++length) {
             if (!records_winner(length, output) || output < progress_->winnersByLength[length].bestScore)
                 continue;
-            const uint64_t count = members(initial, decided, length);
-            if (count != 0) add_winners(initial, decided, length, output, count);
+            // A program of this length has a digit in its last cell and zeros after it.
+            if (length < 16 && initial >> (4U * length) != 0) continue;
+            const unsigned last = length - 1U;
+            if (length > 1 && (decided >> last & 1U) != 0 && i4917_detail::cell_value(initial, last) == 0)
+                continue;
+            add_winners(initial, decided, length, output);
         }
     }
 
@@ -169,10 +179,8 @@ private:
         if (ids.size() > kMaxListedWinners) ids.resize(kMaxListedWinners);
     }
 
-    // How many programs in the family have this length and were run.
+    // How many programs in the family have this length and were run, if any can have it.
     static uint64_t members(uint64_t initial, uint16_t decided, uint32_t length) {
-        // A program of this length has a digit in its last cell and zeros after it.
-        if (length < 16 && initial >> (4U * length) != 0) return 0;
         const unsigned last = length - 1U;
         uint64_t all = 1, silent = has_no_output_or_store(initial) ? 1 : 0;
         for (unsigned cell = 0; cell < last; ++cell)
@@ -180,17 +188,18 @@ private:
                 all *= 16U;
                 silent *= 13U;
             }
-        const uint64_t zero = length > 1 ? 1 : 0;
         if ((decided >> last & 1U) == 0) {
+            const uint64_t zero = length > 1 ? 1 : 0; // the last cell cannot be zero
             all *= 16U - zero;
             silent *= 13U - zero;
-        } else if (zero != 0 && i4917_detail::cell_value(initial, last) == 0) {
-            return 0;
         }
         return all - silent;
     }
 
-    void add_winners(uint64_t initial, uint16_t decided, uint32_t length, uint64_t output, uint64_t count) {
+    // Winners are rare, so this stays out of the search loop.
+    I4917_NOINLINE void add_winners(uint64_t initial, uint16_t decided, uint32_t length, uint64_t output) {
+        const uint64_t count = members(initial, decided, length);
+        if (count == 0) return;
         WinnerBucket &bucket = progress_->winnersByLength[length];
         if (output > bucket.bestScore) {
             bucket.bestScore = output;
