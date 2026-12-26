@@ -4,7 +4,8 @@ This directory contains the React volunteer client, its Storybook presentation
 states, and a browser correctness harness. The
 single-candidate CPU path runs the resumable C++ core compiled to WASM in a
 dedicated Web Worker. Campaign work is always length 16, and an assigned range
-runs either on that same CPU path or on the one WebGPU kernel,
+runs either on the C++ range search the native app uses (`RangeSearch`, driven
+by `assigned-cpu-search.js`) or on the one WebGPU kernel,
 `solver-search-wide-tiled.wgsl`, which handles split 64-bit candidate IDs.
 The device check and speed test run the same length-16 assigned-range code as a
 real run on both CPU and GPU, so their rates predict real run times.
@@ -96,7 +97,7 @@ bun run --cwd web/local start
 ```
 
 Open <http://localhost:8000>. `localhost` is a secure context for WebGPU. The
-WASM target compiles only `machine.cpp`; the CMake Emscripten branch disables
+WASM target compiles only `machine.cpp` and `range_search.cpp`; the CMake Emscripten branch disables
 CLI11, tests, Objective-C++, Foundation, and Metal. It needs neither pthreads
 nor SharedArrayBuffer nor cross-origin isolation.
 
@@ -233,8 +234,7 @@ decimal-string/BigInt behavior and exact low/high u32 conversion.
 
 ## Limits of this baseline
 
-The WGSL kernel supports length 16 only. The CPU path accepts assigned ranges
-of any length, but evaluates one candidate at a time, so it is far slower than
-the packed WASM batch search. Earlier short-length WebGPU kernels were removed;
+Assigned ranges must be length 16 and stay within one seven-nibble prefix, on
+both the CPU and the GPU. Earlier short-length WebGPU kernels were removed;
 their measurements remain in
 [WEBGPU_LENGTH_7_8.md](benchmarks/WEBGPU_LENGTH_7_8.md).

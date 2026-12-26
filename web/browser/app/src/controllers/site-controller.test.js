@@ -104,7 +104,7 @@ test("speed test saves the fastest measured evaluator as the preferred path", as
     await controller.runSpeedTest();
     assert.deepEqual(JSON.parse(values.get("p18-run-configuration-v1")), { mode: "manual", intensity: "low", cpuWorkers: "1", backend: "gpu", recommendedBackend: "gpu" });
     assert.equal(controller.getSnapshot().speedTest.result.recommendedBackend, "gpu");
-    assert.equal(JSON.parse(values.get("p18-last-speed-test-v2")).recommendedBackend, "gpu");
+    assert.equal(JSON.parse(values.get("p18-last-speed-test-v3")).recommendedBackend, "gpu");
     controller.dispose();
   } finally {
     if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);

@@ -107,7 +107,7 @@ test("a run preflight explains the saved fastest evaluator and batch before crea
   const runRequests = [];
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v3", JSON.stringify({ recommendedBackend: "cpu",
       fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
       gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
       cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
@@ -240,7 +240,7 @@ test("a device too slow for one range is told so instead of being given work", a
   const leases = [];
   await page.addInitScript(() => {
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v3", JSON.stringify({ recommendedBackend: "cpu",
       fastestCpuBackend: "cpu", cpuWorkers: 1, cpu: { rate: 55_000, elapsedSeconds: 30 },
       gpu: { rate: 250_000_000, elapsedSeconds: 30 } }));
   });
@@ -267,7 +267,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({
       mode: "manual", backend: "cpu", cpuWorkers: "2", intensity: "balanced", unitSize: "10",
     }));
-    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v3", JSON.stringify({ recommendedBackend: "cpu",
       fastestCpuBackend: "cpu-multicore", cpuWorkers: 2,
       gpu: { rate: 500_000_000, elapsedSeconds: 30 }, cpu: { rate: 1_000_000_000, elapsedSeconds: 30 },
       cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));

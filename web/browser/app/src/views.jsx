@@ -836,7 +836,7 @@ export function HistoryView({ state = "unavailable", items = [] }) {
 
 export function CapabilityNotice({ state = "supported", error = "", diagnostic = "" }) {
   if (state === "unsupported") return <section className="capability-notice capability-error" role="alert"><div><strong>The evaluator could not start in this browser.</strong><span>{error || "The CPU worker failed during its startup check. This does not yet tell us whether the worker or WebAssembly load failed."}</span></div><ErrorDiagnosticCopy diagnostic={diagnostic}/></section>;
-  return <section className="capability-notice"><strong>An account is required to participate.</strong><span>WebGPU is much faster. Most devices are too slow to finish a candidate range on the CPU alone.</span></section>;
+  return <section className="capability-notice"><strong>An account is required to participate.</strong><span>WebGPU is much faster, but devices without it can also take part using the CPU.</span></section>;
 }
 
 export function DiagnosticLabView() {

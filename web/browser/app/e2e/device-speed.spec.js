@@ -16,7 +16,7 @@ test("live run keeps the screen awake and releases the lock when stopped", async
       },
     } });
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v2", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v3", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
       cpuWorkers: 1, cpu: { rate: 100_000_000, elapsedSeconds: 30 } }));
     window.Worker = class {
       postMessage(message) {
