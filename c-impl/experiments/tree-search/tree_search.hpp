@@ -56,6 +56,19 @@ inline bool never_halts(const Machine &s) {
 #define TREE_SWITCH 8
 #endif
 
+#ifndef TREE_VERSIONS
+#define TREE_VERSIONS 2
+#endif
+
+inline uint64_t nibble_mask(uint16_t cells) {
+    uint64_t r = cells;
+    r = (r | r << 24U) & 0x000000ff000000ffULL;
+    r = (r | r << 12U) & 0x000f000f000f000fULL;
+    r = (r | r << 6U) & 0x0303030303030303ULL;
+    r = (r | r << 3U) & 0x1111111111111111ULL;
+    return r * 15U;
+}
+
 // Runs a machine one straight-line block at a time. A block covers the register,
 // jump, load and output instructions up to the next conditional jump or store.
 // Its effect on the registers is r0' = a*r0 + b*r1 + c and r1' = d*r1 + e, mod 16.
@@ -70,9 +83,10 @@ public:
         for (auto &r : readers_) r = 0;
         Machine saved = m;
         uint64_t power = 1, distance = 0;
+        ++run_;
         for (;;) {
             const unsigned at = m.pc;
-            if (!(valid_ >> at & 1U)) compile(m, at);
+            if (!(valid_ >> at & 1U)) select(m, at);
             // While memory is unchanged, the same block with the same registers is a repeat.
             uint64_t *seen = seen_[at];
             if (stale_ >> at & 1U) {
@@ -84,7 +98,7 @@ public:
             if (word & mark) return End::loops;
             word |= mark;
 
-            const Block &k = blocks_[at];
+            const Block &k = *current_[at];
             const unsigned r0 = (k.a * m.r0 + k.b * m.r1 + k.c) & 15U;
             const unsigned r1 = (k.d * m.r1 + k.e) & 15U;
             m.r0 = static_cast<uint8_t>(r0);
@@ -104,7 +118,12 @@ public:
                 valid_ &= static_cast<uint16_t>(~readers_[x]);
                 readers_[x] = 0;
                 stale_ = 0xffff;
-                // Brent's method over the moments when memory changes.
+                // A small table catches most repeats at once. Brent's method, over the
+                // moments when memory changes, covers any the table has dropped.
+                Moment &past = moments_[(m.memory ^ m.memory >> 29U ^ at * 7U ^ m.r0 * 5U ^ m.r1) * 0x9e3779b97f4a7c15ULL >> 58U];
+                if (past.run == run_ && same(past.state, m)) return End::loops;
+                past.state = m;
+                past.run = run_;
                 if (same(m, saved)) return End::loops;
                 if (++distance == power) {
                     saved = m;
@@ -126,9 +145,31 @@ private:
         uint8_t a, b, c, d, e, zero, other;
         Kind kind;
         uint32_t output;
+        uint16_t reads;
+        uint64_t mask, value;
     };
 
-    void compile(const Machine &m, unsigned at) {
+    struct Moment {
+        Machine state;
+        uint64_t run;
+    };
+
+    // Reuses an earlier version of this block if the cells it was built from match.
+    void select(const Machine &m, unsigned at) {
+        const Block *found = nullptr;
+        for (Block &k : versions_[at])
+            if (((m.memory ^ k.value) & k.mask) == 0 && (k.reads & ~m.known) == 0 && k.reads != 0) {
+                found = &k;
+                break;
+            }
+        if (found == nullptr) found = compile(m, at);
+        current_[at] = found;
+        valid_ |= static_cast<uint16_t>(1U << at);
+        for (uint16_t r = found->reads; r != 0; r &= static_cast<uint16_t>(r - 1U))
+            readers_[__builtin_ctz(r)] |= static_cast<uint16_t>(1U << at);
+    }
+
+    const Block *compile(const Machine &m, unsigned at) {
         unsigned a = 1, b = 0, c = 0, d = 1, e = 0, output = 0, p = at, zero = 0, other = 0;
         uint16_t reads = 0, visited = 0;
         Kind kind;
@@ -171,15 +212,21 @@ private:
             else { kind = Kind::jump; zero = op == 14 ? x : after; other = op == 14 ? after : x; }
             break;
         }
-        blocks_[at] = {static_cast<uint8_t>(a), static_cast<uint8_t>(b & 15U), static_cast<uint8_t>(c & 15U),
-                       static_cast<uint8_t>(d), static_cast<uint8_t>(e & 15U), static_cast<uint8_t>(zero),
-                       static_cast<uint8_t>(other), kind, output};
-        valid_ |= static_cast<uint16_t>(1U << at);
-        for (uint16_t r = reads; r != 0; r &= static_cast<uint16_t>(r - 1U))
-            readers_[__builtin_ctz(r)] |= static_cast<uint16_t>(1U << at);
+        // A block that stops at an undecided cell is only right for this program.
+        Block &k = kind == Kind::undecided ? partial_ : versions_[at][turn_++ % TREE_VERSIONS];
+        const uint64_t mask = nibble_mask(reads);
+        k = {static_cast<uint8_t>(a), static_cast<uint8_t>(b & 15U), static_cast<uint8_t>(c & 15U),
+             static_cast<uint8_t>(d), static_cast<uint8_t>(e & 15U), static_cast<uint8_t>(zero),
+             static_cast<uint8_t>(other), kind, output, reads, mask, m.memory & mask};
+        return &k;
     }
 
-    Block blocks_[16];
+    const Block *current_[16];
+    Block versions_[16][TREE_VERSIONS] = {};
+    Block partial_{};
+    Moment moments_[64] = {};
+    uint64_t run_ = 0;
+    unsigned turn_ = 0;
     uint64_t seen_[16][4];
     uint16_t readers_[16];
     uint16_t valid_ = 0, stale_ = 0xffff;
