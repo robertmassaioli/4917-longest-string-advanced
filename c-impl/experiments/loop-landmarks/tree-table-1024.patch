@@ -1,0 +1,20 @@
+--- a/c-impl/experiments/tree-search/tree_search.hpp
++++ b/c-impl/experiments/tree-search/tree_search.hpp
+@@ -120,7 +120,7 @@
+                 stale_ = 0xffff;
+                 // A small table catches most repeats at once. Brent's method, over the
+                 // moments when memory changes, covers any the table has dropped.
+-                Moment &past = moments_[(m.memory ^ m.memory >> 29U ^ at * 7U ^ m.r0 * 5U ^ m.r1) * 0x9e3779b97f4a7c15ULL >> 58U];
++                Moment &past = moments_[(m.memory ^ m.memory >> 29U ^ at * 7U ^ m.r0 * 5U ^ m.r1) * 0x9e3779b97f4a7c15ULL >> 54U];
+                 if (past.run == run_ && same(past.state, m)) return End::loops;
+                 past.state = m;
+                 past.run = run_;
+@@ -224,7 +224,7 @@
+     const Block *current_[16];
+     Block versions_[16][TREE_VERSIONS] = {};
+     Block partial_{};
+-    Moment moments_[64] = {};
++    Moment moments_[1024] = {};
+     uint64_t run_ = 0;
+     unsigned turn_ = 0;
+     uint64_t seen_[16][4];

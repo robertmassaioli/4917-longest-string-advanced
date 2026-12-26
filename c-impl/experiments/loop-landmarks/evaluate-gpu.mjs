@@ -1,6 +1,7 @@
 // Times loop-detection variants on the real GPU and compares every candidate's result
 // with the current shader. Usage: PLAYWRIGHT=/path/to/@playwright/test/index.mjs
-//   node evaluate-gpu.mjs BATCHES REPEATS SEED [name filter]
+//   node evaluate-gpu.mjs BATCHES REPEATS SEED [name filter] [seven-digit prefix]
+// With a prefix, the batches are random ones from that assigned range.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { gpuVariants } from "./gpu-variants.mjs";
 import { acquireGpuLock } from "../../../web/browser/scripts/gpu-lock-runner.js";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "@playwright/test");
-const [batches, repeats, seed, filter] = process.argv.slice(2);
+const [batches, repeats, seed, filter, prefix] = process.argv.slice(2);
 const source = await readFile(fileURLToPath(new URL("../../../web/browser/solver-search-wide-tiled.wgsl", import.meta.url)), "utf8");
 let variants = Object.entries(gpuVariants(source));
 if (filter) variants = variants.filter(([name], index) => index === 0 || new RegExp(filter).test(name));
@@ -19,7 +20,7 @@ const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-
 try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
-  const rows = await page.evaluate(async ({ variants, batches, repeats, seed }) => {
+  const rows = await page.evaluate(async ({ variants, batches, repeats, seed, prefix }) => {
     const COUNT = 1 << 20, TILES = COUNT / 256;
     const device = await (await navigator.gpu.requestAdapter({ powerPreference: "high-performance" })).requestDevice();
     const buffer = (size, usage) => device.createBuffer({ size, usage });
@@ -35,7 +36,9 @@ try {
       return z ^ (z >> 31n);
     };
     const params = Array.from({ length: batches }, () => {
-      const start = random() & ~0xfffffn, uniform = buffer(32, U.UNIFORM | U.COPY_DST);
+      const id = random() & ~0xfffffn;
+      const start = prefix ? BigInt(`0x${prefix}`) << 36n | id & 0xfffffffffn : id;
+      const uniform = buffer(32, U.UNIFORM | U.COPY_DST);
       device.queue.writeBuffer(uniform, 0, new Uint32Array([Number(start & 0xffffffffn), Number(start >> 32n), COUNT, 16, 0, 0, 0, 0]));
       return uniform;
     });
@@ -79,7 +82,7 @@ try {
       variant.times.push(performance.now() - start);
     }
     return built.map(({ name, times, wrong }) => ({ name, times, wrong }));
-  }, { variants, batches: Number(batches), repeats: Number(repeats), seed: Number(seed) });
+  }, { variants, batches: Number(batches), repeats: Number(repeats), seed: Number(seed), prefix });
   const median = values => [...values].sort((a, b) => a - b)[values.length >> 1];
   for (const { name, times, wrong } of rows) {
     const gains = times.map((time, i) => rows[0].times[i] / time);

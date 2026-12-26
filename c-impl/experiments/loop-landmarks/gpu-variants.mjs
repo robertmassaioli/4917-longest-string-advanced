@@ -70,8 +70,19 @@ const selected = `    let here = s.pc <= before;
     visits = select(visits, 0u, refresh);`;
 // Keeps the previous saved state as well as the newest.
 const pair = brent.replace("if (same(s, saved))", "if (same(s, saved) || same(s, older))").replace("{ saved = s;", "{ older = saved; saved = s;");
-const twice = () => {
-  const text = one(saved, landmark(brent)), from = text.indexOf("    let before"), to = text.lastIndexOf("  }\n}");
+// N saved states: the newest on Brent's schedule, the others the ones before it.
+const several = n => {
+  const names = ["saved", ...Array.from({ length: n - 1 }, (_, i) => `older${i}`)];
+  const shift = names.slice(1).map((name, i) => `${name} = ${names[i]};`).reverse().join(" ");
+  return [saved + names.slice(1).map(name => `\n  var ${name} = initial;`).join(""),
+    landmark(brent.replace("if (same(s, saved))", `if (${names.map(name => `same(s, ${name})`).join(" || ")})`)
+      .replace("{ saved = s;", `{ ${shift} saved = s;`))];
+};
+// One state on Brent's schedule and one that is always the last landmark passed.
+const recent = [`${saved}\n  var last = initial;`, landmark(`${brent.replace("if (same(s, saved))", "if (same(s, saved) || same(s, last))")}
+    last = s;`)];
+const twice = (setup, check) => {
+  const text = one(setup, check), from = text.indexOf("    let before"), to = text.lastIndexOf("  }\n}");
   const step = `    {\n${text.slice(from, to)}    }\n`;
   return text.slice(0, from) + step + step + text.slice(to);
 };
@@ -80,7 +91,13 @@ const bodies = {
   "landmark, no branches": one(saved, selected),
   "landmark, two saved": one(`${saved}\n  var older = initial;`, landmark(pair)),
   "landmark, x3 refresh": one(saved, landmark(brent.replace("power *= 2u", "power *= 3u"))),
-  "landmark, 2 steps a loop": twice(),
+  "landmark, three saved": one(...several(3)),
+  "landmark, four saved": one(...several(4)),
+  "landmark, six saved": one(...several(6)),
+  "landmark, saved + last": one(...recent),
+  "landmark, 2 steps a loop": twice(saved, landmark(brent)),
+  "two saved, 2 steps a loop": twice(...several(2)),
+  "three saved, 2 steps a loop": twice(...several(3)),
   "Brent, every step": one(saved, brent),
   "one landmark": one(saved, `    if (s.pc <= before) {\n${brent.replace(/^/gm, "  ")}\n    }`),
   "Brent, every 2 steps": unrolled(2),
