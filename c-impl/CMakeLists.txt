@@ -66,7 +66,6 @@ if(EMSCRIPTEN)
     i4917_resume_checkpoint_write i4917_resume_checkpoint_restore i4917_resume_destroy
     i4917_range_create i4917_range_advance i4917_range_progress i4917_range_winners
     i4917_range_destroy
-    i4917_search_range i4917_search_ids
     i4917_evaluate_candidate_with_accesses i4917_candidate_cell_choices i4917_step_flat)
   list(TRANSFORM I4917_WASM_EXPORTS PREPEND "'_")
   list(TRANSFORM I4917_WASM_EXPORTS APPEND "'")
@@ -76,7 +75,9 @@ if(EMSCRIPTEN)
     add_executable(${target} src/machine.cpp src/range_search.cpp)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_features(${target} PRIVATE cxx_std_17)
-    target_link_options(${target} PRIVATE
+    # Lets the search loop inline the evaluator, which lives in the other file.
+    target_compile_options(${target} PRIVATE -flto)
+    target_link_options(${target} PRIVATE -flto
       "-sMODULARIZE=1" "-sEXPORT_ES6=1" "-sENVIRONMENT=${environment}"
       "-sALLOW_MEMORY_GROWTH=1" "-sFILESYSTEM=0" "-sNO_EXIT_RUNTIME=1"
       "-sEXPORTED_RUNTIME_METHODS=['HEAPU8']"

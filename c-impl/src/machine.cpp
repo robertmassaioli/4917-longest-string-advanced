@@ -342,6 +342,9 @@ static void mark_non_output_locations(uint16_t locations, uint16_t &non_output,
         *output_operands = static_cast<uint16_t>(*output_operands & ~locations);
 }
 
+// TrackAccesses is fixed at compile time so the plain search, which runs this
+// for every program, carries none of the tracking. Both masks are then unused.
+template <bool TrackAccesses>
 static i4917_run_result run_search_initialized_packed_aggregate(
     uint64_t memory, uint16_t *accessed_locations = nullptr,
     uint16_t *output_operand_locations = nullptr) {
@@ -358,9 +361,9 @@ static i4917_run_result run_search_initialized_packed_aggregate(
     bool output_overflow = false;
     bool confirming_cycle_footprint = false;
     PackedSearchState cycle_start{};
-    if (accessed_locations != nullptr)
+    if (TrackAccesses)
         *accessed_locations = 0;
-    if (output_operand_locations != nullptr)
+    if (TrackAccesses)
         *output_operand_locations = 0;
     uint16_t non_output_locations = 0;
 
@@ -370,11 +373,12 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         const uint8_t operand_pc = static_cast<uint8_t>((pc + 1U) & 15U);
         const uint8_t after_operand = static_cast<uint8_t>((pc + 2U) & 15U);
         const uint8_t operand = packed_cell(hare, operand_pc);
-        if (accessed_locations != nullptr)
+        if (TrackAccesses)
             *accessed_locations = static_cast<uint16_t>(
                 *accessed_locations | (uint16_t{1} << pc));
-        mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << pc),
-                                  non_output_locations, output_operand_locations);
+        if (TrackAccesses)
+            mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << pc),
+                                      non_output_locations, output_operand_locations);
         if (op == 0) {
             if (output_overflow)
                 return packed_result(overflow_state, overflow_output,
@@ -392,10 +396,10 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         case 6: hare.r1 = static_cast<uint8_t>((hare.r1 - 1U) & 15U); hare.pc = operand_pc; break;
         case 7: hare.pc = operand_pc; break;
         case 8: {
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = static_cast<uint16_t>(
                     *accessed_locations | (uint16_t{1} << operand_pc));
-            if (output_operand_locations != nullptr &&
+            if (TrackAccesses &&
                 (non_output_locations & (uint16_t{1} << operand_pc)) == 0)
                 *output_operand_locations = static_cast<uint16_t>(
                     *output_operand_locations | (uint16_t{1} << operand_pc));
@@ -415,9 +419,10 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         case 10: {
             const uint16_t used = static_cast<uint16_t>((uint16_t{1} << operand_pc) |
                                                         (uint16_t{1} << operand));
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = static_cast<uint16_t>(*accessed_locations | used);
-            mark_non_output_locations(used, non_output_locations, output_operand_locations);
+            if (TrackAccesses)
+                mark_non_output_locations(used, non_output_locations, output_operand_locations);
             const uint8_t value = packed_cell(hare, operand);
             if (op == 9) hare.r0 = value;
             else hare.r1 = value;
@@ -428,9 +433,10 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         case 12: {
             const uint16_t used = static_cast<uint16_t>((uint16_t{1} << operand_pc) |
                                                         (uint16_t{1} << operand));
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = static_cast<uint16_t>(*accessed_locations | used);
-            mark_non_output_locations(used, non_output_locations, output_operand_locations);
+            if (TrackAccesses)
+                mark_non_output_locations(used, non_output_locations, output_operand_locations);
             packed_write(hare, operand, op == 11 ? hare.r0 : hare.r1);
             hare.pc = after_operand;
             break;
@@ -438,27 +444,28 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         case 13:
         case 14:
         case 15:
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = static_cast<uint16_t>(
                     *accessed_locations | (uint16_t{1} << operand_pc));
-            mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << operand_pc),
-                                      non_output_locations, output_operand_locations);
+            if (TrackAccesses)
+                mark_non_output_locations(static_cast<uint16_t>(uint16_t{1} << operand_pc),
+                                          non_output_locations, output_operand_locations);
             if (op == 13) hare.pc = operand;
             else if (op == 14) hare.pc = hare.r0 == 0 ? operand : after_operand;
             else hare.pc = hare.r0 != 0 ? operand : after_operand;
             break;
         default:
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = UINT16_MAX;
-            if (output_operand_locations != nullptr)
+            if (TrackAccesses)
                 *output_operand_locations = 0;
             return packed_result(hare, output, steps, I4917_RUN_ERROR);
         }
 
         if (steps == UINT64_MAX) {
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = UINT16_MAX;
-            if (output_operand_locations != nullptr)
+            if (TrackAccesses)
                 *output_operand_locations = 0;
             return run_search_initialized_brent(unpack_packed_state(start, 0));
         }
@@ -473,16 +480,16 @@ static i4917_run_result run_search_initialized_packed_aggregate(
 
         if (same_packed_execution(tortoise, hare)) {
             if (steps <= UINT64_MAX / 2U) {
-                if (accessed_locations == nullptr) {
+                if (!TrackAccesses) {
                     return packed_result(hare, 0, steps, I4917_CYCLE);
                 }
                 cycle_start = hare;
                 confirming_cycle_footprint = true;
                 continue;
             }
-            if (accessed_locations != nullptr)
+            if (TrackAccesses)
                 *accessed_locations = UINT16_MAX;
-            if (output_operand_locations != nullptr)
+            if (TrackAccesses)
                 *output_operand_locations = 0;
             return run_search_initialized_brent(unpack_packed_state(start, 0));
         }
@@ -490,9 +497,9 @@ static i4917_run_result run_search_initialized_packed_aggregate(
         if (distance == power) {
             tortoise = hare;
             if (power > UINT64_MAX / 2U) {
-                if (accessed_locations != nullptr)
+                if (TrackAccesses)
                     *accessed_locations = UINT16_MAX;
-                if (output_operand_locations != nullptr)
+                if (TrackAccesses)
                     *output_operand_locations = 0;
                 return run_search_initialized_brent(unpack_packed_state(start, 0));
             }
@@ -527,7 +534,7 @@ i4917_run_result i4917_detail::run_search_aggregate_program(
     uint64_t memory = 0;
     for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
         memory |= static_cast<uint64_t>(program[cell] & 15U) << (4U * cell);
-    return run_search_initialized_packed_aggregate(memory);
+    return run_search_initialized_packed_aggregate<false>(memory);
 }
 
 i4917_run_result i4917_detail::run_search_aggregate_candidate(
@@ -555,8 +562,8 @@ i4917_run_result i4917_detail::run_search_aggregate_candidate_with_accesses(
     uint64_t memory = 0;
     for (uint8_t cell = 0; cell < I4917_MEMORY_SIZE; ++cell)
         memory |= static_cast<uint64_t>(program[cell]) << (4U * cell);
-    return run_search_initialized_packed_aggregate(memory, &accessed_locations,
-                                                   &output_operand_locations);
+    return run_search_initialized_packed_aggregate<true>(memory, &accessed_locations,
+                                                         &output_operand_locations);
 }
 
 extern "C" bool i4917_evaluate_candidate_with_accesses(
@@ -798,131 +805,6 @@ i4917_resume_result i4917_resume_advance(i4917_resumable *evaluation,
 }
 
 void i4917_resume_destroy(i4917_resumable *evaluation) { delete evaluation; }
-
-bool i4917_search_range(uint32_t length, uint32_t start_id, uint32_t count,
-                       uint32_t output[10]) {
-    if (output == nullptr || length == 0 || length > 6)
-        return false;
-    const uint32_t domain_size = uint32_t{1} << (4U * length);
-    const uint32_t first_nonzero = uint32_t{1} << (4U * (length - 1U));
-    if (start_id < first_nonzero || start_id > domain_size || count > domain_size - start_id)
-        return false;
-
-    uint32_t statically_pruned = 0;
-    uint32_t halted = 0;
-    uint32_t cycled = 0;
-    uint32_t errors = 0;
-    uint64_t best = 1;
-    uint32_t winners = 0;
-    uint32_t first_winner = 0;
-    for (uint32_t offset = 0; offset < count; ++offset) {
-        const uint32_t id = start_id + offset;
-        bool can_output = false;
-        for (uint32_t i = 0; i < length; ++i) {
-            const unsigned shift = 4U * (length - 1U - i);
-            const uint32_t op = (id >> shift) & 15U;
-            can_output = can_output || op == 8U || op == 11U || op == 12U;
-        }
-        if (!can_output) {
-            ++statically_pruned;
-            continue;
-        }
-
-        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, length);
-        if (result.termination == I4917_HALTED) {
-            ++halted;
-            if (result.output_characters > best) {
-                best = result.output_characters;
-                winners = 1;
-                first_winner = id;
-            } else if (result.output_characters == best) {
-                if (winners == 0)
-                    first_winner = id;
-                ++winners;
-            }
-        } else if (result.termination == I4917_CYCLE) {
-            ++cycled;
-        } else {
-            ++errors;
-        }
-    }
-    output[0] = count;
-    output[1] = statically_pruned;
-    output[2] = halted;
-    output[3] = cycled;
-    output[4] = errors;
-    output[5] = static_cast<uint32_t>(best);
-    output[6] = static_cast<uint32_t>(best >> 32U);
-    output[7] = winners;
-    output[8] = first_winner;
-    output[9] = 0;
-    return true;
-}
-
-bool i4917_search_ids(uint32_t length, const uint32_t *candidate_ids,
-                      uint32_t count, uint32_t output[10]) {
-    if (output == nullptr || length == 0 || length > 8 ||
-        (candidate_ids == nullptr && count != 0))
-        return false;
-
-    const uint64_t domain_size = uint64_t{1} << (4U * length);
-    const uint32_t first_nonzero = uint32_t{1} << (4U * (length - 1U));
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint64_t id = candidate_ids[i];
-        if (id < first_nonzero || id >= domain_size)
-            return false;
-    }
-
-    uint32_t statically_pruned = 0;
-    uint32_t halted = 0;
-    uint32_t cycled = 0;
-    uint32_t errors = 0;
-    uint64_t best = 1;
-    uint32_t winners = 0;
-    uint32_t first_winner = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t id = candidate_ids[i];
-        bool can_output = false;
-        for (uint32_t cell = 0; cell < length; ++cell) {
-            const unsigned shift = 4U * (length - 1U - cell);
-            const uint32_t op = (id >> shift) & 15U;
-            can_output = can_output || op == 8U || op == 11U || op == 12U;
-        }
-        if (!can_output) {
-            ++statically_pruned;
-            continue;
-        }
-
-        const i4917_run_result result = i4917_detail::run_search_aggregate_candidate(id, length);
-        if (result.termination == I4917_HALTED) {
-            ++halted;
-            if (result.output_characters > best) {
-                best = result.output_characters;
-                winners = 1;
-                first_winner = id;
-            } else if (result.output_characters == best) {
-                if (winners == 0 || id < first_winner)
-                    first_winner = id;
-                ++winners;
-            }
-        } else if (result.termination == I4917_CYCLE) {
-            ++cycled;
-        } else {
-            ++errors;
-        }
-    }
-    output[0] = count;
-    output[1] = statically_pruned;
-    output[2] = halted;
-    output[3] = cycled;
-    output[4] = errors;
-    output[5] = static_cast<uint32_t>(best);
-    output[6] = static_cast<uint32_t>(best >> 32U);
-    output[7] = winners;
-    output[8] = first_winner;
-    output[9] = 0;
-    return true;
-}
 
 void i4917_resume_advance_flat(i4917_resumable *evaluation, uint32_t instruction_budget,
                               uint32_t output[6]) {
