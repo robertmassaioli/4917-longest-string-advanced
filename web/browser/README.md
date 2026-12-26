@@ -176,7 +176,7 @@ WebGPU developer features and requests the optional `timestamp-query` feature
 when the adapter supports it. It samples at most 128 compute passes, resolves
 the timestamps once after the search, and writes per-pass GPU durations and
 support status into the trace metadata and benchmark JSON output. It also
-records each tile's maximum Floyd iteration count and reports the max, median,
+records each tile's maximum number of loop-detection passes and reports the max, median,
 95th percentile, and mean of those per-tile maxima for each search batch. This
 counter is only enabled in trace mode. Unsupported adapters continue with the
 browser trace and existing submit-to-readback spans.

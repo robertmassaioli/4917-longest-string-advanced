@@ -9,6 +9,9 @@ Tests checking for repeats only where a loop has to pass: a jump back or a wrap 
 - `metal-exact-landmarks.patch`, `metal_drive.mm`: the Metal version and the program that timed it.
 - `tree-table-1024.patch`: a larger repeat table for the tree search.
 
+The searches they compare against have since moved: `evaluate_plain.cpp` and `tree-table-1024.patch` need commit
+`8628066`, and the GPU changes are now in the product (proposal 053).
+
 Run from the repository root. The C++ files need `-Ic-impl/include -Ic-impl/src` and `c-impl/src/machine.cpp`.
 `metal_drive.mm` also needs `metal_search.mm`, `range_search.cpp`, `-DI4917_METAL_BACKEND_LIBRARY`, the Foundation
 and Metal frameworks, and Apple's compiler (`xcrun --sdk macosx clang++`).

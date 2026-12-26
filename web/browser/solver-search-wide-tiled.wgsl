@@ -1,7 +1,7 @@
 struct State { lo: u32, hi: u32, r0: u32, r1: u32, pc: u32 };
 struct SearchParams { start_lo: u32, start_hi: u32, count: u32, length: u32, budget: u32, id_mode: u32 };
 struct TileParams { count: u32, tile_count: u32, pad0: u32, pad1: u32 };
-override PROFILE_FLOYD_ROUNDS: bool = false;
+override PROFILE_ROUNDS: bool = false;
 
 @group(0) @binding(0) var<uniform> search_params: SearchParams;
 // One packed word per candidate: status in bits 0..2, 14-bit score in bits 3..16,
@@ -102,31 +102,41 @@ fn evaluate(id_lo: u32, id_hi: u32) -> vec3<u32> {
     has_output_or_store = has_output_or_store || digit == 8u || digit == 11u || digit == 12u;
   }
   if (!has_output_or_store) { return vec3<u32>(4u, 0u, 0u); }
-  var tortoise = initial;
-  var hare = initial;
-  var tortoise_output_lo = 0u;
-  var tortoise_output_hi = 0u;
-  var hare_output_lo = 0u;
-  var hare_output_hi = 0u;
+  var s = initial;
+  var output_lo = 0u;
+  var output_hi = 0u;
   var rounds = 0u;
-  // Exact Floyd detection: advance the tortoise once and hare twice per round.
-  // Track output alongside both paths so a halt reports its exact score without
-  // a second evaluator or a CPU/WASM completion pass.
+  // Exact loop detection. Every loop has to jump back or wrap past cell 15, so only
+  // those steps are checked. The newest saved state is refreshed after 1, 2, 4, ...
+  // of them, as in Brent's method, so one is saved inside any loop in the end. The two
+  // before it are kept as well. Two steps per pass is faster than one.
+  var saved = initial;
+  var older = initial;
+  var oldest = initial;
+  var power = 1u;
+  var visits = 0u;
   loop {
-    if (PROFILE_FLOYD_ROUNDS && rounds < 0xffffffffu) { rounds += 1u; }
-    let tortoise_terminal = advance(&tortoise, &tortoise_output_lo, &tortoise_output_hi);
-    if (tortoise_terminal != 0u) {
-      return vec3<u32>(select(0u, 3u, tortoise_terminal == 3u), tortoise_output_lo, rounds);
+    if (PROFILE_ROUNDS && rounds < 0xffffffffu) { rounds += 1u; }
+    {
+      let before = s.pc;
+      let terminal = advance(&s, &output_lo, &output_hi);
+      if (terminal != 0u) { return vec3<u32>(select(0u, 3u, terminal == 3u), output_lo, rounds); }
+      if (s.pc <= before) {
+        if (same(s, saved) || same(s, older) || same(s, oldest)) { return vec3<u32>(1u, 0u, rounds); }
+        visits += 1u;
+        if (visits == power) { oldest = older; older = saved; saved = s; power *= 2u; visits = 0u; }
+      }
     }
-    let hare_first_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
-    if (hare_first_terminal != 0u) {
-      return vec3<u32>(select(0u, 3u, hare_first_terminal == 3u), hare_output_lo, rounds);
+    {
+      let before = s.pc;
+      let terminal = advance(&s, &output_lo, &output_hi);
+      if (terminal != 0u) { return vec3<u32>(select(0u, 3u, terminal == 3u), output_lo, rounds); }
+      if (s.pc <= before) {
+        if (same(s, saved) || same(s, older) || same(s, oldest)) { return vec3<u32>(1u, 0u, rounds); }
+        visits += 1u;
+        if (visits == power) { oldest = older; older = saved; saved = s; power *= 2u; visits = 0u; }
+      }
     }
-    let hare_second_terminal = advance(&hare, &hare_output_lo, &hare_output_hi);
-    if (hare_second_terminal != 0u) {
-      return vec3<u32>(select(0u, 3u, hare_second_terminal == 3u), hare_output_lo, rounds);
-    }
-    if (same(tortoise, hare)) { return vec3<u32>(1u, 0u, rounds); }
   }
 }
 
@@ -134,7 +144,7 @@ fn evaluate(id_lo: u32, id_hi: u32) -> vec3<u32> {
 fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>,
           @builtin(global_invocation_id) invocation: vec3<u32>) {
   let lane = local.x;
-  let summary_stride = select(21u, 22u, PROFILE_FLOYD_ROUNDS);
+  let summary_stride = select(21u, 22u, PROFILE_ROUNDS);
   let tile_base = group.x * summary_stride;
   if (lane < summary_stride) { atomicStore(&local_summary[lane], 0u); }
   workgroupBarrier();
@@ -166,7 +176,7 @@ fn search(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id)
     if (status == 0u) {
       atomicMax(&local_summary[5u + length_index], score);
     }
-    if (PROFILE_FLOYD_ROUNDS) {
+    if (PROFILE_ROUNDS) {
       atomicMax(&local_summary[21], value.z);
     }
   }

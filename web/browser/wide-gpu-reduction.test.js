@@ -124,7 +124,7 @@ test('full wide GPU lane permutation is bijective, covers every candidate, and p
   assert.match(shader, /candidate_results\[candidate_index\]/);
 });
 
-test('wide GPU tile summary merges outcomes, sixteen maxima, and Floyd round diagnostics', () => {
+test('wide GPU tile summary merges outcomes, sixteen maxima, and round diagnostics', () => {
   const words = new Uint32Array(2 * 22);
   words.set([3, 10, 20, 4, 2], 0);
   words[5] = 1;
@@ -142,7 +142,7 @@ test('wide GPU tile summary merges outcomes, sixteen maxima, and Floyd round dia
   assert.equal(result.bestByLength[0], 2);
   assert.equal(result.bestByLength[1], 10);
   assert.equal(result.bestByLength[15], 99);
-  assert.deepEqual(result.tileMaxFloydRounds, new Uint32Array([40, 60]));
+  assert.deepEqual(result.tileMaxRounds, new Uint32Array([40, 60]));
   assert.throws(() => mergeWideGpuTileSummaries(new Uint32Array(21), 1, true), RangeError);
 });
 
@@ -175,13 +175,11 @@ test('wide GPU second-pass budget and packed score range cover 4,096 steps', () 
   });
 });
 
-test('wide GPU shader uses exact tortoise-hare cycle detection without a step budget', async () => {
+test('wide GPU shader compares whole states at jumps back, without a step budget', async () => {
   const shader = await readFile(fileURLToPath(new URL('./solver-search-wide-tiled.wgsl', import.meta.url)), 'utf8');
-  assert.match(shader, /var tortoise = initial/);
-  assert.match(shader, /var hare = initial/);
-  assert.match(shader, /advance\(&tortoise/);
-  assert.match(shader, /advance\(&hare/);
-  assert.match(shader, /same\(tortoise, hare\)/);
+  assert.equal(shader.match(/advance\(&s, &output_lo, &output_hi\)/g).length, 2);
+  assert.equal(shader.match(/if \(s\.pc <= before\) \{/g).length, 2);
+  assert.equal(shader.match(/same\(s, saved\) \|\| same\(s, older\) \|\| same\(s, oldest\)/g).length, 2);
   assert.doesNotMatch(shader, /budget = min\(search_params\.budget/);
   assert.match(shader, /search_params\.id_mode != 0u/);
   assert.match(shader, /length_index >= 6u && output_score <= 15u/);

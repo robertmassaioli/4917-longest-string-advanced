@@ -16,6 +16,9 @@ the ideas it relies on:
    (`partial_repeat_never_halts`).
 4. **Blocks.** A run of register instructions has the effect of one update of the
    form `r0' = a*r0 + b*r1 + c`, `r1' = d*r1 + e` (`Block` theorems).
+
+It also proves the idea behind loop detection in the GPU searches: every loop jumps
+back or wraps (`every_lap_has_a_landmark`).
 -/
 
 namespace Formalisation.TreeSearch
@@ -253,5 +256,34 @@ theorem Block.extend_describes {k : Block} {r0 r1 : Nibble} {s : MachineState}
        simp only [Block.r0, Block.r1, Fin.ofNat, Nat.add_mul, Nat.mul_assoc, Nat.zero_mul]
        have := s.r1.isLt
        omega)
+
+/-! ## Loop landmarks
+
+The GPU searches look for a repeat only after a step that did not increase the address:
+a jump back, or a wrap past cell 15. -/
+
+/-- If no step of a lap lowered or kept the address, the address only grew. -/
+theorem pc_grows {s : MachineState} (n : Nat)
+    (h : ∀ k < n, (stateAfter k s).pc.val < (stateAfter (k + 1) s).pc.val) :
+    s.pc.val + n ≤ (stateAfter n s).pc.val := by
+  induction n with
+  | zero => simp [stateAfter]
+  | succ n ih =>
+      have h1 := ih fun k hk => h k (by omega)
+      have h2 := h n (by omega)
+      omega
+
+/-- **Landmarks.** Every lap of a loop has a step that jumps back, stays put or wraps,
+so checking only after those steps still meets every loop. A match compares the whole
+state, so `never_halts` shows that it is a real loop. -/
+theorem every_lap_has_a_landmark {s : MachineState} {lap : Nat} (hLap : 0 < lap)
+    (hRepeat : stateAfter lap s = s) :
+    ∃ k < lap, (stateAfter (k + 1) s).pc.val ≤ (stateAfter k s).pc.val := by
+  apply Classical.byContradiction
+  intro hNone
+  have h := pc_grows (s := s) lap fun k hk =>
+    Nat.lt_of_not_le fun hle => hNone ⟨k, hk, hle⟩
+  rw [hRepeat] at h
+  omega
 
 end Formalisation.TreeSearch

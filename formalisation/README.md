@@ -306,6 +306,7 @@ which searches neighbouring programs together:
 | A closed region with no HALT and no store to its own control cells runs forever | `region_never_halts` |
 | Returning to the same known cells, registers and address is a loop | `partial_repeat_never_halts` |
 | A block of instructions is one linear update of the registers | `Block.start`, `Block.extend_describes` |
+| Every loop jumps back, stays put or wraps (GPU searches) | `every_lap_has_a_landmark` |
 
 These cover the ideas, not the C++ code. `4917-range-search-check` and
 `c-impl/tests/test_range_search.cpp` compare the code with running every program alone.

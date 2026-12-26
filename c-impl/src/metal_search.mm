@@ -48,7 +48,7 @@ struct GpuParameters {
     uint32_t compact_results;
     uint32_t prune_single_output_cap;
     uint32_t lane_schedule;
-    uint32_t exact_floyd;
+    uint32_t exact_loops;
 };
 
 static_assert(sizeof(GpuResult) == 24, "MSL result layout must match host layout");
@@ -60,7 +60,7 @@ NSString *shader_source() {
 using namespace metal;
 
 struct Result { ulong steps; ulong output_characters; uint status; uint reserved; };
-struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; uint lane_schedule; uint exact_floyd; };
+struct Parameters { ulong base_id; ulong step_limit; uint length; uint count; uint compact_results; uint prune_single_output_cap; uint lane_schedule; uint exact_loops; };
 struct MachineState { ulong memory; uchar r0; uchar r1; uchar pc; };
 
 inline uchar read_cell(thread const MachineState &s, uchar address) {
@@ -229,39 +229,60 @@ kernel void search_batch(device uchar *result_bytes [[buffer(0)]],
     }
     MachineState state = {memory, 0, 0, 0};
 
-    if (params.exact_floyd != 0u) {
-        MachineState tortoise = state;
-        MachineState hare = state;
-        ulong tortoise_output = 0ul;
-        ulong hare_output = 0ul;
-        bool tortoise_overflow = false;
-        bool hare_overflow = false;
+    if (params.exact_loops != 0u) {
+        // Every loop has to jump back or wrap, so only those steps are checked. The
+        // newest saved state is refreshed after 1, 2, 4, ... of them, as in Brent's
+        // method, and the two before it are kept as well.
+        MachineState saved = state, older = state, oldest = state;
+        ulong power = 1ul;
+        ulong visits = 0ul;
         ulong rounds = 0ul;
-        uint status = 0u;
         ulong output = 0ul;
+        bool overflow_seen = false;
+        uint status = 0u;
         while (true) {
             ++rounds;
-            uint terminal = advance_exact(tortoise, tortoise_output, tortoise_overflow);
-            if (terminal != 0u) {
-                status = terminal == 1u ? 1u : 4u;
-                output = tortoise_output;
-                break;
+            {
+                const uchar before = state.pc;
+                const uint terminal = advance_exact(state, output, overflow_seen);
+                if (terminal != 0u) {
+                    status = terminal == 1u ? 1u : 4u;
+                    break;
+                }
+                if (state.pc <= before) {
+                    if (same_state(state, saved) || same_state(state, older) || same_state(state, oldest)) {
+                        status = 2u;
+                        break;
+                    }
+                    if (++visits == power) {
+                        oldest = older;
+                        older = saved;
+                        saved = state;
+                        power *= 2ul;
+                        visits = 0ul;
+                    }
+                }
             }
-            terminal = advance_exact(hare, hare_output, hare_overflow);
-            if (terminal != 0u) {
-                status = terminal == 1u ? 1u : 4u;
-                output = hare_output;
-                break;
-            }
-            terminal = advance_exact(hare, hare_output, hare_overflow);
-            if (terminal != 0u) {
-                status = terminal == 1u ? 1u : 4u;
-                output = hare_output;
-                break;
-            }
-            if (same_state(tortoise, hare)) {
-                status = 2u;
-                break;
+            {
+                const uchar before = state.pc;
+                const uint terminal = advance_exact(state, output, overflow_seen);
+                if (terminal != 0u) {
+                    status = terminal == 1u ? 1u : 4u;
+                    break;
+                }
+                if (state.pc <= before) {
+                    if (same_state(state, saved) || same_state(state, older) || same_state(state, oldest)) {
+                        status = 2u;
+                        break;
+                    }
+                    if (++visits == power) {
+                        oldest = older;
+                        older = saved;
+                        saved = state;
+                        power *= 2ul;
+                        visits = 0ul;
+                    }
+                }
             }
         }
         device Result *results = reinterpret_cast<device Result *>(result_bytes);
@@ -677,12 +698,12 @@ bool submit_slot(id<MTLCommandQueue> queue, id<MTLComputePipelineState> pipeline
                  BatchSlot &slot,
                  uint64_t base, uint32_t count, uint64_t length,
                  uint64_t step_limit, uint32_t result_mode, bool prune_single_output_cap,
-                 bool exact_floyd = false) {
+                 bool exact_loops = false) {
     @autoreleasepool {
         const bool lane_schedule = count >= 256U && count % 256U == 0U;
         GpuParameters params{base, step_limit, static_cast<uint32_t>(length), count,
                              result_mode, prune_single_output_cap ? 1U : 0U,
-                             lane_schedule ? 1U : 0U, exact_floyd ? 1U : 0U};
+                             lane_schedule ? 1U : 0U, exact_loops ? 1U : 0U};
         std::memcpy(slot.parameter_buffer.contents, &params, sizeof(params));
         id<MTLCommandBuffer> command = [[queue commandBuffer] retain];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];

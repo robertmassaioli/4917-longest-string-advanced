@@ -246,7 +246,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         const durationNs = endNs >= startNs ? endNs - startNs : null;
         return { name: sample.name, batchIndex: sample.batchIndex, candidateCount: sample.candidateCount,
           ...(sample.outcomes ? { outcomes: sample.outcomes } : {}),
-          ...(sample.floydRounds ? { floydRounds: sample.floydRounds } : {}),
+          ...(sample.rounds ? { rounds: sample.rounds } : {}),
           durationNanoseconds: durationNs?.toString() ?? null,
           durationMilliseconds: durationNs === null ? null : Number(durationNs) / 1_000_000 };
       }) };
@@ -275,7 +275,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     const pipelines = Object.fromEntries(["count_kept", "scan_tiles", "scatter_kept"].map(entryPoint =>
       [entryPoint, device.createComputePipeline({ layout: "auto", compute: { module: shader, entryPoint } })]));
     pipelines.search = device.createComputePipeline({ layout: "auto",
-      compute: { module: shader, entryPoint: "search", constants: { PROFILE_FLOYD_ROUNDS: tracePerformanceEnabled ? 1 : 0 } } });
+      compute: { module: shader, entryPoint: "search", constants: { PROFILE_ROUNDS: tracePerformanceEnabled ? 1 : 0 } } });
     searchUniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     tileUniform = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     candidateResults = device.createBuffer({ size: batchLimit * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
@@ -343,7 +343,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (ids) gpuSecondPassMs += performance.now() - passStarted;
       else gpuFirstPassMs += performance.now() - passStarted;
       return { bestByLength: summary.bestByLength, counts: summary.outcomes,
-        ...(tracePerformanceEnabled ? { tileMaxFloydRounds: summary.tileMaxFloydRounds } : {}),
+        ...(tracePerformanceEnabled ? { tileMaxRounds: summary.tileMaxRounds } : {}),
         pendingCount: summary.pendingCount, groupCount, batchSummaryBytes };
     };
 
@@ -404,11 +404,11 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     const gpuFixture = await dispatchSearch(fixtureId, 1, { profileName: "validation fixture" });
     if (gpuFixture.stop) return { [gpuFixture.stop]: true };
     if (gpuFixture.counts[1] !== 1 || gpuFixture.bestByLength[0] !== 1)
-      throw new Error("WebGPU Floyd length-16 halt fixture did not halt with score 1");
+      throw new Error("WebGPU length-16 halt fixture did not halt with score 1");
     const cycleFixture = await dispatchSearch(0x80d2_0000_0000_0000n, 1, { profileName: "validation fixture" });
     if (cycleFixture.stop) return { [cycleFixture.stop]: true };
     if (cycleFixture.counts[2] !== 1)
-      throw new Error("WebGPU Floyd length-16 fixed-point fixture was not classified as a cycle");
+      throw new Error("WebGPU length-16 fixed-point fixture was not classified as a cycle");
     gpuFirstPassMs = 0;
     gpuSummaryMs = 0;
 
@@ -431,9 +431,9 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (searchProfileSample?.name === "search" && searchProfileSample.batchIndex === gpuBatchIndex) {
         searchProfileSample.outcomes = { pruned: result.counts[0], halted: result.counts[1],
           cycled: result.counts[2], errors: result.counts[3], unresolved: result.pendingCount };
-        const tileRounds = Array.from(result.tileMaxFloydRounds ?? []).sort((a, b) => a - b);
+        const tileRounds = Array.from(result.tileMaxRounds ?? []).sort((a, b) => a - b);
         const percentile = p => tileRounds.length === 0 ? 0 : tileRounds[Math.min(tileRounds.length - 1, Math.floor((tileRounds.length - 1) * p))];
-        searchProfileSample.floydRounds = { max: tileRounds.at(-1) ?? 0,
+        searchProfileSample.rounds = { max: tileRounds.at(-1) ?? 0,
           tileMaxP50: percentile(0.5), tileMaxP95: percentile(0.95),
           meanTileMax: tileRounds.length === 0 ? 0 : tileRounds.reduce((sum, value) => sum + value, 0) / tileRounds.length };
       }
@@ -442,7 +442,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       if (result.counts[4] !== result.pendingCount)
         throw new Error(`WebGPU tile summary reported ${result.counts[4]} unresolved candidates, expected ${result.pendingCount}`);
       if (result.pendingCount !== 0)
-        throw new Error(`WebGPU exact Floyd cycle detection left ${result.pendingCount} unresolved candidates`);
+        throw new Error(`WebGPU exact loop detection left ${result.pendingCount} unresolved candidates`);
       gpuCandidates += count;
       // The tile summaries include exact per-effective-length maxima and the
       // terminal counts. When every retained candidate is strictly below an
@@ -459,7 +459,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
         if (firstRows.unresolved.length !== result.pendingCount)
           throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
         if (firstRows.unresolved.length !== 0)
-          throw new Error(`WebGPU exact Floyd cycle detection compacted ${firstRows.unresolved.length} unresolved candidates`);
+          throw new Error(`WebGPU exact loop detection compacted ${firstRows.unresolved.length} unresolved candidates`);
         combined = combineWideGpuPasses({ first: result, firstRows });
       }
       totals.pruned += BigInt(combined.terminalCounts[0]);

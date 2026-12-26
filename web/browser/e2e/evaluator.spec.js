@@ -1197,7 +1197,7 @@ test("length-16 WebGPU full lane-mapped batches preserve candidate IDs and match
   expect(reportedWinners).toEqual([...reportedWinners].sort((left, right) => left < right ? -1 : left > right ? 1 : 0));
 });
 
-test("length-16 Floyd searches a seven-nibble prefix's nine-nibble suffix without WASM completion @webgpu", async ({ page }) => {
+test("length-16 WebGPU searches a seven-nibble prefix's nine-nibble suffix without WASM completion @webgpu", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");
   const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
