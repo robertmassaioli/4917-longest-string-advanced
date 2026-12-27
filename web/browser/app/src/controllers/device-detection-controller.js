@@ -4,18 +4,25 @@ import { partitionCandidateInterval, resolveCpuWorkerCount } from "../../../cpu-
 const CALIBRATION_TIMEOUT_MS = 15_000;
 const SPEED_TEST_LENGTH = 16;
 const SPEED_TEST_BACKEND_SECONDS = 30;
-const SPEED_TEST_WASM_SHORT_SECONDS = 10;
+// One round visits every place once. Only whole rounds count, so every backend is
+// always measured on the same places.
+const SPEED_TEST_ROUND_SECONDS = 10;
 const SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO = 2;
 const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
-const SPEED_TEST_RATE_SMOOTHING = 0.35;
-// CPU speed varies greatly between ranges. The start of this one runs at close to the
-// average speed of 150 random ranges; an easy range would make plans too hopeful.
-const SAMPLE_PREFIX_START = 0xdcfffd9n << 36n;
-const FULL_RANGE_SIZE = 1n << 36n;
+const SPEED_TEST_LIVE_WINDOW_SECONDS = 1;
+export const SPEED_TEST_PLACE_SIZE = 1n << 32n;
+// Speed varies more than 10-fold between places, and an easy place for the CPU can be
+// a hard one for WebGPU. These five were chosen from 160 random places in ranges the
+// server hands out, because their average time per program is within 1% of the average
+// of all 160 for WebGPU, and for WASM with one worker and with eight.
+export const SPEED_TEST_PLACES = [0xa987f547dea00000n, 0x723ee6a276100000n, 0x9a1d9927d6600000n,
+  0x2e9639a268900000n, 0x269832a8e3c00000n];
+const SPEED_TEST_SAMPLE_KIND = "places across the search space";
 // The device check only has to prove an evaluator works, so each gets a sample
 // it finishes quickly.
+const PROBE_START = 0xdcfffd9n << 36n;
 const PROBE_SIZE = { webgpu: 65_536n, cpu: 4_096n };
-let sampleIndex = 0n;
+let probeIndex = 0n;
 
 function workerErrorFromMessage(message) {
   const raw = String(message || "Worker failed");
@@ -30,233 +37,223 @@ function workerErrorFromMessage(message) {
 }
 
 /**
- * Runs part of a real length-16 assignment through the workers, and the code,
- * that a campaign run uses. A speed test takes the full range, which outlasts
- * the timed window, so the workers stay busy until the caller stops them.
+ * Starts the workers, and the code, that a campaign run uses on `[startId, endId)`.
+ * Returns a function that stops them; no message is delivered after that.
  */
-function runBenchmark({ backend, workerCount = 1, timeoutMs = CALIBRATION_TIMEOUT_MS,
-  WorkerImpl, onProgress, signal, fullRange = false }) {
+function startWorkers({ backend, workerCount, startId, endId, jobId, WorkerImpl, onMessage, onError }) {
+  const gpu = backend === "webgpu";
+  const workers = [];
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    for (const worker of workers) worker.terminate();
+  };
+  const fail = error => { if (!stopped) onError(error); };
+  try {
+    partitionCandidateInterval(startId.toString(), endId.toString(), workerCount).forEach((interval, index) => {
+      const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
+      workers.push(worker);
+      worker.onmessage = ({ data }) => {
+        if (stopped) return;
+        if (data.type === "error") fail(workerErrorFromMessage(data.message));
+        else if (data.type === "solve-cancelled" || data.type === "solve-time-expired") fail(new Error(data.type));
+        else onMessage(index, data, Number(BigInt(interval.endId) - BigInt(interval.startId)));
+      };
+      worker.onerror = event => {
+        event.preventDefault?.();
+        const error = event.error instanceof Error ? event.error : new Error(event.message || `${backend} worker failed`);
+        error.diagnosticDetail = { message: error.message || event.message,
+          file: event.filename ? new URL(event.filename, globalThis.location?.href).pathname.split("/").pop() : "/evaluator-worker.js",
+          line: event.lineno, column: event.colno };
+        fail(error);
+      };
+      worker.postMessage({ type: "solve-unit", backend: gpu ? "gpu" : "cpu", intensity: "high",
+        remainingMs: null, deadlineEpochMs: null,
+        assignment: { protocolVersion: 3, kind: "assigned-interval", jobId: `${jobId}-${index}`,
+          campaignId: "device-check-length16", runId: "device-check-length16", length: SPEED_TEST_LENGTH, interval,
+          lease: { generation: "1" }, evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" } } });
+    });
+  } catch (error) {
+    error.diagnosticDetail ??= { message: error.message, file: "/evaluator-worker.js", line: 0, column: 0 };
+    fail(error);
+  }
+  return stop;
+}
+
+/** Runs `start(finish, fail)` until it settles, times out or is aborted, then calls the stop function it returned. */
+function runUntilSettled({ signal, timeoutMs, timeoutMessage, abortMessage }, start) {
   return new Promise((resolve, reject) => {
-    const gpu = backend === "webgpu";
-    const evaluator = gpu ? "webgpu" : "wasm-cpu";
-    const concurrency = backend === "cpu-multicore" ? workerCount : 1;
-    const sampleKind = fullRange ? "full 9-nibble suffix range" : "short length-16 device probe";
-    const sampleSize = fullRange ? FULL_RANGE_SIZE : PROBE_SIZE[gpu ? "webgpu" : "cpu"];
-    const sampleId = sampleIndex++;
-    const startId = SAMPLE_PREFIX_START + (fullRange ? 0n : (sampleId * sampleSize) % FULL_RANGE_SIZE);
-    const intervals = partitionCandidateInterval(startId.toString(), (startId + sampleSize).toString(), concurrency);
-    const workers = [];
-    const progress = new Map();
-    const results = new Map();
-    const startedAt = performance.now();
-    // Only the GPU path reports its own timing.
-    const secondsFor = seconds => seconds ?? Math.max((performance.now() - startedAt) / 1000, 0.001);
     let settled = false;
-    let timeout;
-    const finish = (callback, value) => {
+    let stop;
+    const settle = (callback, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener("abort", abort);
-      for (const worker of workers) worker.terminate();
+      stop?.();
       callback(value);
     };
-    const abort = () => finish(reject, new DOMException("Device check cancelled", "AbortError"));
+    const abort = () => settle(reject, new DOMException(abortMessage, "AbortError"));
+    const timeout = setTimeout(() => settle(reject, new Error(timeoutMessage)), timeoutMs);
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
-    timeout = setTimeout(() => finish(reject, new Error(`${backend} check exceeded ${timeoutMs / 1000} seconds`)), timeoutMs);
-    try {
-      intervals.forEach((interval, index) => {
-        const worker = new WorkerImpl("/evaluator-worker.js", { type: "module" });
-        workers.push(worker);
-        worker.onmessage = ({ data }) => {
-          if (data.type === "solve-progress") {
-            progress.set(index, { processed: Number(data.completed), elapsedSeconds: secondsFor(data.elapsedSeconds) });
-            const latest = [...progress.values()];
-            const elapsedSeconds = Math.max(...latest.map(item => item.elapsedSeconds));
-            const processed = latest.reduce((sum, item) => sum + item.processed, 0);
-            onProgress?.(backend, { ...data, backend: evaluator, sampleKind, elapsedSeconds, processed,
-              total: Number(sampleSize), rate: elapsedSeconds > 0 ? Math.round(processed / elapsedSeconds) : 0 });
-          } else if (data.type === "solve-result") {
-            results.set(index, {
-              candidates: data.benchmarkCandidateCount ?? Number(BigInt(interval.endId) - BigInt(interval.startId)),
-              elapsedSeconds: secondsFor(data.benchmarkElapsedSeconds) });
-            if (results.size < intervals.length) return;
-            const elapsedSeconds = Math.max(...[...results.values()].map(result => result.elapsedSeconds));
-            const candidates = [...results.values()].reduce((sum, result) => sum + result.candidates, 0);
-            finish(resolve, { backend: evaluator, sampleKind, length: SPEED_TEST_LENGTH,
-              rate: Math.round(candidates / elapsedSeconds), elapsedSeconds, candidates });
-          } else if (data.type === "error") finish(reject, workerErrorFromMessage(data.message));
-          else if (data.type === "solve-cancelled" || data.type === "solve-time-expired")
-            finish(reject, new Error(data.type));
-        };
-        worker.onerror = event => {
-          event.preventDefault?.();
-          const error = event.error instanceof Error ? event.error : new Error(event.message || `${backend} worker failed`);
-          error.diagnosticDetail = { message: error.message || event.message,
-            file: event.filename ? new URL(event.filename, globalThis.location?.href).pathname.split("/").pop() : "/evaluator-worker.js",
-            line: event.lineno, column: event.colno };
-          finish(reject, error);
-        };
-        const jobId = `device-check-length16-${fullRange ? "full-range" : sampleId}-${index}`;
-        worker.postMessage({ type: "solve-unit", backend: gpu ? "gpu" : "cpu", intensity: "high",
-          remainingMs: null, deadlineEpochMs: null,
-          assignment: { protocolVersion: 3, kind: "assigned-interval", jobId, campaignId: "device-check-length16",
-            runId: "device-check-length16", length: SPEED_TEST_LENGTH, interval, lease: { generation: "1" },
-            evaluator: { semanticsRevision: "4917-machine-v1", buildId: "device-check" } } });
-      });
-    } catch (error) {
-      error.diagnosticDetail ??= { message: error.message, file: "/evaluator-worker.js", line: 0, column: 0 };
-      finish(reject, error);
-    }
+    stop = start(value => settle(resolve, value), error => settle(reject, error));
+    if (settled) stop();
   });
 }
 
-async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, workerCount = 1,
-  comparisonRate = null, shortDurationSeconds = SPEED_TEST_WASM_SHORT_SECONDS }) {
-  // Setup is timed as part of one long assigned-range run, as in a real run.
-  let measuredSeconds = 0;
-  const measurementStartedAt = performance.now();
-  const elapsedSinceStart = () => Math.max(0, (performance.now() - measurementStartedAt) / 1000);
-  let targetDurationSeconds = comparisonRate > 0
-    ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
-  let candidates = 0;
-  let evaluator = "";
-  let latestRate = 0;
-  // Keep a separate, fixed-cadence graph buffer for the whole timed phase.
-  // Worker progress is irregular (and restarts if a sample finishes early),
-  // so store the latest interval rate on a stable 100 ms timeline instead of
-  // drawing directly from worker messages or trimming older points.
-  const graphBuffer = [];
-  let nextGraphSampleSeconds = SPEED_TEST_GRAPH_SAMPLE_SECONDS;
-  const recordPoint = (elapsedSeconds, rate) => {
-    if (!Number.isFinite(rate) || rate <= 0) return;
-    const through = Math.min(durationSeconds, elapsedSeconds);
-    while (nextGraphSampleSeconds <= through + 1e-9) {
-      graphBuffer.push({ elapsedSeconds: Number(nextGraphSampleSeconds.toFixed(2)), candidatesPerSecond: rate });
-      nextGraphSampleSeconds += SPEED_TEST_GRAPH_SAMPLE_SECONDS;
+/** Proves an evaluator works by finishing a very short piece of a real range. */
+function runProbe({ backend, WorkerImpl, onProgress, signal }) {
+  const size = PROBE_SIZE[backend];
+  const startId = PROBE_START + (probeIndex++ * size) % (1n << 36n);
+  return runUntilSettled({ signal, timeoutMs: CALIBRATION_TIMEOUT_MS, abortMessage: "Device check cancelled",
+    timeoutMessage: `${backend} check exceeded ${CALIBRATION_TIMEOUT_MS / 1000} seconds` },
+  (finish, fail) => startWorkers({ backend, workerCount: 1, startId, endId: startId + size,
+    jobId: `device-check-length16-${startId}`, WorkerImpl, onError: fail,
+    onMessage: (_index, data) => {
+      if (data.type === "solve-progress") onProgress?.(backend, data);
+      else if (data.type === "solve-result") finish({ available: true });
+    } }));
+}
+
+/**
+ * Programs per second from one worker's reports, over about the last `windowSeconds`.
+ * Counting from a report leaves out the time the worker took to start.
+ */
+function reportedRate(reports, windowSeconds = Infinity) {
+  if (reports.length < 2) return null;
+  const last = reports.at(-1);
+  const first = reports.findLast(report => last.seconds - report.seconds >= windowSeconds) ?? reports[0];
+  return last.seconds > first.seconds ? (last.processed - first.processed) / (last.seconds - first.seconds) : null;
+}
+
+/**
+ * Workers search equal shares of the same work, so slow shares count for more:
+ * this is the speed at which they finish it, not the sum of their speeds.
+ */
+function combinedRate(rates) {
+  return rates.length ** 2 / rates.reduce((sum, rate) => sum + 1 / rate, 0);
+}
+
+/** Searches one place for about `seconds` and returns its speed in programs per second. */
+function measurePlace({ backend, workerCount, startId, seconds, WorkerImpl, signal, onUpdate, clock }) {
+  return runUntilSettled({ signal, timeoutMs: (seconds + 15) * 1000, abortMessage: "Speed test cancelled",
+    timeoutMessage: `${backend} speed test exceeded its time limit` }, (finish, fail) => {
+    const startedAt = performance.now();
+    const secondsSinceStart = () => (performance.now() - startedAt) / 1000;
+    const workers = Array.from({ length: workerCount }, () => ({ reports: [], finishedRate: null }));
+    const rates = windowSeconds => {
+      const values = workers.map(worker => worker.finishedRate ?? reportedRate(worker.reports, windowSeconds));
+      return values.every(rate => rate > 0) ? values : null;
+    };
+    // A slow start can use up the time, so also wait until every reading is long enough to trust.
+    const longEnough = ({ reports, finishedRate }) => finishedRate !== null
+      || (reports.length > 1 && reports.at(-1).seconds - reports[0].seconds >= seconds / 2);
+    const finishWhenMeasured = () => {
+      const finished = workers.every(worker => worker.finishedRate !== null);
+      if (!finished && !(secondsSinceStart() >= seconds && workers.every(longEnough))) return;
+      finish(combinedRate(rates()));
+    };
+    clock.onTick = finishWhenMeasured;
+    const stop = startWorkers({ backend, workerCount, startId, endId: startId + SPEED_TEST_PLACE_SIZE,
+      jobId: `device-check-length16-${startId}`, WorkerImpl, onError: fail,
+      onMessage: (index, data, shareSize) => {
+        const worker = workers[index];
+        // Only the GPU reports its own time.
+        if (data.type === "solve-progress") {
+          const report = { seconds: data.elapsedSeconds ?? secondsSinceStart(), processed: Number(data.completed) };
+          // A heartbeat during a long GPU batch reports no new work, so it can't time any.
+          if (report.processed > (worker.reports.at(-1)?.processed ?? 0)) worker.reports.push(report);
+        } else if (data.type === "solve-result") {
+          worker.finishedRate = data.benchmarkElapsedSeconds > 0
+            ? (data.benchmarkCandidateCount ?? shareSize) / data.benchmarkElapsedSeconds
+            : reportedRate(worker.reports) ?? shareSize / Math.max(secondsSinceStart(), 0.001);
+          worker.processed = data.benchmarkCandidateCount ?? shareSize;
+        } else return;
+        const live = rates(SPEED_TEST_LIVE_WINDOW_SECONDS);
+        onUpdate({ liveRate: live && combinedRate(live),
+          processed: workers.reduce((sum, { processed, reports }) => sum + (processed ?? reports.at(-1)?.processed ?? 0), 0) });
+        finishWhenMeasured();
+      } });
+    return () => { clock.onTick = null; stop(); };
+  });
+}
+
+async function measureBackend(backend, { WorkerImpl, onProgress, signal, durationSeconds, places,
+  workerCount = 1, comparisonRate = null }) {
+  const evaluator = backend === "webgpu" ? "webgpu" : "wasm-cpu";
+  const startedAt = performance.now();
+  const elapsedSeconds = () => Math.max(0, (performance.now() - startedAt) / 1000);
+  const roundSeconds = Math.min(SPEED_TEST_ROUND_SECONDS, durationSeconds);
+  const rounds = Math.max(1, Math.round(durationSeconds / roundSeconds));
+  let targetSeconds = comparisonRate > 0 ? roundSeconds : durationSeconds;
+  let liveRate = 0;
+  let finishedCandidates = 0;
+  let placeCandidates = 0;
+  // Seconds per program at each place. Averaging these, not the speeds, gives the
+  // speed over equal amounts of work; averaging speeds would favour easy places.
+  const samples = [];
+  const averageRate = () => samples.length ? Math.round(samples.length / samples.reduce((sum, value) => sum + value, 0)) : 0;
+  // Worker reports are irregular, so the graph stores the live speed every 100 ms instead.
+  const history = [];
+  let nextPointSeconds = SPEED_TEST_GRAPH_SAMPLE_SECONDS;
+  const recordPoints = () => {
+    if (!(liveRate > 0)) return;
+    const through = Math.min(durationSeconds, elapsedSeconds());
+    while (nextPointSeconds <= through + 1e-9) {
+      history.push({ elapsedSeconds: Number(nextPointSeconds.toFixed(2)), candidatesPerSecond: liveRate });
+      nextPointSeconds += SPEED_TEST_GRAPH_SAMPLE_SECONDS;
     }
   };
-  const considerWasmDuration = (currentRate, elapsedSeconds) => {
-    if (backend === "webgpu" || !(comparisonRate > 0) || targetDurationSeconds >= durationSeconds
-      || elapsedSeconds < targetDurationSeconds) return;
-    const significantlySlower = currentRate * SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO <= comparisonRate;
-    targetDurationSeconds = significantlySlower ? Math.min(shortDurationSeconds, durationSeconds) : durationSeconds;
+  const report = () => {
+    recordPoints();
+    onProgress?.({ backend, evaluator, measuredSeconds: Math.min(elapsedSeconds(), targetSeconds),
+      durationSeconds: targetSeconds, candidates: finishedCandidates + placeCandidates, rate: liveRate,
+      history: [...history] });
   };
-  const report = (extra = {}) => onProgress?.({ backend, evaluator, measuredSeconds,
-    durationSeconds: targetDurationSeconds, candidates, rate: latestRate, history: [...graphBuffer], ...extra });
-  let smoothedSampleRate = null;
-  let activeSampleAbort = null;
-  let latestSampleCandidates = 0;
-  let activeSampleReachedDuration = false;
-  const clockTimer = setInterval(() => {
-    const elapsed = elapsedSinceStart();
-    considerWasmDuration(latestRate, elapsed);
-    measuredSeconds = Math.min(elapsed, targetDurationSeconds);
-    recordPoint(measuredSeconds, latestRate);
-    report({ measuredSeconds, candidates: candidates + latestSampleCandidates, rate: latestRate });
-    if (elapsed >= targetDurationSeconds) {
-      activeSampleReachedDuration = true;
-      activeSampleAbort?.abort();
-    }
-  }, SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000);
+  const clock = { onTick: null };
+  const clockTimer = setInterval(() => { report(); clock.onTick?.(); }, SPEED_TEST_GRAPH_SAMPLE_SECONDS * 1000);
   report();
   try {
-    while (measuredSeconds < targetDurationSeconds) {
-      if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
-      const sampleAbort = new AbortController();
-      activeSampleAbort = sampleAbort;
-      activeSampleReachedDuration = false;
-      latestSampleCandidates = 0;
-      const sampleStartedAt = elapsedSinceStart();
-      const abortFromCaller = () => sampleAbort.abort();
-      signal?.addEventListener("abort", abortFromCaller, { once: true });
-      let latestProgress = null;
-      let previousProgress = null;
-      try {
-        const sample = await runBenchmark({
-          backend, timeoutMs: (durationSeconds + 15) * 1000,
-          workerCount, WorkerImpl, signal: sampleAbort.signal, fullRange: true,
-          onProgress: (_workerBackend, progress) => {
-            latestProgress = progress;
-            if (previousProgress) {
-              const elapsedDelta = (progress.elapsedSeconds ?? 0) - previousProgress.elapsedSeconds;
-              const candidateDelta = (progress.processed ?? 0) - previousProgress.processed;
-              if (elapsedDelta > 0 && candidateDelta >= 0) {
-                const intervalRate = candidateDelta / elapsedDelta;
-                smoothedSampleRate = smoothedSampleRate === null ? intervalRate
-                  : smoothedSampleRate * (1 - SPEED_TEST_RATE_SMOOTHING) + intervalRate * SPEED_TEST_RATE_SMOOTHING;
-                latestRate = Math.round(smoothedSampleRate);
-              }
-            }
-            previousProgress = { elapsedSeconds: progress.elapsedSeconds ?? 0, processed: progress.processed ?? 0 };
-            const totalProgressSeconds = elapsedSinceStart();
-            latestSampleCandidates = progress.processed ?? 0;
-            evaluator = progress.backend ?? evaluator;
-            if (smoothedSampleRate === null) latestRate = Math.round(progress.rate ?? 0);
-            recordPoint(totalProgressSeconds, latestRate);
-            considerWasmDuration(latestRate, totalProgressSeconds);
-            report({ measuredSeconds: Math.min(totalProgressSeconds, targetDurationSeconds),
-              candidates: candidates + (progress.processed ?? 0), rate: latestRate });
-            if (totalProgressSeconds >= targetDurationSeconds) {
-              activeSampleReachedDuration = true;
-              sampleAbort.abort();
-            }
-          },
-        });
-        activeSampleAbort = null;
-        evaluator = sample.backend;
-        const elapsed = elapsedSinceStart() - sampleStartedAt;
-        considerWasmDuration(sample.rate, elapsedSinceStart());
-        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
-        const measured = Math.min(elapsed, remaining);
-        measuredSeconds = Math.min(sampleStartedAt + measured, targetDurationSeconds);
-        candidates += elapsed > remaining || measured < sample.elapsedSeconds
-          ? Math.round(sample.rate * measured) : sample.candidates;
-        latestSampleCandidates = 0;
-        if (!latestProgress) latestRate = sample.rate;
-        recordPoint(measuredSeconds, latestProgress ? latestRate : sample.rate);
-        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
-          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestProgress ? latestRate : sample.rate });
-        }
-        report();
-      } catch (error) {
-        if (!activeSampleReachedDuration) throw error;
-        const elapsed = Math.max(0, elapsedSinceStart() - sampleStartedAt);
-        const remaining = Math.max(0, targetDurationSeconds - sampleStartedAt);
-        measuredSeconds = Math.min(sampleStartedAt + elapsed, targetDurationSeconds);
-        candidates += elapsed > remaining
-          ? Math.round((latestProgress?.rate ?? 0) * remaining)
-          : latestProgress?.processed ?? 0;
-        latestSampleCandidates = 0;
-        evaluator = latestProgress?.backend ?? evaluator;
-        recordPoint(measuredSeconds, latestRate);
-        if (measuredSeconds >= targetDurationSeconds && graphBuffer.at(-1)?.elapsedSeconds !== Number(measuredSeconds.toFixed(2))) {
-          graphBuffer.push({ elapsedSeconds: Number(measuredSeconds.toFixed(2)), candidatesPerSecond: latestRate });
-        }
-        report();
-      } finally {
-        activeSampleAbort = null;
-        signal?.removeEventListener("abort", abortFromCaller);
+    for (let round = 0; round < rounds; round++) {
+      if (round === 1 && comparisonRate > 0) {
+        if (averageRate() * SPEED_TEST_SIGNIFICANT_SLOWDOWN_RATIO <= comparisonRate) break;
+        targetSeconds = durationSeconds;
+      }
+      for (const startId of places) {
+        const rate = await measurePlace({ backend, workerCount, startId, seconds: roundSeconds / places.length,
+          WorkerImpl, signal, clock, onUpdate: update => {
+            placeCandidates = update.processed;
+            if (update.liveRate) liveRate = Math.round(update.liveRate);
+            report();
+          } });
+        samples.push(1 / rate);
+        finishedCandidates += placeCandidates;
+        placeCandidates = 0;
       }
     }
+    report();
   } finally {
     clearInterval(clockTimer);
   }
-  return { backend, evaluator, rate: Math.round(candidates / measuredSeconds), elapsedSeconds: measuredSeconds,
-    candidates, length: SPEED_TEST_LENGTH, sampleKind: "full 9-nibble suffix range",
-    history: graphBuffer };
+  return { backend, evaluator, rate: averageRate(), elapsedSeconds: elapsedSeconds(), candidates: finishedCandidates,
+    length: SPEED_TEST_LENGTH, sampleKind: `${places.length} ${SPEED_TEST_SAMPLE_KIND}`, history };
 }
 
-/** Measures WebGPU first, then WASM; WASM that is at least 2x slower than GPU is capped at 10 seconds. */
+/**
+ * Measures WebGPU first, then WASM, at the same places. WASM that is at least 2x
+ * slower than WebGPU after one 10-second round stops there.
+ */
 export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, durationSeconds = SPEED_TEST_BACKEND_SECONDS,
   cpuWorkerSetting = "auto", hardwareConcurrency = globalThis.navigator?.hardwareConcurrency,
-  secureContext = globalThis.isSecureContext === true } = {}) {
+  secureContext = globalThis.isSecureContext === true, places = SPEED_TEST_PLACES } = {}) {
   if (typeof WorkerImpl !== "function") throw new Error("Web Workers are not available in this browser");
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 30)
     throw new RangeError("Speed test duration per backend must be between 1 and 30 seconds");
   const results = {};
   const histories = {};
+  // The measured speed of each finished backend, for display while the rest run.
+  const averages = {};
   const configuredCpuWorkers = resolveCpuWorkerCount(cpuWorkerSetting, hardwareConcurrency);
   const automaticCpuWorkers = resolveCpuWorkerCount("auto", hardwareConcurrency);
   // A previous recommendation can save "1" as the selected run setting. Keep
@@ -267,15 +264,15 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
   for (const backend of backends) {
     if (signal?.aborted) throw new DOMException("Speed test cancelled", "AbortError");
     try {
-      results[backend] = await measureBackend(backend, { WorkerImpl, signal, durationSeconds,
+      results[backend] = await measureBackend(backend, { WorkerImpl, signal, durationSeconds, places,
         workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
         comparisonRate: backend.startsWith("cpu") ? results.webgpu?.rate : null,
-        shortDurationSeconds: SPEED_TEST_WASM_SHORT_SECONDS,
         onProgress: progress => {
-        histories[backend] = progress.history;
-        onProgress?.({ ...progress, workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
-          histories: { ...histories } });
-      } });
+          histories[backend] = progress.history;
+          onProgress?.({ ...progress, workerCount: backend === "cpu-multicore" ? cpuWorkers : 1,
+            histories: { ...histories }, averages: { ...averages } });
+        } });
+      averages[backend] = results[backend].rate;
     }
     catch (error) {
       if (error.name === "AbortError") throw error;
@@ -309,11 +306,11 @@ export async function runSpeedTest({ WorkerImpl = Worker, onProgress, signal, du
 export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, signal,
   secureContext = globalThis.isSecureContext === true } = {}) {
   if (typeof WorkerImpl !== "function") throw new Error("Web Workers are not available in this browser");
-  const cpu = await runBenchmark({ backend: "cpu", WorkerImpl, onProgress, signal }).catch(error => {
+  const cpu = await runProbe({ backend: "cpu", WorkerImpl, onProgress, signal }).catch(error => {
     if (error.name === "AbortError") throw error;
     return { available: false, reason: error.message, cause: error };
   });
-  const gpu = await runBenchmark({ backend: "webgpu", WorkerImpl, onProgress, signal }).catch(error => {
+  const gpu = await runProbe({ backend: "webgpu", WorkerImpl, onProgress, signal }).catch(error => {
     if (error.name === "AbortError") throw error;
     const unavailableInWorker = /webgpu unavailable in this worker/i.test(error.message);
     const insecureContext = !secureContext;
@@ -333,11 +330,11 @@ export async function runDeviceDetection({ WorkerImpl = Worker, onProgress, sign
   });
   const cpuReason = cpu.reason ? "The WASM CPU evaluator could not start in this browser." : "";
   return {
-    cpu: { available: Boolean(cpu.rate), ...(!cpu.rate ? { reason: cpuReason,
+    cpu: { available: cpu.available, ...(!cpu.available ? { reason: cpuReason,
       diagnostic: encodeErrorDiagnostic(cpu.cause ?? new Error(cpuReason), {
         code: "CPU_CHECK", detail: { ...cpu.cause?.diagnosticDetail, message: cpuReason },
       }) } : {}) },
-    gpu: { available: Boolean(gpu.rate), ...(!gpu.rate ? { reason: gpu.reason, diagnostic: gpu.diagnostic } : {}) },
+    gpu: { available: gpu.available, ...(!gpu.available ? { reason: gpu.reason, diagnostic: gpu.diagnostic } : {}) },
     environmentNotice: secureContext ? "" : "This page is using an insecure HTTP connection. WebGPU requires HTTPS.",
   };
 }

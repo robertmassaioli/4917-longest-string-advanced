@@ -50,6 +50,11 @@ total and winner with running each program alone.
   depends far more on the range. Over 150 random ranges a program took 23.5 ns on
   average, but 5.7 ns where the old test ran, so it would have promised about 4 times
   the real speed. The new place takes 19.4 ns. GPU tests use the same place.
+  *Replaced later the same day:* `dcfffd9` was close to average for the CPU but slow
+  for WebGPU, so the test could recommend the CPU wrongly. It now visits five places,
+  chosen from 160 random ones, whose average is within 1% of all 160 for WebGPU, one
+  WASM worker and eight. It averages time per program, not speed, and counts only
+  whole rounds of all five places.
 - **Saved browser speed tests are ignored once.** They hold the old CPU speed, so
   each browser tests again.
 

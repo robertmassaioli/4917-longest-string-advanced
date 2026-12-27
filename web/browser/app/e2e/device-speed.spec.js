@@ -16,7 +16,7 @@ test("live run keeps the screen awake and releases the lock when stopped", async
       },
     } });
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v4", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
       cpuWorkers: 1, cpu: { rate: 100_000_000, elapsedSeconds: 30 } }));
     window.Worker = class {
       postMessage(message) {
@@ -62,4 +62,20 @@ test("live run keeps the screen awake and releases the lock when stopped", async
   await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__wakeLockStats.releases)).toBe(1);
   expect(await page.evaluate(() => window.__wakeLockStats)).toMatchObject({ requests: 1, releases: 1, held: 0, heldDuringRun: true });
+});
+
+test("speed results show the measured average, not the last live reading", async ({ page }) => {
+  await page.addInitScript(() => {
+    const spike = [{ elapsedSeconds: 29.9, candidatesPerSecond: 210_000_000 }, { elapsedSeconds: 30, candidatesPerSecond: 3_680_481_367 }];
+    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify({ recommendedBackend: "gpu", fastestCpuBackend: "cpu-multicore", cpuWorkers: 8,
+      gpu: { rate: 230_000_000, elapsedSeconds: 30, history: spike }, cpu: { rate: 25_000_000, elapsedSeconds: 10, history: spike },
+      cpuMulticore: { rate: 170_000_000, elapsedSeconds: 30, history: spike } }));
+  });
+  await page.goto("/device");
+  const phases = page.getByLabel("Speed test phases and controls");
+  await expect(phases).toContainText("230,000,000 candidates/s average");
+  await expect(phases).toContainText("25,000,000 candidates/s average");
+  await expect(phases).toContainText("170,000,000 candidates/s average");
+  await expect(page.locator(".speed-rate-chart figcaption")).toContainText(["230.0M candidates/s average", "25.0M candidates/s average", "170.0M candidates/s average"]);
+  await expect(phases).not.toContainText("3,680,481,367");
 });

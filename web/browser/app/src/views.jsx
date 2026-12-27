@@ -380,7 +380,8 @@ export function HowItWorksView() {
   </section>;
 }
 
-function SpeedRateChart({ title, history = [] }) {
+/** `average` is the measured result; without it the caption shows the latest live speed. */
+function SpeedRateChart({ title, history = [], average }) {
   const points = history.filter(point => Number.isFinite(point.elapsedSeconds) && Number.isFinite(point.candidatesPerSecond));
   if (!points.length) return null;
   const maxRate = Math.max(...points.map(point => point.candidatesPerSecond), 1);
@@ -388,7 +389,7 @@ function SpeedRateChart({ title, history = [] }) {
   const latest = coords.at(-1).split(",").map(Number);
   const formatRate = value => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${(value / 1_000).toFixed(0)}k` : String(Math.round(value));
   return <figure className="speed-rate-chart">
-    <figcaption>{title} <span>{formatRate(points.at(-1).candidatesPerSecond)} candidates/s</span></figcaption>
+    <figcaption>{title} <span>{average ? `${formatRate(average)} candidates/s average` : `${formatRate(points.at(-1).candidatesPerSecond)} candidates/s now`}</span></figcaption>
     <svg viewBox="0 0 360 142" role="img" aria-label={`${title}. Throughput ranged from ${formatRate(Math.min(...points.map(point => point.candidatesPerSecond)))} to ${formatRate(maxRate)} candidates per second over ${Math.round(points.at(-1).elapsedSeconds)} seconds.`}>
       <line x1="18" y1="20" x2="18" y2="112"/><line x1="18" y1="112" x2="342" y2="112"/>
       <line className="speed-chart-gridline" x1="18" y1="66" x2="342" y2="66"/>
@@ -409,23 +410,24 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
   const winningResult = recommendation === "gpu" ? speedResult?.gpu
     : speedResult?.fastestCpuBackend === "cpu-multicore" ? speedResult?.cpuMulticore : speedResult?.cpu;
   const winningRangeEstimate = winningResult?.rate ? formatFullRangeEstimate(winningResult.rate) : null;
-  const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history}/></div>;
+  const rateView = (label, value) => <div className={`speed-test-backend${value?.rate ? "" : " calibration-unavailable"}`}><span>{label} · {value?.rate ? `${Math.round(value.elapsedSeconds)} seconds · ${value.sampleKind ?? `length-${value.length} sample`}` : "unavailable"}</span><strong>{value?.rate ? `${value.rate.toLocaleString()} candidates/s` : "Unavailable"}</strong>{value?.rate ? <small>Estimated full 9-nibble range: {formatFullRangeEstimate(value.rate)}</small> : <><p>{value?.reason || "This evaluator could not complete the speed test."}</p><ErrorDiagnosticCopy diagnostic={value?.diagnostic}/></>}<SpeedRateChart title={`${label} throughput`} history={value?.history} average={value?.rate}/></div>;
   const cpuAvailable = result?.cpu?.available;
   const gpuAvailable = result?.gpu?.available;
   const capabilityLabel = available => available === undefined ? "Not checked" : available ? "Ready" : "Unavailable";
   const currentBackend = speedTest.progress?.backend;
   const historyFor = backend => speedTest.histories?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.history : backend === "cpu" ? speedResult?.cpu?.history : speedResult?.cpuMulticore?.history) ?? [];
   const hasHistory = backend => historyFor(backend).length > 0;
+  const averageFor = backend => speedTest.progress?.averages?.[backend] ?? (backend === "webgpu" ? speedResult?.gpu?.rate : backend === "cpu" ? speedResult?.cpu?.rate : speedResult?.cpuMulticore?.rate);
   const phaseLabel = backend => !backend ? "Preparing evaluator" : backend === "webgpu" ? "WebGPU" : backend === "cpu-multicore" ? `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} workers` : "WASM · 1 worker";
   const progressRow = (backend, label) => {
     const active = speedRunning && currentBackend === backend;
     const done = hasHistory(backend) && !active;
-    const history = historyFor(backend);
+    const shownRate = active ? historyFor(backend).at(-1)?.candidatesPerSecond : averageFor(backend);
     return <div className={`speed-phase-row${active ? " is-active" : ""}${done ? " is-done" : ""}`} key={backend}>
       <span className="speed-phase-mark" aria-hidden="true">{done ? "✓" : active ? "●" : "·"}</span>
       <span className="speed-phase-name">{label}</span>
       <span className="speed-phase-state">{active ? `${Math.floor(speedTest.progress?.measuredSeconds ?? 0)} / ${speedTest.progress?.durationSeconds ?? 30}s` : done ? "Measured" : speedRunning ? "Up next" : "Ready"}</span>
-      {Number.isFinite(history.at(-1)?.candidatesPerSecond) && <small>{history.at(-1).candidatesPerSecond.toLocaleString()} candidates/s</small>}
+      {shownRate > 0 && <small>{shownRate.toLocaleString()} candidates/s {active ? "now" : "average"}</small>}
     </div>;
   };
   const bannerHeading = checking ? "Checking this browser" : state === "error" ? "The device check needs attention" : state === "complete" ? (cpuAvailable || gpuAvailable ? "Your browser is ready to help" : "No evaluator could start") : "Get your browser ready";
@@ -464,13 +466,13 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
       </div>
       <div className="speed-test-layout">
         <div className="speed-test-main">
-          {speedRunning && <div className="speed-test-status" role="status"><strong>{phaseLabel(currentBackend)} speed test</strong><span>{speedTest.progress ? `${Math.floor(speedTest.progress.measuredSeconds)} of ${speedTest.progress.durationSeconds ?? 30} seconds measured` : "Preparing the evaluator…"}</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s in the current sample` : "Keep this page open while the test runs."}</span><div className="speed-progress-track" aria-hidden="true"><i style={{ width: `${Math.min(100, (speedTest.progress?.measuredSeconds ?? 0) / (speedTest.progress?.durationSeconds ?? 30) * 100)}%` }}/></div></div>}
+          {speedRunning && <div className="speed-test-status" role="status"><strong>{phaseLabel(currentBackend)} speed test</strong><span>{speedTest.progress ? `${Math.floor(speedTest.progress.measuredSeconds)} of ${speedTest.progress.durationSeconds ?? 30} seconds measured` : "Preparing the evaluator…"}</span><span>{speedTest.progress?.rate ? `${speedTest.progress.rate.toLocaleString()} candidates/s right now` : "Keep this page open while the test runs."}</span><div className="speed-progress-track" aria-hidden="true"><i style={{ width: `${Math.min(100, (speedTest.progress?.measuredSeconds ?? 0) / (speedTest.progress?.durationSeconds ?? 30) * 100)}%` }}/></div></div>}
           {!speedRunning && !speedResult && speedTest.state !== "error" && <div className="speed-test-empty"><span aria-hidden="true">↗</span><div><strong>See what this device can do</strong><p>Run a speed comparison to see estimated time per candidate range and a graph for each evaluator.</p></div></div>}
           {speedTest.state === "error" && <div className="device-error" role="alert"><p className="inline-error">The speed test could not complete. {speedTest.error}</p><ErrorDiagnosticCopy diagnostic={speedTest.diagnostic}/></div>}
           {speedRunning && <div className="speed-test-results speed-test-live-charts" aria-label="Live evaluator throughput graphs">
-            {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")}/></div>}
-            {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")}/></div>}
-            {hasHistory("cpu-multicore") && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={historyFor("cpu-multicore")}/></div>}
+            {hasHistory("webgpu") && <div className="speed-test-backend"><span>WebGPU · {currentBackend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={historyFor("webgpu")} average={averageFor("webgpu")}/></div>}
+            {hasHistory("cpu") && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {currentBackend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={historyFor("cpu")} average={averageFor("cpu")}/></div>}
+            {hasHistory("cpu-multicore") && <div className="speed-test-backend"><span>WASM CPU · {speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "configured"} workers · {currentBackend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={historyFor("cpu-multicore")} average={averageFor("cpu-multicore")}/></div>}
           </div>}
           {speedResult && <div className="speed-test-results" role="status">{speedTest.restoredFromStorage && Number.isFinite(speedResult.savedAt) && <small className="environment-notice">Showing your previous successful comparison from {new Date(speedResult.savedAt).toLocaleString()}.</small>}{rateView("WebGPU", speedResult.gpu)}{rateView("WASM CPU · 1 worker", speedResult.cpu)}{speedResult.cpuMulticore && rateView(`WASM CPU · ${speedResult.cpuWorkers} workers`, speedResult.cpuMulticore)}{recommendation && <p className="speed-test-recommendation">Fastest measured: <strong>{recommendation === "gpu" ? "WebGPU" : speedResult.fastestCpuBackend === "cpu-multicore" ? `WASM CPU · ${speedResult.cpuWorkers} workers` : "WASM CPU · 1 worker"}</strong>. One full 9-nibble candidate range is estimated to take <strong>{winningRangeEstimate}</strong> at that measured speed.</p>}{!recommendation && <p className="inline-error">No evaluator returned a usable speed result, so a run cannot be started.</p>}{speedResult.environmentNotice && <small className="environment-notice">{speedResult.environmentNotice}</small>}</div>}
         </div>
@@ -478,7 +480,7 @@ export function DeviceCheckView({ state = "idle", result = null, error = "", dia
           <div className="speed-phase-list">{progressRow("webgpu", "WebGPU")}{progressRow("cpu", "WASM · 1 core")}{(speedTest.histories?.["cpu-multicore"] || speedResult?.cpuMulticore) && progressRow("cpu-multicore", `WASM · ${speedTest.progress?.workerCount ?? speedResult?.cpuWorkers ?? "multi"} cores`)}</div>
           <div className="speed-test-actions">{speedRunning ? <button className="button button-quiet" type="button" onClick={onSpeedTestCancel}>Cancel speed test</button> : <button className="button button-primary" type="button" disabled={checking} onClick={() => { beginSpeedTestWakeLock(); onSpeedTest(); }}>{speedTest.state === "complete" ? "Compare speed again" : "Compare evaluator speed"} <span aria-hidden="true">→</span></button>}
             <span>CPU measurements may stop early when WebGPU is much faster.</span></div>
-          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Every phase searches the same length-16 programs, with the same code, as a real run. The timer keeps running between GPU batch reports.</p></details>
+          <details className="speed-test-explainer"><summary>How this comparison works</summary><p>WebGPU runs first, followed by single-worker and multicore WASM when the device has spare CPU capacity. Multicore uses the configured worker count, or the automatic worker count when the saved run setting is single-worker. CPU phases measure for 10 seconds, then continue to 30 seconds when the result is close to WebGPU. Speed depends heavily on which programs are searched, so every phase visits the same places across the search space, chosen to match the average, with the same code as a real run. Starting each evaluator is not counted.</p></details>
         </aside>
       </div>
     </section>
@@ -637,9 +639,9 @@ export function RunPreflightView({ state = "idle", progress, histories = {}, pla
         <p>We measure WebGPU first, then compare the available WASM CPU paths. A CPU path below half of WebGPU’s measured rate stops after 10 seconds; otherwise it runs for up to 30 seconds. The fastest measured option determines the sequential batch size.</p>
         <p role="status" aria-live="polite">{progress?.backend ? `Testing ${progress.backend.replace("-", " ")}…` : "Preparing the speed test…"} {progress?.rate ? `Current rate: ${progress.rate.toLocaleString()} candidates/second.` : ""}</p>
         <div className="speed-test-results speed-test-live-charts preflight-speed-test-live-charts" aria-label="Live throughput graphs">
-          {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu}/></div>}
-          {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu}/></div>}
-          {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]}/></div>}
+          {histories.webgpu?.length > 0 && <div className="speed-test-backend"><span>WebGPU · {progress?.backend === "webgpu" ? "in progress" : "finished"}</span><SpeedRateChart title="WebGPU throughput" history={histories.webgpu} average={progress?.averages?.webgpu}/></div>}
+          {histories.cpu?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · 1 worker · {progress?.backend === "cpu" ? "in progress" : "finished"}</span><SpeedRateChart title="Single-worker WASM throughput" history={histories.cpu} average={progress?.averages?.cpu}/></div>}
+          {histories["cpu-multicore"]?.length > 0 && <div className="speed-test-backend"><span>WASM CPU · {progress?.workerCount ?? "configured"} workers · {progress?.backend === "cpu-multicore" ? "in progress" : "finished"}</span><SpeedRateChart title="Multicore WASM throughput" history={histories["cpu-multicore"]} average={progress?.averages?.["cpu-multicore"]}/></div>}
         </div>
       </> : plan?.batchSize > 0 ? <>
         <p>The fastest measured evaluator is <strong>{plan.fastest.label}</strong> at <strong>{rate.toLocaleString()} candidates/second</strong>.</p>
