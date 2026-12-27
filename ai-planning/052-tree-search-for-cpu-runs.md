@@ -52,9 +52,10 @@ total and winner with running each program alone.
   the real speed. The new place takes 19.4 ns. GPU tests use the same place.
   *Replaced later the same day:* `dcfffd9` was close to average for the CPU but slow
   for WebGPU, so the test could recommend the CPU wrongly. It now visits five places,
-  chosen from 160 random ones, whose average is within 1% of all 160 for WebGPU, one
-  WASM worker and eight. It averages time per program, not speed, and counts only
-  whole rounds of all five places.
+  chosen to stand in for 160 random ones. On Robert's Mac the test gave 229 to 231
+  million programs a second on WebGPU, against 227 for all 160, and 173 to 177 on
+  eight WASM workers, against 170. It averages time per program, not speed, and counts
+  only whole rounds of all five places.
 - **Saved browser speed tests are ignored once.** They hold the old CPU speed, so
   each browser tests again.
 

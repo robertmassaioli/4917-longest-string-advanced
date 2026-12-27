@@ -12,11 +12,11 @@ const SPEED_TEST_GRAPH_SAMPLE_SECONDS = 0.1;
 const SPEED_TEST_LIVE_WINDOW_SECONDS = 1;
 export const SPEED_TEST_PLACE_SIZE = 1n << 32n;
 // Speed varies more than 10-fold between places, and an easy place for the CPU can be
-// a hard one for WebGPU. These five were chosen from 160 random places in ranges the
-// server hands out, because their average time per program is within 1% of the average
-// of all 160 for WebGPU, and for WASM with one worker and with eight.
-export const SPEED_TEST_PLACES = [0xa987f547dea00000n, 0x723ee6a276100000n, 0x9a1d9927d6600000n,
-  0x2e9639a268900000n, 0x269832a8e3c00000n];
+// a hard one for WebGPU. These five stand in for 160 random places in ranges the server
+// hands out: on the computer used to choose them, this test came within 5% of the speed
+// over all 160 for WebGPU and for eight WASM workers.
+export const SPEED_TEST_PLACES = [0xe49aeca606e00000n, 0x9b4dd18e68400000n, 0xebc7df1e5ce00000n,
+  0x84f4f0665ca00000n, 0xc585928ce9b00000n];
 const SPEED_TEST_SAMPLE_KIND = "places across the search space";
 // The device check only has to prove an evaluator works, so each gets a sample
 // it finishes quickly.
