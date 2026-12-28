@@ -273,7 +273,7 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
       cpuMulticore: { rate: 2_000_000_000_000, elapsedSeconds: 30 } }));
     const NativeWorker = window.Worker;
     window.Worker = class {
-      constructor(...args) { this.worker = new NativeWorker(...args); }
+      constructor(...args) { this.worker = new NativeWorker(...args); window.runWorkerUrl = String(args[0]); }
       set onmessage(handler) { this.worker.onmessage = handler; }
       get onmessage() { return this.worker.onmessage; }
       set onerror(handler) { this.worker.onerror = handler; }
@@ -329,6 +329,19 @@ test("configured multicore WASM searches disjoint real worker ranges and submits
   expect(BigInt(submitted.result.outcomes.halted) + BigInt(submitted.result.outcomes.cycled) +
     BigInt(submitted.result.outcomes.pruned) + BigInt(submitted.result.outcomes.errors)).toBe(68_719_476_736n);
   await expect(page.locator("#solve-backend-status")).toContainText("multicore WASM CPU (2 workers)");
+
+  // The searches above are faked, so also check that the same worker file really loads and
+  // searches. A built page once started a copy that could not find the files it imports.
+  const real = await page.evaluate(() => new Promise(resolve => {
+    const worker = new Worker(window.runWorkerUrl, { type: "module" });
+    worker.onerror = event => resolve(`failed to load ${event.message ?? ""}`);
+    worker.onmessage = ({ data }) => { if (data.type !== "solve-progress") resolve(data.type); };
+    worker.worker.postMessage({ type: "solve-unit", backend: "cpu", intensity: "high", remainingMs: null, deadlineEpochMs: null,
+      assignment: { protocolVersion: 3, kind: "assigned-interval", jobId: "x", campaignId: "x", runId: "x", length: 16,
+        interval: { startId: String(1n << 63n), endId: String((1n << 63n) + 64n) }, lease: { generation: "1" },
+        evaluator: { semanticsRevision: "4917-machine-v1", buildId: "playwright-test" } } });
+  }));
+  expect(real).toBe("solve-result");
 });
 
 test("scheduled run does not request work outside its selected window", async ({ page }) => {

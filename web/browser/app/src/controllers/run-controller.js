@@ -213,7 +213,8 @@ export function createRunController({ fetchImpl = fetch, WorkerImpl = globalThis
     return evaluateCpuPool(assignment, workerCount, intensity, remainingMs, deadlineEpochMs);
   }
 
-  function createWorker() { return new WorkerImpl(new URL("../../../evaluator-worker.js", import.meta.url), { type: "module" }); }
+  // A URL relative to this module would make Vite copy the worker without the files it imports.
+  function createWorker() { return new WorkerImpl("/evaluator-worker.js", { type: "module" }); }
   function evaluateSingle(assignment, backend, intensity, remainingMs, deadlineEpochMs) {
     const current = createWorker(); workers.add(current);
     return new Promise((resolve, reject) => {
