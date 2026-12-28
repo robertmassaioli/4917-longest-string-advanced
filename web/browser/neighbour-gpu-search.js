@@ -1,6 +1,6 @@
 // Drives solver-search-neighbours.wgsl, which searches whole blocks of neighbouring
 // programs as a tree. It returns totals only; the caller lists any winners.
-import { mergeWideGpuBestScores } from "./wide-gpu-reduction.js";
+import { mergeWideGpuBestScores, minimumWideGpuEffectiveLength, shouldRecordWideWinner } from "./wide-gpu-reduction.js";
 
 export const NEIGHBOUR_BLOCK_SIZE = 1 << 20;
 const BLOCK = BigInt(NEIGHBOUR_BLOCK_SIZE);
@@ -39,6 +39,33 @@ export function neighbourJobGroups(from, to, jobBlocks, groupBlocks) {
 export function nextNeighbourJobBlocks(blocks, elapsedMs, maxBlocks, targetMs = 100) {
   if (elapsedMs > targetMs) return Math.max(1, Math.floor(blocks * targetMs / elapsedMs));
   return elapsedMs < targetMs / 2 ? Math.min(maxBlocks, blocks * 2) : Math.min(maxBlocks, blocks);
+}
+
+/**
+ * Remembers which groups hold the best score for each program length. A better score
+ * drops the groups before it, so only those with a final winner are ever run one by one.
+ */
+export function createWinnerGroups(winnersByLength = {}) {
+  const best = Array.from({ length: 16 }, (_, index) => {
+    const score = winnersByLength[String(index + 1)]?.bestScore;
+    return { score: score === null || score === undefined ? -1 : Number(score), groups: [] };
+  });
+  return {
+    note({ first, blocks, bestByLength }) {
+      const shortest = minimumWideGpuEffectiveLength(first, first + BigInt(blocks) * BLOCK);
+      for (let length = shortest; length <= 16; length++) {
+        const score = bestByLength[length - 1], mine = best[length - 1];
+        if (!shouldRecordWideWinner(score, length) || score < mine.score) continue;
+        if (score > mine.score) { mine.score = score; mine.groups = []; }
+        mine.groups.push({ first, blocks });
+      }
+    },
+    /** The groups to list, in ID order. Groups are noted in ID order. */
+    groups: () => [...new Map(best.flatMap(({ groups }) => groups).map(group => [group.first, group])).values()]
+      .sort((a, b) => a.first < b.first ? -1 : 1),
+    /** Whether a batch holds a program with a final best score. */
+    hasWinner: bestByLength => best.some(({ score, groups }, index) => groups.length > 0 && bestByLength[index] === score),
+  };
 }
 
 /** Create the search with the largest queues the device has memory for. */

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { NEIGHBOUR_BLOCK_SIZE, NEIGHBOUR_QUEUE_SIZES, neighbourJobGroups, nextNeighbourJobBlocks,
+import { NEIGHBOUR_BLOCK_SIZE, NEIGHBOUR_QUEUE_SIZES, createWinnerGroups, neighbourJobGroups, nextNeighbourJobBlocks,
   wholeNeighbourBlocks } from './neighbour-gpu-search.js';
 
 const BLOCK = BigInt(NEIGHBOUR_BLOCK_SIZE);
@@ -55,4 +55,20 @@ test('one block always fits the smallest queues, and a buffer fits the default l
   const shader = await readFile(new URL('./solver-search-neighbours.wgsl', import.meta.url), 'utf8');
   const limit = Number(shader.match(/FIRST_LIMIT: u32 = (\d+)u/)[1]);
   assert.equal(limit % 2, 0);
+});
+
+test('only groups that hold a final best score are run again', () => {
+  const scores = values => Uint32Array.from({ length: 16 }, (_, index) => values[index + 1] ?? 0);
+  const group = (n, values) => ({ first: 0xdeadbee100000000n + BigInt(n) * BLOCK, blocks: 1, bestByLength: scores(values) });
+  const winners = createWinnerGroups({ 12: { bestScore: 40n }, 13: { bestScore: null } });
+  winners.note(group(1, { 16: 100, 15: 60 }));
+  winners.note(group(2, { 16: 120, 12: 39 }));
+  winners.note(group(3, { 16: 120, 14: 15 })); // ties, and a score too low to record
+  winners.note(group(4, { 16: 119, 12: 40 })); // ties a winner found before
+  assert.deepEqual(winners.groups().map(({ first }) => Number((first - 0xdeadbee100000000n) / BLOCK)), [1, 2, 3, 4]);
+  assert.equal(winners.hasWinner(scores({ 16: 119, 15: 59 })), false);
+  assert.equal(winners.hasWinner(scores({ 16: 119, 15: 60 })), true);
+  winners.note(group(5, { 16: 121, 15: 61, 12: 41 }));
+  assert.deepEqual(winners.groups().map(({ first }) => Number((first - 0xdeadbee100000000n) / BLOCK)), [5]);
+  assert.deepEqual(createWinnerGroups().groups(), []);
 });

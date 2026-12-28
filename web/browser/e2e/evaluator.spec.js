@@ -1246,7 +1246,6 @@ test("WebGPU neighbour search matches WASM across partial blocks, boundaries and
     { start: 0xdead_bee1_2340_0000n, end: 0xdead_bee1_2340_0000n + 6n * GPU_BLOCK, whole: 5n,
       gpuOptions: { neighbourJobTargetMs: 0 } },
   ];
-  let searchedAsTree = 0;
   for (const { start, end, whole, gpuOptions } of cases) {
     const assignment = syntheticAssignment(16, start, end);
     const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
@@ -1254,11 +1253,8 @@ test("WebGPU neighbour search matches WASM across partial blocks, boundaries and
     expect(gpu.result).toEqual(cpu.result);
     expect(gpu.gpuNeighbourProblem).toBeNull();
     expect(gpu.gpuCandidates).toBe(Number(end - start));
-    // Groups that may hold a winner are run one by one instead.
-    expect(gpu.gpuNeighbourCandidates).toBeLessThanOrEqual(Number(whole * GPU_BLOCK));
-    searchedAsTree += gpu.gpuNeighbourCandidates;
+    expect(gpu.gpuNeighbourCandidates).toBe(Number(whole * GPU_BLOCK));
   }
-  expect(searchedAsTree).toBeGreaterThan(0);
 });
 
 test("WebGPU neighbour search splits groups that overflow its queues @webgpu", async ({ page }) => {
