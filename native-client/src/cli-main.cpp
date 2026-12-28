@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
         QElapsedTimer reportTimer; reportTimer.start();
         uint64_t lastReportedCandidates = 0;
         while (!solver->progress().complete) {
-            solver->advance(1'048'576);
+            solver->advance(solver->preferredBatchSize());
             if (reportTimer.elapsed() >= 5'000) {
                 const uint64_t completed = solver->progress().completedCandidates;
                 const double rate = static_cast<double>(completed - lastReportedCandidates) * 1000.0 /

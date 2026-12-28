@@ -16,6 +16,75 @@ void assertSameWinners(const i4917::RangeProgress &left, const i4917::RangeProgr
     }
 }
 
+// Searches a range in steps of `budget`, saving and restoring after every `restoreEvery`.
+std::unique_ptr<i4917::MetalRangeSearch> searchAll(const i4917::CandidateRange &range,
+        const i4917::MetalSearchOptions &options, uint64_t budget = i4917::kCandidateSuffixSize, int restoreEvery = 0) {
+    auto metal = i4917::MetalRangeSearch::create(range, options);
+    assert(metal);
+    for (int step = 1; !metal->progress().complete; ++step) {
+        const uint64_t before = metal->progress().completedCandidates;
+        metal->advance(budget);
+        const uint64_t done = metal->progress().completedCandidates - before;
+        assert(done > 0 && done <= budget);
+        const auto saved = metal->checkpoint(); // throws unless everything so far is exact
+        if (restoreEvery != 0 && step % restoreEvery == 0) metal = i4917::MetalRangeSearch::restore(saved, options);
+        assert(metal);
+    }
+    return metal;
+}
+
+void assertSameResults(const i4917::RangeProgress &left, const i4917::RangeProgress &right) {
+    assert(left.outcomes.halted == right.outcomes.halted && left.outcomes.cycled == right.outcomes.cycled);
+    assert(left.outcomes.pruned == right.outcomes.pruned && left.outcomes.errors == right.outcomes.errors);
+    assertSameWinners(left, right);
+}
+
+// The neighbour search against the search that runs every program on its own.
+void checkNeighbourSearch() {
+    constexpr uint64_t block = uint64_t{1} << 20U;
+    i4917::MetalSearchOptions each;
+    each.searchNeighbours = false;
+    const auto compare = [&](const i4917::CandidateRange &range, const i4917::MetalSearchOptions &options,
+                             uint64_t together, uint64_t budget = i4917::kCandidateSuffixSize, int restoreEvery = 0) {
+        const auto expected = searchAll(range, each);
+        assert(expected->neighbourCandidates() == 0);
+        const auto actual = searchAll(range, options, budget, restoreEvery);
+        assertSameResults(actual->progress(), expected->progress());
+        assert(actual->neighbourProblem().empty());
+        if (restoreEvery == 0) assert(actual->neighbourCandidates() == together);
+    };
+    const i4917::MetalSearchOptions usual;
+    // Partial blocks at both ends, and an ID that crosses 2^32 between two blocks. The
+    // first whole block is searched both ways.
+    compare({0xac4dfb4U, 0xffd00000ULL + 12345, 9 * block}, usual, 8 * block);
+    // Steps that end inside a block, and restarts from there and from between jobs.
+    compare({0x6daeed6U, 77, 6 * block}, usual, 0, block + 999, 1);
+    compare({0x6daeed6U, 0, 12 * block}, usual, 0, 3 * block, 2);
+    // Ties, a prefix that ends in zeros, and programs shorter than their prefix.
+    compare({0x18ae41fU, 0, 20 * block}, usual, 20 * block);
+    compare({0xac4dfb0U, 0, 40 * block}, usual, 40 * block);
+    compare({0x8100000U, 0, 4 * block}, usual, 4 * block);
+    compare({0x0fffffffU, i4917::kCandidateSuffixSize - 5 * block, 5 * block}, usual, 5 * block);
+    // The queues for computers with little memory.
+    i4917::MetalSearchOptions options;
+    options.queues = {1, 1U << 16U, 1U << 20U, 1U << 16U};
+    compare({0x6daeed6U, 0, 8 * block}, options, 8 * block);
+    // Queues, then winner lists, that are too small for a whole group.
+    options.queues = {16, 1U << 16U, 1U << 18U, 1U << 18U};
+    compare({0x6daeed6U, 0, 40 * block}, options, 40 * block);
+    options.queues = {16, 1U << 20U, 3U << 20U, 64};
+    compare({0xac4dfb0U, 0, 8 * block}, options, 8 * block);
+    // Too small for even one block, so the older search does all the work.
+    options.queues = {4, 16, 16, 16};
+    compare({0xac4dfb4U, 0, 3 * block}, options, 0);
+    // Refused by the GPU, so the older search does all the work and says why.
+    options.queues = {16, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    const i4917::CandidateRange refused{0xac4dfb4U, 0, 2 * block};
+    const auto older = searchAll(refused, options);
+    assert(older->neighbourCandidates() == 0 && !older->neighbourProblem().empty());
+    assertSameResults(older->progress(), searchAll(refused, each)->progress());
+}
+
 // The two searches must agree on the winners and on how every program counted.
 void assertMatchesCpu(const i4917::CandidateRange &range, bool expectPruned) {
     auto metal = i4917::MetalRangeSearch::create(range);
@@ -114,5 +183,6 @@ int main() {
     assert(shortProgram);
     shortProgram->advance(1);
     assert(shortProgram->progress().winnersByLength[2].candidateIds.size() == 1);
+    checkNeighbourSearch();
     return 0;
 }

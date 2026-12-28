@@ -3,7 +3,6 @@
 
 #include "4917/range_search.hpp"
 
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,7 +15,6 @@ struct MetalSearchOptions {
     struct {
         uint32_t groupBlocks = 0, forks = 0, pending = 0, records = 0;
     } queues; // no blocks picks the largest that fit
-    std::map<std::string, std::string> shaderMacros;
 };
 
 /** Incremental Apple Metal evaluator for one server-shaped candidate range. */

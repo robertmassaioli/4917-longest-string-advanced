@@ -57,7 +57,6 @@ private:
     id<MTLBuffer> forks_[2] = {nil, nil}, pending_[2] = {nil, nil};
     id<MTLBuffer> queued_ = nil, info_ = nil, dispatch_ = nil;
     id<MTLBuffer> summary_[kGroupsPerJob] = {}, records_[kGroupsPerJob] = {};
-    unsigned long group_ = 256;
     uint32_t groupBlocks_ = 0, forkCapacity_ = 0, pendingCapacity_ = 0, recordCapacity_ = 0;
 };
 

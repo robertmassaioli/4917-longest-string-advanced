@@ -1,14 +1,14 @@
 // Compares the native client's Metal search with and without the neighbour search, and
 // checks every total, tie count and listed winner. Reads starting IDs from stdin.
-//   evaluate BLOCKS REPEATS OLD_BATCH [groupBlocks forks pending records] [MACRO=VALUE...]
-// OLD_BATCH is the older search's step, or 0 to time only the new one.
+//   evaluate BLOCKS REPEATS OLD_BATCH [groupBlocks forks pending records]
+// OLD_BATCH is the older search's step, or 0 to time only the new one. The rejected shader
+// variants are in this file's history, at the commit named in the campaign report.
 #include "4917/metal_range_search.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -52,10 +52,7 @@ int main(int argc, char **argv) {
     i4917::MetalSearchOptions fresh, older;
     older.searchNeighbours = false;
     uint32_t *queue[] = {&fresh.queues.groupBlocks, &fresh.queues.forks, &fresh.queues.pending, &fresh.queues.records};
-    for (int i = 4, n = 0; i < argc; ++i) {
-        if (const char *equals = std::strchr(argv[i], '=')) fresh.shaderMacros[std::string(argv[i], static_cast<size_t>(equals - argv[i]))] = equals + 1;
-        else *queue[n++] = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 10));
-    }
+    for (int i = 4; i < argc && i < 8; ++i) *queue[i - 4] = static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 10));
     std::vector<uint64_t> starts;
     for (std::string line; std::cin >> line;) starts.push_back(std::strtoull(line.c_str(), nullptr, 0));
     std::vector<double> before(starts.size()), after(starts.size());
