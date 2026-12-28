@@ -79,6 +79,16 @@ matched the older search or the known answer.
   or so is still needed as well.
 - **Job length:** most jobs take under 100 ms. The longest gap between updates was 423 ms.
 
+## Found on the way
+
+In a built service every real run failed at once, on `main` too, since 14 December. Vite
+copied the worker without the files it imports. The speed test used another address and
+the page tests fake the search, so nothing noticed. Runs now start the right file, and a
+page test loads it for real.
+
+A signed-in volunteer then completed range `1111111` on the built service with WebGPU,
+and the server accepted it.
+
 ## Not covered
 
 - A range whose final ties are spread over nearly every group would be searched almost
