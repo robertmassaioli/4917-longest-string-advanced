@@ -45,7 +45,7 @@ try {
       return c.split(from).join(to);
     }, code);
     const rows = [];
-    for (const [name, v] of chosen) rows.push({ name, times: [], wrong: 0, splits: 0, items: 0, waves: 0, forks: 0, pending: 0, groupSize: (v.options?.blocksPerGroup ?? 1),
+    for (const [name, v] of chosen) rows.push({ name, times: [], wrong: 0, splits: 0, longest: 0, items: 0, waves: 0, forks: 0, pending: 0, groupSize: (v.options?.blocksPerGroup ?? 1),
       groups: v.options?.groups ?? 16, search: await createTreeSearch(device, edited(await text("/experiments/neighbour-search/tree.wgsl"), v.edits), v.options) });
     const flat = starts.map(() => []);
     for (let r = 0; r < repeats; r++) for (let p = 0; p < starts.length; p++) {
@@ -60,7 +60,7 @@ try {
         for (let b = 0; b < blocks; b += per)
           for (const g of await row.search(start + BigInt(b) * BLOCK, Math.min(row.groups, Math.ceil((blocks - b) / row.groupSize)))) {
             add(total, g); row.items += g.items; for (const k of ["waves", "forks", "pending"]) row[k] = Math.max(row[k], g[k]);
-            row.splits += g.splits;
+            row.splits += g.splits; row.longest = Math.max(row.longest, g.ms);
           }
         (row.times[p] ??= []).push(performance.now() - t);
         if (JSON.stringify(total) !== JSON.stringify(truth)) { row.wrong++; if (notes.length < 5) notes.push(`${row.name} at ${start}: ${JSON.stringify(total)} should be ${JSON.stringify(truth)}`); }
@@ -74,7 +74,7 @@ try {
   for (const row of rows) {
     const mine = row.times.map(median), gains = base.map((b, i) => b / mine[i]).sort((x, y) => x - y);
     const perRepeat = flat[0].map((_, r) => sum(flat.map(f => f[r])) / sum(row.times.map(f => f[r])));
-    console.log(`${row.name.padEnd(28)} ${(programs / sum(mine) / 1000).toFixed(0).padStart(5)}M/s  ${(sum(base) / sum(mine)).toFixed(2)}x  repeats ${perRepeat.map(x => x.toFixed(2)).join(" ")}  places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${median(gains).toFixed(2)}x  items ${(row.items / programs / flat[0].length).toFixed(3)}  waves ${row.waves}  queues ${(row.forks / 1024).toFixed(0)}K/${(row.pending / 1024).toFixed(0)}K  wrong ${row.wrong}  splits ${row.splits}`);
+    console.log(`${row.name.padEnd(28)} ${(programs / sum(mine) / 1000).toFixed(0).padStart(5)}M/s  ${(sum(base) / sum(mine)).toFixed(2)}x  repeats ${perRepeat.map(x => x.toFixed(2)).join(" ")}  places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${median(gains).toFixed(2)}x  items ${(row.items / programs / flat[0].length).toFixed(3)}  waves ${row.waves}  queues ${(row.forks / 1024).toFixed(0)}K/${(row.pending / 1024).toFixed(0)}K  wrong ${row.wrong}  splits ${row.splits}  longest submission ${row.longest.toFixed(0)} ms`);
   }
   if (option("detail", "")) base.map((b, i) => [b, i]).sort((x, y) => y[0] - x[0]).slice(0, Number(option("detail"))).forEach(([b, i]) =>
     console.log(`  ${starts[i]}  today ${b.toFixed(0)} ms  ${rows.map(row => `${row.name} ${median(row.times[i]).toFixed(0)} ms (${(b / median(row.times[i])).toFixed(2)}x)`).join("  ")}`));

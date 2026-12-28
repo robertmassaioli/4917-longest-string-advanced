@@ -25,8 +25,8 @@ search is unchanged.
 | **Fresh places, 64, run once at the end** | 184M/s | 589M/s | **3.20x** | all match |
 | **Complete range `ac4dfb4`, 2^36 programs, with winners** | 220.6 s | 69.5 s | **3.18x** | all match, same winner |
 
-Gains are ratios of total time, so slow places count for more. The median of the 64 fresh places is 7.14x and the
-lowest is 1.26x. The complete range's "today" time is from the day before, on the same Mac.
+Gains are ratios of total time, so slow places count for more. The median of the 64 fresh places is 7.21x and the
+lowest is 1.25x. The complete range's "today" time is from the day before, on the same Mac.
 
 ## How it works
 
@@ -40,7 +40,23 @@ lowest is 1.26x. The complete range's "today" time is from the day before, on th
 7. A pass returns counts and the best score for each length. Only a group that could change the winner list is searched
    again with today's shader. In the complete range that was 29 of 4,096 groups and 2.7 s.
 
-GPU queues take 128 MB; today's search uses about 28 MB in all. The longest submission in the complete range was 64 ms.
+GPU queues take 128 MB; today's search uses about 28 MB in all. The longest submission
+in the complete range was 66 ms, but at a hard fresh place it was 222 ms.
+
+## Found in review
+
+The first version worked out the shortest possible program length once for the whole range. For a prefix ending in `0`
+that made almost every group look as if it could hold a new winner, so each was searched twice. Over the first 32
+groups of `ac4dfb0`, all 32 were repeated and it took 3.1 s against 2.3 s today. Working it out for each group brought
+that to 18 repeats and 1.8 s, and the complete range then needed 27 repeats of 4,096 and took 58.0 s. Its totals add
+up, but today's search was not run on all of it.
+
+The first 32 groups of `ac4dfb0`, `9b38e10`, `18ae41f` and `ac4dfb4` give the same totals, winners and tie counts as
+the product's search. Repeats are common at the start of a range, before a good winner is known, so these short runs
+understate the gain.
+
+Two safeguards were added at the same time: every group's counts must add up to its size, and a saved output is capped
+so a looping program that prints a lot cannot damage the fields beside it. All final figures are from after these fixes.
 
 ## Simulated first
 
@@ -78,8 +94,10 @@ check caught it and those figures were discarded.
 ## Not covered
 
 - Only this Mac's GPU.
-- Ranges with very many ties, such as `18ae41f`. Each tying group is searched twice, so they could be slower than today.
-  Taking winners straight from the tree would avoid that.
+- Making tie-heavy ranges faster. At the start of `18ae41f` most groups are searched twice, and it took 16.1 s against
+  15.2 s today. Taking winners straight from the tree would avoid that.
+- Slower GPUs. A 222 ms submission here could freeze the screen for a second or more on a much slower GPU, or make the
+  driver reset. A product version needs smaller groups on slow GPUs, or groups that adapt.
 - Partial or unaligned ranges, pausing, cancelling, progress reports and losing the GPU.
 - The step limit on waves (24) has never been reached; the product would need today's shader as a fallback.
 - Metal. The same idea should apply, but nothing was tried.

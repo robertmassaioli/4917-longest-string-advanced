@@ -256,7 +256,7 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
     }
     if (end >= 2u) {
       let saved = vec4<u32>(lo, hi, known | (ends << 16u),
-        r0 | (r1 << 4u) | (pc << 8u) | (output << 12u) | (free << 26u) | (silent << 29u));
+        r0 | (r1 << 4u) | (pc << 8u) | (min(output, 0x3fffu) << 12u) | (free << 26u) | (silent << 29u));
       if (end == 2u) {
         let slot = atomicAdd(&queued[0], 1u);
         if (slot < FORK_CAPACITY) { forks_out[slot] = saved; }

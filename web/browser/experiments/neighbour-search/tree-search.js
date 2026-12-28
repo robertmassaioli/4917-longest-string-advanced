@@ -64,13 +64,17 @@ export async function createTreeSearch(device, code, { blocksPerGroup = 1, group
   }
   // One block always fits the queues, so splitting an overflowing group always ends.
   async function exact(parts) {
-    const found = await run(parts);
+    const began = performance.now(), found = await run(parts), ms = performance.now() - began;
+    for (const group of found) group.ms = ms;
     for (const [g, { first, roots }] of parts.entries()) {
+      const counted = found[g].outcomes.reduce((n, m) => n + m, 0);
+      if (!found[g].overflow && !found[g].left && counted !== roots * 2 ** 20)
+        throw new Error(`counted ${counted} of ${roots * 2 ** 20} programs at ${first}`);
       if (found[g].overflow) {
         if (roots === 1 || groups < 2) throw new Error(`the queues are too small at ${first}`);
         const half = roots >> 1;
         const [x, y] = await exact([{ first, roots: half }, { first: first + BigInt(half) * BLOCK, roots: roots - half }]);
-        found[g] = { ...x, splits: x.splits + y.splits + 1, items: x.items + y.items,
+        found[g] = { ...x, ms: Math.max(ms, x.ms, y.ms), splits: x.splits + y.splits + 1, items: x.items + y.items,
           outcomes: x.outcomes.map((n, k) => n + y.outcomes[k]), best: x.best.map((n, k) => Math.max(n, y.best[k])) };
       } else if (found[g].left) throw new Error(`${found[g].left} programs unfinished at ${first}`);
       else found[g].splits = 0;
