@@ -63,6 +63,14 @@ export function createWinnerGroups(winnersByLength = {}) {
     /** The groups to list, in ID order. Groups are noted in ID order. */
     groups: () => [...new Map(best.flatMap(({ groups }) => groups).map(group => [group.first, group])).values()]
       .sort((a, b) => a.first < b.first ? -1 : 1),
+    /** Throws unless every score the search counted was found again and listed. */
+    checkListed(listedByLength) {
+      for (const [index, { score, groups }] of best.entries()) {
+        const bucket = listedByLength[String(index + 1)];
+        if (groups.length > 0 && (bucket?.bestScore !== BigInt(score) || !bucket.winners.length))
+          throw new Error(`WebGPU counted a best score of ${score} at length ${index + 1} but could not list its program`);
+      }
+    },
     /** Whether a batch holds a program with a final best score. */
     hasWinner: bestByLength => best.some(({ score, groups }, index) => groups.length > 0 && bestByLength[index] === score),
   };

@@ -197,6 +197,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   let gpuNeighbourCandidates = 0;
   let gpuNeighbourProblem = null;
   let gpuWinnerGroups = 0;
+  let gpuWinnerListMs = 0;
   let gpuFallbackCandidates = 0;
   let gpuFirstPassMs = 0;
   let gpuSecondPassMs = 0;
@@ -561,11 +562,14 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
       }
       // The neighbour search only counts, so run the groups that hold winners one by one
       // to list them. Winners are listed in ID order, so this comes before the rest.
+      const listingStarted = performance.now();
       for (const { first, blocks } of winnerGroups.groups()) {
         const listed = await searchEach(first, first + BigInt(blocks * NEIGHBOUR_BLOCK_SIZE), winnerGroups);
         if (listed.stop) return { [listed.stop]: true };
         gpuWinnerGroups++;
       }
+      winnerGroups.checkListed(totals.winnersByLength);
+      gpuWinnerListMs = performance.now() - listingStarted;
     }
     const rest = await searchEach(at, end);
     if (rest.stop) return { [rest.stop]: true };
@@ -575,7 +579,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
     const gpuTimestampProfile = await readGpuTimestampProfile();
     return { ...(await makeUnitResponse(assignment, totals, "webgpu")), gpuCandidates, gpuFallbackCandidates,
-      gpuNeighbourCandidates, gpuNeighbourProblem, gpuWinnerGroups,
+      gpuNeighbourCandidates, gpuNeighbourProblem, gpuWinnerGroups, gpuWinnerListMs,
       gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs,
       gpuTimestampProfile,
       benchmarkElapsedSeconds: elapsedSeconds, benchmarkCandidateCount: Number(total),

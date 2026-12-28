@@ -5,8 +5,11 @@ states, and a browser correctness harness. The
 single-candidate CPU path runs the resumable C++ core compiled to WASM in a
 dedicated Web Worker. Campaign work is always length 16, and an assigned range
 runs either on the C++ range search the native app uses (`RangeSearch`, driven
-by `assigned-cpu-search.js`) or on the one WebGPU kernel,
-`solver-search-wide-tiled.wgsl`, which handles split 64-bit candidate IDs.
+by `assigned-cpu-search.js`) or on WebGPU. There, `solver-search-neighbours.wgsl`
+counts whole blocks of 2^20 neighbouring programs together, driven by
+`neighbour-gpu-search.js`. `solver-search-wide-tiled.wgsl` runs programs one by one:
+it lists winners, handles partial blocks, and takes over if the first search cannot
+be used. See [proposal 055](../../ai-planning/055-neighbour-search-on-webgpu.md).
 The device check and speed test run the same length-16 assigned-range code as a
 real run on both CPU and GPU, so their rates predict real run times.
 Length-16 range workers publish batch progress and send ten-second heartbeat

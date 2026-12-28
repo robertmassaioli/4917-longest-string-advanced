@@ -71,4 +71,9 @@ test('only groups that hold a final best score are run again', () => {
   winners.note(group(5, { 16: 121, 15: 61, 12: 41 }));
   assert.deepEqual(winners.groups().map(({ first }) => Number((first - 0xdeadbee100000000n) / BLOCK)), [5]);
   assert.deepEqual(createWinnerGroups().groups(), []);
+  const listed = { 12: { bestScore: 41n, winners: [{ id: '1' }] }, 15: { bestScore: 61n, winners: [{ id: '2' }] },
+    16: { bestScore: 121n, winners: [{ id: '3' }] } };
+  winners.checkListed(listed);
+  assert.throws(() => winners.checkListed({ ...listed, 16: { bestScore: 120n, winners: [{ id: '3' }] } }), /could not list/);
+  assert.throws(() => winners.checkListed({ ...listed, 15: { bestScore: null, winners: [] } }), /could not list/);
 });

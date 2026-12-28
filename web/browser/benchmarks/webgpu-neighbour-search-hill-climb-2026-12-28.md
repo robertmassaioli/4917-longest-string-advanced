@@ -15,8 +15,9 @@ Baseline `e469c15`, branch `hill-climb/20261228-webgpu-neighbour-search`. All ca
 
 ## Result
 
-**The idea pays off: about 3.2x the current shader.** The target of 2x is met. This is an experiment; the product's
-search is unchanged.
+**The idea pays off: about 3.2x the current shader.** The target of 2x is met. This report covers
+the experiment. The version volunteers run, and its own figures, are in
+[proposal 055](../../../ai-planning/055-neighbour-search-on-webgpu.md).
 
 | Test | Today | Tree search | Gain | Totals and best scores |
 |---|---:|---:|---:|---|
@@ -104,9 +105,8 @@ check caught it and those figures were discarded.
 
 ## Reproducing
 
-From `web/browser/experiments/neighbour-search`, with Playwright installed and `web/browser/wasm` built:
+The experiment's own code, including rejected variants, is at commits `1564eb1` and `85e23a3`. `evaluate.mjs` now
+compares the product's search with and without this one:
 
-    node evaluate.mjs --set=final --places=64 --repeats=2
-    node full-range.mjs ac4dfb4
-
-Rejected shader variants are in `variants.mjs` at commit `1564eb1`.
+    node experiments/neighbour-search/evaluate.mjs --blocks=512
+    node experiments/neighbour-search/evaluate.mjs --range=ac4dfb4

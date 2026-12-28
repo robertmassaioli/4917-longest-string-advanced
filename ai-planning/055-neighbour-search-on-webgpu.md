@@ -4,7 +4,7 @@
 
 None currently identified. The choices are under "Decisions", with their reasons.
 
-**Status:** Being implemented on `hill-climb/20261228-webgpu-neighbour-search`.
+**Status:** Implemented on `hill-climb/20261228-webgpu-neighbour-search`; not yet on `main`.
 
 **Created:** 2026-12-28
 
@@ -26,24 +26,28 @@ The experiment is described in
 3. One that runs out of steps waits in a second queue, so long programs are grouped
    with each other instead of holding up short ones.
 4. The CPU search's "never halts" proof removes many loops without running them.
-5. Each job returns counts and the best score for each program length. Only a group that
-   could change the winner list is searched again, by today's shader, to list winners.
+5. Each job returns counts and the best score for each program length. At the end, the
+   groups that hold a final best score are searched again by the older shader, which
+   lists the winners. If it cannot find one that was counted, the range fails.
 
 ## Decisions
 
-- **Today's shader stays.** It handles blocks that are not whole, lists winners, and
+- **The older shader stays.** It handles blocks that are not whole, lists winners, and
   takes over if the new search cannot be used.
 - **Every run checks the new search first.** The first whole block is searched both
-  ways. If the counts or best scores differ, that run uses today's shader throughout.
+  ways. If the counts or best scores differ, that run uses the older shader throughout.
   This guards against GPUs and drivers nobody here can test.
-- **Job size follows the device.** Jobs start at one block, the most today's search
+- **Job size follows the device.** Jobs start at one block, the most the older search
   sends, and grow to 32 blocks while they stay short. A slow job makes the next smaller.
 - **Limited memory.** If the full queues cannot be created, small ones for one block at
-  a time are tried, then today's search.
+  a time are tried, then the older search.
 - **A full queue is not an error.** The group is split in half and searched again. One
   block always fits.
 - **Saved speed tests are ignored once,** because GPU speeds have changed. The five test
-  places are checked against random ones again.
+  places stay: they are within 1.2% of the average of 160 random places for WebGPU, one
+  WASM worker and eight.
+- **Winners are listed once, at the end.** Listing them as soon as a group might hold one
+  repeated many early groups for winners that were soon beaten.
 
 ## Checks
 
@@ -53,7 +57,32 @@ The experiment is described in
 - The 64 places the experiment kept for its final test.
 - One range through the built service in a browser.
 
+## Measurements
+
+Through the real worker on Robert's Mac (M4 Pro, 20 GPU cores). Every total and winner
+matched the older search or the known answer.
+
+| Test | Older search | Now |
+|---|---:|---:|
+| Complete range `ac4dfb4` | 220.6 s | 66.4 s (3.3x) |
+| Average of 160 random places | 230M programs/s | 691M programs/s (3.0x) |
+| Complete range `18ae41f`, 268 million ties | not run | 219 s |
+| Complete range `6daeed6`, a slow place | not run | 181 s |
+| Complete range `d16ff38`, a slow place | not run | 315 s |
+
+- **Short searches gain less.** Setting up, starting with small jobs and listing winners
+  cost about the same however long the search is. Over the 64 places, 128 blocks (0.2% of
+  a range) ran 1.43x faster and 512 blocks 1.92x, and a few were slower than before.
+- **Listing winners** took 5% of the two slow complete ranges, where ties were spread
+  over the most groups.
+- **Memory:** queues take 128 MB, or 34 MB if that is refused. The older search's 28 MB
+  or so is still needed as well.
+- **Job length:** most jobs take under 100 ms. The longest gap between updates was 423 ms.
+
 ## Not covered
+
+- A range whose final ties are spread over nearly every group would be searched almost
+  twice, and could be slower than before. None was seen in the ranges tried.
 
 - Metal and the CPU searches do not change.
 - Only this Mac's GPU can be tested.
