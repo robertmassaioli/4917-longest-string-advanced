@@ -33,13 +33,9 @@ export async function createTreeSearch(device, code, { blocksPerGroup = 1, group
     waves: [0, 1].map(n => device.createBindGroup({ layout: queues, entries: [entry(0, forks[n]), entry(1, pending[n]),
       entry(2, forks[1 - n]), entry(3, pending[1 - n]), entry(4, queued), entry(5, info), entry(6, summary, g * 256, SUMMARY_WORDS * 4)] })),
   }));
-  /** Searches `count` groups of blocks from `start`, and returns each group's totals. */
-  return async function search(start, count = groups) {
-    const words = new Uint32Array(64 * count);
-    for (let g = 0; g < count; g++) {
-      const first = start + BigInt(g * blocksPerGroup) * BLOCK;
-      words.set([Number(first & 0xffffffffn), Number(first >> 32n), blocksPerGroup, 0], g * 64);
-    }
+  async function run(parts) {
+    const count = parts.length, words = new Uint32Array(64 * count);
+    parts.forEach(({ first, roots }, g) => words.set([Number(first & 0xffffffffn), Number(first >> 32n), roots, 0], g * 64));
     device.queue.writeBuffer(blocks, 0, words);
     const encoder = device.createCommandEncoder();
     encoder.clearBuffer(summary);
@@ -65,7 +61,25 @@ export async function createTreeSearch(device, code, { blocksPerGroup = 1, group
     return Array.from({ length: count }, (_, g) => ({ outcomes: Array.from(out.subarray(g * 64, g * 64 + 4)),
       best: Array.from(out.subarray(g * 64 + 4, g * 64 + 20)), left: out[g * 64 + 20], overflow: out[g * 64 + 21],
       waves: out[g * 64 + 22], items: out[g * 64 + 23], forks: out[g * 64 + 24], pending: out[g * 64 + 25] }));
-  };
+  }
+  // One block always fits the queues, so splitting an overflowing group always ends.
+  async function exact(parts) {
+    const found = await run(parts);
+    for (const [g, { first, roots }] of parts.entries()) {
+      if (found[g].overflow) {
+        if (roots === 1 || groups < 2) throw new Error(`the queues are too small at ${first}`);
+        const half = roots >> 1;
+        const [x, y] = await exact([{ first, roots: half }, { first: first + BigInt(half) * BLOCK, roots: roots - half }]);
+        found[g] = { ...x, splits: x.splits + y.splits + 1, items: x.items + y.items,
+          outcomes: x.outcomes.map((n, k) => n + y.outcomes[k]), best: x.best.map((n, k) => Math.max(n, y.best[k])) };
+      } else if (found[g].left) throw new Error(`${found[g].left} programs unfinished at ${first}`);
+      else found[g].splits = 0;
+    }
+    return found;
+  }
+  /** Searches `count` groups of blocks from `start`, and returns each group's totals. */
+  return (start, count = groups) => exact(Array.from({ length: count }, (_, g) =>
+    ({ first: start + BigInt(g * blocksPerGroup) * BLOCK, roots: blocksPerGroup })));
 }
 
 /** The current shader, one batch per submission with its summaries read back, as the product runs it. */

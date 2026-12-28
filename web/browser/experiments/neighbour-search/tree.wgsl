@@ -11,8 +11,8 @@
 //         no 8, B or C among the decided starting cells (29)
 override PROOF: bool = true;
 // Repeat the proof when a program runs out of steps.
-override PROOF_AGAIN: bool = false;
-override FIRST_LIMIT: u32 = 32u;
+override PROOF_AGAIN: bool = true;
+override FIRST_LIMIT: u32 = 64u; // must be even: two steps are run per pass
 override FORK_CAPACITY: u32 = 65536u;
 override PENDING_CAPACITY: u32 = 1048576u;
 const GROUP = 256u;
@@ -110,6 +110,7 @@ fn prepare() {
   if (forks > FORK_CAPACITY || pending > PENDING_CAPACITY) { info_out.overflow = 1u; }
   info_out.forks = min(forks, FORK_CAPACITY);
   info_out.pending = min(pending, PENDING_CAPACITY);
+  if (info_out.overflow != 0u) { info_out.forks = 0u; info_out.pending = 0u; } // the caller will split this group
   let items = info_out.forks * 16u + info_out.pending;
   if (items != 0u) { info_out.wave += 1u; }
   dispatch[0] = (items + GROUP - 1u) / GROUP;
@@ -136,7 +137,7 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
     if (is_child) { item = forks_in[index >> 4u]; }
     else {
       item = pending_in[index - children];
-      limit = FIRST_LIMIT << min(info.wave - 1u, 20u);
+      limit = FIRST_LIMIT << min((info.wave - 1u) * 2u, 20u);
     }
     var lo = item.x;
     var hi = item.y;
@@ -169,6 +170,7 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
     var steps = 0u;
     loop {
       if (end != 4u) { break; }
+{
       if (steps == limit) { end = 3u; break; }
       steps += 1u;
       let op = cell(lo, hi, pc);
@@ -176,15 +178,8 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
       let before = pc;
       let operand = (pc + 1u) & 15u;
       if (op < 8u) {
-        switch op {
-          case 1u: { r0 = (r0 + r1) & 15u; }
-          case 2u: { r0 = (r0 - r1) & 15u; }
-          case 3u: { r0 = (r0 + 1u) & 15u; }
-          case 4u: { r1 = (r1 + 1u) & 15u; }
-          case 5u: { r0 = (r0 + 15u) & 15u; }
-          case 6u: { r1 = (r1 + 15u) & 15u; }
-          default: {}
-        }
+        r0 = (r0 + select(0u, r1, op == 1u) + select(0u, 16u - r1, op == 2u) + select(0u, 1u, op == 3u) + select(0u, 15u, op == 5u)) & 15u;
+        r1 = (r1 + select(0u, 1u, op == 4u) + select(0u, 15u, op == 6u)) & 15u;
         pc = operand;
       } else {
         let x = cell(lo, hi, operand);
@@ -216,6 +211,48 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
         visits += 1u;
         if (visits == power) { c = b; b = a; a = now; power *= 2u; visits = 0u; }
       }
+}
+{
+      steps += 1u;
+      let op = cell(lo, hi, pc);
+      if (op == 0u) { end = select(2u, 0u, ((known >> pc) & 1u) != 0u); break; }
+      let before = pc;
+      let operand = (pc + 1u) & 15u;
+      if (op < 8u) {
+        r0 = (r0 + select(0u, r1, op == 1u) + select(0u, 16u - r1, op == 2u) + select(0u, 1u, op == 3u) + select(0u, 15u, op == 5u)) & 15u;
+        r1 = (r1 + select(0u, 1u, op == 4u) + select(0u, 15u, op == 6u)) & 15u;
+        pc = operand;
+      } else {
+        let x = cell(lo, hi, operand);
+        if (x == 0u && ((known >> operand) & 1u) == 0u) { end = 2u; break; }
+        let after = (pc + 2u) & 15u;
+        pc = after;
+        switch op {
+          case 8u: { output += select(2u, 1u, x < 10u); }
+          case 9u, 10u: {
+            let v = cell(lo, hi, x);
+            if (v == 0u && ((known >> x) & 1u) == 0u) { pc = before; end = 2u; }
+            else if (op == 9u) { r0 = v; } else { r1 = v; }
+          }
+          case 11u, 12u: {
+            let shift = (x & 7u) * 4u;
+            let value = select(r1, r0, op == 11u) << shift;
+            if (x < 8u) { lo = (lo & ~(15u << shift)) | value; } else { hi = (hi & ~(15u << shift)) | value; }
+            known |= 1u << x;
+          }
+          case 13u: { pc = x; }
+          case 14u: { pc = select(after, x, r0 == 0u); }
+          default: { pc = select(after, x, r0 != 0u); }
+        }
+        if (end == 2u) { break; }
+      }
+      if (pc <= before) {
+        let now = vec4<u32>(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc);
+        if (all(now == a) || all(now == b) || all(now == c)) { end = 1u; break; }
+        visits += 1u;
+        if (visits == power) { c = b; b = a; a = now; power *= 2u; visits = 0u; }
+      }
+}
     }
     if (end >= 2u) {
       let saved = vec4<u32>(lo, hi, known | (ends << 16u),
