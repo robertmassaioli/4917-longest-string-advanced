@@ -12,8 +12,9 @@ None currently identified. The choices are under "Decisions", with their reasons
 
 The native client's Metal search now uses the idea from proposals 052 and 055: the
 beginning that neighbouring programs share runs once. Over 64 fresh random places it is
-5.9 times faster than what the client did before, with identical results. A complete
-range takes 40 to 93 seconds on Robert's Mac, less than WebGPU needs.
+5.9 times faster than what the client did before, with identical results. The three
+complete ranges tried took 40, 93 and 127 seconds on Robert's Mac, each less than WebGPU
+needed. Slower ranges exist.
 
 The experiments are in
 `c-impl/benchmarks/metal-neighbour-search-hill-climb-2026-12-29.md`.
@@ -30,6 +31,8 @@ The experiments are in
 
 ## Decisions
 
+- **Very high scores go to the older search.** A waiting program's score is saved in 19
+  bits, so a group with a score of 524,287 or more is searched one program at a time.
 - **The older Metal search stays.** It handles partial blocks, checks the first whole
   block, and takes over if the new search is refused, fails or disagrees.
 - **The client asks for up to 32 blocks at a time.** It asked for a quarter of one block
@@ -49,6 +52,10 @@ The experiments are in
 program alone: partial blocks, an ID that crosses 2^32, saving and restoring in the
 middle of a block, ties, prefixes ending in zeros, both queue sizes, queues and winner
 lists that overflow, and queues that the GPU refuses.
+
+Very high scores were checked separately: with the limit lowered to 63 in a scratch copy,
+the older search took over most of the work at eight places and every result matched.
+The CPU search is as fast as before its winner code was shared.
 
 GitHub runs this test only if its Mac offers a Metal GPU; otherwise the test skips itself.
 

@@ -70,7 +70,7 @@ other two ranges were only searched the new way, though their totals add up.
 | Complete range `ac4dfb4` | 220.6 s | 66.4 s (3.3x) |
 | Complete range `6daeed6`, a slow place | 777.9 s | 178.5 s (4.4x) |
 | Average of 160 random places, 2 seconds each | 230M programs/s | 691M programs/s (3.0x) |
-| Complete range `18ae41f`, 268 million ties | not run | 219 s |
+| Complete range `18ae41f`, 268 million ties at first, later beaten | not run | 219 s |
 | Complete range `d16ff38`, a slow place | not run | 315 s |
 
 - **The 160-place average** leaves out setting up and listing winners. The 230M is from the
