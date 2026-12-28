@@ -72,8 +72,8 @@ void checkNeighbourSearch() {
     // Queues, then winner lists, that are too small for a whole group.
     options.queues = {16, 1U << 16U, 1U << 18U, 1U << 18U};
     compare({0x6daeed6U, 0, 40 * block}, options, 40 * block);
-    options.queues = {16, 1U << 20U, 3U << 20U, 64};
-    compare({0xac4dfb0U, 0, 8 * block}, options, 8 * block);
+    options.queues = {16, 1U << 20U, 3U << 20U, 2};
+    compare({0x18ae41fU, 0, 24 * block}, options, 24 * block);
     // Too small for even one block, so the older search does all the work.
     options.queues = {4, 16, 16, 16};
     compare({0xac4dfb4U, 0, 3 * block}, options, 0);

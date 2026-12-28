@@ -5,7 +5,7 @@
 None currently identified. The choices made while building this are listed under
 "Decisions", with their reasons.
 
-**Status:** Implemented on `claude/faster-cpu-search`; not yet on `main`.
+**Status:** Implemented and on `main`.
 
 **Created:** 2026-12-27
 

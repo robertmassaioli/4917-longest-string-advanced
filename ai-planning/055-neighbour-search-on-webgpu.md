@@ -4,7 +4,7 @@
 
 None currently identified. The choices are under "Decisions", with their reasons.
 
-**Status:** Implemented on `hill-climb/20261228-webgpu-neighbour-search`; not yet on `main`.
+**Status:** Implemented and on `main`.
 
 **Created:** 2026-12-28
 

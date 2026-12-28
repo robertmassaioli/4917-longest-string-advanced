@@ -74,8 +74,11 @@ int main(int argc, char **argv) {
             if (starts.size() == 1) {
                 const auto &p = now.progress;
                 std::printf("halted %llu cycled %llu pruned %llu errors %llu\n", p.outcomes.halted, p.outcomes.cycled, p.outcomes.pruned, p.outcomes.errors);
-                for (int n = 1; n <= 16; ++n) if (p.winnersByLength[n].tiedPrograms)
-                    std::printf("  length %d: %llu, %llu tied, first %016llx\n", n, p.winnersByLength[n].bestScore, p.winnersByLength[n].tiedPrograms, p.winnersByLength[n].candidateIds[0]);
+                for (int n = 1; n <= 16; ++n) if (const auto &w = p.winnersByLength[n]; w.tiedPrograms) {
+                    uint64_t sum = 0;
+                    for (uint64_t id : w.candidateIds) sum += id;
+                    std::printf("  length %d: %llu, %llu tied, %zu listed, ID sum %llu\n", n, w.bestScore, w.tiedPrograms, w.candidateIds.size(), sum);
+                }
             }
         }
     double totalBefore = 0, totalAfter = 0;

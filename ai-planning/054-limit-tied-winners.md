@@ -4,7 +4,7 @@
 
 None currently identified.
 
-**Status:** Implemented on `claude/faster-cpu-search`; not yet on `main`.
+**Status:** Implemented and on `main`.
 
 **Created:** 2026-12-27
 
