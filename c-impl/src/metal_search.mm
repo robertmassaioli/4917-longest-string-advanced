@@ -5,6 +5,10 @@
 #include "4917/metal_range_search.hpp"
 #include "candidate_range.hpp"
 #include "machine_internal.hpp"
+#ifdef I4917_METAL_BACKEND_LIBRARY
+#include "family_counter.hpp"
+#include "metal_neighbour_search.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -1291,8 +1295,13 @@ struct MetalRangeSearch::Impl {
     id<MTLComputePipelineState> pipeline = nil;
     ::BatchSlot slot;
     std::string deviceName;
+    std::unique_ptr<i4917_detail::MetalNeighbourSearch> neighbours;
+    std::string neighbourProblem;
+    uint64_t neighbourCandidates = 0;
+    uint32_t jobBlocks = 1;
+    bool checked = false;
 
-    explicit Impl(CandidateRange range) {
+    Impl(CandidateRange range, const MetalSearchOptions &options) {
         RangeSearch validation(range);
         progress = validation.progress();
         device = MTLCreateSystemDefaultDevice();
@@ -1308,6 +1317,9 @@ struct MetalRangeSearch::Impl {
         queue = [device newCommandQueue];
         if (queue == nil) throw std::runtime_error("could not create Metal command queue");
         if (!initialize_slot(device, slot, 0U)) throw std::runtime_error("could not allocate Metal range buffers");
+        if (!options.searchNeighbours) return;
+        try { neighbours = std::make_unique<i4917_detail::MetalNeighbourSearch>(device, options); }
+        catch (const std::exception &problem) { neighbourProblem = problem.what(); }
     }
 
     ~Impl() {
@@ -1320,10 +1332,115 @@ struct MetalRangeSearch::Impl {
 
     void advance(uint64_t budget) {
         if (budget == 0 || progress.complete) return;
-        const uint64_t remaining = progress.range.suffixCount - progress.completedCandidates;
-        const uint32_t count = static_cast<uint32_t>(std::min<uint64_t>({budget, remaining, kChunkSize}));
-        const uint64_t base = (static_cast<uint64_t>(progress.range.prefix) << 36U) +
-            progress.range.suffixStart + progress.completedCandidates;
+        using i4917_detail::kNeighbourBlockSize;
+        const uint64_t suffix = progress.range.suffixStart + progress.completedCandidates;
+        const uint64_t left = std::min(budget, progress.range.suffixCount - progress.completedCandidates);
+        const uint64_t toBoundary = kNeighbourBlockSize - suffix % kNeighbourBlockSize;
+        if (!neighbours || toBoundary != kNeighbourBlockSize || left < kNeighbourBlockSize) {
+            // Stop at the next whole block, so that the neighbour search can take over.
+            searchEach(progress, std::min<uint64_t>({left, toBoundary, kChunkSize}));
+        } else if (!checked) {
+            checkNeighbours();
+        } else {
+            const auto began = std::chrono::steady_clock::now();
+            const auto blocks = static_cast<uint32_t>(std::min<uint64_t>(left / kNeighbourBlockSize, jobBlocks));
+            std::vector<i4917_detail::MetalNeighbourSearch::Group> groups;
+            for (uint32_t done = 0; done < blocks;) {
+                const uint32_t size = std::min(blocks - done, neighbours->groupBlocks());
+                groups.push_back(group(id(suffix + done * kNeighbourBlockSize), size));
+                done += size;
+            }
+            searchGroups(progress, groups);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+            // Short jobs keep the computer responsive, whatever the GPU's speed.
+            if (ms > kTargetJobMs) jobBlocks = std::max(1U, static_cast<uint32_t>(blocks * kTargetJobMs / ms));
+            else if (ms < kTargetJobMs / 2 && blocks == jobBlocks && neighbours)
+                jobBlocks = std::min(neighbours->maxJobBlocks(), jobBlocks * 2);
+        }
+        progress.complete = progress.completedCandidates == progress.range.suffixCount;
+    }
+
+private:
+    static constexpr double kTargetJobMs = 100;
+    i4917_detail::FamilyCounter counter;
+
+    uint64_t id(uint64_t suffix) const { return (static_cast<uint64_t>(progress.range.prefix) << 36U) + suffix; }
+
+    static i4917_detail::MetalNeighbourSearch::Group group(uint64_t first, uint32_t blocks) {
+        i4917_detail::MetalNeighbourSearch::Group made;
+        made.first = first;
+        made.blocks = blocks;
+        return made;
+    }
+
+    // The first whole block is searched both ways, because GPUs and drivers that nobody
+    // here can test might run the neighbour search wrongly.
+    void checkNeighbours() {
+        checked = true;
+        RangeProgress each = progress, together = progress;
+        searchEach(each, i4917_detail::kNeighbourBlockSize);
+        std::vector groups{group(id(progress.range.suffixStart + progress.completedCandidates), 1)};
+        searchGroups(together, groups);
+        bool same = each.outcomes.halted == together.outcomes.halted && each.outcomes.cycled == together.outcomes.cycled &&
+            each.outcomes.pruned == together.outcomes.pruned && each.outcomes.errors == together.outcomes.errors;
+        // Only the prefix with zeros after it is shorter than seven cells. It is recorded
+        // whatever its score, which the neighbour search does not do.
+        for (uint32_t length = 7; length <= 16; ++length) {
+            const WinnerBucket &a = each.winnersByLength[length], &b = together.winnersByLength[length];
+            same = same && a.bestScore == b.bestScore && a.tiedPrograms == b.tiedPrograms && a.candidateIds == b.candidateIds;
+        }
+        progress = std::move(each);
+        if (!same) giveUp("the neighbour search disagreed with the older one");
+    }
+
+    void giveUp(const std::string &problem) {
+        neighbourProblem = problem;
+        neighbours.reset();
+    }
+
+    // Searches groups in ID order, halving any that need more room than there is.
+    void searchGroups(RangeProgress &into, std::vector<i4917_detail::MetalNeighbourSearch::Group> &groups) {
+        using i4917_detail::kNeighbourBlockSize;
+        if (neighbours) {
+            std::array<uint64_t, 17> best{};
+            for (uint32_t length = 1; length <= 16; ++length) best[length] = into.winnersByLength[length].bestScore;
+            try { neighbours->run(queue, groups, best); }
+            catch (const std::exception &problem) { giveUp(problem.what()); }
+        }
+        for (const auto &found : groups) {
+            const uint64_t count = found.blocks * kNeighbourBlockSize;
+            if (found.usable) {
+                into.outcomes.pruned += found.outcomes[0];
+                into.outcomes.halted += found.outcomes[1];
+                into.outcomes.cycled += found.outcomes[2];
+                into.outcomes.errors += found.outcomes[3];
+                counter.start(into);
+                for (const auto &record : found.records) {
+                    const uint64_t first = found.first + (record.start >> 25U) * kNeighbourBlockSize;
+                    const uint64_t cells = static_cast<uint64_t>(record.start & 0xfffffU) << 44U;
+                    counter.winners(i4917_detail::reverse_cells(first) | cells,
+                                    static_cast<uint16_t>(0x7ffU | (record.start >> 20U & 31U) << 11U), record.output);
+                }
+                counter.finish_block();
+                into.completedCandidates += count;
+                neighbourCandidates += count;
+            } else if (found.overflowed && found.blocks > 1) {
+                const uint32_t half = found.blocks / 2;
+                for (const auto &part : {group(found.first, half),
+                                         group(found.first + half * kNeighbourBlockSize, found.blocks - half)}) {
+                    std::vector single{part};
+                    searchGroups(into, single);
+                }
+            } else {
+                for (uint32_t block = 0; block < found.blocks; ++block) searchEach(into, kNeighbourBlockSize);
+            }
+        }
+    }
+
+    // Runs up to one chunk of programs one by one.
+    void searchEach(RangeProgress &into, uint64_t programs) {
+        const auto count = static_cast<uint32_t>(programs);
+        const uint64_t base = id(into.range.suffixStart + into.completedCandidates);
         if (!submit_slot(queue, pipeline, slot, base, count, 16, 0U, 0U, false, true) || !wait_slot(slot))
             throw std::runtime_error("Metal range dispatch failed");
 
@@ -1333,19 +1450,18 @@ struct MetalRangeSearch::Impl {
             uint32_t termination = results[i].status;
             uint64_t outputCharacters = results[i].output_characters;
             if (termination == kStaticallyPruned) {
-                ++progress.outcomes.pruned;
+                ++into.outcomes.pruned;
                 continue;
             }
             if (termination == kHalted) {
-                ++progress.outcomes.halted;
+                ++into.outcomes.halted;
                 const uint32_t length = i4917_detail::effective_length(candidateId);
                 if (!i4917_detail::records_winner(length, outputCharacters)) continue;
-                progress.winnersByLength[length].add(outputCharacters, candidateId);
-            } else if (termination == kCycled) ++progress.outcomes.cycled;
-            else ++progress.outcomes.errors;
+                into.winnersByLength[length].add(outputCharacters, candidateId);
+            } else if (termination == kCycled) ++into.outcomes.cycled;
+            else ++into.outcomes.errors;
         }
-        progress.completedCandidates += count;
-        progress.complete = progress.completedCandidates == progress.range.suffixCount;
+        into.completedCandidates += count;
     }
 };
 
@@ -1353,15 +1469,16 @@ MetalRangeSearch::MetalRangeSearch(std::unique_ptr<Impl> implementation)
     : implementation_(std::move(implementation)) {}
 MetalRangeSearch::~MetalRangeSearch() = default;
 
-std::unique_ptr<MetalRangeSearch> MetalRangeSearch::create(CandidateRange range) {
-    try { return std::unique_ptr<MetalRangeSearch>(new MetalRangeSearch(std::make_unique<Impl>(range))); }
+std::unique_ptr<MetalRangeSearch> MetalRangeSearch::create(CandidateRange range, const MetalSearchOptions &options) {
+    try { return std::unique_ptr<MetalRangeSearch>(new MetalRangeSearch(std::make_unique<Impl>(range, options))); }
     catch (const std::exception &) { return {}; }
 }
 
-std::unique_ptr<MetalRangeSearch> MetalRangeSearch::restore(const std::vector<uint8_t> &checkpoint) {
+std::unique_ptr<MetalRangeSearch> MetalRangeSearch::restore(const std::vector<uint8_t> &checkpoint,
+                                                            const MetalSearchOptions &options) {
     try {
         RangeSearch restored = RangeSearch::restore(checkpoint);
-        auto instance = create(restored.progress().range);
+        auto instance = create(restored.progress().range, options);
         if (!instance) return {};
         instance->implementation_->progress = restored.progress();
         return instance;
@@ -1370,6 +1487,8 @@ std::unique_ptr<MetalRangeSearch> MetalRangeSearch::restore(const std::vector<ui
 
 const RangeProgress &MetalRangeSearch::progress() const noexcept { return implementation_->progress; }
 std::string MetalRangeSearch::deviceName() const { return implementation_->deviceName; }
+uint64_t MetalRangeSearch::neighbourCandidates() const noexcept { return implementation_->neighbourCandidates; }
+const std::string &MetalRangeSearch::neighbourProblem() const noexcept { return implementation_->neighbourProblem; }
 void MetalRangeSearch::advance(uint64_t budget) { implementation_->advance(budget); }
 std::vector<uint8_t> MetalRangeSearch::checkpoint() const {
     return RangeSearch::fromProgress(implementation_->progress).checkpoint();

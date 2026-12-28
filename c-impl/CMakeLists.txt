@@ -108,7 +108,7 @@ if(APPLE AND (I4917_BUILD_CLI OR I4917_BUILD_NATIVE_METAL_BACKEND))
     endif()
   endif()
   if(I4917_BUILD_NATIVE_METAL_BACKEND)
-    add_library(4917-metal-backend STATIC src/metal_search.mm)
+    add_library(4917-metal-backend STATIC src/metal_search.mm src/metal_neighbour_search.mm)
     target_include_directories(4917-metal-backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(4917-metal-backend PUBLIC 4917_core
       "-framework Foundation" "-framework Metal")
