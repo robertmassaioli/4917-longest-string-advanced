@@ -1,6 +1,7 @@
 #include "metal_neighbour_search.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -12,6 +13,12 @@ constexpr uint32_t kWaves = 24;
 // A waiting program keeps its score in 19 bits, so this score or more may be too low.
 constexpr uint32_t kScoreLimit = 0x7ffff;
 constexpr uint32_t kItemBytes = 20;
+
+#ifdef I4917_TIMING
+double gpu_seconds = 0, kernel_seconds = 0;
+int gpu_jobs = 0;
+struct Report { ~Report() { std::printf("gpu %.2f s in %d jobs, waiting to start %.2f s\n", gpu_seconds, gpu_jobs, kernel_seconds); } } report;
+#endif
 
 struct Parameters {
     uint32_t first_lo, first_hi, roots;
@@ -62,6 +69,9 @@ struct Summary {
 
 #ifndef FIRST_LIMIT
 #define FIRST_LIMIT 64u // must be even: two steps are run per pass
+#endif
+#ifndef GROWTH
+#define GROWTH 2u
 #endif
 #ifndef GROUP
 #define GROUP 256u
@@ -143,7 +153,12 @@ kernel void prepare(device atomic_uint *queued [[buffer(4)]], device Info &info 
     info.pending = stop ? 0u : pending;
     const uint items = info.forks * 16u + info.pending;
     if (items != 0u) info.wave += 1u;
+#ifdef REFILL
+    atomic_store_explicit(&queued[2], 0u, memory_order_relaxed);
+    dispatch[0] = (max(min(items, LANES), items / 8u) + GROUP - 1u) / GROUP;
+#else
     dispatch[0] = (items + GROUP - 1u) / GROUP;
+#endif
     dispatch[1] = 1u;
     dispatch[2] = 1u;
     atomic_store_explicit(&queued[0], 0u, memory_order_relaxed);
@@ -156,6 +171,52 @@ kernel void prepare(device atomic_uint *queued [[buffer(4)]], device Info &info 
 
 // Runs one instruction. Sets `end`: 0 halted, 1 loops, 2 needs an undecided cell, 3 out
 // of steps, 4 running. `before` is kept so that an unfinished instruction can start again.
+#ifdef WIDE
+#define CELL(at) (uint(m >> ((at) * 4u)) & 15u)
+#define STEP \
+    { \
+        ++steps; \
+        const uint op = CELL(pc); \
+        if (op == 0u) { end = ((known >> pc) & 1u) != 0u ? 0u : 2u; break; } \
+        const uint before = pc, operand = (pc + 1u) & 15u; \
+        if (op < 8u) { \
+            r0 = (r0 + select(0u, r1, op == 1u) + select(0u, 16u - r1, op == 2u) + select(0u, 1u, op == 3u) + select(0u, 15u, op == 5u)) & 15u; \
+            r1 = (r1 + select(0u, 1u, op == 4u) + select(0u, 15u, op == 6u)) & 15u; \
+            pc = operand; \
+        } else { \
+            const uint x = CELL(operand); \
+            if (x == 0u && ((known >> operand) & 1u) == 0u) { end = 2u; break; } \
+            const uint after = (pc + 2u) & 15u; \
+            pc = after; \
+            switch (op) { \
+            case 8u: output += x < 10u ? 1u : 2u; break; \
+            case 9u: case 10u: { \
+                const uint v = CELL(x); \
+                if (v == 0u && ((known >> x) & 1u) == 0u) { pc = before; end = 2u; } \
+                else if (op == 9u) r0 = v; \
+                else r1 = v; \
+                break; \
+            } \
+            case 11u: case 12u: { \
+                const uint shift = x * 4u; \
+                const ulong value = ulong(op == 11u ? r0 : r1) << shift; \
+                m = (m & ~(15ul << shift)) | value; \
+                known |= 1u << x; \
+                break; \
+            } \
+            case 13u: pc = x; break; \
+            case 14u: pc = r0 == 0u ? x : after; break; \
+            default: pc = r0 != 0u ? x : after; break; \
+            } \
+            if (end == 2u) break; \
+        } \
+        if (pc <= before) { \
+            const uint4 now = uint4(as_type<uint2>(m), known, (r0 << 8u) | (r1 << 4u) | pc); \
+            if (all(now == a) || all(now == b) || all(now == c)) { end = 1u; break; } \
+            if (++visits == power) { c = b; b = a; a = now; power *= 2u; visits = 0u; } \
+        } \
+    }
+#else
 #define STEP \
     { \
         ++steps; \
@@ -199,24 +260,41 @@ kernel void prepare(device atomic_uint *queued [[buffer(4)]], device Info &info 
             if (++visits == power) { c = b; b = a; a = now; power *= 2u; visits = 0u; } \
         } \
     }
+#endif
 
+#ifndef PROOF_WAVES
+#define PROOF_WAVES 99u
+#endif
+#ifdef REFILL
 kernel void wave(device const Item *forks_in [[buffer(0)]], device const Item *pending_in [[buffer(1)]],
                  device Item *forks_out [[buffer(2)]], device Item *pending_out [[buffer(3)]],
                  device atomic_uint *queued [[buffer(4)]], device const Info &info [[buffer(5)]],
                  device Summary &summary [[buffer(6)]], constant Parameters &p [[buffer(7)]],
                  device Record *records [[buffer(8)]], threadgroup atomic_uint *tally [[threadgroup(0)]],
                  uint index [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-    if (lane < 20u) atomic_store_explicit(&tally[lane], 0u, memory_order_relaxed);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint children = info.forks * 16u;
-    if (index < children + info.pending) {
+    const uint children = info.forks * 16u, items = children + info.pending;
+    // `end` is 5 for a lane with nothing to run.
+    uint end = 5u, limit = 0u, lo = 0u, hi = 0u, known = 0u, ends = 0u, r0 = 0u, r1 = 0u, pc = 0u, output = 0u, silent = 0u, start = 0u;
+    uint power = 1u, visits = 0u, steps = 0u, sums[3] = {0u, 0u, 0u};
+    uint4 a = 0u, b = 0u, c = 0u;
+    Item item;
+    bool more = true;
+    while (true) {
+        if (more) {
+            const uint want = end == 5u ? 1u : 0u, total = simd_sum(want), mine = simd_prefix_exclusive_sum(want);
+            uint from = 0u;
+            if (simd_is_first()) from = atomic_fetch_add_explicit(&queued[2], total, memory_order_relaxed);
+            from = simd_broadcast_first(from);
+            more = from + total < items;
+            const uint index = from + mine;
+            if (want != 0u && index < items) {
         const bool is_child = index < children;
-        const Item item = is_child ? forks_in[index >> 4u] : pending_in[index - children];
-        const uint limit = is_child ? FIRST_LIMIT : FIRST_LIMIT << min((info.wave - 1u) * 2u, 20u);
-        uint lo = item.lo, hi = item.hi, known = item.cells & 0xffffu, ends = item.cells >> 16u;
-        uint r0 = item.machine & 15u, r1 = (item.machine >> 4u) & 15u, pc = (item.machine >> 8u) & 15u;
-        uint output = (item.machine >> 12u) & 0x7ffffu, silent = item.machine >> 31u, start = item.start;
-        uint end = 4u;
+        item = is_child ? forks_in[index >> 4u] : pending_in[index - children];
+        limit = is_child ? FIRST_LIMIT : FIRST_LIMIT << min((info.wave - 1u) * GROWTH, 20u);
+        lo = item.lo; hi = item.hi; known = item.cells & 0xffffu; ends = item.cells >> 16u;
+        r0 = item.machine & 15u; r1 = (item.machine >> 4u) & 15u; pc = (item.machine >> 8u) & 15u;
+        output = (item.machine >> 12u) & 0x7ffffu; silent = item.machine >> 31u; start = item.start;
+        end = 4u;
         if (is_child) {
             const uint value = index & 15u, at = needed(lo, hi, known, pc);
             if (at < 8u) lo |= value << (at * 4u); else hi |= value << ((at - 8u) * 4u);
@@ -225,31 +303,61 @@ kernel void wave(device const Item *forks_in [[buffer(0)]], device const Item *p
             if (value == 0u) ends &= ~(1u << at); else ends &= ~((1u << at) - 1u);
             if (is_loud(value)) silent = 0u;
         }
-        if (never_halts(lo, hi, known, pc)) end = 1u;
-        uint4 a = uint4(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc), b = a, c = a;
-        uint power = 1u, visits = 0u, steps = 0u;
+        if ((is_child || info.wave <= PROOF_WAVES) && never_halts(lo, hi, known, pc)) end = 1u;
+                a = uint4(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc); b = a; c = a;
+                power = 1u; visits = 0u; steps = 0u;
+            }
+        }
+        if (simd_sum(end == 5u ? 0u : 1u) == 0u) break;
+        uint tick = 0u;
         while (end == 4u) {
             if (steps == limit) { end = 3u; break; }
+            if ((++tick & 7u) == 0u) {
+                const uint busy = simd_sum(1u);
+                if (more ? busy <= REFILL : busy <= YIELD && steps >= limit >> YIELD_SHIFT) { if (!more) end = 3u; break; }
+            }
             STEP
             STEP
         }
-        if (end >= 2u) {
+#ifdef SIMD_SLOTS
+        uint slot = 0u;
+        for (uint q = 0u; q < 2u; ++q) {
+            const uint want = end == 2u + q ? 1u : 0u, total = simd_sum(want), mine = simd_prefix_exclusive_sum(want);
+            if (total == 0u) continue;
+            uint from = 0u;
+            if (simd_is_first()) from = atomic_fetch_add_explicit(&queued[q], total, memory_order_relaxed);
+            from = simd_broadcast_first(from);
+            if (want != 0u) slot = from + mine;
+        }
+#endif
+#ifdef SIMD_TALLY
+#endif
+        if (end == 2u || end == 3u) {
             const Item saved = {lo, hi, known | (ends << 16u),
                 r0 | (r1 << 4u) | (pc << 8u) | (min(output, 0x7ffffu) << 12u) | (silent << 31u), start};
             const bool fork = end == 2u;
+#ifndef SIMD_SLOTS
             const uint slot = atomic_fetch_add_explicit(&queued[fork ? 0 : 1], 1u, memory_order_relaxed);
+#endif
             if (fork) { if (slot < p.fork_capacity) forks_out[slot] = saved; }
             else if (slot < p.pending_capacity) pending_out[slot] = saved;
-        } else {
+        } else if (end < 2u) {
             // Of an undecided cell's 16 values, 13 do not print or store.
             const uint free = 5u - popcount((start >> 20u) & 31u);
             uint pruned = 0u;
             if (silent != 0u) {
                 pruned = 1u;
                 for (uint i = 0u; i < free; ++i) pruned *= 13u;
+#ifndef SIMD_TALLY
                 atomic_fetch_add_explicit(&tally[0], pruned, memory_order_relaxed);
+#endif
             }
+#ifdef SIMD_TALLY
+            sums[0] += pruned;
+            sums[1u + end] += (1u << (4u * free)) - pruned;
+#else
             atomic_fetch_add_explicit(&tally[1u + end], (1u << (4u * free)) - pruned, memory_order_relaxed);
+#endif
             if (end == 0u && output != 0u) {
                 bool wins = false;
                 for (; ends != 0u; ends &= ends - 1u) {
@@ -264,13 +372,130 @@ kernel void wave(device const Item *forks_in [[buffer(0)]], device const Item *p
                 }
             }
         }
+        if (end < 4u) end = 5u;
     }
+    for (uint i = 0u; i < 3u; ++i) {
+        const uint total = simd_sum(sums[i]);
+        if (total != 0u && simd_is_first()) add(summary.outcomes[i], total);
+    }
+}
+#else
+kernel void wave(device const Item *forks_in [[buffer(0)]], device const Item *pending_in [[buffer(1)]],
+                 device Item *forks_out [[buffer(2)]], device Item *pending_out [[buffer(3)]],
+                 device atomic_uint *queued [[buffer(4)]], device const Info &info [[buffer(5)]],
+                 device Summary &summary [[buffer(6)]], constant Parameters &p [[buffer(7)]],
+                 device Record *records [[buffer(8)]], threadgroup atomic_uint *tally [[threadgroup(0)]],
+                 uint index [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+#ifndef SIMD_TALLY
+    if (lane < 20u) atomic_store_explicit(&tally[lane], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+#endif
+    const uint children = info.forks * 16u;
+    if (index < children + info.pending) {
+        const bool is_child = index < children;
+        const Item item = is_child ? forks_in[index >> 4u] : pending_in[index - children];
+        const uint limit = is_child ? FIRST_LIMIT : FIRST_LIMIT << min((info.wave - 1u) * GROWTH, 20u);
+        uint lo = item.lo, hi = item.hi, known = item.cells & 0xffffu, ends = item.cells >> 16u;
+        uint r0 = item.machine & 15u, r1 = (item.machine >> 4u) & 15u, pc = (item.machine >> 8u) & 15u;
+        uint output = (item.machine >> 12u) & 0x7ffffu, silent = item.machine >> 31u, start = item.start;
+        uint end = 4u;
+        if (is_child) {
+            const uint value = index & 15u, at = needed(lo, hi, known, pc);
+            if (at < 8u) lo |= value << (at * 4u); else hi |= value << ((at - 8u) * 4u);
+            known |= 1u << at;
+            start |= (value << ((at - 11u) * 4u)) | (1u << (at + 9u));
+            if (value == 0u) ends &= ~(1u << at); else ends &= ~((1u << at) - 1u);
+            if (is_loud(value)) silent = 0u;
+        }
+        if ((is_child || info.wave <= PROOF_WAVES) && never_halts(lo, hi, known, pc)) end = 1u;
+        uint4 a = uint4(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc), b = a, c = a;
+        uint power = 1u, visits = 0u, steps = 0u;
+#ifdef WIDE
+        ulong m = as_type<ulong>(uint2(lo, hi));
+#endif
+        while (end == 4u) {
+            if (steps == limit) { end = 3u; break; }
+#ifdef YIELD
+            // Regroup early once most of this SIMD group has finished. The least a program
+            // runs still grows each wave, so every loop is caught in the end.
+            if ((steps & 15u) == 0u && steps >= limit >> YIELD_SHIFT && simd_sum(1u) <= YIELD) { end = 3u; break; }
+#endif
+            STEP
+            STEP
+        }
+#ifdef WIDE
+        lo = as_type<uint2>(m).x; hi = as_type<uint2>(m).y;
+#endif
+#ifdef SIMD_SLOTS
+        uint slot = 0u;
+        for (uint q = 0u; q < 2u; ++q) {
+            const uint want = end == 2u + q ? 1u : 0u, total = simd_sum(want), mine = simd_prefix_exclusive_sum(want);
+            if (total == 0u) continue;
+            uint from = 0u;
+            if (simd_is_first()) from = atomic_fetch_add_explicit(&queued[q], total, memory_order_relaxed);
+            from = simd_broadcast_first(from);
+            if (want != 0u) slot = from + mine;
+        }
+#endif
+#ifdef SIMD_TALLY
+        uint counts[3] = {0u, 0u, 0u};
+#endif
+        if (end >= 2u) {
+            const Item saved = {lo, hi, known | (ends << 16u),
+                r0 | (r1 << 4u) | (pc << 8u) | (min(output, 0x7ffffu) << 12u) | (silent << 31u), start};
+            const bool fork = end == 2u;
+#ifndef SIMD_SLOTS
+            const uint slot = atomic_fetch_add_explicit(&queued[fork ? 0 : 1], 1u, memory_order_relaxed);
+#endif
+            if (fork) { if (slot < p.fork_capacity) forks_out[slot] = saved; }
+            else if (slot < p.pending_capacity) pending_out[slot] = saved;
+        } else {
+            // Of an undecided cell's 16 values, 13 do not print or store.
+            const uint free = 5u - popcount((start >> 20u) & 31u);
+            uint pruned = 0u;
+            if (silent != 0u) {
+                pruned = 1u;
+                for (uint i = 0u; i < free; ++i) pruned *= 13u;
+#ifndef SIMD_TALLY
+                atomic_fetch_add_explicit(&tally[0], pruned, memory_order_relaxed);
+#endif
+            }
+#ifdef SIMD_TALLY
+            counts[0] = pruned;
+            counts[1u + end] = (1u << (4u * free)) - pruned;
+#else
+            atomic_fetch_add_explicit(&tally[1u + end], (1u << (4u * free)) - pruned, memory_order_relaxed);
+#endif
+            if (end == 0u && output != 0u) {
+                bool wins = false;
+                for (; ends != 0u; ends &= ends - 1u) {
+                    const uint length = ctz(ends);
+                    if (output < p.best[length] || output < read(summary.best[length])) continue;
+                    wins = true;
+                    raise(summary.best[length], output);
+                }
+                if (wins) {
+                    const uint slot = atomic_fetch_add_explicit(&summary.records, 1u, memory_order_relaxed);
+                    if (slot < p.record_capacity) records[slot] = {start, output};
+                }
+            }
+        }
+#ifdef SIMD_TALLY
+        for (uint i = 0u; i < 3u; ++i) {
+            const uint total = simd_sum(counts[i]);
+            if (total != 0u && simd_is_first()) add(summary.outcomes[i], total);
+        }
+#endif
+    }
+#ifndef SIMD_TALLY
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (lane < 4u) {
         const uint value = atomic_load_explicit(&tally[lane], memory_order_relaxed);
         if (value != 0u) add(summary.outcomes[lane], value);
     }
+#endif
 }
+#endif
 )METAL";
 }
 
@@ -301,6 +526,7 @@ MetalNeighbourSearch::MetalNeighbourSearch(id<MTLDevice> device, const i4917::Me
             NSMutableDictionary *macros = [NSMutableDictionary dictionary];
             for (const auto &[name, value] : options.shaderMacros)
                 macros[[NSString stringWithUTF8String:name.c_str()]] = [NSString stringWithUTF8String:value.c_str()];
+            if (options.shaderMacros.count("GROUP")) group_ = std::stoul(options.shaderMacros.at("GROUP"));
             compile.preprocessorMacros = macros;
             id<MTLLibrary> library = [[device newLibraryWithSource:shader_source() options:compile error:&error] autorelease];
             if (library == nil) throw std::runtime_error(describe(error, "could not compile the neighbour search"));
@@ -337,7 +563,7 @@ bool MetalNeighbourSearch::allocate(id<MTLDevice> device, uint32_t groupBlocks, 
         forks_[side] = buffer(size_t{forks} * kItemBytes, MTLResourceStorageModePrivate);
         pending_[side] = buffer(size_t{pending} * kItemBytes, MTLResourceStorageModePrivate);
     }
-    queued_ = buffer(8, MTLResourceStorageModePrivate);
+    queued_ = buffer(12, MTLResourceStorageModePrivate);
     info_ = buffer(16, MTLResourceStorageModePrivate);
     dispatch_ = buffer(12, MTLResourceStorageModePrivate);
     for (uint32_t slot = 0; slot < kGroupsPerJob; ++slot) {
@@ -380,7 +606,7 @@ void MetalNeighbourSearch::run(id<MTLCommandQueue> queue, std::vector<Group> &gr
         id<MTLCommandBuffer> command = [queue commandBuffer];
         id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
         [encoder setThreadgroupMemoryLength:80 atIndex:0];
-        const MTLSize one = MTLSizeMake(1, 1, 1), width = MTLSizeMake(256, 1, 1);
+        const MTLSize one = MTLSizeMake(1, 1, 1), width = MTLSizeMake(group_, 1, 1);
         for (size_t slot = 0; slot < groups.size(); ++slot) {
             Parameters parameters{static_cast<uint32_t>(groups[slot].first), static_cast<uint32_t>(groups[slot].first >> 32U),
                                   groups[slot].blocks, forkCapacity_, pendingCapacity_, recordCapacity_, {}};
@@ -418,6 +644,10 @@ void MetalNeighbourSearch::run(id<MTLCommandQueue> queue, std::vector<Group> &gr
         [command waitUntilCompleted];
         if (command.status == MTLCommandBufferStatusError)
             throw std::runtime_error(describe(command.error, "the neighbour search failed on the GPU"));
+#ifdef I4917_TIMING
+        gpu_seconds += command.GPUEndTime - command.GPUStartTime; ++gpu_jobs;
+        kernel_seconds += command.GPUStartTime - command.kernelStartTime;
+#endif
         for (size_t slot = 0; slot < groups.size(); ++slot) {
             Group &group = groups[slot];
             Summary summary;
