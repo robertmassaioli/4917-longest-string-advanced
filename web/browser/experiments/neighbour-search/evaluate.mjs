@@ -39,9 +39,14 @@ try {
     const add = (total, part) => { part.outcomes.forEach((n, i) => total.outcomes[i] += n); part.best.forEach((n, i) => total.best[i] = Math.max(total.best[i], n)); };
     const empty = () => ({ outcomes: [0, 0, 0, 0], best: Array(16).fill(0) });
     const flatSearch = await createFlatSearch(device, await text("/solver-search-wide-tiled.wgsl"), mergeWideGpuTileSummaries);
+    // A variant may replace pieces of the shader; each piece must occur exactly once.
+    const edited = (code, edits = []) => edits.reduce((c, [from, to]) => {
+      if (c.split(from).length !== 2) throw new Error(`edit does not match once: ${from.slice(0, 60)}`);
+      return c.split(from).join(to);
+    }, code);
     const rows = [];
-    for (const [name, v] of chosen) rows.push({ name, times: [], wrong: 0, stuck: 0, items: 0, waves: 0, groupSize: (v.options?.blocksPerGroup ?? 1),
-      groups: v.options?.groups ?? 16, search: await createTreeSearch(device, await text(`/experiments/neighbour-search/${v.shader ?? "tree.wgsl"}`), v.options) });
+    for (const [name, v] of chosen) rows.push({ name, times: [], wrong: 0, stuck: 0, items: 0, waves: 0, forks: 0, pending: 0, groupSize: (v.options?.blocksPerGroup ?? 1),
+      groups: v.options?.groups ?? 16, search: await createTreeSearch(device, edited(await text("/experiments/neighbour-search/tree.wgsl"), v.edits), v.options) });
     const flat = starts.map(() => []);
     for (let r = 0; r < repeats; r++) for (let p = 0; p < starts.length; p++) {
       const start = BigInt(starts[p]);
@@ -54,7 +59,7 @@ try {
         t = performance.now();
         for (let b = 0; b < blocks; b += per)
           for (const g of await row.search(start + BigInt(b) * BLOCK, Math.min(row.groups, Math.ceil((blocks - b) / row.groupSize)))) {
-            add(total, g); row.items += g.items; row.waves = Math.max(row.waves, g.waves);
+            add(total, g); row.items += g.items; for (const k of ["waves", "forks", "pending"]) row[k] = Math.max(row[k], g[k]);
             if (g.left || g.overflow) row.stuck++;
           }
         (row.times[p] ??= []).push(performance.now() - t);
@@ -69,7 +74,7 @@ try {
   for (const row of rows) {
     const mine = row.times.map(median), gains = base.map((b, i) => b / mine[i]).sort((x, y) => x - y);
     const perRepeat = flat[0].map((_, r) => sum(flat.map(f => f[r])) / sum(row.times.map(f => f[r])));
-    console.log(`${row.name.padEnd(28)} ${(programs / sum(mine) / 1000).toFixed(0).padStart(5)}M/s  ${(sum(base) / sum(mine)).toFixed(2)}x  repeats ${perRepeat.map(x => x.toFixed(2)).join(" ")}  places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${median(gains).toFixed(2)}x  items ${(row.items / programs / flat[0].length).toFixed(3)}  waves ${row.waves}  wrong ${row.wrong}  unfinished ${row.stuck}`);
+    console.log(`${row.name.padEnd(28)} ${(programs / sum(mine) / 1000).toFixed(0).padStart(5)}M/s  ${(sum(base) / sum(mine)).toFixed(2)}x  repeats ${perRepeat.map(x => x.toFixed(2)).join(" ")}  places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${median(gains).toFixed(2)}x  items ${(row.items / programs / flat[0].length).toFixed(3)}  waves ${row.waves}  queues ${(row.forks / 1024).toFixed(0)}K/${(row.pending / 1024).toFixed(0)}K  wrong ${row.wrong}  unfinished ${row.stuck}`);
   }
   for (const note of notes) console.log("NOTE", note.slice(0, 700));
 } finally { await browser.close(); server.close(); await lock.release(); }

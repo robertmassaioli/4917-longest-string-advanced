@@ -10,6 +10,8 @@
 //   w     r0, r1, pc (0..11), output (12..25), undecided starting cells (26..28),
 //         no 8, B or C among the decided starting cells (29)
 override PROOF: bool = true;
+// Repeat the proof when a program runs out of steps.
+override PROOF_AGAIN: bool = false;
 override FIRST_LIMIT: u32 = 32u;
 override FORK_CAPACITY: u32 = 65536u;
 override PENDING_CAPACITY: u32 = 1048576u;
@@ -24,8 +26,9 @@ struct Info { forks: u32, pending: u32, wave: u32, overflow: u32 };
 @group(0) @binding(3) var<storage, read_write> pending_out: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read_write> queued: array<atomic<u32>, 2>;
 @group(0) @binding(5) var<storage, read> info: Info;
-// pruned, halted, cycled, errors, sixteen best scores, then left over, overflow, waves, items
-@group(0) @binding(6) var<storage, read_write> summary: array<atomic<u32>, 24>;
+// pruned, halted, cycled, errors, sixteen best scores, then left over, overflow, waves, items,
+// and the longest each queue got
+@group(0) @binding(6) var<storage, read_write> summary: array<atomic<u32>, 26>;
 
 @group(1) @binding(0) var<uniform> block: Block;
 @group(1) @binding(1) var<storage, read_write> info_out: Info;
@@ -118,6 +121,8 @@ fn prepare() {
   atomicStore(&summary[21], info_out.overflow);
   atomicStore(&summary[22], info_out.wave);
   atomicAdd(&summary[23], items);
+  atomicMax(&summary[24], forks);
+  atomicMax(&summary[25], pending);
 }
 
 @compute @workgroup_size(256)
@@ -155,6 +160,7 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
       if (is_loud(value)) { silent = 0u; }
       if (PROOF && never_halts(lo, hi, known, pc)) { end = 1u; }
     }
+    if (PROOF_AGAIN && !is_child && never_halts(lo, hi, known, pc)) { end = 1u; }
     var a = vec4<u32>(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc);
     var b = a;
     var c = a;

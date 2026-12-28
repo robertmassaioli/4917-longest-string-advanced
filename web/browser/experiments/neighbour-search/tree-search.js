@@ -1,6 +1,6 @@
 // Runs tree.wgsl on many blocks of 2^20 programs per submission.
 export const BLOCK = 1n << 20n;
-const HEAD_BYTES = 16, SUMMARY_WORDS = 24;
+const HEAD_BYTES = 16, SUMMARY_WORDS = 26;
 
 export async function createTreeSearch(device, code, { blocksPerGroup = 1, groups = 16, waves = 24, constants = {},
   forkCapacity = 65536 * blocksPerGroup, pendingCapacity = 1048576 * blocksPerGroup } = {}) {
@@ -64,7 +64,7 @@ export async function createTreeSearch(device, code, { blocksPerGroup = 1, group
     read.unmap();
     return Array.from({ length: count }, (_, g) => ({ outcomes: Array.from(out.subarray(g * 64, g * 64 + 4)),
       best: Array.from(out.subarray(g * 64 + 4, g * 64 + 20)), left: out[g * 64 + 20], overflow: out[g * 64 + 21],
-      waves: out[g * 64 + 22], items: out[g * 64 + 23] }));
+      waves: out[g * 64 + 22], items: out[g * 64 + 23], forks: out[g * 64 + 24], pending: out[g * 64 + 25] }));
   };
 }
 
