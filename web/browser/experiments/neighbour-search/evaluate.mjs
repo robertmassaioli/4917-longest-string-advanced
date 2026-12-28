@@ -47,7 +47,7 @@ try {
   }), { start, end: (BigInt(start) + BigInt(size) * (1n << 20n)).toString(), gpuOptions: { searchNeighbours, neighbourJobTargetMs: target } });
   if (range) {
     const { answer, ...rest } = await run((BigInt(`0x${range}`) << 36n).toString(), !process.argv.includes("--older"), 65536);
-    console.log(JSON.stringify(rest), answer.slice(0, 1500));
+    console.log(JSON.stringify(rest), answer);
   } else {
   const rows = starts.map(start => ({ start, before: 0, after: 0 }));
   let wrong = 0, longest = 0, tree = 0, listed = 0, listMs = 0;

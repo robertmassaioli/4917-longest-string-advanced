@@ -41,6 +41,8 @@ The experiment is described in
   sends, and grow to 32 blocks while they stay short. A slow job makes the next smaller.
 - **Limited memory.** If the full queues cannot be created, small ones for one block at
   a time are tried, then the older search.
+- **Very high scores go to the older search.** A waiting program's score is saved in 14
+  bits, so from 16,383 characters up the older search finishes the range.
 - **A full queue is not an error.** The group is split in half and searched again. One
   block always fits.
 - **Saved speed tests are ignored once,** because GPU speeds have changed. The five test
@@ -59,22 +61,26 @@ The experiment is described in
 
 ## Measurements
 
-Through the real worker on Robert's Mac (M4 Pro, 20 GPU cores). Every total and winner
-matched the older search or the known answer.
+Through the real worker on Robert's Mac (M4 Pro, 20 GPU cores). Totals and winners match
+the older search on both ranges that have two times, and at all 64 places below. The
+other two ranges were only searched the new way, though their totals add up.
 
 | Test | Older search | Now |
 |---|---:|---:|
 | Complete range `ac4dfb4` | 220.6 s | 66.4 s (3.3x) |
-| Average of 160 random places | 230M programs/s | 691M programs/s (3.0x) |
+| Complete range `6daeed6`, a slow place | 777.9 s | 178.5 s (4.4x) |
+| Average of 160 random places, 2 seconds each | 230M programs/s | 691M programs/s (3.0x) |
 | Complete range `18ae41f`, 268 million ties | not run | 219 s |
-| Complete range `6daeed6`, a slow place | not run | 181 s |
 | Complete range `d16ff38`, a slow place | not run | 315 s |
 
+- **The 160-place average** leaves out setting up and listing winners. The 230M is from the
+  day before.
 - **Short searches gain less.** Setting up, starting with small jobs and listing winners
   cost about the same however long the search is. Over the 64 places, 128 blocks (0.2% of
   a range) ran 1.43x faster and 512 blocks 1.92x, and a few were slower than before.
-- **Listing winners** took 5% of the two slow complete ranges, where ties were spread
-  over the most groups.
+  One of those is in `6daeed6`, which is 4.4x faster as a complete range.
+- **Listing winners** took 5% to 9% of three complete ranges whose ties are spread over
+  many groups, and almost nothing in `ac4dfb4`.
 - **Memory:** queues take 128 MB, or 34 MB if that is refused. The older search's 28 MB
   or so is still needed as well.
 - **Job length:** most jobs take under 100 ms. The longest gap between updates was 423 ms.
