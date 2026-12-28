@@ -1320,6 +1320,16 @@ test("WebGPU runs use the older search when the neighbour search is missing or w
     expect(result.result).toEqual(good.result);
     await page.unroute(shader);
   }
+  // A score too high for the search's 14 bits is left to the older search. This winner of
+  // 178 is in the fourth block, so the limit is passed part-way through.
+  const winner = 16_045_690_916_696_761_880n, first = (winner / GPU_BLOCK - 3n) * GPU_BLOCK;
+  const high = syntheticAssignment(16, first, first + 6n * GPU_BLOCK);
+  const limited = await evaluateAssignedUnit(page, high, "gpu", "high", undefined, undefined,
+    { neighbourScoreLimit: 178, neighbourJobTargetMs: 0 });
+  expect(limited.gpuNeighbourProblem).toContain("too high");
+  expect(limited.gpuNeighbourCandidates).toBe(Number(2n * GPU_BLOCK));
+  expect(limited.result.winnersByLength["16"].bestScore).toBe("178");
+  expect(limited.result).toEqual((await evaluateAssignedUnit(page, high, "cpu", "high")).result);
   const type = await page.evaluate(assignment => new Promise(resolve => {
     const worker = new Worker("/evaluator-worker.js", { type: "module" });
     let sent = false;

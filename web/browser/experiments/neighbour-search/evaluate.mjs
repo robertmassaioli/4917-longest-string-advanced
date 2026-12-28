@@ -13,7 +13,8 @@ const blocks = Number(option("blocks", 128)), repeats = Number(option("repeats",
 // --start=ID measures one place instead of a set.
 // --target=MS changes how long the neighbour search lets each GPU job run.
 const target = option("target") === undefined ? undefined : Number(option("target"));
-// --range=PREFIX times one complete range with the neighbour search only, and prints its answer.
+// --range=PREFIX times one complete range with the neighbour search, or with --older the
+// older one, and prints its answer.
 const range = option("range");
 const starts = option("start") ? option("start").split(",") : JSON.parse(await readFile(new URL("places.json", import.meta.url)))[option("set", "final")].slice(0, Number(option("places", 1000)));
 const browserRoot = new URL("../../", import.meta.url), types = { js: "text/javascript", wasm: "application/wasm" };
@@ -45,7 +46,7 @@ try {
         interval: { startId: start, endId: end }, lease: { generation: "1" }, evaluator: { semanticsRevision: "4917-machine-v1", buildId: "x" } } });
   }), { start, end: (BigInt(start) + BigInt(size) * (1n << 20n)).toString(), gpuOptions: { searchNeighbours, neighbourJobTargetMs: target } });
   if (range) {
-    const { answer, ...rest } = await run((BigInt(`0x${range}`) << 36n).toString(), true, 65536);
+    const { answer, ...rest } = await run((BigInt(`0x${range}`) << 36n).toString(), !process.argv.includes("--older"), 65536);
     console.log(JSON.stringify(rest), answer.slice(0, 1500));
   } else {
   const rows = starts.map(start => ({ start, before: 0, after: 0 }));

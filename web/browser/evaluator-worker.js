@@ -142,7 +142,8 @@ async function waitForGpuReadback(readbackPromise) {
 }
 
 async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs = 10_000,
-  requestedBatchSize = 1_048_576, { searchNeighbours = true, neighbourJobTargetMs } = {}) {
+  requestedBatchSize = 1_048_576, { searchNeighbours = true, neighbourJobTargetMs,
+    neighbourScoreLimit } = {}) {
   const length = assignment.length;
   if (length !== 16) throw new RangeError("wide WebGPU assigned-range search requires length 16");
   const start = BigInt(assignment.interval.startId);
@@ -527,7 +528,8 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
           if (!response.ok) throw new Error(`could not load solver-search-neighbours.wgsl (${response.status})`);
           return response.text();
         }), "shader load");
-        neighbours = await gpuTimeout(createNeighbourSearch(device, code, { waitForReadback: waitForGpuReadback }),
+        neighbours = await gpuTimeout(createNeighbourSearch(device, code, { waitForReadback: waitForGpuReadback,
+          scoreLimit: neighbourScoreLimit }),
           "neighbour search setup");
         // Search the first whole block both ways, so a GPU or driver that gets the
         // newer search wrong is caught before any of its totals are used.

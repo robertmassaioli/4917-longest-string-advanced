@@ -7,6 +7,8 @@ const BLOCK = BigInt(NEIGHBOUR_BLOCK_SIZE);
 const GROUPS_PER_JOB = 2;
 // Step limits grow fourfold each wave, so this many outlast any program seen.
 const WAVES = 24;
+// A waiting program keeps its score in 14 bits, so this score or more may be too low.
+const SCORE_LIMIT = 0x3fff;
 const ITEM_BYTES = 16, SLOT_BYTES = 256, SLOT_WORDS = SLOT_BYTES / 4, SUMMARY_BYTES = 26 * 4;
 
 // Queues for 16 blocks at once take 128 MB. The small ones take 34 MB, and one block can
@@ -78,7 +80,7 @@ export function createWinnerGroups(winnersByLength = {}) {
 
 /** Create the search with the largest queues the device has memory for. */
 export async function createNeighbourSearch(device, code, { waitForReadback = promise => promise,
-  queueSizes = NEIGHBOUR_QUEUE_SIZES } = {}) {
+  queueSizes = NEIGHBOUR_QUEUE_SIZES, scoreLimit = SCORE_LIMIT } = {}) {
   const module = device.createShaderModule({ code });
   const errors = (await module.getCompilationInfo()).messages.filter(message => message.type === "error");
   if (errors.length) throw new Error(`WGSL compilation failed: ${errors.map(error => error.message).join("; ")}`);
@@ -88,7 +90,7 @@ export async function createNeighbourSearch(device, code, { waitForReadback = pr
     device.pushErrorScope("out-of-memory");
     device.pushErrorScope("validation");
     let search, failure;
-    try { search = await build(device, module, size, waitForReadback); }
+    try { search = await build(device, module, size, waitForReadback, scoreLimit); }
     catch (error) { failure = error; }
     const problems = [await device.popErrorScope(), await device.popErrorScope()];
     failure ??= problems.find(Boolean);
@@ -99,7 +101,7 @@ export async function createNeighbourSearch(device, code, { waitForReadback = pr
   throw new Error(`could not set up the neighbour search: ${reason}`);
 }
 
-async function build(device, module, { groupBlocks, forks: forkCapacity, pending: pendingCapacity }, waitForReadback) {
+async function build(device, module, { groupBlocks, forks: forkCapacity, pending: pendingCapacity }, waitForReadback, scoreLimit) {
   const usage = GPUBufferUsage, buffers = [];
   const buffer = (size, flags) => { const made = device.createBuffer({ size, usage: flags }); buffers.push(made); return made; };
   const destroy = () => { for (const made of buffers) made.destroy(); };
@@ -200,6 +202,8 @@ async function build(device, module, { groupBlocks, forks: forkCapacity, pending
         const counted = group.outcomes.reduce((sum, count) => sum + count, 0);
         if (group.unfinished !== 0 || counted !== size * NEIGHBOUR_BLOCK_SIZE)
           throw new Error(`the neighbour search counted ${counted} of ${size * NEIGHBOUR_BLOCK_SIZE} programs at ${first}`);
+        if (group.bestByLength.some(score => score >= scoreLimit))
+          throw new Error(`a score at ${first} is too high for the neighbour search to count`);
       }
       return { groups: found };
     };
