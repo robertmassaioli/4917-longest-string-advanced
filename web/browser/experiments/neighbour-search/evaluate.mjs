@@ -1,27 +1,22 @@
-// Fixed evaluator for the neighbour search campaign.
-//   PLAYWRIGHT=/path/to/@playwright/test/index.mjs node evaluate.mjs [--set=campaign|confirm] [--places=32] [--blocks=32]
-//     [--repeats=3] [--variants=name,name]
-// Times the current shader and each variant in turn at the same places, and compares
-// every total and best score. The score is the ratio of total time over all places.
+// Compares volunteers' WebGPU search with and without the neighbour search, through the
+// real worker, at random places the server could hand out. Checks every total and winner.
+//   node experiments/neighbour-search/evaluate.mjs [--set=final] [--blocks=128] [--repeats=1]
+// PLAYWRIGHT may name another copy of @playwright/test/index.mjs. The score is the ratio
+// of total time. Rejected shader variants and the first evaluator are at commit 1564eb1.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { variants } from "./variants.mjs";
 import { acquireGpuLock } from "../../scripts/gpu-lock-runner.js";
 
 const { chromium } = await import(process.env.PLAYWRIGHT ?? "@playwright/test");
 const option = (name, fallback) => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback;
-const here = new URL(".", import.meta.url), browserRoot = new URL("../../", here);
-const starts = JSON.parse(await readFile(new URL("places.json", here)))[option("set", "campaign")].slice(0, Number(option("places", 32)));
-const wanted = option("variants", "")?.split(",").filter(Boolean);
-const chosen = Object.entries(variants).filter(([name]) => !wanted.length || wanted.includes(name));
+const blocks = Number(option("blocks", 128)), repeats = Number(option("repeats", 1));
+const starts = JSON.parse(await readFile(new URL("places.json", import.meta.url)))[option("set", "final")];
+const browserRoot = new URL("../../", import.meta.url), types = { js: "text/javascript", wasm: "application/wasm" };
 const server = createServer(async (request, response) => {
   const path = request.url.split("?")[0].slice(1);
-  if (path === "blank") { response.setHeader("content-type", "text/html"); return response.end("<!doctype html>"); }
-  try {
-    const body = await readFile(new URL(path, browserRoot));
-    response.setHeader("content-type", /\.m?js$/.test(path) ? "text/javascript" : "text/plain");
-    response.end(body);
-  } catch { response.statusCode = 404; response.end(); }
+  response.setHeader("content-type", types[path.split(".").at(-1)] ?? "text/html");
+  try { response.end(path === "blank" ? "<!doctype html>" : await readFile(new URL(path, browserRoot))); }
+  catch { response.statusCode = 404; response.end(); }
 }).listen(0, "127.0.0.1");
 await new Promise(resolve => server.once("listening", resolve));
 const lock = await acquireGpuLock();
@@ -29,54 +24,36 @@ const browser = await chromium.launch({ headless: true, args: ["--enable-unsafe-
 try {
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${server.address().port}/blank`);
-  const { flat, rows, notes } = await page.evaluate(async ({ starts, blocks, repeats, chosen }) => {
-    const { createTreeSearch, createFlatSearch, BLOCK } = await import("/experiments/neighbour-search/tree-search.js");
-    const { mergeWideGpuTileSummaries } = await import("/wide-gpu-reduction.js");
-    const text = path => fetch(path).then(r => r.text());
-    const device = await (await navigator.gpu.requestAdapter()).requestDevice(), notes = [];
-    device.addEventListener("uncapturederror", e => { if (notes.length < 5) notes.push(e.error.message); });
-    device.lost.then(l => notes.push(`device lost: ${l.message}`));
-    const add = (total, part) => { part.outcomes.forEach((n, i) => total.outcomes[i] += n); part.best.forEach((n, i) => total.best[i] = Math.max(total.best[i], n)); };
-    const empty = () => ({ outcomes: [0, 0, 0, 0], best: Array(16).fill(0) });
-    const flatSearch = await createFlatSearch(device, await text("/solver-search-wide-tiled.wgsl"), mergeWideGpuTileSummaries);
-    // A variant may replace pieces of the shader; each piece must occur exactly once.
-    const edited = (code, edits = []) => edits.reduce((c, [from, to]) => {
-      if (c.split(from).length !== 2) throw new Error(`edit does not match once: ${from.slice(0, 60)}`);
-      return c.split(from).join(to);
-    }, code);
-    const rows = [];
-    for (const [name, v] of chosen) rows.push({ name, times: [], wrong: 0, splits: 0, longest: 0, items: 0, waves: 0, forks: 0, pending: 0, groupSize: (v.options?.blocksPerGroup ?? 1),
-      groups: v.options?.groups ?? 16, search: await createTreeSearch(device, edited(await text("/experiments/neighbour-search/tree.wgsl"), v.edits), v.options) });
-    const flat = starts.map(() => []);
-    for (let r = 0; r < repeats; r++) for (let p = 0; p < starts.length; p++) {
-      const start = BigInt(starts[p]);
-      let t = performance.now();
-      const truth = empty();
-      for (let b = 0; b < blocks; b++) add(truth, await flatSearch(start + BigInt(b) * BLOCK));
-      flat[p].push(performance.now() - t);
-      for (const row of r % 2 ? [...rows].reverse() : rows) {
-        const total = empty(), per = row.groupSize * row.groups;
-        t = performance.now();
-        for (let b = 0; b < blocks; b += per)
-          for (const g of await row.search(start + BigInt(b) * BLOCK, Math.min(row.groups, Math.ceil((blocks - b) / row.groupSize)))) {
-            add(total, g); row.items += g.items; for (const k of ["waves", "forks", "pending"]) row[k] = Math.max(row[k], g[k]);
-            row.splits += g.splits; row.longest = Math.max(row.longest, g.ms);
-          }
-        (row.times[p] ??= []).push(performance.now() - t);
-        if (JSON.stringify(total) !== JSON.stringify(truth)) { row.wrong++; if (notes.length < 5) notes.push(`${row.name} at ${start}: ${JSON.stringify(total)} should be ${JSON.stringify(truth)}`); }
-      }
-    }
-    return { flat, notes, rows: rows.map(({ search, ...row }) => row) };
-  }, { starts, blocks: Number(option("blocks", 32)), repeats: Number(option("repeats", 3)), chosen });
-  const median = a => [...a].sort((x, y) => x - y)[a.length >> 1], sum = a => a.reduce((x, y) => x + y, 0);
-  const programs = Number(option("blocks", 32)) * 2 ** 20 * starts.length, base = flat.map(median);
-  console.log(`today: ${(programs / sum(base) / 1000).toFixed(0)}M/s over ${starts.length} places`);
-  for (const row of rows) {
-    const mine = row.times.map(median), gains = base.map((b, i) => b / mine[i]).sort((x, y) => x - y);
-    const perRepeat = flat[0].map((_, r) => sum(flat.map(f => f[r])) / sum(row.times.map(f => f[r])));
-    console.log(`${row.name.padEnd(28)} ${(programs / sum(mine) / 1000).toFixed(0).padStart(5)}M/s  ${(sum(base) / sum(mine)).toFixed(2)}x  repeats ${perRepeat.map(x => x.toFixed(2)).join(" ")}  places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${median(gains).toFixed(2)}x  items ${(row.items / programs / flat[0].length).toFixed(3)}  waves ${row.waves}  queues ${(row.forks / 1024).toFixed(0)}K/${(row.pending / 1024).toFixed(0)}K  wrong ${row.wrong}  splits ${row.splits}  longest submission ${row.longest.toFixed(0)} ms`);
+  const run = (start, searchNeighbours) => page.evaluate(({ start, end, gpuOptions }) => new Promise((resolve, reject) => {
+    const worker = new Worker("/evaluator-worker.js", { type: "module" }), began = performance.now();
+    worker.onerror = event => reject(new Error(event.message));
+    let last = 0, longest = 0;
+    worker.onmessage = ({ data }) => {
+      if (data.type === "error") reject(new Error(data.message));
+      if (data.type === "solve-progress") { if (last) longest = Math.max(longest, performance.now() - last); last = performance.now(); }
+      if (data.type === "solve-result") { worker.terminate(); resolve({ ms: performance.now() - began, longest,
+        problem: data.gpuNeighbourProblem, tree: data.gpuNeighbourCandidates,
+        answer: JSON.stringify([data.result.outcomes, data.result.winnersByLength]) }); }
+    };
+    worker.postMessage({ type: "solve-unit", backend: "gpu", intensity: "high", remainingMs: null, deadlineEpochMs: null, gpuOptions,
+      assignment: { protocolVersion: 3, kind: "assigned-interval", jobId: "x", campaignId: "x", runId: "x", length: 16,
+        interval: { startId: start, endId: end }, lease: { generation: "1" }, evaluator: { semanticsRevision: "4917-machine-v1", buildId: "x" } } });
+  }), { start, end: (BigInt(start) + BigInt(blocks) * (1n << 20n)).toString(), gpuOptions: { searchNeighbours } });
+  const rows = starts.map(start => ({ start, before: 0, after: 0 }));
+  let wrong = 0, longest = 0, tree = 0;
+  const problems = new Set();
+  for (let r = 0; r < repeats; r++) for (const [i, row] of rows.entries()) {
+    const order = (i + r) % 2 ? [true, false] : [false, true], got = {};
+    for (const neighbours of order) got[neighbours] = await run(row.start, neighbours);
+    row.before += got.false.ms / repeats; row.after += got.true.ms / repeats;
+    if (got.false.answer !== got.true.answer) { wrong++; console.log(`DIFFERENT at ${row.start}\n  ${got.false.answer.slice(0, 300)}\n  ${got.true.answer.slice(0, 300)}`); }
+    if (got.true.problem) problems.add(got.true.problem);
+    longest = Math.max(longest, got.true.longest); tree += got.true.tree;
   }
-  if (option("detail", "")) base.map((b, i) => [b, i]).sort((x, y) => y[0] - x[0]).slice(0, Number(option("detail"))).forEach(([b, i]) =>
-    console.log(`  ${starts[i]}  today ${b.toFixed(0)} ms  ${rows.map(row => `${row.name} ${median(row.times[i]).toFixed(0)} ms (${(b / median(row.times[i])).toFixed(2)}x)`).join("  ")}`));
-  for (const note of notes) console.log("NOTE", note.slice(0, 700));
+  const sum = key => rows.reduce((total, row) => total + row[key], 0), programs = blocks * 2 ** 20 * rows.length;
+  const gains = rows.map(row => row.before / row.after).sort((a, b) => a - b);
+  console.log(`${rows.length} places of ${blocks} blocks: ${(programs / sum("before") / 1000).toFixed(0)}M/s before, ${(programs / sum("after") / 1000).toFixed(0)}M/s after, ${(sum("before") / sum("after")).toFixed(2)}x`);
+  console.log(`places ${gains[0].toFixed(2)}-${gains.at(-1).toFixed(2)}x, median ${gains[gains.length >> 1].toFixed(2)}x; ${(100 * tree / programs / repeats).toFixed(1)}% searched as a tree; longest gap between updates ${longest.toFixed(0)} ms; ${wrong} different`);
+  for (const row of [...rows].sort((a, b) => b.before - a.before).slice(0, 5)) console.log(`  ${row.start}  ${row.before.toFixed(0)} ms -> ${row.after.toFixed(0)} ms`);
+  for (const problem of problems) console.log("PROBLEM", problem);
 } finally { await browser.close(); server.close(); await lock.release(); }

@@ -4,7 +4,10 @@ import { evaluateAssignedUnitBackend } from "./assigned-unit-backend.js";
 import { searchAssignedRange } from "./assigned-cpu-search.js";
 import { WIDE_GPU_MAX_BATCH_SIZE, mergeWideGpuTileSummaries, wideGpuBatchLayout,
   splitWideGpuCompactedRows, encodeWideGpuCandidateIds, combineWideGpuPasses,
-  shouldRecordWideWinner, canSkipWideGpuCompaction, minimumWideGpuEffectiveLength } from "./wide-gpu-reduction.js";
+  shouldRecordWideWinner, canSkipWideGpuCompaction, minimumWideGpuEffectiveLength,
+  mergeWideGpuBestScores } from "./wide-gpu-reduction.js";
+import { NEIGHBOUR_BLOCK_SIZE, createNeighbourSearch, neighbourJobGroups, nextNeighbourJobBlocks,
+  wholeNeighbourBlocks } from "./neighbour-gpu-search.js";
 
 let machinePromise;
 let cancelled = false;
@@ -139,7 +142,7 @@ async function waitForGpuReadback(readbackPromise) {
 }
 
 async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progressIntervalMs = 10_000,
-  requestedBatchSize = 1_048_576) {
+  requestedBatchSize = 1_048_576, { searchNeighbours = true, neighbourJobTargetMs } = {}) {
   const length = assignment.length;
   if (length !== 16) throw new RangeError("wide WebGPU assigned-range search requires length 16");
   const start = BigInt(assignment.interval.startId);
@@ -190,6 +193,9 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   let summaryMapped = false, compactMapped = false, scanMapped = false;
   let heartbeatTimer;
   let gpuCandidates = 0;
+  let neighbours;
+  let gpuNeighbourCandidates = 0;
+  let gpuNeighbourProblem = null;
   let gpuFallbackCandidates = 0;
   let gpuFirstPassMs = 0;
   let gpuSecondPassMs = 0;
@@ -263,7 +269,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     self.postMessage({ type: "solve-progress", completed: completedCandidates.toString(), total: (end - start).toString(),
       backend: "webgpu", phase, heartbeat, elapsedSeconds,
       rate: Math.round(Number(completedCandidates) / elapsedSeconds), gpuCandidates, gpuFallbackCandidates,
-      gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs });
+      gpuNeighbourCandidates, gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs });
     if (heartbeat) lastHeartbeatAt = performance.now();
   };
   try {
@@ -422,79 +428,153 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     heartbeatTimer = setInterval(() => {
       if (performance.now() - lastHeartbeatAt >= heartbeatMs) reportProgress(true);
     }, Math.min(1_000, heartbeatMs));
-    for (let batchStart = start; batchStart < end;) {
-      gpuBatchIndex++;
-      const batchTrace = traceStart("WebGPU batch host processing");
-      const count = Number((end - batchStart) < BigInt(batchSize) ? end - batchStart : BigInt(batchSize));
-      const batchStartedAt = performance.now();
-      phase = "webgpu-batch";
-      const result = await dispatchSearch(batchStart, count);
-      if (result.stop) return { [result.stop]: true };
-      const searchProfileSample = gpuTimestampSamples.at(-1);
-      if (searchProfileSample?.name === "search" && searchProfileSample.batchIndex === gpuBatchIndex) {
-        searchProfileSample.outcomes = { pruned: result.counts[0], halted: result.counts[1],
-          cycled: result.counts[2], errors: result.counts[3], unresolved: result.pendingCount };
-        const tileRounds = Array.from(result.tileMaxRounds ?? []).sort((a, b) => a - b);
-        const percentile = p => tileRounds.length === 0 ? 0 : tileRounds[Math.min(tileRounds.length - 1, Math.floor((tileRounds.length - 1) * p))];
-        searchProfileSample.rounds = { max: tileRounds.at(-1) ?? 0,
-          tileMaxP50: percentile(0.5), tileMaxP95: percentile(0.95),
-          meanTileMax: tileRounds.length === 0 ? 0 : tileRounds.reduce((sum, value) => sum + value, 0) / tileRounds.length };
+    // Runs every program in the interval and records its totals and winners.
+    const searchEach = async (from, to) => {
+      const searched = { outcomes: [0, 0, 0, 0], bestByLength: new Uint32Array(16) };
+      for (let batchStart = from; batchStart < to;) {
+        gpuBatchIndex++;
+        const batchTrace = traceStart("WebGPU batch host processing");
+        const count = Number((to - batchStart) < BigInt(batchSize) ? to - batchStart : BigInt(batchSize));
+        const batchStartedAt = performance.now();
+        phase = "webgpu-batch";
+        const result = await dispatchSearch(batchStart, count);
+        if (result.stop) return { stop: result.stop };
+        const searchProfileSample = gpuTimestampSamples.at(-1);
+        if (searchProfileSample?.name === "search" && searchProfileSample.batchIndex === gpuBatchIndex) {
+          searchProfileSample.outcomes = { pruned: result.counts[0], halted: result.counts[1],
+            cycled: result.counts[2], errors: result.counts[3], unresolved: result.pendingCount };
+          const tileRounds = Array.from(result.tileMaxRounds ?? []).sort((a, b) => a - b);
+          const percentile = p => tileRounds.length === 0 ? 0 : tileRounds[Math.min(tileRounds.length - 1, Math.floor((tileRounds.length - 1) * p))];
+          searchProfileSample.rounds = { max: tileRounds.at(-1) ?? 0,
+            tileMaxP50: percentile(0.5), tileMaxP95: percentile(0.95),
+            meanTileMax: tileRounds.length === 0 ? 0 : tileRounds.reduce((sum, value) => sum + value, 0) / tileRounds.length };
+        }
+        if (result.counts.reduce((sum, outcome) => sum + outcome, 0) !== count)
+          throw new Error(`WebGPU tile summary accounted for ${result.counts.reduce((sum, outcome) => sum + outcome, 0)} of ${count} candidates`);
+        if (result.counts[4] !== result.pendingCount)
+          throw new Error(`WebGPU tile summary reported ${result.counts[4]} unresolved candidates, expected ${result.pendingCount}`);
+        if (result.pendingCount !== 0)
+          throw new Error(`WebGPU exact loop detection left ${result.pendingCount} unresolved candidates`);
+        gpuCandidates += count;
+        result.counts.slice(0, 4).forEach((outcome, index) => { searched.outcomes[index] += outcome; });
+        searched.bestByLength = mergeWideGpuBestScores(searched.bestByLength, result.bestByLength);
+        // The tile summaries include exact per-effective-length maxima and the
+        // terminal counts. When every retained candidate is strictly below an
+        // already-recorded winner (or falls under the established long-program
+        // score filter), IDs cannot affect the response, so avoid the full
+        // count/scan/scatter/readback sequence for this batch.
+        let combined;
+        if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength, minimumEffectiveLength)) {
+          combined = { terminalCounts: result.counts.slice(0, 4), winners: [], unlisted: [] };
+        } else {
+          const compactedResult = await compactBatch(count, result);
+          if (compactedResult.stop) return { stop: compactedResult.stop };
+          const firstRows = splitWideGpuCompactedRows(compactedResult.compacted, compactedResult.outputCount, batchStart);
+          if (firstRows.unresolved.length !== result.pendingCount)
+            throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
+          if (firstRows.unresolved.length !== 0)
+            throw new Error(`WebGPU exact loop detection compacted ${firstRows.unresolved.length} unresolved candidates`);
+          combined = combineWideGpuPasses({ first: result, firstRows });
+        }
+        totals.pruned += BigInt(combined.terminalCounts[0]);
+        totals.halted += BigInt(combined.terminalCounts[1]);
+        totals.cycled += BigInt(combined.terminalCounts[2]);
+        totals.errors += BigInt(combined.terminalCounts[3]);
+        for (const item of combined.winners) {
+          const { candidateId } = item;
+          if (item.effectiveLength !== effectiveLengthForId(candidateId, length))
+            throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
+          recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
+        }
+        for (const { effectiveLength, outputScore, count: ties } of combined.unlisted) {
+          const bucket = totals.winnersByLength[String(effectiveLength)];
+          if (bucket?.bestScore === BigInt(outputScore)) bucket.tiedPrograms += BigInt(ties);
+        }
+        completedCandidates += BigInt(count);
+        batchStart += BigInt(count);
+        phase = "webgpu-batch";
+        const batchElapsedMs = Math.max(1, performance.now() - batchStartedAt);
+        const growthFactor = Math.max(0.5, Math.min(8, targetBatchMs / batchElapsedMs));
+        batchSize = Math.max(1024, Math.min(batchLimit, Math.floor(count * growthFactor)));
+        reportProgress(performance.now() - lastHeartbeatAt >= heartbeatMs);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        traceEnd(batchTrace);
       }
-      if (result.counts.reduce((sum, outcome) => sum + outcome, 0) !== count)
-        throw new Error(`WebGPU tile summary accounted for ${result.counts.reduce((sum, outcome) => sum + outcome, 0)} of ${count} candidates`);
-      if (result.counts[4] !== result.pendingCount)
-        throw new Error(`WebGPU tile summary reported ${result.counts[4]} unresolved candidates, expected ${result.pendingCount}`);
-      if (result.pendingCount !== 0)
-        throw new Error(`WebGPU exact loop detection left ${result.pendingCount} unresolved candidates`);
-      gpuCandidates += count;
-      // The tile summaries include exact per-effective-length maxima and the
-      // terminal counts. When every retained candidate is strictly below an
-      // already-recorded winner (or falls under the established long-program
-      // score filter), IDs cannot affect the response, so avoid the full
-      // count/scan/scatter/readback sequence for this batch.
-      let combined;
-      if (canSkipWideGpuCompaction(result.bestByLength, totals.winnersByLength, minimumEffectiveLength)) {
-        combined = { terminalCounts: result.counts.slice(0, 4), winners: [], unlisted: [] };
-      } else {
-        const compactedResult = await compactBatch(count, result);
-        if (compactedResult.stop) return { [compactedResult.stop]: true };
-        const firstRows = splitWideGpuCompactedRows(compactedResult.compacted, compactedResult.outputCount, batchStart);
-        if (firstRows.unresolved.length !== result.pendingCount)
-          throw new Error(`WebGPU compacted ${firstRows.unresolved.length} of ${result.pendingCount} unresolved candidates`);
-        if (firstRows.unresolved.length !== 0)
-          throw new Error(`WebGPU exact loop detection compacted ${firstRows.unresolved.length} unresolved candidates`);
-        combined = combineWideGpuPasses({ first: result, firstRows });
+      return searched;
+    };
+
+    const whole = searchNeighbours && !tracePerformanceEnabled && batchLimit === NEIGHBOUR_BLOCK_SIZE
+      ? wholeNeighbourBlocks(start, end) : null;
+    let at = start;
+    if (whole) {
+      const checkEnd = whole.from + BigInt(NEIGHBOUR_BLOCK_SIZE);
+      const head = await searchEach(start, whole.from);
+      if (head.stop) return { [head.stop]: true };
+      const expected = await searchEach(whole.from, checkEnd);
+      if (expected.stop) return { [expected.stop]: true };
+      at = checkEnd;
+      let listing = false;
+      if (at < whole.to) try {
+        const code = await gpuTimeout(fetch(new URL("./solver-search-neighbours.wgsl", import.meta.url)).then(response => {
+          if (!response.ok) throw new Error(`could not load solver-search-neighbours.wgsl (${response.status})`);
+          return response.text();
+        }), "shader load");
+        neighbours = await gpuTimeout(createNeighbourSearch(device, code, { waitForReadback: waitForGpuReadback }),
+          "neighbour search setup");
+        // Search the first whole block both ways, so a GPU or driver that gets the
+        // newer search wrong is caught before any of its totals are used.
+        const check = await neighbours.search([{ first: whole.from, blocks: 1 }], stopCheck);
+        if (check.stop) return { [check.stop]: true };
+        const [{ outcomes, bestByLength }] = check.groups;
+        if (outcomes.join() !== expected.outcomes.join() || bestByLength.join() !== expected.bestByLength.join())
+          throw new Error("the neighbour search gave different totals for the first block");
+        for (let blocks = 1; at < whole.to;) {
+          phase = "webgpu-batch";
+          const jobStarted = performance.now();
+          const job = await neighbours.search(neighbourJobGroups(at, whole.to, blocks, neighbours.groupBlocks), stopCheck);
+          if (job.stop) return { [job.stop]: true };
+          const jobMs = performance.now() - jobStarted;
+          gpuFirstPassMs += jobMs;
+          blocks = nextNeighbourJobBlocks(blocks, jobMs, neighbours.maxJobBlocks, neighbourJobTargetMs);
+          for (const group of job.groups) {
+            const count = group.blocks * NEIGHBOUR_BLOCK_SIZE, groupEnd = group.first + BigInt(count);
+            if (canSkipWideGpuCompaction(group.bestByLength, totals.winnersByLength,
+              minimumWideGpuEffectiveLength(group.first, groupEnd))) {
+              totals.pruned += BigInt(group.outcomes[0]);
+              totals.halted += BigInt(group.outcomes[1]);
+              totals.cycled += BigInt(group.outcomes[2]);
+              totals.errors += BigInt(group.outcomes[3]);
+              gpuCandidates += count;
+              gpuNeighbourCandidates += count;
+              completedCandidates += BigInt(count);
+            } else {
+              // This group may hold a winner, so run its programs one by one to list it.
+              listing = true;
+              const listed = await searchEach(group.first, groupEnd);
+              listing = false;
+              if (listed.stop) return { [listed.stop]: true };
+            }
+            at = groupEnd;
+          }
+          reportProgress(performance.now() - lastHeartbeatAt >= heartbeatMs);
+        }
+      } catch (error) {
+        // The older search failed, and may have recorded part of a group.
+        if (listing) throw error;
+        // `at` is where complete totals end, so the older search can carry on from there.
+        gpuNeighbourProblem = error?.message ?? String(error);
+        console.warn(`Using the older WebGPU search: ${gpuNeighbourProblem}`);
       }
-      totals.pruned += BigInt(combined.terminalCounts[0]);
-      totals.halted += BigInt(combined.terminalCounts[1]);
-      totals.cycled += BigInt(combined.terminalCounts[2]);
-      totals.errors += BigInt(combined.terminalCounts[3]);
-      for (const item of combined.winners) {
-        const { candidateId } = item;
-        if (item.effectiveLength !== effectiveLengthForId(candidateId, length))
-          throw new Error(`WebGPU compacted effective length ${item.effectiveLength} for candidate ${candidateId}`);
-        recordUnitWinner(totals, candidateId, length, BigInt(item.outputScore));
-      }
-      for (const { effectiveLength, outputScore, count: ties } of combined.unlisted) {
-        const bucket = totals.winnersByLength[String(effectiveLength)];
-        if (bucket?.bestScore === BigInt(outputScore)) bucket.tiedPrograms += BigInt(ties);
-      }
-      completedCandidates += BigInt(count);
-      batchStart += BigInt(count);
-      phase = "webgpu-batch";
-      const batchElapsedMs = Math.max(1, performance.now() - batchStartedAt);
-      const growthFactor = Math.max(0.5, Math.min(8, targetBatchMs / batchElapsedMs));
-      batchSize = Math.max(1024, Math.min(batchLimit, Math.floor(count * growthFactor)));
-      reportProgress(performance.now() - lastHeartbeatAt >= heartbeatMs);
-      await new Promise(resolve => setTimeout(resolve, 0));
-      traceEnd(batchTrace);
     }
+    const rest = await searchEach(at, end);
+    if (rest.stop) return { [rest.stop]: true };
     const reason = stopCheck();
     if (reason) return { [reason]: true };
     reportProgress();
     const elapsedSeconds = Math.max((performance.now() - started) / 1000, 0.001);
     const gpuTimestampProfile = await readGpuTimestampProfile();
     return { ...(await makeUnitResponse(assignment, totals, "webgpu")), gpuCandidates, gpuFallbackCandidates,
+      gpuNeighbourCandidates, gpuNeighbourProblem,
       gpuFirstPassMs, gpuSecondPassMs, gpuSummaryMs, gpuCompactionMs, wasmFallbackMs,
       gpuTimestampProfile,
       benchmarkElapsedSeconds: elapsedSeconds, benchmarkCandidateCount: Number(total),
@@ -504,6 +584,7 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
     if (summaryMapped) { try { summaryReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (compactMapped) { try { compactReadback.unmap(); } catch { /* The device may already be lost. */ } }
     if (scanMapped) { try { scanReadback.unmap(); } catch { /* The device may already be lost. */ } }
+    neighbours?.destroy();
     gpuTimestampQuerySet?.destroy(); gpuTimestampResolveBuffer?.destroy(); gpuTimestampReadbackBuffer?.destroy();
     searchUniform?.destroy(); tileUniform?.destroy(); candidateResults?.destroy(); candidateIds?.destroy(); tileSummaries?.destroy();
     summaryReadback?.destroy(); bestScores?.destroy(); scanData?.destroy(); compactRecords?.destroy();
@@ -512,21 +593,21 @@ async function solveAssignedUnitGpuWide(assignment, stopCheck, intensity, progre
   }
 }
 
-async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize) {
+async function solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, gpuOptions) {
   if (assignment.length !== 16) throw new RangeError("assigned-unit WebGPU supports length 16 only");
   return solveAssignedUnitGpuWide(assignment, stopCheck, intensity,
-    progressIntervalMs, gpuBatchSize);
+    progressIntervalMs, gpuBatchSize, gpuOptions);
 }
 
 async function solveAssignedUnit(assignment, remainingMs, deadlineEpochMs, backend, intensity, progressIntervalMs,
-  gpuBatchSize) {
+  gpuBatchSize, gpuOptions) {
   const stopCheck = makeUnitStopCheck(remainingMs, deadlineEpochMs);
   const stopReason = () => {
     const reason = stopCheck();
     return reason ? { [reason]: true } : null;
   };
   return evaluateAssignedUnitBackend({ backend,
-    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize),
+    gpu: () => solveAssignedUnitGpu(assignment, stopCheck, intensity, progressIntervalMs, gpuBatchSize, gpuOptions),
     cpu: () => solveAssignedUnitCpu(assignment, stopCheck, intensity),
     stopReason });
 }
@@ -543,7 +624,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "solve-unit") {
       const result = await solveAssignedUnit(data.assignment, data.remainingMs, data.deadlineEpochMs,
-        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize);
+        data.backend ?? "auto", data.intensity ?? "balanced", data.progressIntervalMs, data.gpuBatchSize, data.gpuOptions);
       if (result.cancelled)
         self.postMessage({ type: "solve-cancelled", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });
       else if (result.expired) self.postMessage({ type: "solve-time-expired", poolProtocolVersion: data.poolProtocolVersion, chunkId: data.chunkId });

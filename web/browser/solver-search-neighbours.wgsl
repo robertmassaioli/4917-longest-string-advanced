@@ -3,15 +3,15 @@
 // runs its 16 children. A program that outlasts its step limit waits in `pending`, so
 // long programs are regrouped together instead of holding up short ones.
 //
+// The ideas are proved in formalisation/Formalisation/TreeSearch.lean. How the search is
+// used is described in ai-planning/055-neighbour-search-on-webgpu.md.
+//
 // Undecided cells hold zero, so only a zero needs checking. Memory has cell i in bits
 // 4i..4i+3. An item is one family of programs:
 //   x, y  memory
 //   z     known cells (0..15), cells that could be the last non-zero one (16..31)
 //   w     r0, r1, pc (0..11), output (12..25), undecided starting cells (26..28),
 //         no 8, B or C among the decided starting cells (29)
-override PROOF: bool = true;
-// Repeat the proof when a program runs out of steps.
-override PROOF_AGAIN: bool = true;
 override FIRST_LIMIT: u32 = 64u; // must be even: two steps are run per pass
 override FORK_CAPACITY: u32 = 65536u;
 override PENDING_CAPACITY: u32 = 1048576u;
@@ -87,7 +87,7 @@ fn never_halts(lo: u32, hi: u32, known: u32, pc: u32) -> bool {
 fn seed() {
   for (var i = 0u; i < block.roots; i += 1u) {
     let first = block.first_lo + (i << 20u);
-    let lo = reverse_nibbles(block.first_hi);
+    let lo = reverse_nibbles(block.first_hi + select(0u, 1u, first < block.first_lo));
     let hi = reverse_nibbles(first) & 0xfffu;
     var last = 0u;
     if (hi != 0u) { last = 8u + firstLeadingBit(hi) / 4u; }
@@ -107,7 +107,9 @@ fn seed() {
 fn prepare() {
   let forks = atomicLoad(&queued[0]);
   let pending = atomicLoad(&queued[1]);
-  if (forks > FORK_CAPACITY || pending > PENDING_CAPACITY) { info_out.overflow = 1u; }
+  // A wave may also not need more than 65,535 workgroups, WebGPU's limit.
+  if (forks > FORK_CAPACITY || pending > PENDING_CAPACITY ||
+      forks * 16u + pending > 65535u * GROUP) { info_out.overflow = 1u; }
   info_out.forks = min(forks, FORK_CAPACITY);
   info_out.pending = min(pending, PENDING_CAPACITY);
   if (info_out.overflow != 0u) { info_out.forks = 0u; info_out.pending = 0u; } // the caller will split this group
@@ -159,9 +161,9 @@ fn wave(@builtin(global_invocation_id) invocation: vec3<u32>, @builtin(local_inv
       free -= 1u;
       if (value == 0u) { ends &= ~(1u << at); } else { ends &= ~((1u << at) - 1u); }
       if (is_loud(value)) { silent = 0u; }
-      if (PROOF && never_halts(lo, hi, known, pc)) { end = 1u; }
+      if (never_halts(lo, hi, known, pc)) { end = 1u; }
     }
-    if (PROOF_AGAIN && !is_child && never_halts(lo, hi, known, pc)) { end = 1u; }
+    if (!is_child && never_halts(lo, hi, known, pc)) { end = 1u; }
     var a = vec4<u32>(lo, hi, known, (r0 << 8u) | (r1 << 4u) | pc);
     var b = a;
     var c = a;

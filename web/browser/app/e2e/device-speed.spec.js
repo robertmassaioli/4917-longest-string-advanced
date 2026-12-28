@@ -16,7 +16,7 @@ test("live run keeps the screen awake and releases the lock when stopped", async
       },
     } });
     localStorage.setItem("p18-run-configuration-v1", JSON.stringify({ mode: "manual", backend: "cpu", cpuWorkers: "1", intensity: "balanced" }));
-    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
+    localStorage.setItem("p18-last-speed-test-v6", JSON.stringify({ recommendedBackend: "cpu", fastestCpuBackend: "cpu",
       cpuWorkers: 1, cpu: { rate: 100_000_000, elapsedSeconds: 30 } }));
     window.Worker = class {
       postMessage(message) {
@@ -67,7 +67,7 @@ test("live run keeps the screen awake and releases the lock when stopped", async
 test("speed results show the measured average, not the last live reading", async ({ page }) => {
   await page.addInitScript(() => {
     const spike = [{ elapsedSeconds: 29.9, candidatesPerSecond: 210_000_000 }, { elapsedSeconds: 30, candidatesPerSecond: 3_680_481_367 }];
-    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify({ recommendedBackend: "gpu", fastestCpuBackend: "cpu-multicore", cpuWorkers: 8,
+    localStorage.setItem("p18-last-speed-test-v6", JSON.stringify({ recommendedBackend: "gpu", fastestCpuBackend: "cpu-multicore", cpuWorkers: 8,
       gpu: { rate: 230_000_000, elapsedSeconds: 30, history: spike }, cpu: { rate: 25_000_000, elapsedSeconds: 10, history: spike },
       cpuMulticore: { rate: 170_000_000, elapsedSeconds: 30, history: spike } }));
   });

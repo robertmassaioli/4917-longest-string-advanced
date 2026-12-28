@@ -80,7 +80,7 @@ async function installSavedSpeedTest(page, backend = "cpu") {
   await page.evaluate(backend => {
     const gpu = backend === "gpu" ? { rate: 2_000_000_000_000, elapsedSeconds: 30 } : null;
     const cpu = backend === "cpu" ? { rate: 1_000_000_000_000, elapsedSeconds: 30 } : { rate: 500_000, elapsedSeconds: 30 };
-    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify({
+    localStorage.setItem("p18-last-speed-test-v6", JSON.stringify({
       cpu, cpuMulticore: null, cpuWorkers: 1, gpu,
       recommendedBackend: backend, fastestCpuBackend: "cpu", fastestBackend: backend,
     }));
@@ -185,8 +185,8 @@ async function evaluate(page, { length, id }) {
 }
 
 async function evaluateAssignedUnit(page, assignment, backend, intensity = "balanced", progressIntervalMs,
-  gpuBatchSize) {
-  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize }) => new Promise((resolve, reject) => {
+  gpuBatchSize, gpuOptions) {
+  return page.evaluate(({ assignment, backend, intensity, progressIntervalMs, gpuBatchSize, gpuOptions }) => new Promise((resolve, reject) => {
     const worker = new Worker(new URL("/evaluator-worker.js", location.href), { type: "module" });
     const progressMessages = [];
     const timeout = setTimeout(() => { worker.terminate(); reject(new Error("assigned-unit worker timed out")); }, 45_000);
@@ -203,8 +203,8 @@ async function evaluateAssignedUnit(page, assignment, backend, intensity = "bala
     };
     worker.onerror = event => { clearTimeout(timeout); worker.terminate(); reject(new Error(event.message)); };
     worker.postMessage({ type: "solve-unit", assignment, backend, intensity, progressIntervalMs,
-      gpuBatchSize, remainingMs: null, deadlineEpochMs: null });
-  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize });
+      gpuBatchSize, gpuOptions, remainingMs: null, deadlineEpochMs: null });
+  }), { assignment, backend, intensity, progressIntervalMs, gpuBatchSize, gpuOptions });
 }
 
 async function evaluateCpuFixtures(page, fixtures) {
@@ -425,12 +425,12 @@ for (const methodCase of [
     await setRangeCount(page, "1", { backend: methodCase.backend, cpuWorkers: methodCase.cpuWorkers });
     if (methodCase.cpuWorkers > 1) {
       await page.evaluate(() => {
-        const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v5"));
+        const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v6"));
         speed.cpuWorkers = 2;
         speed.cpuMulticore = { rate: 1_000_000, elapsedSeconds: 30 };
         speed.fastestCpuBackend = "cpu-multicore";
         speed.fastestBackend = "cpu-multicore";
-        localStorage.setItem("p18-last-speed-test-v5", JSON.stringify(speed));
+        localStorage.setItem("p18-last-speed-test-v6", JSON.stringify(speed));
       });
     }
     await startRun(page);
@@ -489,9 +489,9 @@ test("client with a range estimate over thirty minutes uploads each completed re
   await page.locator("#solve-backend").selectOption("cpu");
   await installSavedSpeedTest(page, "cpu");
   await page.evaluate(() => {
-    const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v5"));
+    const speed = JSON.parse(localStorage.getItem("p18-last-speed-test-v6"));
     speed.cpu.rate = Math.floor(Number(1n << 36n) * 1000 / (45 * 60 * 1000));
-    localStorage.setItem("p18-last-speed-test-v5", JSON.stringify(speed));
+    localStorage.setItem("p18-last-speed-test-v6", JSON.stringify(speed));
   });
   await page.goto("/");
   await startRun(page);
@@ -1221,6 +1221,119 @@ test("length-16 WebGPU searches a seven-nibble prefix's nine-nibble suffix witho
   expect(result.progressMessages.some(message => message.heartbeat && message.phase === "webgpu-batch" &&
     BigInt(message.completed) > 0n && BigInt(message.completed) < BigInt(message.total) &&
     message.gpuFallbackCandidates === 0), JSON.stringify(result.progressMessages.slice(0, 5))).toBe(true);
+});
+
+// 2^20-program blocks: the first is searched both ways, the rest as a tree.
+const GPU_BLOCK = 1n << 20n;
+
+test("WebGPU neighbour search matches WASM across partial blocks, boundaries and ties @webgpu", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  const cases = [
+    // Part of a block at both ends.
+    { start: 0xdead_bee1_2340_0000n - 777n, end: 0xdead_bee1_2340_0000n + 9n * GPU_BLOCK + 12345n, whole: 8n },
+    // The low word of the ID wraps part-way through a group.
+    { start: 0xc585_928c_ffa0_0000n, end: 0xc585_928d_0080_0000n, whole: 13n },
+    // Prefixes ending in zero, whose first program is a shorter one that loops or halts.
+    { start: 0xac4d_fb00_0000_0000n, end: 0xac4d_fb00_0000_0000n + 8n * GPU_BLOCK, whole: 7n },
+    { start: 0x9b38_e100_0000_0000n, end: 0x9b38_e100_0000_0000n + 8n * GPU_BLOCK, whole: 7n },
+    // Sixteen million ties, and programs that can never print.
+    { start: 0x18ae_41f0_0000_0000n, end: 0x18ae_41f0_0000_0000n + 16n * GPU_BLOCK, whole: 15n },
+    { start: 0x1234_5679_0000_0000n, end: 0x1234_5679_0000_0000n + 6n * GPU_BLOCK, whole: 5n },
+    // Jobs that never grow past one block.
+    { start: 0xdead_bee1_2340_0000n, end: 0xdead_bee1_2340_0000n + 6n * GPU_BLOCK, whole: 5n,
+      gpuOptions: { neighbourJobTargetMs: 0 } },
+  ];
+  let searchedAsTree = 0;
+  for (const { start, end, whole, gpuOptions } of cases) {
+    const assignment = syntheticAssignment(16, start, end);
+    const cpu = await evaluateAssignedUnit(page, assignment, "cpu", "high");
+    const gpu = await evaluateAssignedUnit(page, assignment, "gpu", "high", undefined, undefined, gpuOptions);
+    expect(gpu.result).toEqual(cpu.result);
+    expect(gpu.gpuNeighbourProblem).toBeNull();
+    expect(gpu.gpuCandidates).toBe(Number(end - start));
+    // Groups that may hold a winner are run one by one instead.
+    expect(gpu.gpuNeighbourCandidates).toBeLessThanOrEqual(Number(whole * GPU_BLOCK));
+    searchedAsTree += gpu.gpuNeighbourCandidates;
+  }
+  expect(searchedAsTree).toBeGreaterThan(0);
+});
+
+test("WebGPU neighbour search splits groups that overflow its queues @webgpu", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  // A slow place that overflows the full queues when 16 blocks share them.
+  const start = 16_660_640_354_326_806_528n, end = start + 33n * GPU_BLOCK;
+  const assignment = syntheticAssignment(16, start, end);
+  const older = await evaluateAssignedUnit(page, assignment, "gpu", "high", undefined, undefined, { searchNeighbours: false });
+  // A generous target lets jobs reach their full size on any GPU.
+  const newer = await evaluateAssignedUnit(page, assignment, "gpu", "high", undefined, undefined, { neighbourJobTargetMs: 10_000 });
+  expect(older.gpuNeighbourCandidates).toBe(0);
+  expect(newer.gpuNeighbourProblem).toBeNull();
+  expect(newer.result).toEqual(older.result);
+  const splits = await page.evaluate(async first => {
+    const { createNeighbourSearch } = await import("/neighbour-gpu-search.js");
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const code = await (await fetch("/solver-search-neighbours.wgsl")).text();
+    const search = async (queueSizes, blocks) => {
+      const made = await createNeighbourSearch(device, code, { queueSizes });
+      const { groups: [group] } = await made.search([{ first: BigInt(first), blocks }]);
+      made.destroy();
+      return { splits: group.splits, totals: [...group.outcomes, ...group.bestByLength] };
+    };
+    const pending = 1 << 20;
+    const small = await search([{ groupBlocks: 4, forks: 1 << 16, pending }], 4);
+    const large = await search(undefined, 4);
+    // Asking for far too much memory falls back to the next size.
+    const fallback = await search([{ groupBlocks: 4, forks: 1 << 16, pending: 2 ** 40 }, { groupBlocks: 1, forks: 1 << 16, pending }], 1);
+    device.destroy();
+    return { small, large, fallback };
+  }, start.toString());
+  expect(splits.small.splits).toBeGreaterThan(0);
+  expect(splits.large.splits).toBe(0);
+  expect(splits.small.totals).toEqual(splits.large.totals);
+  expect(splits.fallback.totals.slice(0, 4).reduce((sum, count) => sum + count, 0)).toBe(2 ** 20);
+});
+
+test("WebGPU runs use the older search when the neighbour search is missing or wrong, and stop when cancelled @webgpu", async ({ page }) => {
+  test.setTimeout(120_000);
+  const shader = "**/solver-search-neighbours.wgsl";
+  await page.goto("/");
+  const hasAdapter = await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()));
+  test.skip(!hasAdapter, "Playwright Chromium did not expose a WebGPU adapter");
+  const start = 0xdead_bee1_2340_0000n, assignment = syntheticAssignment(16, start, start + 6n * GPU_BLOCK);
+  const good = await evaluateAssignedUnit(page, assignment, "gpu", "high");
+  expect(good.gpuNeighbourProblem).toBeNull();
+  const source = await (await page.request.get("/solver-search-neighbours.wgsl")).text();
+  const breakages = [
+    { status: 404, body: "", problem: "404" },
+    { body: source.replace("fn wave(", "fn wave(("), problem: "compilation" },
+    // Swaps two instructions, as a faulty driver might.
+    { body: source.replaceAll("select(2u, 1u, x < 10u)", "select(1u, 2u, x < 10u)"), problem: "different totals" },
+  ];
+  for (const { status = 200, body, problem } of breakages) {
+    expect(body).not.toBe(source);
+    await page.route(shader, route => route.fulfill({ status, contentType: "text/plain", body }));
+    const result = await evaluateAssignedUnit(page, assignment, "gpu", "high");
+    expect(result.gpuNeighbourProblem).toContain(problem);
+    expect(result.gpuNeighbourCandidates).toBe(0);
+    expect(result.result).toEqual(good.result);
+    await page.unroute(shader);
+  }
+  const type = await page.evaluate(assignment => new Promise(resolve => {
+    const worker = new Worker("/evaluator-worker.js", { type: "module" });
+    let sent = false;
+    worker.onmessage = ({ data }) => {
+      if (data.type !== "solve-progress") { worker.terminate(); resolve(data.type); }
+      else if (!sent && data.gpuNeighbourCandidates > 0) { sent = true; worker.postMessage({ type: "cancel" }); }
+    };
+    worker.postMessage({ type: "solve-unit", assignment, backend: "gpu", intensity: "high", remainingMs: null, deadlineEpochMs: null });
+  }), syntheticAssignment(16, 0xdead_bee0_0000_0000n, 0xdead_bef0_0000_0000n));
+  expect(type).toBe("solve-cancelled");
 });
 
 test("account controls require sign-in before participation", async ({ page }) => {

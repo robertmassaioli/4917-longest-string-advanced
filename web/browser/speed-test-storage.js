@@ -1,8 +1,8 @@
-// Older results are ignored because their CPU speeds are wrong for real runs:
-// v1 timed short programs, v2 timed a CPU search about 500 times slower, and v4
-// timed one place that was much slower than average for WebGPU and saved live
-// multicore speeds many times too high.
-export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v5";
+// Older results are ignored because their speeds are wrong for real runs:
+// v1 timed short programs, v2 timed a CPU search about 500 times slower, v4 timed
+// one place that was much slower than average for WebGPU and saved live multicore
+// speeds many times too high, and v5 timed a WebGPU search about 3 times slower.
+export const LAST_SPEED_TEST_STORAGE_KEY = "p18-last-speed-test-v6";
 export const LAST_DEVICE_CHECK_STORAGE_KEY = "p18-last-device-check-v1";
 
 function isBackendResult(value) {
