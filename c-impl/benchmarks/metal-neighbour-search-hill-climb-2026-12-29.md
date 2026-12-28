@@ -27,9 +27,10 @@ The product version is described in [proposal 056](../../ai-planning/056-neighbo
 | The same places, against the older search at its best step (2^20) | 195M/s | 955M/s | **4.90x** | all match |
 | Complete range `ac4dfb4`, older search at 2^20 | 254 s | 40.1 s | **5.1-6.3x** | totals and winner match |
 | Complete range `6daeed6` | not run | 92.7 s | | matches the older WebGPU search |
-| Complete range `18ae41f`, while the web tests ran | not run | 127 s | | matches the new WebGPU search |
+| Complete range `18ae41f`, while the web tests ran | not run | 127 s | | totals and best scores match the new WebGPU search |
 
 - Gains are ratios of total time. The fresh places range from 2.7x to 28.6x, with a median of 8.0x.
+- Of WebGPU's winners for `18ae41f`, only lengths 7 to 10 were saved in full. Those lists match too.
 - For comparison, WebGPU took 66.4 s, 178.5 s and 219 s for the three complete ranges a day earlier.
 - The 254 s is from this session. The same search took 205 s two days earlier, when the Mac was probably less busy.
 - `ac4dfb4` was timed through the client's own `benchmark-range` command, which does not save to its database.
