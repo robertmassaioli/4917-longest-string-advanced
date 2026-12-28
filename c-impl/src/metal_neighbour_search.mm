@@ -412,9 +412,10 @@ void MetalNeighbourSearch::run(id<MTLCommandQueue> queue, std::vector<Group> &gr
         for (size_t slot = 0; slot < groups.size(); ++slot) {
             Parameters parameters{static_cast<uint32_t>(groups[slot].first), static_cast<uint32_t>(groups[slot].first >> 32U),
                                   groups[slot].blocks, forkCapacity_, pendingCapacity_, recordCapacity_, {}};
+            // Never above the limit, so that a score that was cut short is always noticed.
             for (uint32_t length = 1; length <= 16; ++length)
                 parameters.best[length - 1] = static_cast<uint32_t>(
-                    std::min<uint64_t>(UINT32_MAX, std::max<uint64_t>(length < 7 ? 1 : 16, best[length])));
+                    std::min<uint64_t>(kScoreLimit, std::max<uint64_t>(length < 7 ? 1 : 16, best[length])));
             std::memset(summary_[slot].contents, 0, sizeof(Summary));
             [encoder setBuffer:queued_ offset:0 atIndex:4];
             [encoder setBuffer:info_ offset:0 atIndex:5];
